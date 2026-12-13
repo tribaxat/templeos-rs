@@ -28,9 +28,12 @@ Usage: py -I tools/scripts/test_ad12_shell.py
    gradient at the top left, the panel's colour at the bottom right and anti-aliased text in the
    panel; the kernel's line that the idle desk halts the processor, before the first launch while
    the supervisor blocks in shell_take (#508); no "halted" or "panic" line.
+5. Extract drive C after each boot. Compare the saved window and screen against independent
+   QEMU dumps, including the physical crop of the focused frame (GUI25).
 A CPU without SMEP, SMAP, NX or syscall is reported as "not run" (exit 2). Exit 1 on failure.
 Needs TOS_TREE or extracted/TempleOS, QEMU, qemu-img and rustc with the x86_64-unknown-none target.
 """
+import filecmp
 import os
 import re
 import shutil
@@ -124,8 +127,14 @@ def inputs(w, h):
         key('tab'), '\n', key('tab'), 'z', '\n',                           # Clear, Save skipped: "text z"
         key('esc'), '\x01',                                                # Notes ends
         key('meta_l-k'), '\x01', mon(f'screendump {keys_shot(w)}'),        # Super+K, a dump of the key list
+        key('alt-print'),                                                  # shell focus: no file
         'x', key('esc'), '\n',                                             # Esc closes it; Pad: "text hello"
         task_inputs(w, h, agent),
+        mon(f'screendump {capture_shot(w, "window")}'), key('alt-print'),
+        '\x05screenshot saved \n', '\x01',
+        mon(f'screendump {capture_shot(w, "screen")}'), key('print'),
+        '\x05screenshot saved \n', '\x01',
+        mon(f'screendump {capture_shot(w, "saved")}'),
         key('meta_l-spc'), '\x01', mon(f'screendump {launcher_shot(w)}'),  # Super+Space, a dump of the launcher
         key('ret'), '\x05shell notice launch Gone failed\n\x05win screen hash\n',
         mon(f'screendump {toast_shot(w)}'),
@@ -134,6 +143,52 @@ def inputs(w, h):
         mon(f'screendump {toast_shot(w, calendar=True)}'), key('esc'),
         key('alt-p'), key('left'), key('left'), key('left'), key('ret'),   # Agent, clock, Alerts
     ])
+
+
+def capture_shot(w, kind):
+    return os.path.join(OUT, f'capture-{kind}-{w}.ppm').replace(os.sep, '/')
+
+
+def check_captures(log, size, scale, boot, installed):
+    """Read the installed RedSea files independently, after QEMU releases the disk."""
+    data = os.path.join(OUT, f'captures-{scale}')
+    shutil.rmtree(data, ignore_errors=True)
+    check = subprocess.run(ad7.CHECK + ['check', DISK, *installed, data], capture_output=True, text=True)
+    if check.returncode:
+        return [f'check_install: {check.stdout[-500:]}{check.stderr[-500:]}']
+    files = os.path.join(data, 'Modern', 'Files')
+    names = [f'Shot{i:04}.PPM' for i in range(1, 2 * boot + 3)]
+    if sorted(n for n in os.listdir(files) if n.endswith('.PPM')) != names:
+        return [f'expected exactly {names} on drive C']
+    for name in names[:-2]:
+        previous = os.path.join(OUT, 'captures-1', 'Modern', 'Files', name)
+        if not filecmp.cmp(previous, os.path.join(files, name), shallow=False):
+            return [f'{name} changed after reboot']
+    if re.findall(r'^screenshot saved (\S+)', log, re.M) != names[-2:] or 'screenshot failed' in log:
+        return ['unexpected screenshot results']
+    before = log.split('screenshot saved', 1)[0]
+    focus = re.findall(r'^win focus (\d+)', before, re.M)
+    geometry = re.findall(rf'^win {focus[-1]} at (-?\d+),(-?\d+) size (\d+)x(\d+)', before, re.M) if focus else []
+    if not geometry:
+        return ['missing focused frame geometry']
+    x, y, cw, ch = map(int, geometry[-1])
+    w, h = size
+    # Window logs give the outer origin and content size. Include the 3-pixel
+    # borders and 24-pixel title, excluding shadow and off-screen pixels.
+    crop = (max(0, x*scale), max(0, y*scale), min(w, (x+cw+6)*scale), min(h, (y+ch+27)*scale))
+    for kind, name, (left, top, right, bottom) in [
+            ('window', names[-2], crop), ('screen', names[-1], (0, 0, w, h))]:
+        ref = capture_shot(w // scale, kind)
+        if not os.path.isfile(ref):
+            return [f'missing {kind} reference']
+        width, height, pixels = ppm(ref)
+        if (width, height) != size or len(pixels) != w*h*3:
+            return [f'wrong size {kind} reference']
+        expected = b''.join(pixels[3*(r*w+left):3*(r*w+right)] for r in range(top, bottom))
+        with open(os.path.join(files, name), 'rb') as f:
+            if f.read() != f'P6\n{right-left} {bottom-top}\n255\n'.encode() + expected:
+                return [f'{name} differs from {kind} reference at scale {scale}']
+    return []
 
 
 def calendar_shot(w):
@@ -427,17 +482,23 @@ def judge(log, shot, size, boot):
                         if normal[start:end] != above[start-offset:end-offset]:
                             fails.append(f'calendar obscured toast {i}')
                             break
-            for label, pixels, gap in [('toast', ppm(path)[2], 6), ('history', px, 4)]:
-                for i in range(3):
+            saved = capture_shot(w // scale, 'saved')
+            if not os.path.isfile(saved):
+                return fails + ['missing screenshot notifications'], None
+            for label, pixels, gap, count in [('toast', ppm(path)[2], 6, 3),
+                                              ('history', px, 4, 5), ('saved', ppm(saved)[2], 6, 2)]:
+                for i in range(count):
                     top = h - (PANEL + gap + (i + 1) * 56) * scale
                     for line, ink in [(0, b'\x5b\x9b\xff'), (1, b'\xe8\xea\xee')]:
                         y = top + (3 + line * 16) * scale
                         if not any(ink in pixels[(r*w+w-298*scale)*3:(r*w+w-20*scale)*3]
                                    for r in range(y, y + 16*scale)):
                             fails.append(f'{label} row {i} missing line {line}')
-                # The fault is the middle card in either order. Its 37th cell must contain ink.
+                if label == 'saved':
+                    continue
+                # The fault is second newest. History also contains the two captures.
                 x = w - 17 * scale
-                y = h - (PANEL + gap + 2 * 56 - 3) * scale
+                y = h - (PANEL + gap + (count - 1) * 56 - 3) * scale
                 if not any(b > r + 60 and b > g + 30
                            for row in range(y, y + 16 * scale)
                            for col in range(x, x + 8 * scale)
@@ -450,7 +511,7 @@ def main():
     os.makedirs(OUT, exist_ok=True)
     base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
     ad7.OUT, ad7.DISK = OUT, DISK
-    ad7.install(base)
+    installed = ad7.install(base)
     img = image(build())
     for k in ('KERNEL_AHCI', 'KERNEL_NVME_FAULT', 'KERNEL_INSTALL_FAULT', 'KERNEL_JOURNAL_FAULT', 'KERNEL_USB',
               'KERNEL_AD5'):
@@ -475,6 +536,7 @@ def main():
         tasks = task_shot(size[0] // scale)
         calendar = calendar_shot(size[0] // scale)
         for old in (shot, launcher, keylist, tasks, calendar, toast_shot(size[0] // scale),
+                    *(capture_shot(size[0] // scale, k) for k in ('window', 'screen', 'saved')),
                     toast_shot(size[0] // scale, calendar=True)):
             if os.path.exists(old):
                 os.remove(old)
@@ -486,6 +548,7 @@ def main():
         fails += keys_open(keylist, size, scale)
         fails += task_pixels(tasks, size, scale)
         fails += calendar_pixels(calendar, size, scale)
+        fails += check_captures(log, size, scale, boot, installed)
         if not_run:
             print(f'not run: {not_run}')
             sys.exit(2)

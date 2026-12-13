@@ -2024,6 +2024,9 @@ impl Desk {
         if self.focus == slot {
             return;
         }
+        if matches!(self.capture, Some(Capture::Window(_))) {
+            self.capture = None;
+        }
         self.damage_shell();
         if let Some(old) = self.focus {
             self.send(old, Event::Focus(false));
@@ -2730,8 +2733,9 @@ impl Desk {
         let mut ppm = alloc::format!("P6\n{w} {h}\n255\n").into_bytes();
         // Surface dimensions are bounded. Refuse images larger than one journal.
         let bytes = w * h * 3;
+        use crate::journal::{BLK, MAX_BLKS, capacity};
         if bytes == 0
-            || bytes > crate::journal::MAX_BLKS as usize * 512
+            || ppm.len() + bytes > capacity(MAX_BLKS) * BLK
             || ppm.try_reserve_exact(bytes).is_err()
         {
             return;
@@ -3265,6 +3269,106 @@ mod tests {
         );
         // An overrun releases every modifier.
         assert_eq!(keys(&[0x38, 0x2A, 0xFF, 0x1E]), [(97, 0)]);
+    }
+
+    #[test]
+    fn screenshot_edges() {
+        let mut d = desk();
+        let mut px = vec![0; 640 * 480];
+        let s = Surface::new(640, 480, 640, true, &mut px).unwrap();
+        d.key(K_PRINT, ALT);
+        let a = d.create(1, 80, 40).unwrap();
+        d.capture(&s, |_| panic!("no focus at request"));
+        d.key(K_PRINT, ALT);
+        d.close(a);
+        assert_eq!(d.create(1, 80, 40).unwrap(), a);
+        d.capture(&s, |_| panic!("reused slot"));
+        d.key(K_PRINT, ALT);
+        d.key(0x6b, SUPER);
+        d.key(0x1b, 0);
+        d.capture(&s, |_| panic!("interrupted focus"));
+        d.set_live_session(true);
+        d.key(K_PRINT, 0);
+        d.capture(&s, |_| panic!("no installed drive"));
+        d.set_live_session(false);
+        for b in [0xe0, 0x2a, 0xe0, 0x37] {
+            d.scan(b);
+        }
+        d.key(K_PRINT, ALT); // cannot replace a pending screen
+        let mut calls = 0;
+        d.capture(&s, |p| {
+            assert!(p.starts_with(b"P6\n640 480\n255\n"));
+            calls += 1;
+            None // failed commit
+        });
+        assert_eq!(calls, 1);
+        assert!(d.history.is_empty());
+        for b in [0xe0, 0x37, 0xe0, 0xb7, 0xe0, 0xaa] {
+            d.scan(b);
+        }
+        d.capture(&s, |_| panic!("repeat or release"));
+        for b in [0x38, 0x54, 0xd4, 0xb8] {
+            d.scan(b);
+        }
+        assert_eq!(d.ps2.mods(), 0);
+        d.capture(&s, |p| {
+            assert!(p.starts_with(b"P6\n86 67\n255\n"));
+            Some("Shot0001.PPM".into())
+        });
+        assert_eq!(d.notice(), b"Shot0001.PPM");
+        assert_eq!(d.history.len(), 1);
+        assert_eq!(d.history[0].title, b"Screenshot saved");
+        d.capture(&s, |_| panic!("already consumed"));
+
+        // Alt from PS/2 and Print Screen from USB share modifiers. Typematic
+        // makes and the synthetic release on detach must not take another shot.
+        let mut usb = crate::hid::Typist::new(0);
+        d.scan(0x38);
+        usb.report(&[0, 0, 0x46, 0, 0, 0, 0, 0], 0, &mut |b| d.usb_scan(b))
+            .unwrap();
+        assert!(matches!(d.capture.take(), Some(Capture::Window(_))));
+        usb.poll(1000, &mut |b| d.usb_scan(b));
+        d.usb_detach(&mut usb);
+        d.scan(0xb8);
+        assert!(d.capture.is_none());
+        assert_eq!(d.usb.mods() | d.ps2.mods(), 0);
+        for b in [0x1d, 0xe0, 0x37, 0xe0, 0xb7, 0x9d] {
+            d.scan(b);
+        }
+        assert!(d.capture.is_none());
+    }
+
+    #[test]
+    fn screenshot_pixels() {
+        for scale in [1, 2] {
+            let (w, h) = (320 * scale + 1, 240 * scale + 1);
+            for bgr in [false, true] {
+                let mut px = vec![0xDEADBEEF; (w + 7) * h];
+                let mut s = Surface::new(w, h, w + 7, bgr, &mut px).unwrap();
+                let mut d = Desk::new(w, h, scale);
+                let a = d.create(1, 80, 40).unwrap();
+                put(&mut d, a, -3, 19);
+                d.compose(&mut s);
+                for (mods, x1, y0, y1) in [(0, w, 0, h), (ALT, 83 * scale, 19 * scale, 86 * scale)]
+                {
+                    let mut want = alloc::format!("P6\n{x1} {}\n255\n", y1 - y0).into_bytes();
+                    for y in y0..y1 {
+                        for x in 0..x1 {
+                            let rgb = s.get(x, y);
+                            want.extend([(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8]);
+                        }
+                    }
+                    d.key(K_PRINT, mods);
+                    let mut saved = false;
+                    d.capture(&s, |p| {
+                        assert!(p == want);
+                        saved = true;
+                        Some("test.PPM".into())
+                    });
+                    assert!(saved);
+                }
+            }
+        }
     }
 
     #[test]

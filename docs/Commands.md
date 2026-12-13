@@ -427,7 +427,8 @@ py -I tools/scripts/test_gui41_usb.py
 # modern-profile boots of a KERNEL_NVME=qemu kernel on it, at 1280x800 and 1920x1080, without a network
 # device: the supervisor installs one application under three names, and the host drives the launcher, the
 # panel, leap day in UTC and March 1 with UTC+13 seeded between boots (GUI16), call 34 in UTC,
-# 16 tasks with overflow and middle-click close (GUI7),
+# 16 tasks with overflow and middle-click close (GUI7), screen and focused-window captures
+# compared with QEMU pixels after extracting drive C (GUI25),
 # the clipboard, the agent placeholder and a failed launch
 # through the QEMU monitor. Check the screen hash after Alerts opens on the failed launch, app notification and fault (150 s deadline per desktop boot).
 # Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host".

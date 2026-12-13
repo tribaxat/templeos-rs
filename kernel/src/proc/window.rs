@@ -251,7 +251,9 @@ fn save_screenshot(ppm: &[u8]) -> Option<String> {
     // file_find needs no output entry. No process switch occurs during composition.
     let saved = disk(|cx| unsafe {
         let bd = dsk::drv_is_writable(cx, b'C')?;
-        let blocks = workspace::blocks(ppm.len());
+        // Allow for a full directory relocating to a run one block longer.
+        let dir = workspace::dir_blocks(cx, &FILES_DIR[..FILES_DIR.len() - 1])?;
+        let blocks = workspace::blocks(ppm.len()) + dir + 1;
         workspace::room(cx, blocks)?;
         for n in 1..=9999 {
             let name = alloc::format!("Shot{n:04}.PPM");
@@ -259,7 +261,8 @@ fn save_screenshot(ppm: &[u8]) -> Option<String> {
             if dsk::file_find(cx, &path, core::ptr::null_mut(), 0)? {
                 continue;
             }
-            if !crate::journal::begin_install(bd, blocks as usize) {
+            // Leave space for the bitmap updates and the parent directory entry.
+            if !crate::journal::begin_install(bd, blocks as usize + 16) {
                 return Err(dsk::Throw::Drv);
             }
             if dsk::file_write(cx, &path, ppm, 0, 0)? <= 0 {

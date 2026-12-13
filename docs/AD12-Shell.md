@@ -25,6 +25,8 @@ The window service draws the shell over the windows, so no application can draw 
 | Alt+Tab | Preview the next window in [focus order](AD11-Windows.md), including minimised windows. Releasing Alt leaves the shell and focuses the choice. Esc cancels. |
 | Alt+Shift+Tab | Move backwards through the same list. |
 | Super+K | Opens the key list, or closes it when open; Enter and space close it too |
+| Print Screen | Save the composed desktop on installed drive C. |
+| Alt+Print Screen | Save the visible frame of the focused window. With no window focused, do nothing. |
 | Esc | Closes the launcher, overflow list, agent area or key list, or leaves the panel |
 
 Task buttons shrink together from 100 to 76 logical pixels, with a gap of four pixels (GUI7, #358). The first notification reserves 76 pixels before the clock and `Agent` for `Alerts`. If `More` is open, the button waits until the list closes so the selected task stays under the same key or pointer. In Try Eve the panel shows “Live Eve: changes lost at power-off” or “Live: changes lost” when the full warning would displace the last task button. This warning is independent of notifications and stays visible when they are silenced.
@@ -32,6 +34,12 @@ Task buttons shrink together from 100 to 76 logical pixels, with a gap of four p
 The modern panel samples the same UTC seconds as call 34 at startup and every 1,000 desktop ticks. The reader requires two consecutive matching sets of RTC fields and mode within eight attempts. An update in progress breaks the pair. If the reading fails, call 34 returns `E_IO` and the panel retains its last valid time. The button appears with the first valid reading and preserves keyboard selection of Agent. The panel repaints on a minute change.
 
 At boot the kernel reads up to 4,096 bytes from `C:/Modern/Settings.TXT` outside workspaces. The first `utc_offset_minutes=` line sets a fixed offset in minutes east of UTC from -720 through +840, for example `utc_offset_minutes=330`. Missing, oversized or invalid settings give UTC. Call 34 stays in UTC. GUI28 and GUI29 cover writing settings and changing them interactively.
+
+### Screenshots (GUI25)
+
+Installed Eve writes binary PPM files under `C:/Modern/Files/`. It picks the first free name from `Shot0001.PPM` through `Shot9999.PPM` under the disk lock, including after a reboot. The image contains the physical pixels of the next composed frame, including the pointer and any overlays. The window crop includes the title and borders, clips at the screen edges and excludes the shadow outside the frame. It requires the same focused window ID at composition.
+
+The first request wins until composition. Holding Print Screen does not repeat it. The file must fit one journal transaction, including the RedSea metadata. Try Eve, an unavailable drive, insufficient space or a failed write produces no success notice. After a successful commit, Alerts records `Screenshot saved` and the filename. The new notice appears after the captured frame.
 
 ### Notifications (GUI17)
 
@@ -141,6 +149,8 @@ Progress, labels and help are readouts and do not take focus. The installed-driv
 The supervisor's `shell.install`, `shell.clock`, `shell.clipboard_guard`, `shell.take_fault`, `shell.notify` and `shell.fault` events pass. The second boot lists `Notes Pad` from the disk before the supervisor installs anything. After all input, the host waits for Alerts to take focus and a subsequent complete screen hash, captures the screen and ends QEMU. The size must match the display and the hash must match the last logged composition. Missing that frame by the deadline fails the run. The final dump and hash are separate observations. A minute change between them can fail this comparison even when the earlier calendar check passes.
 
 ## Tests
+
+For GUI25 the installed test presses Alt+Print Screen with the key list open, then captures a focused window and the whole desktop with a full task panel. After each boot the host extracts drive C and compares both PPM files byte for byte with QEMU screen dumps taken immediately before each key press. It derives the crop from the focused window's logged position and content size. The second boot must leave the earlier names in place. Host tests also exercise padded scan lines, RGB and BGR, clipped frames, competing requests, repeats, slot reuse and a failed save.
 
 The GUI7 host tests check the last pixel before overflow, title clipping at both scales, notice space, focus and clipboard engagement, middle clicks on minimised and unresponsive tasks, and keyboard and wheel navigation. They click a scrolled row after a title and responsiveness change and check redraw after a close. They also check mixed button presses crossing the panel and cancellation by minimise or close, including reuse of the closed slot. In QEMU `shell.notify` checks bad pointers, lengths, characters and rate limiting. `shell.fault` checks the page fault exit status of Crasher. Captures at both scales check the three titles and bodies above a full panel, first as toasts and then in history.
 
