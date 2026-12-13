@@ -439,7 +439,7 @@ fn images(supervisor: &str) -> (Vec<Img>, bool) {
     (out, false)
 }
 
-/// UTC seconds shared by call 34 and the modern panel.
+/// UTC seconds for syscall 34, with paced retries while the RTC is busy.
 fn clock_time() -> Option<u64> {
     crate::timer::modern_time()
 }
