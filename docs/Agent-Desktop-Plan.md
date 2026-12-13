@@ -127,6 +127,31 @@ For the combined demonstration, start from the 13B image, perform 13A through th
 
 The feasibility probe at `a461a414` ran OpenCode 1.19.6 on Windows with deterministic inference and an allowlisted MCP tool connected to Eve's existing executor. In installed QEMU, Eve refused an outside-workspace path, edited the source, cancelled a build without producing an artifact, and rebuilt locally in 37 seconds with the host build service disconnected. Installation required desktop confirmation. The app passed its test, launched, and exported a package that matched the independent host export. Live subscription sign-in and autonomous fault repair remain to be verified.
 
+## Phase 13.5: Eve AI independence
+
+D34 places this phase after the 13A to 13C QEMU checkpoints and before Phase 14 QEMU acceptance. Waiting for AD21 here would create a cycle because physical validation follows Phase 14. Independent driver probes can continue.
+
+- [ ] **AD34 — Run the native agent without a host adapter.** Eve owns provider configuration, the conversation, workspace tools, local builds and installation approval. Only inference runs at the selected cloud provider. The [AD14 bridges](AD14-Bridge.md) and AD33 remain optional. Neither qualifies for this phase. A WASI port and offline model execution are separate work.
+
+### Direct access and accounts
+
+- [ ] **AD34.1 — Connect directly to Anthropic ([#622](https://github.com/AMisljenovic/templeos-rs/issues/622)).** Use the existing [Messages adapter](AD14-Model.md) with guest DNS and verified HTTPS. Prove a live streamed reply from installed Eve. The existing host smoke test and guest fixture cover different parts of that path.
+- [ ] **AD34.2 — Add OpenAI Responses ([#623](https://github.com/AMisljenovic/templeos-rs/issues/623)).** Map streamed output, tool calls and results to AD14. Reject incomplete calls and prevent duplicate execution. Verify a live direct reply and preserve the Anthropic path.
+- [ ] **AD34.3 — Protect credentials ([#624](https://github.com/AMisljenovic/templeos-rs/issues/624)).** Default to session-only access. Require independent unlock material for optional saved credentials. Test interrupted replacement, reboot, isolation from projects and exports, and sign-out during an active request. The current plaintext key file cannot provide this protection.
+- [ ] **AD34.4 — Configure accounts in Agent Panel ([#625](https://github.com/AMisljenovic/templeos-rs/issues/625)).** Select a provider and model, show the billing method, test the connection, switch accounts and sign out. Reject stale replies after a switch. On failure, preserve manual editing and offer an explicit retry. Never silently change accounts, billing methods, providers or build location.
+
+### Subscription sign-in
+
+- [ ] **AD34.5 — Assess each supported sign-in path ([#626](https://github.com/AMisljenovic/templeos-rs/issues/626)).** Check whether the [Codex app server](https://developers.openai.com/codex/app-server/) can run inside Eve and complete device authorization. A phone may approve the code once. For Claude, evaluate running unmodified Claude Code or obtaining explicit permission under [Anthropic's rules](https://code.claude.com/docs/en/legal-and-compliance). Keep unsupported options disabled. Never import host sessions. Record a verified sign-in, turn and sign-out or a concrete blocker and remaining port work for each provider.
+
+Direct API use has separate billing. The phase requires a verdict for both subscription paths. A blocked subscription path does not prevent acceptance with direct API credentials.
+
+### Acceptance
+
+- [ ] **AD34.6 — Repeat the installed development loop ([#627](https://github.com/AMisljenovic/templeos-rs/issues/627)).** Start from a fresh installed Eve image with the AD17 volume. Stop host agents, provider proxies, bridges, model fixtures and build services before boot. QEMU and ordinary internet access remain available. Configure accounts from Eve and verify a live turn with each provider under explicit billing approval.
+
+With one direct provider, create, build, test, approve installation and launch an application. Introduce a fault, diagnose it, repair it, rebuild and relaunch. Disconnect the network during a request, confirm the workspace survives and retry after reconnection. Reboot and reopen the project. Record the revision, image, SDK, disabled services and redacted results. Scripted [AD20](AD20-Product.md) remains a regression control. Phase 13.5 passes when all six items have merged evidence.
+
 ## Phase 14: isolated and agent-written drivers
 
 Accepted as D22. The user proposed it on 2026-12-10 and set its goal and order on 2026-12-11: driver isolation is a goal in itself, and agent-written drivers and real hardware are later uses of it. AD22 needs only the protected-process runtime and may run beside phases 11 and 12; its prerequisites X1 (large files) and X2 (memory by grant, #336) are done. Feasibility, sources and limits are in [AD22-Driver-Agent.md](AD22-Driver-Agent.md). Today every driver is kernel code with unrestricted DMA, so no agent-written driver runs before AD22.

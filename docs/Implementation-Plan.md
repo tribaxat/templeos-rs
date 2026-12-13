@@ -6,7 +6,7 @@ The first release target, the original desktop in QEMU under UEFI, was reached i
 
 - [x] **I122 distribution tooling** — Build the four [distribution images](Distribution.md), export a standalone host SDK and package guest applications independently. AD20 release-session acceptance stays with X4.
 
-[Agent-Desktop-Plan.md](Agent-Desktop-Plan.md) owns the AD1 to AD32 checkboxes and [Eve preview checkpoints](Agent-Desktop-Plan.md#eve-developer-preview-1). The coordinator ledger records the active work separately.
+[Agent-Desktop-Plan.md](Agent-Desktop-Plan.md) owns the AD1 to AD34 checkboxes and [Eve preview checkpoints](Agent-Desktop-Plan.md#eve-developer-preview-1). The coordinator ledger records the active work separately.
 
 ## Status
 
@@ -27,6 +27,7 @@ Phases 0 to 7 and 9 to 11 are done. Phase 8 physical validation waits for Phase 
 - Phase 11 closed on 2026-12-11 by user decision: in the modern profile on QEMU, the guest agent creates an application from a prompt, shows its diff, builds it remotely with the build location disclosed, installs it after the user's confirmation, tests and launches it, within workspaces the kernel enforces ([AD15-Agent.md](AD15-Agent.md), [AD16-Policy.md](AD16-Policy.md)). DNS is tested by `test_ad13_dns.py` (#54).
 - Phase 12 has implementation evidence for [local builds](AD17-Build.md) without a build host, [package export and restoration](AD18-Packages.md), [system rollback with project preservation](AD19-Update.md) and [repair of a faulting application](AD15-Agent.md) (#445). D26 orders AD20 next.
 - Phase 13 is in progress. The [scripted AD20 chain](AD20-Product.md) passes with a fixture supervisor. The [release session](AD20-Product.md#installed-release-session) provisions the product apps, serves the workspace panel and supports export and recovery (#543). [Scripted release stability](AD20-Product.md#release-stability-at-b9464fee) passed on `b9464fee`. The [two-service switch](AD20-Product.md#two-remote-services) passed separately at `1d78242f`, completing scripted AD20 acceptance (#65). AD21 waits for phase 8 and explicit hardware authorization.
+- [Phase 13.5](Agent-Desktop-Plan.md#phase-135-eve-ai-independence) follows the three Phase 13 QEMU checkpoints and precedes Phase 14 QEMU acceptance. AD34.1 to AD34.6 (#622 to #627) cover direct provider access, credentials, account settings, subscription feasibility and a live installed repair run with host services stopped.
 - [Phase 15](Agent-Desktop-Plan.md#phase-15-third-party-wasi-applications) is planned after AD20. AD26 and its first three follow-ups cover the runner, compatibility measurements, offline workflows and module packages. Browser evaluation is optional.
 
 - The opt-in [OpenCode pilot](Agent-Desktop-Plan.md#opencode-pilot-alongside-phase-13) is tracked as AD33 (#618) and can proceed alongside Phase 13. The scripted proof of concept passed on installed QEMU. Live sign-in and the AD20 fault-and-repair comparison remain open.
