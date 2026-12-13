@@ -184,6 +184,22 @@ pub fn init(hpet_base: u64, top: u64) -> Result<(), &'static str> {
 /// seconds, minutes, hours, day of week, day, month, year; and register 0x0B, whose bit 2
 /// is clear for BCD and bit 1 set for 24-hour mode.
 pub fn cmos_time() -> ([u8; 7], u8) {
+    // Compatibility callers wait for a reading, as before.
+    loop {
+        if let Some(sample) = cmos_sample() {
+            return sample;
+        }
+        core::hint::spin_loop();
+    }
+}
+
+/// A completed update can fit between the two UIP checks. Modern callers
+/// require agreement across complete samples and may reject a busy RTC.
+pub fn modern_time() -> Option<u64> {
+    klib::date::stable_time(cmos_sample)
+}
+
+fn cmos_sample() -> Option<([u8; 7], u8)> {
     use x86_64::instructions::port::Port;
     let (mut index, mut data) = (Port::<u8>::new(0x70), Port::<u8>::new(0x71));
     // SAFETY: ports 0x70 and 0x71 are the CMOS index and data registers; reads only.
@@ -199,19 +215,16 @@ pub fn cmos_time() -> ([u8; 7], u8) {
         while unsafe { klib::que::lbts(sema, 0) } {
             core::hint::spin_loop();
         }
-        let mut b = [0; 7];
-        loop {
-            while read(0x0A) & 0x80 != 0 {
-                core::hint::spin_loop();
-            }
+        let r = if read(0x0A) & 0x80 != 0 {
+            None
+        } else {
+            let mut b = [0; 7];
             for (v, reg) in b.iter_mut().zip([0, 2, 4, 6, 7, 8, 9]) {
                 *v = read(reg);
             }
-            if read(0x0A) & 0x80 == 0 {
-                break;
-            }
-        }
-        let r = (b, read(0x0B));
+            let mode = read(0x0B);
+            (read(0x0A) & 0x80 == 0).then_some((b, mode))
+        };
         // SAFETY: as above.
         unsafe { klib::que::lbtr(sema, 0) };
         r

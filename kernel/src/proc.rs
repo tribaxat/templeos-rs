@@ -441,8 +441,7 @@ fn images(supervisor: &str) -> (Vec<Img>, bool) {
 
 /// UTC seconds shared by call 34 and the modern panel.
 fn clock_time() -> Option<u64> {
-    let (reg, reg_b) = crate::timer::cmos_time();
-    klib::date::unix_time(reg, reg_b)
+    crate::timer::modern_time()
 }
 
 /// The local APIC and its 1,000 Hz timer at vector 0x20 (I13), the 8259s masked, the PS/2

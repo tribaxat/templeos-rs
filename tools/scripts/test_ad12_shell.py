@@ -111,8 +111,9 @@ def inputs(w, h):
         key('alt-tab'), key('alt-shift-tab'),                              # focus 1, then 2
         key('alt-p'), key('right'), key('ret'),                            # the panel, task 1: focus 1
         move(-4000, -4000), move(task2, y), click(),                       # task button 2: focus 2
-        move(agent - task2 - 100, 0), click(), '\x01', mon(f'screendump {calendar_shot(w)}'),
-        click(), move(100, 0), click(),                                    # close month, open Agent
+        move(agent - task2 - 100, 0), click(), move(-120, 0),              # uncover the date
+        '\x01', mon(f'screendump {calendar_shot(w)}'),
+        move(120, 0), click(), move(100, 0), click(),                      # close month, open Agent
         'x', key('esc'),                                                   # no key reaches a window
         '\n',                                                              # Notes: "text lo!" again
         key('tab'), '\n', key('tab'), 'z', '\n',                           # Clear, Save skipped: "text z"
@@ -140,11 +141,12 @@ def calendar_pixels(path, size, scale):
         i = 3 * ((h + y * scale) * w + w + x * scale)
         return px[i:i+3]
 
-    # Thursday 29 February 2024 is column 4 of the fifth Sunday-first row.
+    # Noon UTC on leap day becomes Friday 1 March at UTC+13.
+    expected = (4, 4) if scale == 1 else (5, 0)
     selected = [(col, row) for row in range(6) for col in range(7)
                 if pixel(-244 + 12 + col * 32, -PANEL - 200 + 54 + row * 23).hex() == '5b9bff']
-    if selected != [(4, 4)]:
-        return [f'wrong leap day highlight {selected}']
+    if selected != [expected]:
+        return [f'wrong calendar highlight {selected}, expected {expected}']
     for start, end in [(-218, -182), (-166, -92)]:
         if len({pixel(x, y) for x in range(start, end) for y in range(-21, -7)}) < 8:
             return ['blank clock time or date']
@@ -398,10 +400,19 @@ def main():
               'KERNEL_AD5'):
         os.environ.pop(k, None)
     os.environ['KERNEL_NVME'] = 'qemu'
-    os.environ['TOS_QEMU_ARGS'] = (f'{base} -rtc base=2024-02-29T12:00:00 -nic none -drive file={DISK},format=raw,if=none,id=nv0 '
-                                   '-device nvme,serial=tosdesk0,drive=nv0')   # no "ad12": see ready below
     failed = False
     for boot, (name, display, size, scale) in enumerate(CASES):
+        if boot:
+            # Seed the installed volume between boots, not the read-only boot image.
+            test = os.path.join(OUT, 'Test.HC')
+            setting = 'utc_offset_minutes=780'
+            with open(test, 'w', newline='\n') as f:
+                f.write(f'"offset=%d\\n",FileWrite("C:/Modern/Settings.TXT","{setting}",{len(setting)})>0;\n')
+            if 'offset=1' not in ad7.boot(base, timeout=180, test=test).splitlines():
+                sys.exit('failed to seed C:/Modern/Settings.TXT')
+        os.environ['TOS_QEMU_ARGS'] = (f'{base} -rtc base=2024-02-29T12:00:00 -nic none '
+                                       f'-drive file={DISK},format=raw,if=none,id=nv0 '
+                                       '-device nvme,serial=tosdesk0,drive=nv0')   # no "ad12": see ready below
         shot = os.path.join(OUT, f'{size[0]}x{size[1]}.ppm')
         launcher = launcher_shot(size[0] // scale)
         keylist = keys_shot(size[0] // scale)

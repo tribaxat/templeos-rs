@@ -196,6 +196,22 @@ pub fn unix_time(reg: [u8; 7], reg_b: u8) -> Option<u64> {
     Some((days * 86_400 + hour * 3600 + min * 60 + sec) as u64)
 }
 
+/// Call 34 and the panel need two consecutive identical readings, including
+/// the mode byte. A busy RTC breaks the pair. Never wait indefinitely for it.
+pub fn stable_time(mut sample: impl FnMut() -> Option<([u8; 7], u8)>) -> Option<u64> {
+    let mut previous = None;
+    for _ in 0..8 {
+        let current = sample();
+        if let Some((reg, mode)) = current
+            && current == previous
+        {
+            return unix_time(reg, mode);
+        }
+        previous = current;
+    }
+    None
+}
+
 /// GUI16. Minutes east of UTC. Ignore unrelated settings and default to UTC.
 pub fn utc_offset(settings: &[u8]) -> i16 {
     settings
@@ -254,6 +270,20 @@ mod tests {
     use alloc::format;
     use alloc::string::String;
     use alloc::vec::Vec;
+
+    #[test]
+    fn stable_midnight() {
+        // The old time and new date together still form a valid timestamp.
+        let mixed = ([59, 59, 23, 6, 1, 3, 24], 6);
+        let midnight = ([0, 0, 0, 6, 1, 3, 24], 6);
+        let mut samples = [mixed, midnight, midnight].into_iter();
+        assert_eq!(stable_time(|| samples.next()), Some(1_709_251_200));
+        let mut alternating = [mixed, midnight].into_iter().cycle().take(8);
+        assert_eq!(stable_time(|| Some(alternating.next().unwrap())), None);
+        assert_eq!(alternating.next(), None);
+        let mut busy = [Some(midnight), None].into_iter().cycle().take(8);
+        assert_eq!(stable_time(|| busy.next().unwrap()), None);
+    }
 
     #[test]
     fn panel_calendar() {

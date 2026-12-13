@@ -918,8 +918,13 @@ impl Desk {
         if self.clock == Some(date) {
             return;
         }
+        let agent = self.clock.is_none() && self.chrome == Some(Chrome::Panel(self.agent_index()));
         if self.clock.replace(date).is_none() {
-            self.reconcile_panel();
+            if agent {
+                self.chrome = Some(Chrome::Panel(self.agent_index()));
+            } else {
+                self.reconcile_panel();
+            }
         }
         self.damage_shell();
     }
@@ -3299,6 +3304,17 @@ mod tests {
         assert!(d.damage.is_some());
         d.key(0x1b, 0);
         assert_eq!((d.chrome(), d.focus()), (None, Some(b)));
+    }
+
+    #[test]
+    fn first_clock_keeps_agent_selected() {
+        let (mut d, _, _) = shell_desk();
+        d.key(u32::from(b'p'), ALT);
+        d.key(K_LEFT, 0);
+        assert_eq!(d.chrome(), Some(Chrome::Panel(d.agent_index())));
+        d.set_clock(Calendar::local(1_709_251_200, 0).unwrap());
+        d.key(32, 0);
+        assert_eq!(d.chrome(), Some(Chrome::Agent));
     }
 
     #[test]

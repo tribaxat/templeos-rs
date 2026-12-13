@@ -65,7 +65,8 @@ fn main() -> u32 {
     // Call 34 has no arguments. Even inaccessible addresses in unused registers
     // must leave the fixed QEMU leap-day reading unchanged apart from elapsed time.
     let raw = sc(34, KERNEL_HALF, u64::MAX, KERNEL_HALF, u64::MAX);
-    verdict(b"shell.clock", (1_709_164_800..1_709_251_200).contains(&raw)
+    // Both boots start at noon UTC even when the panel shows March 1.
+    verdict(b"shell.clock", (1_709_208_000..1_709_211_600).contains(&raw)
         && clock_time().is_some_and(|now| now.abs_diff(raw as u64) <= 1));
     let mut buf = [0u8; 8];
     verdict(
