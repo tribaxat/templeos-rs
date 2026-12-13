@@ -232,6 +232,8 @@ pub const LAUNCH_MAX: usize = 4;
 /// Bytes of the panel's notice.
 pub const NOTICE_MAX: usize = 64;
 pub const NOTICE_TITLE: usize = 32;
+const LIVE_WARNING: &[u8] = b"Live Eve: changes lost at power-off";
+const TOAST_MS: u64 = 5000;
 const ALERT_ROW: i64 = LINE * 3 + 8;
 const ALERT_HEADER: i64 = 36;
 
@@ -740,6 +742,8 @@ pub struct Desk {
     launches: VecDeque<Vec<u8>>,
     clock: Option<Calendar>,
     history: VecDeque<Notice>,
+    live_session: bool,
+    more_had_alerts: bool,
     quiet: bool,
     first_alert: usize,
     /// The faces and shapes the frames and the shell are drawn with.
@@ -793,6 +797,8 @@ impl Desk {
             launches: VecDeque::new(),
             clock: None,
             history: VecDeque::new(),
+            live_session: false,
+            more_had_alerts: false,
             quiet: false,
             first_alert: 0,
             look: Look::default(),
@@ -965,20 +971,36 @@ impl Desk {
         Ok(())
     }
 
+    /// Set at boot, before any windows or notifications.
+    pub fn set_live_session(&mut self, live: bool) {
+        self.live_session = live;
+    }
+
+    /// Called once when regular desktop composition replaces the startup screen.
+    pub fn start_toasts(&mut self) {
+        for n in self.history.iter_mut().take(3) {
+            if n.until != 0 {
+                n.until = self.now.saturating_add(TOAST_MS);
+            }
+        }
+        self.damage(self.toast_area());
+    }
+
     pub fn post(&mut self, title: &[u8], body: &[u8]) {
         self.damage_shell();
         let old_buttons = self.layout().buttons;
         self.history.truncate(31);
         self.history.push_front(Notice {
-            title: title[..title.len().min(NOTICE_TITLE)].to_vec(),
+            // Faults use the full application name. notify checks its own smaller limit.
+            title: title[..title.len().min(crate::app::NAME_MAX)].to_vec(),
             body: body[..body.len().min(NOTICE_MAX)].to_vec(),
             until: if self.quiet {
                 0
             } else {
-                self.now.saturating_add(5000)
+                self.now.saturating_add(TOAST_MS)
             },
         });
-        if self.history.len() == 1 {
+        if self.history.len() == 1 && self.chrome != Some(Chrome::More) {
             self.reconcile_panel(old_buttons, true);
         }
         self.damage(self.toast_area());
@@ -1005,8 +1027,22 @@ impl Desk {
     fn clock_room(&self) -> i64 {
         if self.clock.is_some() { CLOCK_W } else { 0 }
     }
+
+    // Keep the visible task count and the selected overflow row stable until More closes.
+    fn alerts_button(&self) -> bool {
+        if self.chrome == Some(Chrome::More) {
+            self.more_had_alerts
+        } else {
+            !self.history.is_empty()
+        }
+    }
     fn notice_room(&self) -> i64 {
-        if self.history.is_empty() { 0 } else { 76 }
+        let warning = if self.live_session {
+            LIVE_WARNING.len() as i64 * look::CELL + 8
+        } else {
+            0
+        };
+        warning + if self.alerts_button() { 76 } else { 0 }
     }
 
     fn toast_area(&self) -> (i64, i64, i64, i64) {
@@ -1091,7 +1127,7 @@ impl Desk {
             Rect::new(4, 4, TASK_X - 12, PANEL - 8)
         } else if i <= buttons {
             Rect::new(TASK_X + (i as i64 - 1) * step, 4, step - 4, PANEL - 8)
-        } else if i == buttons + 1 && !self.history.is_empty() {
+        } else if i == buttons + 1 && self.alerts_button() {
             Rect::new(self.w - self.clock_room() - AGENT_W - 80, 4, 72, PANEL - 8)
         } else if i < self.agent_index() {
             Rect::new(self.w - 4 - AGENT_W - CLOCK_W, 4, CLOCK_W - 4, PANEL - 8)
@@ -1170,6 +1206,7 @@ impl Desk {
         } else if c == Some(Chrome::Alerts) {
             self.first_alert = 0;
         } else if c == Some(Chrome::More) {
+            self.more_had_alerts = !self.history.is_empty();
             self.refresh_more();
             self.more.select(0);
         }
@@ -1185,7 +1222,7 @@ impl Desk {
             self.set_focus(Some(self.tasks()[i - 1].0));
         } else if i <= layout.buttons {
             self.set_chrome(Some(Chrome::More));
-        } else if i == layout.buttons + 1 && !self.history.is_empty() {
+        } else if i == layout.buttons + 1 && self.alerts_button() {
             self.set_chrome(Some(Chrome::Alerts));
         } else if i < self.agent_index() {
             self.set_chrome(Some(Chrome::Calendar));
@@ -1353,6 +1390,15 @@ impl Desk {
             if n > layout.visible {
                 ui::button(c, self.element(n), b"More", at == Some(n), true);
             }
+            if self.live_session {
+                c.mono(
+                    self.w - self.clock_room() - AGENT_W - self.notice_room(),
+                    (PANEL - LINE) / 2,
+                    LIVE_WARNING,
+                    LIVE_WARNING.len(),
+                    ui::FG,
+                );
+            }
             if let Some(d) = self.clock {
                 let label = alloc::format!(
                     "{:02}:{:02}  {}-{:02}-{:02}",
@@ -1372,7 +1418,7 @@ impl Desk {
             }
             let agent = self.agent_index();
             ui::button(c, self.element(agent), b"Agent", at == Some(agent), true);
-            if !self.history.is_empty() {
+            if self.alerts_button() {
                 ui::button(
                     c,
                     self.element(n + 1),
@@ -1409,7 +1455,8 @@ impl Desk {
             };
             self.draw_box(s, look, (x, top, w, ALERT_ROW - 2), |c| {
                 c.chrome(Rect::new(0, 0, w, ALERT_ROW - 2), ui::BG, false);
-                c.mono(10, 3, &n.title, 32, ui::FOCUS);
+                let inset = 10.min((w - n.title.len() as i64 * look::CELL) / 2);
+                c.mono(inset, 3, &n.title, crate::app::NAME_MAX, ui::FOCUS);
                 let (first, second) = alert_lines(&n.body);
                 c.mono(10, 3 + LINE, first, ALERT_COLS, ui::FG);
                 c.mono(10, 3 + 2 * LINE, second, ALERT_COLS, ui::FG);
@@ -3802,6 +3849,113 @@ mod tests {
         d.set_notice(notice);
         d.key(32, 0);
         assert_eq!(d.chrome(), Some(Chrome::Agent));
+    }
+
+    #[test]
+    fn alert_does_not_retarget_more() {
+        let mut d = desk();
+        for i in 0..MAX_WINDOWS {
+            d.create(i as u32, 40, 20).unwrap();
+        }
+        d.activate(d.layout().buttons);
+        d.key(K_DOWN, 0);
+        let selected = d.tasks()[d.layout().visible + 1].0;
+        let popup = d.popup();
+        d.notify(&mut NoticeRate::default(), b"Background", b"Done")
+            .unwrap();
+        assert_eq!((d.chrome(), d.focus()), (Some(Chrome::More), None));
+        assert_eq!(d.popup(), popup);
+        assert!(!d.alerts_button());
+        d.key(32, 0);
+        assert_eq!(d.focus(), Some(selected));
+        assert!(d.alerts_button());
+        d.activate(d.layout().buttons);
+        assert!(d.alerts_button());
+        d.key(32, 0);
+        assert_eq!(d.focus(), Some(d.tasks()[d.layout().visible].0));
+    }
+
+    #[test]
+    fn alert_live_warning_survives_expiry_and_silence() {
+        for live in [false, true] {
+            let mut d = desk();
+            d.set_live_session(live);
+            let mut px = vec![0; 640 * 480];
+            let mut s = Surface::new(640, 480, 640, true, &mut px).unwrap();
+            d.set_notice(b"Ordinary");
+            d.set_time(TOAST_MS);
+            for muted in [false, true] {
+                if muted {
+                    d.silence();
+                    d.set_notice(b"Silent");
+                }
+                d.compose(&mut s).unwrap();
+                let x = 640 - AGENT_W as usize - 76 - 8 - LIVE_WARNING.len() * 8;
+                for (i, &byte) in LIVE_WARNING.iter().enumerate() {
+                    let ink = (458..474).any(|y| (0..8).any(|j| s.get(x + 8 * i + j, y) == ui::FG));
+                    assert_eq!(ink, live && byte != b' ', "warning cell {i}");
+                }
+                assert_eq!(d.history.len(), 1 + usize::from(muted));
+            }
+        }
+    }
+
+    #[test]
+    fn alert_startup_lifetime_and_rate_are_independent() {
+        let mut d = desk();
+        let mut rate = NoticeRate::default();
+        d.notify(&mut rate, b"Early", b"Ready").unwrap();
+        d.set_time(9000);
+        d.start_toasts();
+        assert_eq!(d.history[0].until, 14000);
+        d.set_time(9100);
+        d.notify(&mut rate, b"Later", b"Done").unwrap();
+        assert_eq!(d.history[0].until, 14100);
+        assert_eq!(d.history[1].until, 14000);
+        let mut px = vec![0; 640 * 480];
+        let mut s = Surface::new(640, 480, 640, true, &mut px).unwrap();
+        d.compose(&mut s);
+        let both = s.hash();
+        d.set_time(13999);
+        assert!(d.compose(&mut s).is_none());
+        d.set_time(14000);
+        d.compose(&mut s).unwrap();
+        assert_ne!(s.hash(), both);
+        let one = s.hash();
+        d.set_time(14100);
+        d.compose(&mut s).unwrap();
+        assert_ne!(s.hash(), one);
+
+        let mut d = desk();
+        d.set_notice(b"Dismissed");
+        d.silence();
+        d.set_notice(b"Muted");
+        d.set_time(9000);
+        d.start_toasts();
+        assert!(d.history.iter().all(|n| n.until == 0));
+    }
+
+    #[test]
+    fn alert_fault_history_draws_the_last_name_byte() {
+        let mut name = [b'A'; crate::app::NAME_MAX];
+        let mut d = desk();
+        assert_eq!(
+            d.notify(&mut NoticeRate::default(), &name, b"x"),
+            Err(E_INVAL)
+        );
+        let mut px = vec![0; 640 * 480];
+        let mut s = Surface::new(640, 480, 640, true, &mut px).unwrap();
+        let mut render = |last| {
+            *name.last_mut().unwrap() = last;
+            crate::app::name(&name).unwrap();
+            let mut d = desk();
+            d.post(&name, b"Fault 14: page fault");
+            assert_eq!(d.history[0].title, name);
+            d.set_chrome(Some(Chrome::Alerts));
+            d.compose(&mut s);
+            s.hash()
+        };
+        assert_ne!(render(b'X'), render(b'Y'));
     }
 
     #[test]

@@ -50,7 +50,8 @@ from tos_ref import ROOT  # noqa: E402
 OUT = os.path.join(ROOT, 'target', 'ad12shell')
 DISK = 'target/ad12shell/disk.img'
 SRC = 'tools/fixtures/ad12/'
-BUILDS = [('ShellSup.ELF', 'shell_sup.rs'), ('Notes.ELF', 'notes.rs'), ('Crasher.ELF', '../ad7/svc_crash.rs')]
+CRASHER = 'CrasherWithAnApplicationNameOf37Bytes'
+BUILDS = [('ShellSup.ELF', 'shell_sup.rs'), ('Notes.ELF', 'notes.rs'), (CRASHER, '../ad7/svc_crash.rs')]
 CASES = [('1280x800 scale 1', None, (1280, 800), 1), ('1920x1080 scale 2', b'1920x1080\n', (1920, 1080), 2)]
 IDLE = 'modern idle: the processor halts until input'
 TASK_X, TASK_W = 76, 104   # the first task button's left edge and the step between buttons (klib::win)
@@ -320,7 +321,7 @@ def image(notes):
         shutil.copyfile(os.path.join(OUT, elf), os.path.join(over, 'Modern', elf))
     with open(os.path.join(over, 'Modern', 'Run.TXT'), 'w', newline='\n') as f:
         f.write(f'/Modern/ShellSup.ELF {len(notes)} {zlib.crc32(notes):08x}\n/Modern/Notes.ELF\n')
-        f.write('/Modern/Crasher.ELF fault\n')
+        f.write(f'/Modern/{CRASHER} fault\n')
     path = os.path.join(OUT, 'TempleOS.IMG')
     with open(path, 'wb') as f:
         f.write(mkimage.build_image([tree, os.path.join(ROOT, 'patches'), over]))
@@ -412,6 +413,14 @@ def judge(log, shot, size, boot):
                         if not any(ink in pixels[(r*w+w-298*scale)*3:(r*w+w-20*scale)*3]
                                    for r in range(y, y + 16*scale)):
                             fails.append(f'{label} row {i} missing line {line}')
+                # The fault is the middle card in either order. Its 37th cell must contain ink.
+                x = w - 17 * scale
+                y = h - (PANEL + gap + 2 * 56 - 3) * scale
+                if not any(b > r + 60 and b > g + 30
+                           for row in range(y, y + 16 * scale)
+                           for col in range(x, x + 8 * scale)
+                           for r, g, b in [pixels[(row*w+col)*3:(row*w+col)*3+3]]):
+                    fails.append(f'{label} truncated fault name')
     return fails, None
 
 

@@ -95,9 +95,7 @@ pub fn init(i8042: bool, live: bool) {
     };
     let mut desk = Desk::new(w, h, ui_scale(w, h));
     desk.set_look(look());
-    if live {
-        desk.set_notice(b"Live Eve: changes lost at power-off");
-    }
+    desk.set_live_session(live);
     // SAFETY: no process runs yet; this is the only write.
     unsafe {
         (&raw mut SVC).write(Some(Service {
@@ -133,6 +131,13 @@ impl Service {
     fn update_clock(&mut self) {
         if let Some(d) = crate::timer::panel_clock(self.utc_offset) {
             self.desk.set_clock(d);
+        }
+    }
+
+    fn show_desktop(&mut self) {
+        if !self.live {
+            self.live = true;
+            self.desk.start_toasts();
         }
     }
 
@@ -360,7 +365,7 @@ fn open(out: u64, create: impl FnOnce(&mut Desk, u32) -> Result<usize, i64>) -> 
         obj: id,
     };
     let hd = p.handles.insert(e)?; // a slot is free
-    s.live = true;
+    s.show_desktop();
     // The application's name, if it is a title `set_title` takes; else the frame shows the id.
     let named = s.desk.set_title(slot, &p.name).is_ok();
     if let Some(win) = s.desk.window(slot) {
@@ -539,7 +544,7 @@ pub fn shell_take(ptr: u64, cap: u64, flags: u64) -> Result<i64, i64> {
     supervisor()?;
     let s = loop {
         let s = svc().ok_or(E_IO)?;
-        s.live = true;
+        s.show_desktop();
         if s.desk.next_launch().is_some() {
             break s;
         }

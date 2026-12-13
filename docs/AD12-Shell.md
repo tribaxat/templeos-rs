@@ -27,7 +27,7 @@ The window service draws the shell over the windows, so no application can draw 
 | Super+K | Opens the key list, or closes it when open; Enter and space close it too |
 | Esc | Closes the launcher, overflow list, agent area or key list, or leaves the panel |
 
-Task buttons shrink together from 100 to 76 logical pixels, with a gap of four pixels (GUI7, #358). The first notification reserves 76 pixels before the clock and `Agent` for `Alerts`.
+Task buttons shrink together from 100 to 76 logical pixels, with a gap of four pixels (GUI7, #358). The first notification reserves 76 pixels before the clock and `Agent` for `Alerts`. If `More` is open, the button waits until the list closes so the selected task stays under the same key or pointer. In Try Eve the panel always shows “Live Eve: changes lost at power-off”. This warning is independent of notifications and stays visible when they are silenced.
 
 The modern panel samples the same UTC seconds as call 34 at startup and every 1,000 desktop ticks. The reader requires two consecutive matching sets of RTC fields and mode within eight attempts. An update in progress breaks the pair. If the reading fails, call 34 returns `E_IO` and the panel retains its last valid time. The button appears with the first valid reading and preserves keyboard selection of Agent. The panel repaints on a minute change.
 
@@ -35,7 +35,7 @@ At boot the kernel reads up to 4,096 bytes from `C:/Modern/Settings.TXT` outside
 
 ### Notifications (GUI17)
 
-Call `notify(title, text)` from an application. The service stacks up to three toasts above the right end of the panel. Each expires after 5,000 desktop ticks. A tick is about a millisecond and the clock pauses during long system calls. `shell_notice` posts under `Shell`. A process fault posts the application name, exception vector and reason. Normal exit and cancellation do not post.
+Call `notify(title, text)` from an application. The service stacks up to three toasts above the right end of the panel. Each expires after 5,000 desktop ticks. Toasts posted during startup get their full time when the first window or shell request enables desktop composition. The per-process limit still runs from the successful call. A tick is about a millisecond and the clock pauses during long system calls. `shell_notice` posts under `Shell`. A process fault posts the full application name (up to 37 bytes), exception vector and reason. Normal exit and cancellation do not post.
 
 Click `Alerts` or press Alt+P, Left twice and Enter to read up to 32 entries, newest first. Scroll with Up, Down or the wheel. Click `Silence` or press Enter or Space to dismiss current toasts and suppress new ones. Messages still enter history. `Unmute` restores future toasts. Escape restores focus. The history and switch last for the desktop session.
 
