@@ -233,7 +233,19 @@ def capture_faults(base, img, installed):
         subprocess.run(ad7.CHECK + ['check', DISK, *installed, str(data)], check=True, stdout=subprocess.DEVNULL)
         return inventory(data / 'Modern' / 'Files')
 
-    log, frame = fault_boot(img, 'shot-read', key('print') + '\x05screenshot saved Shot0005.PPM\n')
+    log, _ = fault_boot(img, 'shot-read', '')
+    if 'screenshot saved' in log or checked_files('failure-only') != expected:
+        sys.exit('empty abort: failed save changed the directory or reported success')
+
+    retry = Path(capture_shot(1280, 'retry'))
+    retry.unlink(missing_ok=True)
+    follow = (key('esc') + '\x01' + mon(f'screendump {retry.as_posix()}')
+              + key('print') + '\x05screenshot saved Shot0005.PPM\n')
+    log, failed = fault_boot(img, 'shot-read', follow, setup=key('meta_l-k'))
+    w, h, pixels = ppm(str(retry))
+    frame = b'P6\n1280 800\n255\n' + pixels
+    if (w, h) != (1280, 800) or len(frame) != len(failed) or frame == failed:
+        sys.exit('empty abort: retry needs different pixels at the same size')
     expected['Shot0005.PPM'] = hashlib.sha256(frame).digest()
     if log.count('screenshot saved') != 1 or checked_files('retry') != expected:
         sys.exit('empty abort: expected only the retry to add one complete file')
@@ -265,13 +277,37 @@ def capture_faults(base, img, installed):
         sys.exit('wrong directory delta or fault did not interrupt pixel writes')
     test = Path(OUT, 'Test.HC')
     with test.open('w', newline='\n') as f:
+        f.write('try {\n'
+                '  "visible=%d\\n",FileFind("C:/Modern/Files/Shot0006.PPM");\n'
+                '} catch { Fs->catch_except=TRUE; "drive unavailable\\n"; }\n')
+    log = ad7.boot(base, fault='shot-replay', timeout=180, test=str(test))
+    if ('journal: fault shot-replay before home write' not in log
+            or 'journal: recovery refused:' not in log or 'nvme: no drive mounted' not in log
+            or 'visible=1' in log or 'replayed ' in log
+            or not {'visible=0', 'drive unavailable'}.intersection(log.splitlines())):
+        sys.exit(f'failed replay exposed the drive or reported recovery\n{log[-1500:]}')
+    print('ok   failed replay kept the partial drive unavailable')
+    with test.open('w', newline='\n') as f:
         f.write('"recovered=%d\\n",FileFind("C:/Modern/Files/Shot0006.PPM");\n')
+        # Exercise the same implicit directory creation as screenshot writes.
+        f.write('FileWrite("C:/Block","first",5);\n'
+                'FileWrite("C:/Nested/Block","second",6);\n'
+                '"first=%d\\n",FileWrite("C:/Block/Files/Shot.PPM","bad",3);\n'
+                '"second=%d\\n",FileWrite("C:/Nested/Block/Shot.PPM","bad",3);\n'
+                'FileWrite("C:/Absent/Files/Shot.PPM","ok",2);\n')
     log = ad7.boot(base, timeout=180, test=str(test))
     expected[name] = hashlib.sha256(frame).digest()
     if ('recovered=1' not in log.splitlines() or not re.search(r'replayed [1-9]\d* blocks', log)
             or checked_files('recovered') != expected):
         sys.exit('replay did not restore exactly the complete screenshot and prior directory')
     print('ok   partial home data inaccessible, reboot replay restored the exact frame and prior files')
+    root = Path(OUT, 'recovered')
+    if (not {'first=0', 'second=0'}.issubset(log.splitlines())
+            or (root / 'Block').read_bytes() != b'first'
+            or (root / 'Nested' / 'Block').read_bytes() != b'second'
+            or (root / 'Absent' / 'Files' / 'Shot.PPM').read_bytes() != b'ok'):
+        sys.exit('directory creation replaced a regular file or failed on absent components')
+    print('ok   both file collisions preserved, absent directories created')
 
 
 def calendar_shot(w):

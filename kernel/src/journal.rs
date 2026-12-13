@@ -30,7 +30,15 @@ const FAULT: Option<&str> = if cfg!(debug_assertions) {
 } else {
     None
 };
-const FAULTS: [&str; 6] = ["data", "commit", "home", "io", "shot-read", "shot-home"];
+const FAULTS: [&str; 7] = [
+    "data",
+    "commit",
+    "home",
+    "io",
+    "shot-read",
+    "shot-home",
+    "shot-replay",
+];
 
 // An unknown `KERNEL_JOURNAL_FAULT` fails a debug build instead of injecting nothing.
 const _: () = if let Some(f) = FAULT {
@@ -119,34 +127,33 @@ fn commit_io(bd: *mut CBlkDev) -> impl FnMut(Io) -> Result<(), Throw> {
 }
 
 /// Replays the journal of `bd`'s RedSea drive, if the device has one, and keeps it for the
-/// drive's writes. A journal that cannot be replayed makes the drive read-only.
+/// drive's writes. Only expose home blocks after successful recovery.
 pub fn attach(bd: *mut CBlkDev, drives: &mut [Drive]) {
     let Some(jp) = drives.iter().find(|d| d.fs == Fs::Journal).copied() else {
         return;
     };
     let mut data = drives.iter_mut().filter(|d| d.fs == Fs::RedSea);
     let (Some(d), None) = (data.next(), data.next()) else {
-        log!("journal: not exactly one RedSea drive beside it; drives read-only");
-        drives.iter_mut().for_each(|d| d.read_only = true);
+        log!("journal: not exactly one RedSea drive beside it; drives unavailable");
+        for drive in drives.iter_mut().filter(|d| d.fs == Fs::RedSea) {
+            drive.fs = Fs::Unknown;
+        }
         return;
     };
+    // gpt_drvs_add mounts only RedSea entries. A read-only mount could
+    // disclose a partially applied transaction on any early return below.
+    d.fs = Fs::Unknown;
     let Some(slot) = devs().iter_mut().find(|s| s.is_none()) else {
-        log!("journal: no slot for another journaled disk; drive read-only");
-        d.read_only = true;
+        log!("journal: no slot for another journaled disk; drive unavailable");
         return;
     };
-    if d.read_only || jp.read_only {
-        log!("journal: read-only disk, not replayed; its last operation may be partly applied");
-        d.read_only = true;
-        return;
-    }
+    let read_only = d.read_only || jp.read_only;
     // `blk::drives` checked that both partitions lie on the device, inside i64.
     let home = (d.offset as u64, (d.offset + d.size) as u64);
     // The volume's id: `unique_id` of its RedSea boot block (`CRedSeaBoot`, KernelA.HH:2335).
     let mut boot = [0u8; BLK];
     if let Err(e) = dev_io(bd)(Io::Read(home.0, &mut boot)) {
-        log!("journal: boot block unreadable: {e:?}; drive read-only");
-        d.read_only = true;
+        log!("journal: boot block unreadable: {e:?}; drive unavailable");
         return;
     }
     let mut id = [0; 8];
@@ -156,7 +163,18 @@ pub fn attach(bd: *mut CBlkDev, drives: &mut [Drive]) {
         jp.size as u64,
         home,
         u64::from_le_bytes(id),
-        dev_io(bd),
+        |request| {
+            if !matches!(request, Io::Read(..)) {
+                if read_only {
+                    return Err(Throw::BlkDev);
+                }
+                if FAULT == Some("shot-replay") {
+                    log!("journal: fault shot-replay before home write");
+                    return Err(Throw::BlkDev);
+                }
+            }
+            dev_io(bd)(request)
+        },
     ) {
         Ok((j, n)) => {
             log!(
@@ -166,19 +184,26 @@ pub fn attach(bd: *mut CBlkDev, drives: &mut [Drive]) {
                 d.offset,
                 n
             );
-            *slot = Some((bd, j));
+            d.fs = Fs::RedSea;
+            d.read_only = read_only;
+            if !read_only {
+                *slot = Some((bd, j));
+            }
         }
         Err(e) => {
-            log!("journal: recovery refused: {e:?}; drive read-only");
-            d.read_only = true;
+            log!("journal: recovery refused: {e:?}; drive unavailable");
         }
     }
 }
 
 /// The exception of a journal error, after which the device's drives are read-only for
 /// the boot: what reached the media is decided at the next mount.
-fn fail(bd: *mut CBlkDev, e: journal::Error<Throw>) -> Throw {
-    log!("journal: {e:?}; drive read-only for this boot");
+fn fail(bd: *mut CBlkDev, e: journal::Error<Throw>, pending: bool) -> Throw {
+    if pending {
+        log!("journal: {e:?}; drive unavailable pending recovery");
+    } else {
+        log!("journal: {e:?}; drive read-only for this boot");
+    }
     ramdisk::read_only(bd);
     match e {
         journal::Error::Io(t) => t,
@@ -251,7 +276,7 @@ pub unsafe fn io(
             if !pending {
                 *slot = None;
             }
-            fail(bd, e)
+            fail(bd, e, pending)
         }
     }))
 }
@@ -266,10 +291,11 @@ pub fn commit() -> Result<(), Throw> {
         if !j.recovery_pending()
             && let Err(e) = j.commit(commit_io(bd))
         {
-            if !j.recovery_pending() {
+            let pending = j.recovery_pending();
+            if !pending {
                 *slot = None;
             }
-            res = res.and(Err(fail(bd, e)));
+            res = res.and(Err(fail(bd, e, pending)));
         }
     }
     res
@@ -320,7 +346,7 @@ pub fn commit_install(bd: *mut CBlkDev, valid: impl FnOnce() -> bool) -> Result<
             if !pending {
                 *slot = None;
             }
-            let error = fail(bd, e);
+            let error = fail(bd, e, pending);
             if pending {
                 Ok(Install::RecoveryPending)
             } else {

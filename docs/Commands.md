@@ -431,8 +431,8 @@ py -I tools/scripts/test_gui41_usb.py
 # compared with QEMU pixels after extracting drive C (GUI25),
 # the clipboard, the agent placeholder and a failed launch
 # through the QEMU monitor. Check the screen hash after Alerts opens on the failed launch, app notification and fault (150 s deadline per desktop boot).
-# Two more installed boots inject shot-read and shot-home. Check the immediate retry,
-# blocked reads and no success notices, then remount normally to verify replay and the full directory.
+# Exercise shot-read alone and with a distinct same-boot retry, then shot-home and shot-replay.
+# Check blocked reads, exact recovery on the next normal mount and directory collisions.
 # Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host".
 py -I tools/scripts/test_ad12_shell.py
 # GUI24 session supervisor (#375, I106, docs/AD12-Shell.md): installs onto target/gui24/disk.img, then five

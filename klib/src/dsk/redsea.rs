@@ -286,6 +286,51 @@ unsafe fn drv_fat_blk_clean(cx: &Ctx, dv: *mut CDrv) -> Result<(), Throw> {
     Ok(())
 }
 
+/// A device may change its output buffer even on failure. Keep the previous
+/// clean block and its tag together until the replacement is complete.
+unsafe fn load_bitmap(
+    dv: *mut CDrv,
+    index: i64,
+    read: impl FnOnce(&mut [u8; BLK]) -> Result<bool, Throw>,
+) -> Result<(), Throw> {
+    let mut next = [0; BLK];
+    if !read(&mut next)? {
+        return Err(Throw::BlkDev);
+    }
+    // SAFETY: the caller holds the drive lock and supplies a live bitmap block.
+    unsafe {
+        (*dv)
+            .cur_fat_blk
+            .cast::<u8>()
+            .copy_from_nonoverlapping(next.as_ptr(), BLK);
+        (*dv).cur_fat_blk_num = index;
+    }
+    Ok(())
+}
+
+#[test]
+fn bitmap_failed_switch_retries_with_distinct_bytes() {
+    let mut bytes = [0x55u8; BLK];
+    // SAFETY: CDrv contains integers and raw pointers. Only the tag and
+    // pointer to the local block are used during these loads.
+    unsafe {
+        let mut drive: CDrv = core::mem::zeroed();
+        drive.cur_fat_blk = bytes.as_mut_ptr().cast();
+        let failed = load_bitmap(&mut drive, 1, |buf| {
+            buf[..17].fill(0xee);
+            Err(Throw::BlkDev)
+        });
+        assert_eq!(failed, Err(Throw::BlkDev));
+        assert_eq!((drive.cur_fat_blk_num, bytes), (0, [0x55; BLK]));
+        let retry = load_bitmap(&mut drive, 1, |buf| {
+            buf.fill(0xaa);
+            Ok(true)
+        });
+        assert_eq!(retry, Ok(()));
+        assert_eq!((drive.cur_fat_blk_num, bytes), (1, [0xaa; BLK]));
+    }
+}
+
 /// `DrvFATBlkSet` (DskDrv.HC:122): makes the bitmap block of cluster `c` the current one
 /// and returns the bit of `c` in it. Not in the original: a cluster the bitmap does not
 /// cover is an error.
@@ -305,14 +350,9 @@ unsafe fn drv_fat_blk_set(cx: &Ctx, dv: *mut CDrv, c: i64) -> Result<i64, Throw>
         }
         if fat_blk_num != (*dv).cur_fat_blk_num {
             drv_fat_blk_clean(cx, dv)?;
-            (*dv).cur_fat_blk_num = fat_blk_num;
-            blk_read(
-                cx,
-                dv,
-                (*dv).cur_fat_blk.cast(),
-                (*dv).fat1 + fat_blk_num,
-                1,
-            )?;
+            load_bitmap(dv, fat_blk_num, |buf| {
+                blk_read(cx, dv, buf.as_mut_ptr(), (*dv).fat1 + fat_blk_num, 1)
+            })?;
         }
         Ok(bit & (BLK_BITS - 1))
     }
@@ -388,9 +428,11 @@ pub unsafe fn red_sea_init(cx: &Ctx, dv: *mut CDrv) -> Result<(), Throw> {
         free((*dv).cur_fat_blk.cast());
         (*dv).cur_fat_blk = null_mut();
         (*dv).cur_fat_blk = cx.amalloc(BLK_SIZE)?.cast();
-        (*dv).cur_fat_blk_num = 0;
+        (*dv).cur_fat_blk_num = -1;
         (*dv).fat_blk_dirty = 0;
-        blk_read(cx, dv, (*dv).cur_fat_blk.cast(), (*dv).fat1, 1)?;
+        load_bitmap(dv, 0, |buf| {
+            blk_read(cx, dv, buf.as_mut_ptr(), (*dv).fat1, 1)
+        })?;
     }
     Ok(())
 }
@@ -1020,7 +1062,13 @@ pub unsafe fn red_sea_mk_dir(
     // SAFETY: the buffer written is whole blocks.
     unsafe {
         let cur_dir_clus = name2dir_clus(cx, dv, cur_dir)?;
-        if !(0..=(*drv_chk(dv)?).size).contains(&entry_cnt) || cfile_name(name).is_none() {
+        // FileWrite replaces an existing file. Never let implicit directory
+        // creation use that behavior for a component of a longer path.
+        if !(0..=(*drv_chk(dv)?).size).contains(&entry_cnt)
+            || cfile_name(name).is_none()
+            || cur_dir_clus == 0
+            || red_sea_file_find(cx, dv, cur_dir_clus, name, &mut de_zero(), 0)?
+        {
             return Ok(false);
         }
         let size = ((entry_cnt as usize + 3) * CDIR).next_multiple_of(BLK);
