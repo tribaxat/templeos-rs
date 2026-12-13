@@ -481,9 +481,162 @@ fn menus() -> Result<(), i64> {
     }
 }
 
+/// GUI14 on the installed AD7 disk. Big.TXT is seeded only on drive C.
+#[cfg(widgets)]
+fn reading() -> Result<(), i64> {
+    use ui::{Canvas, Rect, ScrollView, Slider, Tooltip};
+    let file = open(b"Big.TXT", OPEN_READ)?;
+    close(file);
+    const W: usize = 416;
+    const H: usize = 284;
+    let h = window_create(W as u64, H as u64)?;
+    if sc(50, h, 1, W as u64, H as u64) < 0 || window_draw(h, W as u32, 0, 1, &[0]) != E_INVAL {
+        return Err(E_INVAL);
+    }
+    window_title(h, b"Reading preferences");
+    let mut look = look::Look::new(
+        include_bytes!("../../fonts/Sans.TTF"),
+        include_bytes!("../../fonts/Mono.TTF"),
+    );
+    let lines: &[&[u8]] = &[
+        b"Welcome to the library", b"Finding a book", b"Choosing a typeface",
+        b"Adjusting contrast", b"Saving your place", b"Keyboard shortcuts",
+    ];
+    let area = Rect::new(16, 42, 384, 70);
+    let mut view = ScrollView::new(area, lines);
+    let mut slider = Slider::new(Rect::new(16, 146, 384, 30), 0, 4, 2);
+    let mut tip = Tooltip::default();
+    let mut focus = 0;
+    let mut active = true;
+    let mut buttons = 0;
+    let mut dragging = false;
+    let mut ready = false;
+    let mut px = alloc::vec![ui::BG; W * H];
+    loop {
+        px.fill(ui::BG);
+        let mut c = Canvas::new(&mut px, W).ok_or(E_INVAL)?.styled(&mut look, 1);
+        c.text(16, 16, b"Guide contents", 42, ui::FG);
+        view.draw(&mut c, active && focus == 0);
+        c.text(16, 122, b"Reading brightness", 32, ui::FG);
+        let level = slider.value();
+        c.mono(362, 122, format!("{:3}%", level * 25).as_bytes(), 4, ui::FG);
+        slider.draw(&mut c, active && focus == 1);
+        c.text(16, 186, b"Preview", 32, ui::FG);
+        ui::progress(&mut c, Rect::new(16, 206, 384, 14), level, 4);
+        let footer = Rect::new(16, 230, 384, 40);
+        if tip.visible() {
+            let help: &[u8] = if focus == 0 {
+                b"Up and Down scroll one line.\nUse the wheel to scroll three lines."
+            } else {
+                b"Drag the brightness handle or use arrows.\nEscape closes this hint."
+            };
+            tip.draw(&mut c, footer, help);
+        } else {
+            ui::multiline(
+                &mut c,
+                footer,
+                b"Tab switches controls. Space shows help.\nUse the arrows to adjust the focused item.",
+                ui::DIM,
+            );
+        }
+        let result = window_draw(h, 0, 0, W as u32, &px);
+        if result < 0 {
+            return Err(result);
+        }
+        debug(format!("reading {focus} {} {level} {}", view.top(), tip.visible()).as_bytes());
+        debug(b"screen");
+        if !ready {
+            debug(b"ready gui14reading");
+            ready = true;
+        }
+        let ev = loop {
+            if let Some(ev) = window_event(h)? {
+                break ev;
+            }
+            wait_any(&[h]);
+        };
+        match ev[0] {
+            EV_CLOSE => return Ok(()),
+            EV_FOCUS => {
+                active = ev[1] != 0;
+                dragging = false;
+            }
+            EV_KEY if active => match ev[1] {
+                9 => {
+                    dragging = false;
+                    let enabled = [view.focusable(), slider.focusable()];
+                    focus = ui::next_focus(focus, &enabled, ev[2] & MOD_SHIFT != 0);
+                }
+                32 => tip.show(focus),
+                113 => {
+                    // Q: leave both drags queued in the parent until the host
+                    // moves over this plain child's content after the releases.
+                    let gate = window_child(h, WS_CHILD, [0, 0, 80, 40])?;
+                    debug(b"queue ready");
+                    loop {
+                        if let Some(event) = window_event(gate)? {
+                            if event[0] == EV_POINTER && event[3] == 0 {
+                                break;
+                            }
+                        } else {
+                            wait_any(&[gate]);
+                        }
+                    }
+                    close(gate);
+                    debug(b"queue drain");
+                }
+                code if focus == 0 => view.key(code),
+                code => slider.key(code),
+            },
+            EV_POINTER | EV_WHEEL => {
+                let (x, y) = (ev[1] as i32 as i64, ev[2] as i32 as i64);
+                if ev[0] == EV_WHEEL {
+                    if area.contains(x, y) {
+                        view.wheel(ev[3] as i32);
+                    }
+                    debug(format!("wheel {y} top {}", view.top()).as_bytes());
+                } else {
+                    let down = ev[3] & 1 != 0;
+                    if down && buttons & 1 == 0 && active {
+                        dragging = slider.r.contains(x, y);
+                        if dragging {
+                            focus = 1;
+                        } else if area.contains(x, y) {
+                            focus = 0;
+                        }
+                    }
+                    if dragging && down {
+                        slider.drag(x);
+                    }
+                    if down || buttons & 1 != 0 {
+                        debug(format!("drag {x} {down} {} {}", dragging && down, slider.value()).as_bytes());
+                    }
+                    dragging &= down;
+                    buttons = ev[3];
+                }
+            }
+            _ => {}
+        }
+        tip.update(active.then_some(focus), ev[0] == EV_KEY && ev[1] == 27);
+        if ev[0] == EV_FOCUS {
+            debug(format!("active {active} help {} drag {dragging}", tip.visible()).as_bytes());
+        }
+    }
+}
+
+
 fn main() -> u32 {
     #[cfg(widgets)]
     if args().next().is_none() {
+        if cfg!(reading) {
+            return match reading() {
+                Ok(()) => 0,
+                Err(e) => {
+                    debug(format!("reading error {e}").as_bytes());
+                    1
+                }
+            };
+        }
         if cfg!(menus) {
             return match menus() {
                 Ok(()) => 0,

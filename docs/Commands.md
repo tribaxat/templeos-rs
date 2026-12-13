@@ -253,6 +253,10 @@ py -I tools/scripts/test_ad15_ui.py --widgets
 # to select and cancel, dismiss during minimum-size setup, reopen, grow and shrink above the
 # panel, and drag from Open to Properties. The press selects Open. See target/ad15ui/menus-*.ppm.
 py -I tools/scripts/test_ad15_ui.py --menus
+# GUI14 reading preferences use the AD7 installer on target/ad15ui/reading.img and two modern
+# WHPX boots with networking disabled. Check visible scroll rows, wheel routing, queued drags
+# in both directions, focus interruption, progress and multiline text. See target/ad15ui/reading-*.ppm.
+py -I tools/scripts/test_ad15_ui.py --reading
 # The one real-model run, by hand (it calls api.anthropic.com and spends the user's credit): the same desktop
 # with the credential read from <key file> (outside the repository; one line), an agent built with Mozilla's
 # roots, and one panel task that lists the workspace. Prints the panel's lines for the user to judge and keeps

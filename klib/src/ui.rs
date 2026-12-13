@@ -1,8 +1,8 @@
 //! The shared widgets of the modern profile (AD12, docs/AD12-Shell.md): a canvas of `0xRRGGBB`
 //! pixels with the anti-aliased text and rounded shapes of `look.rs` (docs/AD12-Look.md),
-//! buttons, check boxes, radio groups, tabs, a scrolling list and a one-line text field with
-//! selection and the clipboard's actions, each with a keyboard focus indicator, and the focus
-//! order between them. The kernel's panel and launcher draw with them; an application includes
+//! buttons, choices, menus, lists, scroll views, sliders, progress bars, tooltips, labels
+//! and a one-line text field with selection and clipboard actions. Interactive controls
+//! share keyboard traversal and focus outlines. The kernel and applications share
 //! this file, `font.rs`, `look.rs` and `display.rs` with `#[path]` beside `tools/sdk/tos.rs`, so both run the
 //! same code.
 //! Nothing here touches hardware or calls the kernel: a widget returns what the user asked for
@@ -667,6 +667,220 @@ impl Menu {
     }
 }
 
+/// A read-only viewport over borrowed rows. No selection moves with the viewport.
+pub struct ScrollView<'a> {
+    r: Rect,
+    lines: &'a [&'a [u8]],
+    top: usize,
+}
+
+impl<'a> ScrollView<'a> {
+    pub fn new(r: Rect, lines: &'a [&'a [u8]]) -> Self {
+        Self { r, lines, top: 0 }
+    }
+
+    fn rows(&self) -> usize {
+        ((self.r.h - 2 * PAD) / ROW).max(0) as usize
+    }
+
+    fn last(&self) -> usize {
+        self.lines.len().saturating_sub(self.rows())
+    }
+
+    pub fn focusable(&self) -> bool {
+        self.r.cols() >= 2 && self.rows() > 0 && self.last() > 0
+    }
+
+    pub fn top(&self) -> usize {
+        self.top
+    }
+
+    pub fn layout(&mut self, r: Rect, lines: &'a [&'a [u8]]) {
+        self.r = r;
+        self.lines = lines;
+        self.top = self.top.min(self.last());
+    }
+
+    pub fn key(&mut self, code: u32) {
+        if self.focusable() {
+            match code {
+                K_UP => self.top = self.top.saturating_sub(1),
+                K_DOWN => self.top = (self.top + 1).min(self.last()),
+                _ => {}
+            }
+        }
+    }
+
+    pub fn wheel(&mut self, dz: i32) {
+        if self.focusable() {
+            self.top = wheel_top(self.top, dz, self.last());
+        }
+    }
+
+    pub fn draw(&self, c: &mut Canvas, focused: bool) {
+        let r = self.r;
+        if r.cols() < 2 || self.rows() == 0 {
+            return;
+        }
+        let bar = self.focusable();
+        c.chrome(r, FIELD, focused && bar);
+        for (i, line) in self.lines[self.top..].iter().take(self.rows()).enumerate() {
+            c.text(
+                r.x + PAD,
+                r.y + PAD + i as i64 * ROW,
+                line,
+                r.cols() - usize::from(bar),
+                FG,
+            );
+        }
+        if bar {
+            let track = r.h - 2 * PAD;
+            let thumb = (track * self.rows() as i64 / self.lines.len() as i64).max(2);
+            let offset = (track - thumb) * self.top as i64 / self.last() as i64;
+            c.fill(
+                Rect::new(r.x + r.w - PAD - 3, r.y + PAD + offset, 3, thumb),
+                DIM,
+            );
+        }
+    }
+}
+
+/// An inclusive horizontal range. An empty or reversed range is disabled.
+pub struct Slider {
+    pub r: Rect,
+    min: i32,
+    max: i32,
+    value: i32,
+}
+
+impl Slider {
+    pub fn new(r: Rect, min: i32, max: i32, value: i32) -> Self {
+        let max = max.max(min);
+        Self {
+            r,
+            min,
+            max,
+            value: value.clamp(min, max),
+        }
+    }
+
+    pub fn value(&self) -> i32 {
+        self.value
+    }
+
+    pub fn focusable(&self) -> bool {
+        self.max > self.min && self.r.w >= 24 && self.r.h >= 2 * PAD + LINE
+    }
+
+    pub fn key(&mut self, code: u32) {
+        if self.focusable() {
+            match code {
+                K_LEFT | K_DOWN => self.value = self.value.saturating_sub(1).max(self.min),
+                K_RIGHT | K_UP => self.value = self.value.saturating_add(1).min(self.max),
+                _ => {}
+            }
+        }
+    }
+
+    /// Pass a primary press inside the control, then the captured drag until release.
+    pub fn drag(&mut self, x: i64) {
+        if self.focusable() {
+            let span = self.r.w - 16;
+            let dx = x.saturating_sub(self.r.x + 8).clamp(0, span);
+            let range = i64::from(self.max) - i64::from(self.min);
+            self.value = (i64::from(self.min) + (dx * range + span / 2) / span) as i32;
+        }
+    }
+
+    pub fn draw(&self, c: &mut Canvas, focused: bool) {
+        let r = self.r;
+        if !self.focusable() {
+            return;
+        }
+        c.chrome(r, FIELD, focused);
+        let y = r.y + r.h / 2;
+        let span = r.w - 16;
+        let range = i64::from(self.max) - i64::from(self.min);
+        let dx = (span * (i64::from(self.value) - i64::from(self.min)) + range / 2) / range;
+        c.fill(Rect::new(r.x + 8, y - 2, span, 4), EDGE);
+        c.fill(Rect::new(r.x + 8, y - 2, dx, 4), FOCUS);
+        c.round(Rect::new(r.x + 3 + dx, y - 7, 10, 14), 4, FG);
+    }
+}
+
+/// A determinate progress bar. A nonpositive total leaves the track empty.
+pub fn progress(c: &mut Canvas, r: Rect, done: i32, total: i32) {
+    if r.w <= 2 * PAD || r.h <= 2 * PAD {
+        return;
+    }
+    c.chrome(r, FIELD, false);
+    if total > 0 {
+        let width = (r.w - 2 * PAD) * i64::from(done.clamp(0, total)) / i64::from(total);
+        c.fill(Rect::new(r.x + PAD, r.y + PAD, width, r.h - 2 * PAD), FOCUS);
+    }
+}
+
+/// Wrap fixed-width text at cell boundaries. Preserve explicit blank lines and
+/// draw only complete rows. Like TextField, input is single-byte text.
+pub fn multiline(c: &mut Canvas, r: Rect, text: &[u8], colour: u32) {
+    let cols = (r.w / CELL).max(0) as usize;
+    if cols == 0 || r.h < LINE {
+        return;
+    }
+    let mut y = r.y;
+    for line in text.split(|&b| b == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        if line.is_empty() {
+            y += LINE;
+        }
+        for part in line.chunks(cols) {
+            if y + LINE > r.y + r.h {
+                return;
+            }
+            c.mono(r.x, y, part, cols, colour);
+            y += LINE;
+        }
+        if y >= r.y + r.h {
+            return;
+        }
+    }
+}
+
+/// Help belongs to one focus stop and never takes focus itself.
+#[derive(Default)]
+pub struct Tooltip {
+    owner: Option<usize>,
+}
+
+impl Tooltip {
+    pub fn show(&mut self, owner: usize) {
+        self.owner = Some(owner);
+    }
+
+    /// Call on every focus transition (None for an inactive window) and Escape.
+    pub fn update(&mut self, focus: Option<usize>, cancel: bool) {
+        if cancel || self.owner != focus {
+            self.owner = None;
+        }
+    }
+
+    pub fn visible(&self) -> bool {
+        self.owner.is_some()
+    }
+
+    pub fn draw(&self, c: &mut Canvas, r: Rect, text: &[u8]) {
+        if self.visible() && r.cols() > 0 && r.h >= 2 * PAD + LINE {
+            c.chrome(r, SEL, false);
+            multiline(
+                c,
+                Rect::new(r.x + PAD, r.y + PAD, r.w - 2 * PAD, r.h - 2 * PAD),
+                text,
+                FG,
+            );
+        }
+    }
+}
+
 /// What a key did to a text field.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Edit {
@@ -868,6 +1082,150 @@ impl TextField {
 mod tests {
     use super::*;
     use alloc::vec;
+
+    #[test]
+    fn scroll_view_bounds_layout_and_focus() {
+        let r = Rect::new(0, 0, 80, 38);
+        let lines: [&[u8]; 6] = [b"a", b"b", b"c", b"d", b"e", b"last"];
+        let mut v = ScrollView::new(r, &lines);
+        let mut px = [0; 80 * 38];
+        let mut c = Canvas::new(&mut px, 80).unwrap();
+        v.key(K_UP);
+        assert_eq!(v.top(), 0);
+        v.key(K_DOWN);
+        assert_eq!(v.top(), 1);
+        v.wheel(i32::MAX);
+        v.key(K_DOWN);
+        assert_eq!(v.top(), 4);
+        for want in [[b"e".as_slice(), b"last"], [b"d", b"e"]] {
+            v.draw(&mut c, true);
+            if v.top() == 4 {
+                assert_eq!((c.get(1, 16), c.get(75, 34)), (FOCUS, DIM));
+            }
+            let mut expected = [FIELD; 80 * 38];
+            let mut e = Canvas::new(&mut expected, 80).unwrap();
+            for (row, text) in want.iter().enumerate() {
+                e.text(PAD, PAD + row as i64 * ROW, text, 8, FG);
+            }
+            for y in 3..35 {
+                for x in 3..74 {
+                    assert_eq!(c.get(x, y), e.get(x, y), "row {} at {x},{y}", v.top());
+                }
+            }
+            v.key(K_UP);
+        }
+        v.wheel(i32::MIN);
+        assert_eq!(v.top(), 0);
+        v.wheel(1);
+        assert_eq!(v.top(), WHEEL_ROWS);
+        v.layout(r, &lines[..3]);
+        assert_eq!(v.top(), 1);
+        v.layout(r, &[]);
+        v.key(K_DOWN);
+        v.wheel(1);
+        assert!(!v.focusable());
+        assert_eq!(v.top(), 0);
+        v.draw(&mut c, true);
+        assert_eq!(count(&c, FG) + count(&c, FOCUS) + count(&c, DIM), 0);
+        v.layout(r, &lines[..2]);
+        assert!(!v.focusable());
+        v.layout(Rect::new(0, 0, 80, 21), &lines);
+        assert!(!v.focusable());
+    }
+
+    #[test]
+    fn slider_keys_drag_and_focus() {
+        let r = Rect::new(0, 0, 96, 24);
+        let mut s = Slider::new(r, -2, 2, -9);
+        let mut px = [0; 96 * 24];
+        let mut c = Canvas::new(&mut px, 96).unwrap();
+        for (key, want) in [(K_LEFT, -2), (K_UP, -1), (K_RIGHT, 0)] {
+            s.key(key);
+            assert_eq!(s.value(), want);
+        }
+        s.draw(&mut c, true);
+        assert_eq!((c.get(1, 12), c.get(48, 12)), (FOCUS, FG));
+        s.drag(i64::MAX);
+        s.key(K_RIGHT);
+        assert_eq!(s.value(), 2);
+        s.key(K_DOWN);
+        assert_eq!(s.value(), 1);
+        s.drag(i64::MIN);
+        assert_eq!(s.value(), -2);
+        s.drag(48);
+        assert_eq!(s.value(), 0);
+        let mut full = Slider::new(r, i32::MIN, i32::MAX, 0);
+        full.drag(88);
+        full.key(K_UP);
+        assert_eq!(full.value(), i32::MAX);
+        full.drag(8);
+        full.key(K_LEFT);
+        assert_eq!(full.value(), i32::MIN);
+        assert!(!Slider::new(r, 2, 1, 0).focusable());
+        s.r = Rect::new(0, 0, 15, 24);
+        s.drag(99);
+        s.key(K_RIGHT);
+        assert_eq!(s.value(), 0);
+    }
+
+    #[test]
+    fn progress_clamps_and_clears_old_fill() {
+        let mut px = [0; 106 * 10];
+        let mut c = Canvas::new(&mut px, 106).unwrap();
+        let r = Rect::new(0, 0, 106, 10);
+        for (done, total, width) in [
+            (1, 4, 25),
+            (i32::MAX, 4, 100),
+            (-1, 4, 0),
+            (1, 0, 0),
+            (1, -1, 0),
+        ] {
+            progress(&mut c, r, 4, 4);
+            assert_eq!(count(&c, FOCUS), 400);
+            progress(&mut c, r, done, total);
+            assert_eq!(count(&c, FOCUS), width * 4);
+        }
+    }
+
+    #[test]
+    fn tooltip_dismissal_is_sticky() {
+        let mut help = Tooltip::default();
+        let mut px = [0; 80 * 24];
+        let mut c = Canvas::new(&mut px, 80).unwrap();
+        let r = Rect::new(0, 0, 80, 24);
+        for (focus, cancel) in [(Some(1), false), (None, false), (Some(0), true)] {
+            help.show(0);
+            help.update(Some(0), false);
+            help.draw(&mut c, r, b"Help");
+            assert!(count(&c, FG) > 0);
+            help.update(focus, cancel);
+            help.update(Some(0), false);
+            c.fill(r, BG);
+            help.draw(&mut c, r, b"Help");
+            assert!(!help.visible());
+            assert_eq!(count(&c, BG), 80 * 24);
+        }
+    }
+
+    #[test]
+    fn multiline_wraps_and_clips_to_complete_cells() {
+        let mut px = [0; 32 * 80];
+        let mut expected = px;
+        let mut c = Canvas::new(&mut px, 32).unwrap();
+        let mut e = Canvas::new(&mut expected, 32).unwrap();
+        multiline(
+            &mut c,
+            Rect::new(4, 3, 19, 4 * LINE + 7),
+            b"ABC\r\n\nDE\nF",
+            FG,
+        );
+        e.mono(4, 3, b"AB", 2, FG);
+        e.mono(4, 3 + LINE, b"C", 2, FG);
+        e.mono(4, 3 + 3 * LINE, b"DE", 2, FG);
+        multiline(&mut c, Rect::new(0, 0, CELL - 1, 80), b"X", FG);
+        assert!(count(&c, FG) > 0);
+        assert_eq!(px, expected);
+    }
 
     #[test]
     fn check_box_activation_and_focus() {
