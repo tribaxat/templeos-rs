@@ -359,7 +359,7 @@ Evidence: on 2026-12-11, on `1d0fe874` with this change, `py -I tools/scripts/te
 3. The backup GPT, the primary GPT. **Flush.**
 4. The protective MBR. **Flush.**
 
-Slot B is left blank. On the live source the installer copies `EFI/TOS/KERNEL.EFI` into slot A and `EFI/BOOT/BOOTX64.EFI` onto the installed ESP. Direct kernel boots use `EFI/BOOT/BOOTX64.EFI` and `EFI/TOS/SELECT.EFI` respectively. Both files are required before a write. The source’s `\EFI\TOS\PROFILE.TXT`, when present, must parse as a profile (`klib::profile`) and becomes the ESP's `\PROFILE.TXT`.
+Slot B is left blank. On the live source the installer copies `EFI/TOS/KERNEL.EFI` into slot A and `EFI/BOOT/BOOTX64.EFI` onto the installed ESP. Direct kernel boots use `EFI/BOOT/BOOTX64.EFI` and `EFI/TOS/SELECT.EFI` respectively. Both files are required before a write. For direct boots the source’s `\EFI\TOS\PROFILE.TXT`, when present, must parse as a profile (`klib::profile`) and becomes the ESP's `\PROFILE.TXT`. A live install writes the selected default instead. Try Eve can read the live source without the Adam confirmation flag.
 
 ## Steps
 

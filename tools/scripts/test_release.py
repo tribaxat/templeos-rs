@@ -10,6 +10,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_install as check
+import guest_sdk
+import mkimage
 import mkrelease as media
 import mknvme_fixture as fixture
 import mksdk
@@ -183,10 +185,10 @@ def try_eve(boot):
     edit = 'Edit live.txt\n\x01'
     # The desktop package names sort bytewise, Edit then Term before the lower-case tools.
     apps = (launcher + '\n\x05proc 1: launch Edit\n\x01' + close
-            + launcher + '\x02sendkey down\n\n\x05proc 1: launch Term\n\x01')
+            + launcher + '\x02sendkey down\n\x02sendkey down\n\n\x05proc 1: launch Term\n\x01')
     log = boot(eve + apps + edit + 'hello' + save + close + edit + save, 'eve-file')
     listings = [line for line in log.splitlines() if line.startswith('shell launcher:')]
-    require(listings == ['shell launcher: Edit Term cat cp grep ls mkdir pwd shell'] * 2, log[-3000:])
+    require(listings == ['shell launcher: Edit Install Term cat cp grep ls mkdir pwd shell'] * 2, log[-3000:])
     for line in ('modern: live RAM drive C', 'modern: session supervisor /Modern/Live.ELF',
                  'shell launch Edit', 'shell launch Term', 'new /live.txt', 'open /live.txt line 1 col 1'):
         require(line in log, log[-3000:])
@@ -254,19 +256,50 @@ def boots(files, tmp):
     log = boot(confirm + 'n' + menu)
     require('starting live' not in log, log[-2000:])
     command = (confirm + 'y' + adam + '\x02sendkey ctrl-alt-t\n\x05prompt\n'
-               'RawPrint(500,"installed=%d\\n",NVMeInstall());\n\x05installed=')
+               'RawPrint(500,"installed=%d\\n",NVMeInstall());\n\x05install: choose disk\n1')
     with disk.open('r+b') as f:
-        f.write(b'occupied')
-    log = boot(command + '0\n')
+        f.seek(511)
+        f.write(b'X')
+    log = boot(command + '\x05installed=0\n')
     require('LBA 0 is not all zero' in log, log[-2000:])
+    eve = '\x05proc 1: ready session\n\x01'
+    launch = ('e' + eve + '\x02sendkey meta_l-spc\n\x02sendkey down\n\n'
+              '\x05proc 4: Select a blank NVMe disk by number.\n')
+    log = boot(launch + '1\x05proc 4: Only a blank disk can be selected.\naey\x01', 'install-refused')
+    require('512 MiB  not blank' in log and 'install: done' not in log, log[-2000:])
     with disk.open('r+b') as f:
         f.write(bytes(512))
-    log = boot(command + '1\n', writes=True)
+    command += '\x05install: choose profile\n'
+    log = boot(command + 'e\x05install: confirm Eve\nn\x05installed=0\n')
+    require('install: refused or failed: cancelled' in log, log[-2000:])
+    log = boot(command + 'a\x05install: confirm Adam\ny\x05installed=1\n', 'install-adam', writes=True)
     require('hand-over: live, installer=true' in log and 'install: done' in log, log[-2000:])
+    expected = tmp / 'EFI/TOS/PROFILE.TXT'
+    expected.write_bytes(b'compatibility\n')
+    check.check(disk, tmp / 'EFI/TOS/KERNEL.EFI', ram)
+    os.environ['TOS_QEMU_ARGS'] = machine + nvme + ',bootindex=0'
+    log = run_kernel.run(timeout=180, esp=False, image=str(ram), keys=adam + quit_vm, ready=('select', 0))
+    require('boot profile: compatibility' in log and 'hand-over: slot A,' in log
+            and 'Adam serves' in log and 'panic' not in log, log[-2000:])
+    # Keep the Adam disk as disk 1. Select disk 2 and verify disk 1 byte for byte.
+    other = disk
+    digest = run_kernel.sha256(other)
+    disk = tmp / 'eve.img'
+    with disk.open('xb') as f:
+        f.truncate(544 << 20)
+    second = (f' -drive file={disk.relative_to(media.ROOT).as_posix()},format=raw,'
+              'if=none,id=nv1 -device nvme,serial=ad30,drive=nv1')
+    os.environ['TOS_QEMU_ARGS'] = base + nvme + second
+    log = boot(launch + '2a\x05proc 4: Install on disk 2 with Adam as default?\n\x02sendkey esc\n\x01')
+    require('544 MiB  blank' in log and '512 MiB  not blank' in log, log[-3000:])
+    log = boot(launch + '2e\x05proc 4: Install on disk 2 with Eve as default?\n\x01\x02screendump target/live-install-confirm.ppm\n'
+               'y\x05proc 4: Installed. Remove live media and reboot.\n\x01', 'install-eve', writes=True)
+    require('install: done' in log and run_kernel.sha256(other) == digest, log[-3000:])
+    nvme = second
+    expected.write_bytes(files['EFI/TOS/PROFILE.TXT'])
     check.check(disk, tmp / 'EFI/TOS/KERNEL.EFI', ram)
     # Boot the installed NVMe alone before disturbing its record for the isolation check.
     os.environ['TOS_QEMU_ARGS'] = machine + nvme + ',bootindex=0'
-    eve = '\x05proc 1: ready session\n\x01'
     installed = media.TARGET / 'installed-eve.ppm'
     installed.unlink(missing_ok=True)
     log = run_kernel.run(timeout=180, esp=False, image=str(ram),
@@ -280,7 +313,7 @@ def boots(files, tmp):
     # An installed selector would repair this missing record. A live boot must ignore it.
     check.write_record(disk, 0, ['zero'])
     log = boot('e' + eve + 'Edit live.txt\n\x01hello\x02sendkey ctrl-s\n\x01', 'eve')
-    require('boot profile: modern' in log and 'hand-over: live, installer=false' in log
+    require('boot profile: modern' in log and 'hand-over: live, installer=true' in log
             and 'modern: live RAM drive C' in log and 'saved /live.txt 5 bytes' in log
             and 'nvme: 1 of 6 partitions mounted' not in log, log[-2000:])
 
@@ -310,6 +343,46 @@ def boots(files, tmp):
                 and 'ahci: admitted' not in log, log[-2000:])
         require(run_kernel.sha256(sata) == before, 'live boot changed the AHCI disk')
         print('live AHCI skipped, installer', installer, 'unchanged SHA-256', before)
+
+    # A debug-only Run.TXT can exercise the raw call as both supervisor and child.
+    # Use the same occupied disk. Even a supervisor bypassing the UI cannot write it.
+    over = tmp / 'probe/Modern'
+    over.mkdir(parents=True)
+    subprocess.run([mkimage.RUSTC, *guest_sdk.FLAGS, '-O', '-o', over / 'Probe.ELF',
+                    media.ROOT / 'tools/fixtures/ad30/install.rs'], check=True)
+    (over / 'Run.TXT').write_bytes(b'/Modern/Probe.ELF\n/Modern/Probe.ELF child\n')
+    subprocess.run([run_kernel.cargo(), 'build', '--locked', '--offline', '--target', arch,
+                    '-p', 'kernel', '--features', 'dev-guest-events'], cwd=media.ROOT, check=True,
+                   env=dict(os.environ, KERNEL_INSTALL_FAULT='flush'))
+    probe = tmp / 'probe.img'
+    with probe.open('xb') as f:
+        media.write_disk(f, {
+            b'EFI        ': {
+                b'BOOT       ': {b'BOOTX64 EFI': files['EFI/BOOT/BOOTX64.EFI']},
+                b'TOS        ': {b'KERNEL  EFI': (media.TARGET / arch / 'debug/kernel.efi').read_bytes()}},
+            b'TEMPLEOSIMG': mkimage.build_image([over.parent])})
+    # The debug kernel loses the final flush acknowledgement on disk 2.
+    # Disk 3 remains readable but the boot-wide latch must prevent another write.
+    uncertain, retry = tmp / 'uncertain.img', tmp / 'retry.img'
+    devices = medium(probe) + nvme
+    for name, path in [('uncertain', uncertain), ('retry', retry)]:
+        with path.open('xb') as f:
+            f.truncate(512 << 20)
+        devices += (f' -drive file={path.relative_to(media.ROOT).as_posix()},format=raw,'
+                    f'if=none,id={name} -device nvme,serial={name},drive={name}')
+    before = run_kernel.sha256(retry)
+    os.environ['TOS_QEMU_ARGS'] = devices
+    log = boot('e\x05proc 1: install rights\n')
+    require('proc 1: install rights pass' in log and 'LBA 0 is not all zero' in log, log[-3000:])
+    require('install: MBR persistence uncertain: simulated lost flush acknowledgement' in log
+            and 'install: done' not in log, log[-3000:])
+    with uncertain.open('rb') as f:
+        require(f.read(512)[510:] == bytes([0x55, 0xaa]), 'missing committed MBR')
+    require(run_kernel.sha256(retry) == before, 'second attempt wrote disk 3')
+    for line in log.splitlines():
+        if line.startswith(('install: MBR persistence uncertain', 'proc 1: install rights')):
+            print(line)
+    print('protective MBR present, retry refused, disk 3 unchanged SHA-256', before)
 
 
 if __name__ == '__main__':

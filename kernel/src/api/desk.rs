@@ -664,16 +664,79 @@ pub fn PowerOff() -> bool {
 /// The UEFI port's installer (patches/Kernel/KernelUEFI.HH, docs/P7-Install.md). Returns
 /// FALSE, with the reason in the serial log, when it cannot install.
 pub fn NVMeInstall() -> bool {
-    match crate::install::run() {
-        Ok(()) => {
+    match install_choice() {
+        Ok(crate::install::Outcome::Uncertain) => {
+            puts(b"Install uncertain. Disk may have changed. Reboot and check before retrying.\n");
+            false
+        }
+        Ok(crate::install::Outcome::Installed) => {
             crate::log!("install: done");
+            if crate::install::live() {
+                puts(b"Installed. Remove live media and reboot.\n");
+            }
             true
         }
         Err(why) => {
             crate::log!("install: refused or failed: {why}");
+            if crate::install::live() {
+                super::strs::puts_vec(alloc::format!("Install stopped: {why}\n").into_bytes());
+            }
             false
         }
     }
+}
+
+fn install_choice() -> Result<crate::install::Outcome, &'static str> {
+    use super::dsk::locked;
+    use crate::{install, nvme};
+    // SAFETY: GS is this core's CCPU. Only CPU0 owns the controller state.
+    if unsafe { (*cpu::gs()).num } != 0 {
+        return Err("the installer runs on core 0 only");
+    }
+    if !install::live() {
+        return locked(|| install::run(0, None));
+    }
+    // No disk lock or Rust owner crosses a key-device callback.
+    for i in 0..9 {
+        let Some(row) = locked(|| nvme::describe(i)) else {
+            if i == 0 {
+                return Err("no NVMe disk");
+            }
+            break;
+        };
+        crate::log!("install: {row}");
+        let mut line = row.into_bytes();
+        line.push(b'\n');
+        super::strs::puts_vec(line);
+    }
+    let key = || {
+        u8::try_from(super::GetChar(null_mut(), true, false))
+            .unwrap_or(0)
+            .to_ascii_lowercase()
+    };
+    puts(b"Choose a blank NVMe disk (1-9), Esc cancels: ");
+    crate::log!("install: choose disk");
+    let n = key();
+    if !(b'1'..=b'9').contains(&n) {
+        return Err("cancelled");
+    }
+    let index = usize::from(n - b'1');
+    locked(|| nvme::blank(index))?;
+    puts(b"\nBoot by default: A Adam or E Eve? ");
+    crate::log!("install: choose profile");
+    let (name, profile) = match key() {
+        b'a' => ("Adam", install::ADAM),
+        b'e' => ("Eve", install::EVE),
+        _ => return Err("cancelled"),
+    };
+    super::strs::puts_vec(
+        alloc::format!("\nInstall {name} on NVMe {}? Y confirms: ", index + 1).into_bytes(),
+    );
+    crate::log!("install: confirm {name}");
+    if key() != b'y' {
+        return Err("cancelled");
+    }
+    locked(|| install::run(index, Some(profile)))
 }
 
 pub fn Ona2Freq(ona: i64) -> f64 {

@@ -223,14 +223,14 @@ A command is never resubmitted; a timeout gets one more wait (see "Timeouts"). A
 
 ## Failure and quarantine
 
-The driver takes one region of 38 pages (`Owner::Nvme`, the whole cap):
+One controller takes all 38 pages allowed by `Owner::Nvme`. The live installer divides that allowance equally among the mapped controllers, rounding down. Each needs six fixed pages and at least one bounce page, so at most five fit. Each region has this layout.
 * page 0: the admin SQ;
 * page 1: the admin CQ;
 * page 2: Identify;
 * page 3: the I/O SQ;
 * page 4: the I/O CQ;
 * page 5: the PRP list;
-* pages 6 to 37: the 128 KiB bounce buffer.
+* page 6 through the end of the region holds the bounce buffer. The driver limits each command to the smaller of the controller limit and the buffer capacity (128 KiB with one controller).
 
 Its pages are never freed. The queue sizes are checked before they are allocated. On a failure after the controller is enabled, other than an error status, the driver clears bus mastering (`disable_master`, or `disable` if that fails), marks itself offline and keeps the region owned. Since no re-initialisation exists, a stop proof is never needed to reuse memory, and none is attempted after a failure. A failure before the region is allocated only clears bus mastering. When the disk has no usable GPT, or a GPT with no mountable RedSea partition, the controller is idle but unusable. The driver then deletes the empty `BDT_ATA` device and takes the controller offline, unless drive `L` serves the SDK namespace ([AD17-SDK.md](AD17-SDK.md)), which keeps it online. Only the first NVMe function is used; each further one is logged as `nvme: ignored, one controller only`.
 

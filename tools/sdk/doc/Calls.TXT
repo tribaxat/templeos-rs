@@ -59,6 +59,11 @@ Calls 4 and 11 are open to every process; 17 and 18 refuse a confined process (E
 Supervisor only: 9 spawn, 19 app_install, 20 app_spawn, 21 app_remove, 30 shell_take
 (blocks) / shell_poll, 31 shell_notice, 37 update_stage, 38 boot_slot, 39 spawn_grant, 46 process_end (or a process
 granted the right), 47 process_grant. 41 is not assigned.
+54   system_install(op, disk, row)   live supervisor only, zero-based NVMe disk
+     0 lists one row and returns its length, or E_NOENT at the end.
+     1 installs Adam and 2 installs Eve as the default. Success returns 0.
+     E_IO means refusal or failure before the MBR write. E_RECOVERY means
+     the MBR may have persisted. Reboot and inspect the disk before retrying.
 
 Bounds of the agent's tools
 - read and doc: a window of at most 15 KiB, 4096 bytes by default.

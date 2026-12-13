@@ -121,8 +121,9 @@ if __name__ == '__main__':
             with tempfile.TemporaryDirectory() as staging:
                 dest = Path(staging)
                 kit = dest / 'kit'
-                distribution.export(kit, distribution.DESKTOP)
-                over = distribution.overlay(kit, distribution.DESKTOP, dest)
+                apps = dict(distribution.DESKTOP, install='Install')
+                distribution.export(kit, apps)
+                over = distribution.overlay(kit, apps, dest)
                 shutil.copyfile(over / 'Modern/Session.ELF', Path(tmp) / 'Modern/Live.ELF')
         with open(args[0], 'wb') as o:
             o.write(build_image(dirs, free))

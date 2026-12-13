@@ -1,5 +1,6 @@
 //! The NVMe driver (docs/P7-DMA-Integration.md, docs/P7-NVMe-Host-Logic.md): one
-//! controller, namespace 1, one admin and one I/O queue pair, polled completions, one
+//! mounted controller (live installer targets stay unmounted), namespace 1,
+//! one admin and one I/O queue pair per controller, polled completions, one
 //! command at a time through a driver-owned bounce buffer. Its disk appears to HolyC as a
 //! `BDT_ATA` device on letters C to L whose RedSea partitions `klib::dsk::gpt_drvs_add`
 //! mounts; `klib::dsk` sends that device's blocks here through [`io`]. Namespace 2, when
@@ -28,7 +29,7 @@ use klib::nvme::{self as n, Cap, Cqe, Ctrl, Ns, Queue, Sqe};
 use klib::pci::Controller;
 
 /// DMA pages: admin SQ and CQ, Identify, I/O SQ and CQ, PRP list, then the bounce buffer.
-const PAGES: usize = 6 + n::MAX_TRANSFER / n::PAGE;
+const PAGES: usize = Owner::Nvme.cap();
 const ASQ: usize = 0;
 const ACQ: usize = 1;
 const IDENT: usize = 2;
@@ -36,6 +37,8 @@ const IOSQ: usize = 3;
 const IOCQ: usize = 4;
 const PRP: usize = 5;
 const BOUNCE: usize = 6;
+// Each controller needs its own queues and at least one bounce page.
+const LIVE_TARGETS: usize = PAGES / (BOUNCE + 1);
 /// QEMU's NVMe model: Red Hat's vendor ID and device 0x0010.
 const QEMU_NVME: (u16, u16) = (0x1b36, 0x0010);
 
@@ -55,8 +58,12 @@ struct Nvme {
 
 /// A mapped controller between `attach` and `start`.
 // SAFETY of the statics: CPU0 alone touches them, `attach` before any task runs, `start`
-// on Adam before other tasks, and `io` inside `klib::dsk` calls with interrupts off.
-static mut ATTACHED: Option<(pci::Device, *mut u8, usize, bool)> = None;
+// at boot or on the live supervisor's load stack under the disk lock, and
+// `io` inside `klib::dsk` calls with interrupts off.
+type Mapping = (pci::Device, *mut u8, usize, bool);
+static mut ATTACHED: alloc::vec::Vec<Mapping> = alloc::vec::Vec::new();
+// Live controllers never enter the mounted device or journal paths.
+static mut TARGETS: alloc::vec::Vec<Nvme> = alloc::vec::Vec::new();
 static mut NVME: Option<Nvme> = None;
 /// The `BDT_ATA` device of the namespace: [`io`] serves this one only.
 static mut BD: *mut CBlkDev = core::ptr::null_mut();
@@ -89,9 +96,20 @@ pub fn attach(boot: &crate::boot::BootInfo) {
         log!("nvme: none");
         return;
     };
-    for other in nvme {
-        log!("nvme: ignored, one controller only bdf={:?}", other.bdf);
+    attach_one(boot, f);
+    for (i, other) in nvme.enumerate() {
+        if boot.live && i + 1 < LIVE_TARGETS {
+            attach_one(boot, other);
+        } else if boot.live {
+            log!("nvme: live disk list full");
+            break;
+        } else {
+            log!("nvme: ignored, one controller only bdf={:?}", other.bdf);
+        }
     }
+}
+
+fn attach_one(boot: &crate::boot::BootInfo, f: &klib::pci::Function) {
     let qemu = (f.header.vendor, f.header.device) == QEMU_NVME;
     if option_env!("KERNEL_NVME") != Some("qemu") || !qemu {
         log!(
@@ -125,20 +143,24 @@ pub fn attach(boot: &crate::boot::BootInfo) {
     match mapped {
         Ok((dev, regs, len)) => {
             // SAFETY: see the statics.
-            unsafe { (&raw mut ATTACHED).write(Some((dev, regs, len, boot.live))) };
+            unsafe { (*(&raw mut ATTACHED)).push((dev, regs, len, boot.live)) };
         }
         Err(e) => log!("nvme: attach failed: {e:?}"),
     }
 }
 
-/// Brings the attached controller up and mounts its RedSea partitions. On Adam, after
-/// `task::init`, with interrupts on.
+/// Consume pending mappings once. Live targets skip all partition and mount logic.
 pub fn start() {
     // SAFETY: see the statics.
-    let Some((dev, regs, len, live)) = (unsafe { (&raw mut ATTACHED).replace(None) }) else {
-        return;
-    };
-    let mut d = match init(dev, regs, len) {
+    let mappings = unsafe { (&raw mut ATTACHED).replace(alloc::vec::Vec::new()) };
+    let pages = PAGES / mappings.len().max(1);
+    for mapping in mappings {
+        start_one(mapping, pages);
+    }
+}
+
+fn start_one((dev, regs, len, live): Mapping, pages: usize) {
+    let mut d = match init(dev, regs, len, pages) {
         Ok(d) => d,
         Err((mut dev, e)) => {
             log!("nvme: init failed: {e}; offline");
@@ -159,6 +181,12 @@ pub fn start() {
         ns.blocks,
         ns.blk_size
     );
+    if live {
+        // SAFETY: still single-threaded on CPU0. Never inspect partition metadata.
+        unsafe { (*(&raw mut TARGETS)).push(d) };
+        BLANK.store(true, Ordering::Relaxed);
+        return;
+    }
     let dev = ns.dev(false);
     // `CBlkDev.max_blk` is an I64.
     let found = if ns.blocks > i64::MAX as u64 {
@@ -175,13 +203,6 @@ pub fn start() {
     let fail = d.offline;
     // SAFETY: see the statics.
     unsafe { (&raw mut NVME).write(Some(d)) };
-    if live {
-        // The live installer may inspect a blank target, never mount or replay a journal.
-        if !fail && matches!(found, Err(blk::Error::Gpt(klib::gpt::Error::NoMbr))) {
-            BLANK.store(true, Ordering::Relaxed);
-        }
-        return;
-    }
     mount_sdk();
     let mut drives = match found {
         Ok(ds) => {
@@ -340,8 +361,7 @@ pub const INSTALL: bool = match option_env!("KERNEL_NVME") {
     None => false,
 };
 
-/// Set by `start` for a disk with no MBR signature in LBA 0, which no drive uses; only
-/// the installer writes it, once a boot ([`take_blank`]).
+/// One attempt per boot on unmounted targets. Always reread LBA 0 before writing.
 static BLANK: AtomicBool = AtomicBool::new(false);
 
 /// The model string of QEMU's NVMe device (`hw/nvme/ctrl.c`).
@@ -349,27 +369,59 @@ const QEMU_MODEL: &str = "QEMU NVMe Ctrl";
 
 /// The blocks of the blank disk the installer may write: QEMU's model with 512-byte
 /// blocks, online, LBA 0 all zero. The caller holds the disk lock on CPU0 with interrupts off.
-pub fn blank() -> Result<u64, &'static str> {
-    // SAFETY: see the statics.
-    let d = unsafe { (&raw mut NVME).as_mut() }.and_then(Option::as_mut);
-    match d {
-        Some(d) if BLANK.load(Ordering::Relaxed) && !d.offline => {
-            let mut lba0 = [0u8; 512];
-            if !d.ctrl.model.starts_with(QEMU_MODEL) {
-                Err("the disk is not QEMU's NVMe model")
-            } else if d.ns.blk_size != 512 {
-                Err("the disk's blocks are not 512 bytes")
-            } else if d.rw(false, 0, 1, lba0.as_mut_ptr()).is_err() {
-                Err("LBA 0 cannot be read")
-            } else if lba0.iter().any(|&b| b != 0) {
-                // Another file system or a key header may start there; an interrupted
-                // install never writes LBA 0, so its disk still passes.
-                Err("LBA 0 is not all zero")
-            } else {
-                Ok(d.ns.blocks)
-            }
+pub fn blank(index: usize) -> Result<u64, &'static str> {
+    if !BLANK.load(Ordering::Relaxed) {
+        return Err("no blank NVMe disk admitted by the QEMU development route");
+    }
+    target(index, check_blank).ok_or("no blank NVMe disk admitted by the QEMU development route")?
+}
+
+fn target<T>(index: usize, f: impl FnOnce(&mut Nvme) -> T) -> Option<T> {
+    // SAFETY: CPU0 under the disk lock. No reference escapes the operation.
+    unsafe {
+        let live = &mut *(&raw mut TARGETS);
+        if live.is_empty() && index == 0 {
+            (*(&raw mut NVME)).as_mut().map(f)
+        } else {
+            live.get_mut(index).map(f)
         }
-        _ => Err("no blank NVMe disk admitted by the QEMU development route"),
+    }
+}
+
+pub fn describe(index: usize) -> Option<alloc::string::String> {
+    target(index, |d| {
+        let status = match check_blank(d) {
+            Ok(_) => "blank",
+            Err("LBA 0 is not all zero") => "not blank",
+            Err(_) => "unavailable",
+        };
+        alloc::format!(
+            "{}  {}  {} MiB  {}",
+            index + 1,
+            d.ctrl.model.replace('$', "?"),
+            d.ns.blocks.saturating_mul(d.ns.blk_size as u64) >> 20,
+            status
+        )
+    })
+}
+
+fn check_blank(d: &mut Nvme) -> Result<u64, &'static str> {
+    if !d.offline {
+        let mut lba0 = [0u8; 512];
+        if !d.ctrl.model.starts_with(QEMU_MODEL) {
+            Err("the disk is not QEMU's NVMe model")
+        } else if d.ns.blk_size != 512 {
+            Err("the disk's blocks are not 512 bytes")
+        } else if d.rw(false, 0, 1, lba0.as_mut_ptr()).is_err() {
+            Err("LBA 0 cannot be read")
+        } else if lba0.iter().any(|&b| b != 0) {
+            // Even a partial MBR without a signature makes the disk occupied.
+            Err("LBA 0 is not all zero")
+        } else {
+            Ok(d.ns.blocks)
+        }
+    } else {
+        Err("no blank NVMe disk admitted by the QEMU development route")
     }
 }
 
@@ -380,21 +432,19 @@ pub fn take_blank() -> bool {
 
 /// Writes whole blocks to the disk [`blank`] admitted, then, with `flush`, flushes. Same
 /// caller contract as [`blank`]; a failure is handled as for any other command.
-pub fn install_write(lba: u64, buf: &[u8], flush: bool) -> Result<(), &'static str> {
-    // SAFETY: see the statics.
-    let d = unsafe { (&raw mut NVME).as_mut() }.and_then(Option::as_mut);
-    let Some(d) = d else {
-        return Err("no NVMe controller");
-    };
-    if !buf.is_empty() {
-        // `rw` only reads `buf` for a write.
-        d.rw(true, lba, buf.len() / 512, buf.as_ptr().cast_mut())
-            .map_err(|_| "write failed")?;
-    }
-    if flush {
-        d.flush().map_err(|_| "flush failed")?;
-    }
-    Ok(())
+pub fn install_write(index: usize, lba: u64, buf: &[u8], flush: bool) -> Result<(), &'static str> {
+    target(index, |d| {
+        if !buf.is_empty() {
+            // `rw` only reads `buf` for a write.
+            d.rw(true, lba, buf.len() / 512, buf.as_ptr().cast_mut())
+                .map_err(|_| "write failed")?;
+        }
+        if flush {
+            d.flush().map_err(|_| "flush failed")?;
+        }
+        Ok(())
+    })
+    .ok_or("no NVMe controller")?
 }
 
 /// AD19 (docs/AD19-Update.md "Hand-over to the kernel"): runs `f` with block I/O on the
@@ -592,7 +642,7 @@ fn wait_rdy(regs: *mut u8, rdy: bool, ms: u32) -> Result<(), &'static str> {
 
 /// The controller up to an enabled admin queue, Identify and the I/O queue pair. The
 /// state table and stop proof are those of P7-DMA-Integration.md.
-fn init(dev: pci::Device, regs: *mut u8, len: usize) -> Result<Nvme, Fail> {
+fn init(dev: pci::Device, regs: *mut u8, len: usize, pages: usize) -> Result<Nvme, Fail> {
     let mut dev = dev;
     let fail = |dev, e| Err((dev, e));
     let cap = match Cap::decode(r64(regs, n::REG_CAP)) {
@@ -631,7 +681,7 @@ fn init(dev: pci::Device, regs: *mut u8, len: usize) -> Result<Nvme, Fail> {
     let Ok(aqa) = n::aqa(entries, entries) else {
         return fail(dev, "AQA refused");
     };
-    let Ok(mem) = dma::alloc(Owner::Nvme, PAGES) else {
+    let Ok(mem) = dma::alloc(Owner::Nvme, pages) else {
         return fail(dev, "no DMA memory");
     };
     let base = mem.phys();
@@ -885,10 +935,15 @@ impl Nvme {
         let bounce = self.page(BOUNCE);
         let (bounce_phys, prp_page) = (bounce as u64, self.page(PRP) as u64);
         let mut done = 0;
-        for (at, k) in n::chunks(lba, cnt as u64, ns.max_blocks(&self.ctrl)) {
+        let capacity = (self.mem.bytes() - BOUNCE * n::PAGE) / bs;
+        if capacity == 0 {
+            return Err(Throw::BlkDev);
+        }
+        let max = ns.max_blocks(&self.ctrl).min(capacity as u32);
+        for (at, k) in n::chunks(lba, cnt as u64, max) {
             let bytes = k as usize * bs;
             // SAFETY: `buf` holds the request's `total` bytes as its caller says;
-            // `done + bytes <= total` by `chunks`; the bounce buffer holds MAX_TRANSFER.
+            // `chunks` bounds both the request offset and this controller's bounce space.
             let user = unsafe { buf.add(done) };
             if write {
                 crate::api::MemCpy(bounce, user, bytes as i64);

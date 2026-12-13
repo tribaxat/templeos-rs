@@ -487,7 +487,11 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
         if unsafe { dsk::live_drive(&crate::ramdisk::cx()) }.is_err() {
             refuse("profile.modern", "cannot create live RAM drive C");
         }
-        log!("modern: live RAM drive C, NVMe detached");
+        log!("modern: live RAM drive C");
+        crate::install::set_source(boot.install, true);
+        // BARs must be mapped before processes exist. Leave DMA disabled and
+        // defer controller initialization until the installer asks for a list.
+        crate::nvme::attach(&boot);
     } else if crate::nvme::INSTALL {
         // Polled with HPET deadlines, so interrupts may stay off; the journal of drive C is
         // replayed before it is mounted (I59). Without a disk the file service answers `E_IO`.
@@ -1163,6 +1167,7 @@ pub extern "sysv64" fn syscall(f: &mut SysFrame) {
         APP_EXPORT => workspace::app_export(a[0], a[1], a[2], a[3]),
         UPDATE_STAGE => update_stage(a[0], a[1], a[2]),
         BOOT_SLOT => boot_slot(a[0], a[1], a[2], a[3]),
+        SYSTEM_INSTALL => system_install(a[0], a[1], a[2], a[3]),
         CLOCK_TIME => {
             let (reg, reg_b) = crate::timer::cmos_time();
             klib::date::unix_time(reg, reg_b)
@@ -2161,6 +2166,45 @@ fn update_stage(op: u64, ptr: u64, len: u64) -> Result<i64, i64> {
         copy_in(ptr, &mut buf)?;
     }
     on_load_stack(|| crate::update::stage(op, &buf))
+}
+
+fn system_install(op: u64, disk: u64, ptr: u64, cap: u64) -> Result<i64, i64> {
+    supervisor()?;
+    if !crate::install::live() {
+        return Err(E_RIGHTS);
+    }
+    let index = usize::try_from(disk)
+        .ok()
+        .filter(|&i| i < 9)
+        .ok_or(E_INVAL)?;
+    let profile = match op {
+        0 => {
+            let row = on_load_stack(|| {
+                crate::nvme::start();
+                crate::nvme::describe(index).ok_or(E_NOENT)
+            })?;
+            if cap < row.len() as u64 {
+                return Err(E_LIMIT);
+            }
+            writable(state(), ptr, row.len() as u64)?;
+            copy_out(ptr, row.as_bytes())?;
+            return Ok(row.len() as i64);
+        }
+        1 => crate::install::ADAM,
+        2 => crate::install::EVE,
+        _ => return Err(E_INVAL),
+    };
+    on_load_stack(|| {
+        let outcome = crate::install::run(index, Some(profile)).map_err(|why| {
+            log!("install: refused or failed: {why}");
+            E_IO
+        })?;
+        if matches!(outcome, crate::install::Outcome::Uncertain) {
+            return Err(E_RECOVERY);
+        }
+        log!("install: done");
+        Ok(0)
+    })
 }
 
 /// `boot_slot(op, slot, ptr, cap)` (AD19, call 38), the supervisor only: `STATUS` copies the

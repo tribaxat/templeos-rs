@@ -291,6 +291,54 @@ impl Panel {
     }
 }
 
+// Only the copy launched here gets a reply channel. A shell launch of Install,
+// a startup file or another application cannot submit an install request.
+#[cfg(session_live)]
+fn installer(h: [u64; 4], panel: &mut Option<Panel>) {
+    let mut rows = alloc::vec::Vec::new();
+    for disk in 0..9 {
+        let mut row = [0u8; 96];
+        let n = system_install(0, disk, &mut row);
+        if n <= 0 {
+            break;
+        }
+        rows.extend_from_slice(&row[..n as usize]);
+        rows.push(b'\n');
+    }
+    if rows.is_empty() {
+        rows.extend_from_slice(b"No NVMe disks available");
+    }
+    let mut request = [0; 2];
+    let sent = send(h[1], &rows) == 0;
+    if sent {
+        // Keep other launcher entries responsive while the user decides.
+        while wait_any(&[h[2], u64::MAX]) == 1 {
+            let mut name = [0; 64];
+            if let Ok(n) = usize::try_from(shell_poll(&mut name))
+                && n > 0
+                && &name[..n] != b"Install"
+            {
+                start(b"launch", &name[..n], panel);
+            }
+        }
+    }
+    if sent && recv(h[2], &mut request) == 2 {
+        let [disk, profile] = request;
+        if matches!(profile, 1 | 2) {
+            let result = system_install(profile.into(), disk.into(), &mut []);
+            let reply = match result {
+                0 => 1,
+                E_RECOVERY => 2,
+                _ => 0,
+            };
+            send(h[1], &[reply]);
+        }
+    }
+    for handle in &h[..3] {
+        close(*handle);
+    }
+}
+
 fn main() -> u32 {
     let mut panel = None;
     let restarted = args().next().is_some_and(|a| a == b"restart");
@@ -354,6 +402,16 @@ fn main() -> u32 {
         // ends at its first launch request, so a test reaches the kernel's restart (#467).
         if cfg!(session_test) && !restarted {
             return 4;
+        }
+        #[cfg(session_live)]
+        if &name[..n as usize] == b"Install" {
+            let mut h = [0; 4];
+            if app_spawn(b"Install", 0, &mut h) == 0 {
+                installer(h, &mut panel);
+            } else {
+                shell_notice(b"Cannot start Install");
+            }
+            continue;
         }
         start(b"launch", &name[..n as usize], &mut panel);
     }
