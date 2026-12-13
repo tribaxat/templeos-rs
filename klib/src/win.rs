@@ -2122,7 +2122,18 @@ impl Desk {
         }
         match self.grab {
             Some(Grab::Move { slot, dx, dy }) => {
-                self.move_to(slot, self.ptr.0 - dx, self.ptr.1 - dy)
+                // The parent can move by keyboard during a child grab. Only apply
+                // the pointer anchor on axes the pointer actually moved along.
+                let (mut x, mut y) = (self.ptr.0 - dx, self.ptr.1 - dy);
+                if let Some(w) = self.window(slot).filter(|w| w.parent.is_some()) {
+                    if self.ptr.0 == old.0 {
+                        x = w.x;
+                    }
+                    if self.ptr.1 == old.1 {
+                        y = w.y;
+                    }
+                }
+                self.move_to(slot, x, y);
             }
             Some(Grab::Resize {
                 slot,
@@ -4716,6 +4727,27 @@ mod tests {
         d.move_to(p, 0, 0);
         d.move_to(p, 100, 100);
         assert_eq!(geometry(&d, c), (60, 70, 80, 40));
+    }
+
+    #[test]
+    fn child_grab_preserves_keyboard_parent_move() {
+        for dy in [0, 12] {
+            let (mut d, p) = one_window();
+            let c = d.create_child(1, p, WS_CHILD, [50, 60, 80, 40]).unwrap();
+            let (x, y, w, h) = geometry(&d, c);
+            to_at(&mut d, (x + 14, y + 12));
+            d.pointer(0, 0, 1);
+            d.create(2, 100, 50).unwrap();
+            switch(&mut d, ALT);
+            assert_eq!(d.focus(), Some(p));
+            assert!(matches!(d.grab, Some(Grab::Move { slot, .. }) if slot == c));
+            d.key(K_RIGHT, ALT);
+            assert_eq!(geometry(&d, c), (x + STEP, y, w, h));
+            d.pointer(0, dy, 0);
+            assert_eq!(geometry(&d, c), (x + STEP, y + dy, w, h));
+            d.key(K_LEFT, ALT);
+            assert_eq!(geometry(&d, c), (x, y + dy, w, h));
+        }
     }
 
     #[test]
