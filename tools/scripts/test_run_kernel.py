@@ -19,6 +19,7 @@ from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
 import run_kernel   # noqa: E402
+import test_kernel   # noqa: E402
 import tos_suite    # noqa: E402
 
 
@@ -336,7 +337,7 @@ class SerialEvidence(Fixture):
                     put(os.path.join(cwd, log), data)
                 self.returncode = None if mode in ('timeout', 'control-error', 'keys') else exit_code
                 self.log_path = os.path.join(cwd, log)
-                if '-trace' in args:
+                if '-trace' in args and mode != 'missing-trace':
                     path = args[args.index('-trace') + 1].split('file=')[1]
                     put(os.path.join(cwd, path), b'ps2_keyboard_event k\nps2_read_data k\n' * 4)
                 self.stdin = io.StringIO()
@@ -407,30 +408,86 @@ class SerialEvidence(Fixture):
             self.keys_run(data, 'x', finish_after='done')
         self.assertEqual(self.record['result']['failed_stage'], 'result')
 
+    def test_matrix_requires_reset_after_result(self):
+        log = '\n'.join(test_kernel.BRING_UP + test_kernel.TASKS) + '\ntick: 100 jiffies in 100 ms\nsleep: 50 ms took 50 jiffies\n'
+        reset = 'reset: keyboard controller\n'
+        with mock.patch.dict(os.environ), mock.patch.object(sys, 'stdout', io.StringIO()), \
+                mock.patch.object(run_kernel, 'run') as run:
+            run.return_value = log + reset
+            test_kernel.boot('matrix', '-m 256', '')
+            self.assertTrue(run.call_args.kwargs['ps2_flow'])
+            for bad in (log, '392\n' + reset + log, log + 'reset: no ACPI reset register\n'):
+                run.return_value = bad
+                with self.assertRaisesRegex(SystemExit, 'no reset after 392'):
+                    test_kernel.boot('matrix', '-m 256', '')
+
+    def test_ps2_read_order(self):
+        path = os.path.join(self.root, 'ps2.trace')
+        make = b'ps2_keyboard_event k lnx 33 down 1\n'
+        release = b'ps2_keyboard_event k lnx 33 down 0\n'
+        read = b'ps2_read_data k\npckbd_kbd_read_data 0x21\n'
+        up = b'ps2_read_data k\npckbd_kbd_read_data 0xa1\n'
+        for extra in (read, up, b'ps2_read_data k\npckbd_kbd_read_data 0xfa\n'):
+            # An extra read before break cannot consume the break or stall a later valid read.
+            data = make + read + extra + release
+            for suffix in (b'', up[:-1], up.replace(b'data k', b'data mouse')):
+                put(path, data + suffix)
+                self.assertFalse(run_kernel.ps2_drained(path, 0, 1))
+            put(path, data + up)
+            self.assertTrue(run_kernel.ps2_drained(path, 0, 1))
+        put(path, make + release + up)
+        self.assertFalse(run_kernel.ps2_drained(path, 0, 1))
+
+    def test_ps2_trace_unavailable(self):
+        with self.assertRaisesRegex(SystemExit, 'did not create the PS/2 trace'):
+            self.run_record(ps2_flow=True, on_key=None, mode='missing-trace')
+        self.assertEqual(self.record['result']['failed_stage'], 'keys')
+        shutil.rmtree(self.runs)
+        for when in ('ready', 'mid-chord'):
+            def remove_trace(log, line):
+                path = os.path.join(os.path.dirname(log), 'ps2.trace')
+                if (line.startswith('trace-event') and when == 'ready') or line.startswith('sendkey'):
+                    os.remove(path)
+                elif line.startswith('i /b'):
+                    with open(path, 'ab') as f:
+                        f.write(b'pckbd_kbd_read_status 0x18\n')
+            with self.assertRaisesRegex(SystemExit, 'PS/2 trace unavailable'):
+                self.keys_run(self.prompt(1) + self.prompt(2), 'Fx', on_key=remove_trace, ps2_flow=True)
+            self.assertEqual(self.record['result']['failed_stage'], 'keys')
+            shutil.rmtree(self.runs)
+
     def test_ps2_flow(self):
         start = self.prompt(1) + self.prompt(2)
         sent = ['sendkey shift-f', 'sendkey x']
 
         def answer(log, line):
-            if line == 'sendkey shift-f\n':
-                with open(os.path.join(os.path.dirname(log), 'ps2.trace'), 'ab') as f:
-                    f.write(b'ps2_keyboard_event k\n' * 4 + b'ps2_read_data k\n' * 3)
-                    f.write(b'ps2_read_data mouse\nps2_read_data k')
-                    if drained:
-                        f.write(b'\n')
+            with open(os.path.join(os.path.dirname(log), 'ps2.trace'), 'ab') as f:
+                if line == 'i /b 0x64\n':
+                    f.write(b'pckbd_kbd_read_status 0x19\n' if busy else b'pckbd_kbd_read_status 0x18\n')
+                elif line == 'sendkey shift-f\n':
+                    for key in (42, 33, 161, 170):
+                        f.write(b'ps2_keyboard_event k lnx %d down %d\n' % (key & 127, key < 128))
+                        if key != 170 or drained:
+                            f.write(b'ps2_read_data k\npckbd_kbd_read_data 0x%02x\n' % key)
 
         self.assertEqual(self.keys_run(start, 'Fx'), sent)
         self.assertNotIn('-trace', self.record['qemu']['args'])
         shutil.rmtree(self.runs)
-        drained = True
+        busy, drained = True, True
+        with self.assertRaisesRegex(SystemExit, 'PS/2 trace did not drain'):
+            self.keys_run(start, 'Fx', on_key=answer, ps2_flow=True)
+        self.assertNotIn('sendkey', self.process.stdin.getvalue())
+        shutil.rmtree(self.runs)
+        busy = False
         self.assertEqual(self.keys_run(start, 'Fx', on_key=answer, ps2_flow=True), sent)
         self.assertTrue(self.record['ps2_flow'])
         shutil.rmtree(self.runs)
         drained = False
-        with self.assertRaisesRegex(SystemExit, 'PS/2 input did not drain'):
+        with self.assertRaisesRegex(SystemExit, 'PS/2 trace did not drain'):
             self.keys_run(start, 'Fx', on_key=answer, ps2_flow=True)
         self.assertEqual(self.record['result']['failed_stage'], 'keys')
-        self.assertEqual(self.process.stdin.getvalue(), 'sendkey shift-f\n')
+        self.assertAlmostEqual(self.elapsed, 1, delta=0.011)
+        self.assertEqual([s for s in self.process.stdin.getvalue().splitlines() if s.startswith('sendkey')], sent[:1])
 
     def keys_run(self, data, keys, on_key=None, later=(), serves=True, finish_after=None, ps2_flow=False):
         """A live fake QEMU on a fake clock that only sleeping advances; the run's deadline is at 1.0. `later`
@@ -439,6 +496,7 @@ class SerialEvidence(Fixture):
 
         def sleep(seconds):
             clock[0] += seconds
+            self.elapsed = clock[0]
             while later and clock[0] >= later[0][0]:
                 with open(self.process.log_path, 'ab') as f:
                     f.write(later.pop(0)[1])

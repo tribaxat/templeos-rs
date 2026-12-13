@@ -83,6 +83,7 @@ def check(name, log, steps):
         pos = at + len(step)
     if 'halted' in view[pos:] or 'panic' in view:
         fail(name, log, 'the kernel went on after the final halt, or panicked')
+    return view[pos:]
 
 
 def number(name, log, pattern, lo, hi):
@@ -111,7 +112,9 @@ def boot(name, qemu_args, fault, steps=None):
             steps[-2:-2] = [f'cr2=0x{int(target.group(1), 16):016x}' if target else 'writing to unmapped address']
         check(name, log, steps)
     else:
-        check(name, log, BRING_UP + TASKS)
+        tail = check(name, log, BRING_UP + TASKS)
+        if not re.search(r'(?m)^reset: (?:ACPI reset register|keyboard controller|triple fault)\r?$', tail):
+            fail(name, log, 'no reset after 392')
         # QEMU's emulated timer loses ticks on a Windows host (28 to 76 of 100 were seen, and 6 right
         # after the firmware read the 55 MB RAM disk image), so only the hardware-assisted machine must
         # count every one. No machine may count too many, and every machine must tick.
@@ -122,9 +125,6 @@ def boot(name, qemu_args, fault, steps=None):
 
 
 plain = {}
-if sys.argv[1:] == ['--smoke']:
-    boot('WHPX smoke', '-accel whpx', '')
-    sys.exit(0)
 
 
 def machine(args, steps):
@@ -135,35 +135,39 @@ def machine(args, steps):
         fail(args, log, 'q35 has an MCFG table, which the kernel did not find')
 
 
-if sys.argv[1:2] == ['--typing']:
-    variants = {'smp4': '-smp 4', 'ram5g': '-m 5120', 'q35': '-machine q35',
-                'ram256': '-m 256', 'cpu-max': '-cpu max', 'whpx': '-accel whpx'}
-    args = variants.get(sys.argv[2]) if len(sys.argv) in (3, 4) else None
-    count = sys.argv[3] if len(sys.argv) == 4 else '1'
-    # TOS_SMP changes every set-up, so a run under it would not be the gate's configuration.
-    if SMP or (args, None) not in MACHINES or not (count.isascii() and count.isdigit() and 0 < int(count) <= 50):
-        sys.exit('Choose one typing configuration, a count of 1 to 50, and unset TOS_SMP.\n' + __doc__)
-    for i in range(int(count)):
-        machine(args, None)
-        print(f'typing {sys.argv[2]}: {i + 1} of {count} passed', flush=True)
-    sys.exit(0)
-if sys.argv[1:]:
-    sys.exit(__doc__)
+if __name__ == '__main__':
+    if sys.argv[1:] == ['--smoke']:
+        boot('WHPX smoke', '-accel whpx', '')
+        sys.exit(0)
+    if sys.argv[1:2] == ['--typing']:
+        variants = {'smp4': '-smp 4', 'ram5g': '-m 5120', 'q35': '-machine q35',
+                    'ram256': '-m 256', 'cpu-max': '-cpu max', 'whpx': '-accel whpx'}
+        args = variants.get(sys.argv[2]) if len(sys.argv) in (3, 4) else None
+        count = sys.argv[3] if len(sys.argv) == 4 else '1'
+        # TOS_SMP changes every set-up, so a run under it would not be the gate's configuration.
+        if SMP or (args, None) not in MACHINES or not (count.isascii() and count.isdigit() and 0 < int(count) <= 50):
+            sys.exit('Choose one typing configuration, a count of 1 to 50, and unset TOS_SMP.\n' + __doc__)
+        for i in range(int(count)):
+            machine(args, None)
+            print(f'typing {sys.argv[2]}: {i + 1} of {count} passed', flush=True)
+        sys.exit(0)
+    if sys.argv[1:]:
+        sys.exit(__doc__)
 
-for fault in sorted(FAULTS) + ['throw']:
-    boot(f'fault {fault}', '', fault)
-for args, steps in MACHINES:
-    machine(args, steps)
-os.environ['TOS_QEMU_ARGS'], os.environ['KERNEL_FAULT'] = SMP.strip(), ''
-check('jobs', run_kernel.run(120, keys=None, test=os.path.join(run_kernel.HERE, 'test_jobs.HC'), batch=plain), JOBS)
-print('ok   jobs')
-os.environ['TOS_QEMU_ARGS'] = '-accel whpx' + SMP
-log = run_kernel.run(150, keys=DBG_KEYS, batch=plain)
-pos = 0
-for step in DBG:
-    at = log.find(step, pos)
-    if at < 0:
-        fail('debugger', log, f'{step!r} is missing or out of order')
-    pos = at + len(step)
-print('ok   debugger')
-print('kernel boot ok')
+    for fault in sorted(FAULTS) + ['throw']:
+        boot(f'fault {fault}', '', fault)
+    for args, steps in MACHINES:
+        machine(args, steps)
+    os.environ['TOS_QEMU_ARGS'], os.environ['KERNEL_FAULT'] = SMP.strip(), ''
+    check('jobs', run_kernel.run(120, keys=None, test=os.path.join(run_kernel.HERE, 'test_jobs.HC'), batch=plain), JOBS)
+    print('ok   jobs')
+    os.environ['TOS_QEMU_ARGS'] = '-accel whpx' + SMP
+    log = run_kernel.run(150, keys=DBG_KEYS, batch=plain)
+    pos = 0
+    for step in DBG:
+        at = log.find(step, pos)
+        if at < 0:
+            fail('debugger', log, f'{step!r} is missing or out of order')
+        pos = at + len(step)
+    print('ok   debugger')
+    print('kernel boot ok')

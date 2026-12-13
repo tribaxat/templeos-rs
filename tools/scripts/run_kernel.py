@@ -338,23 +338,75 @@ def key_tokens(keys):
         i = j + 1
 
 
-def ps2_drained(path, start, count):
-    """Each matrix key press and release translates to one byte. Ignore earlier traffic,
-    mouse reads and incomplete trace lines."""
+def ps2_drained(path, start, size):
+    """The matrix uses keys whose Linux key numbers equal translated set 1 make bytes.
+    Only a keyboard dequeue followed by its matching controller byte consumes an event.
+    A read with nothing outstanding cannot pay for a later release."""
     with open(path, 'rb') as f:
         f.seek(start)
         keyboard = None
-        events = reads = 0
+        down, expected = [], []
+        reading = False
+        events = 0
         for line in f:
             if not line.endswith(b'\n'):
-                break
+                return False
             fields = line.split()
-            if len(fields) >= 2 and fields[0] == b'ps2_keyboard_event':
-                keyboard = fields[1]
+            if fields[:1] == [b'ps2_keyboard_event']:
+                if (len(fields) < 6 or fields[2] != b'lnx' or not fields[3].isdigit()
+                        or fields[4] != b'down' or fields[5] not in (b'0', b'1')
+                        or keyboard not in (None, fields[1])):
+                    raise SystemExit('keys: unexpected PS/2 trace event')
+                keyboard, code = fields[1], int(fields[3])
+                if events < size and fields[5] == b'1':
+                    down.append(code)
+                    expected.append(code)
+                elif events >= size and fields[5] == b'0' and down and down.pop() == code:
+                    expected.append(code | 0x80)
+                else:
+                    raise SystemExit('keys: unexpected PS/2 trace chord')
                 events += 1
-            elif fields == [b'ps2_read_data', keyboard]:
-                reads += 1
-        return events == reads == count
+            elif reading and fields[:1] == [b'pckbd_kbd_read_data']:
+                if expected and fields[1:] == [b'0x%02x' % expected[0]]:
+                    expected.pop(0)
+            reading = fields == [b'ps2_read_data', keyboard]
+        return events == 2 * size and not expected
+
+
+def ps2_empty(p, trace, end):
+    """Read i8042 status without consuming data. Ignore status samples before the query."""
+    with open(trace, 'rb') as f:
+        f.seek(0, os.SEEK_END)
+        p.stdin.write('i /b 0x64\n')
+        p.stdin.flush()
+        while p.poll() is None and time.monotonic() < end:
+            pos = f.tell()
+            line = f.readline()
+            if not line.endswith(b'\n'):
+                f.seek(pos)
+                time.sleep(0.01)
+                continue
+            status = re.fullmatch(rb'pckbd_kbd_read_status 0x([0-9a-f]{2})', line.strip())
+            if status:
+                return None if int(status[1], 16) & 1 else f.tell()
+    return None
+
+
+def ps2_wait(p, trace, pending, end):
+    """Start empty and check for an empty output buffer after the last translated
+    release. HMP reads status (port 0x64), never data (0x60), so it consumes no key."""
+    try:
+        if pending is None:
+            p.stdin.write('trace-event pckbd_kbd_read_data on\ntrace-event pckbd_kbd_read_status on\n')
+        while p.poll() is None and time.monotonic() < end:
+            if pending is None or ps2_drained(trace, *pending):
+                start = ps2_empty(p, trace, end)
+                if start is not None:
+                    return start
+            time.sleep(0.01)
+    except OSError as exc:
+        raise SystemExit(f'keys: PS/2 trace unavailable: {exc}') from exc
+    raise SystemExit('keys: PS/2 trace did not drain before QEMU stopped or the deadline')
 
 
 def final_frame(text, marker):
@@ -573,19 +625,17 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
                         continue
                     # #214: a busy guest can fall behind QEMU's finite PS/2 queue.
                     # Gate the next chord, not the final Return that reboots.
-                    if pending:
-                        while not ps2_drained(trace, *pending):
-                            if p.poll() is not None or time.monotonic() >= end:
-                                stage = 'keys'
-                                raise SystemExit(f'keys: PS/2 input did not drain before {key!r}')
-                            time.sleep(0.01)
+                    if ps2_flow and key[0] != '\x02':
+                        stage = 'keys'
+                        start = ps2_wait(p, trace, pending, end)
+                        stage = 'run'
                     if p.poll() is not None or time.monotonic() >= end:
                         stage = 'keys'
                         raise SystemExit(f'keys: QEMU ended or the deadline passed before {key!r} was typed')
                     before = readiness(read_log(log), ready[0]) if key == '\x14' else None
                     name = KEYS.get(key, 'shift-' + key.lower() if key.isupper() else key)
                     if ps2_flow and key[0] != '\x02':
-                        pending = os.path.getsize(trace), 2 * len(name.split('-'))
+                        pending = start, len(name.split('-'))
                     p.stdin.write(key[1:] + '\n' if key[0] == '\x02' else f'sendkey {name}\n')
                     p.stdin.flush()
                     time.sleep(0.15)   # QEMU holds a key down for 100 ms
@@ -596,6 +646,9 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
                         raise SystemExit(f'keys: no prompt from the terminal <CTRL-ALT-T> opened; '
                                          f'the rest of the keys was not typed')
                 typed = None
+        if ps2_flow and not os.path.isfile(trace):
+            stage = 'keys'
+            raise SystemExit('keys: QEMU did not create the PS/2 trace')
         timed_out = not complete and p.poll() is None
         if timed_out or complete:
             if shot:
