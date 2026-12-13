@@ -2108,12 +2108,20 @@ impl Desk {
         } else {
             dy * i64::from(edges & BOTTOM != 0)
         };
-        self.resize(slot, w + dw, h + dh);
+        let resized = self.resize(slot, w + dw, h + dh);
         let Some(win) = self.window(slot) else { return };
         let (nw, nh) = (win.w as i64, win.h as i64);
-        if edges & (LEFT | TOP) != 0 {
-            let nx = if edges & LEFT != 0 { x + w - nw } else { win.x };
-            let ny = if edges & TOP != 0 { y + h - nh } else { win.y };
+        let menu = win.kind == WS_MENU;
+        // Use the grab frame even if set_size restored the menu's parent anchor.
+        let (ox, oy) = if menu { (x, y) } else { (win.x, win.y) };
+        let nx = if edges & LEFT != 0 { x + w - nw } else { ox };
+        let ny = if edges & TOP != 0 { y + h - nh } else { oy };
+        if menu {
+            // Clamp without rewriting the offset used by keyboard resize.
+            if resized && (nx, ny) != (win.x, win.y) {
+                self.place(slot, nx, ny);
+            }
+        } else if edges & (LEFT | TOP) != 0 {
             self.move_to(slot, nx, ny);
         }
     }
@@ -5587,6 +5595,64 @@ mod tests {
         d.close(c);
         d.scan(0xb8);
         assert_eq!(d.focus(), Some(p));
+    }
+
+    #[test]
+    fn menu_drag_keeps_opposite_edges_until_work_area_clamps() {
+        let bottom = 480 - PANEL;
+        let x = 640 - 192 - 2 * BORDER;
+        let y = bottom - 62 - TITLE - BORDER;
+        for (at, dx, dy, left, top) in [
+            ((x + 50, bottom - 1), 0, -8, 0, 0),
+            ((x + 50, y + 1), 0, 8, 0, 8),
+            ((639, y + 40), -8, 0, 0, 0),
+            ((x + 1, y + 40), 8, 0, 8, 0),
+            ((639, bottom - 1), -8, -8, 0, 0),
+            ((x + 1, bottom - 1), 8, -8, 8, 0),
+            ((639, y + 1), -8, 8, 0, 8),
+            ((x + 1, y + 1), 8, 8, 8, 8),
+        ] {
+            let (mut d, p) = one_window();
+            let m = d.create_child(1, p, WS_MENU, [500, 300, 184, 54]).unwrap();
+            d.key(K_DOWN, ALT | SHIFT);
+            d.key(K_RIGHT, ALT | SHIFT);
+            assert_eq!(geometry(&d, m), (x, y, 192, 62));
+            to_at(&mut d, at);
+            d.pointer(0, 0, 1);
+            d.pointer(dx, dy, 1);
+            let shrunk = (
+                x + left,
+                y + top,
+                192 - dx.unsigned_abs() as usize,
+                62 - dy.unsigned_abs() as usize,
+            );
+            assert_eq!(geometry(&d, m), shrunk, "{at:?}");
+            d.pointer(-dx, -dy, 1);
+            assert_eq!(geometry(&d, m), (x, y, 192, 62), "{at:?}");
+            d.pointer(dx, dy, 1);
+            d.pointer(0, 0, 0);
+            assert_eq!(geometry(&d, m), shrunk, "{at:?}");
+        }
+    }
+
+    #[test]
+    fn menu_bottom_drag_clamps_then_returns_to_grab_frame() {
+        for kind in [WS_MENU, WS_CHILD, WS_MODAL] {
+            let (mut d, p) = one_window();
+            let m = d.create_child(1, p, kind, [20, 20, 184, 54]).unwrap();
+            let (x, y, _, _) = geometry(&d, m);
+            to_at(&mut d, (x + 50, y + TITLE + 54 + BORDER - 1));
+            d.pointer(0, 0, 1);
+            d.pointer(0, 8, 1);
+            assert_eq!(geometry(&d, m), (x, y, 184, 62));
+            let extra = 480 - PANEL - (y + TITLE + 62 + BORDER) + 8;
+            d.pointer(0, extra, 1);
+            let shift = if kind == WS_MENU { 8 } else { 0 };
+            assert_eq!(geometry(&d, m), (x, y - shift, 184, 62 + extra as usize));
+            d.pointer(0, -extra, 1);
+            d.pointer(0, 0, 0);
+            assert_eq!(geometry(&d, m), (x, y, 184, 62));
+        }
     }
 
     #[test]

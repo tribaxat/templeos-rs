@@ -269,8 +269,13 @@ def menus():
             mon('mouse_button 0'), f'\x05win 1 at {x - BORDER},{bottom - 136 - TITLE} size 416x194\n',
             key('tab'), key('ret'), wait('popup 8 row 0'), key('down'), key('down'),
             wait('popup 8 row 2'), key('alt-shift-down'), wait('popup 8 resize 184x62'),
+            # Shrink from the bottom and reverse the drag. The top stays put.
+            move(0, 136 + TITLE // 2 - 1), mon('mouse_button 1'),
+            move(0, -8), wait('popup 8 resize 184x54'),
+            move(0, 8), wait('popup 8 resize 184x62'), mon('mouse_button 0'),
+            # Keyboard shrink returns to the requested parent anchor.
             key('alt-shift-up'), wait('popup 8 resize 184x54'),
-            move(0, 136 + TITLE // 2 - BORDER - 11), click,
+            move(0, 1 - BORDER - 11), click,
             wait('menu 8 trigger 2 action 2 sort Some(1)'),
             # Press Open, move with the button held to Properties and release.
             key('ret'), wait('popup 9 row 0'), move(0, -36), mon('mouse_button 1'),
@@ -287,9 +292,12 @@ def menus():
             raise SystemExit(f'GUI14 menus scale {scale}: wrong context menu anchor')
         grown = f'win 9 at {x + 16},{edge_y - 8} size 184x62'
         restored = f'win 9 at {x + 16},{edge_y} size 184x54'
-        before, _, after = log.partition(grown)
-        if restored not in before or restored not in after:
-            raise SystemExit(f'GUI14 menus scale {scale}: wrong grow or shrink at panel')
+        dragged = f'win 9 at {x + 16},{edge_y - 8} size 184x54'
+        remaining = log
+        for frame in (restored, grown, dragged, grown, restored):
+            _, found, remaining = remaining.partition(frame)
+            if not found:
+                raise SystemExit(f'GUI14 menus scale {scale}: missing resize step {frame}')
         actions = re.findall(r'proc 1: menu ([0-9]+) trigger', log)
         if actions != [str(i) for i in range(1, 10)] or 'popup 6 row' in log:
             raise SystemExit(f'GUI14 menus scale {scale}: unexpected dismissals {actions}')
