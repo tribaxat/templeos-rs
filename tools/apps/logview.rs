@@ -114,8 +114,9 @@ fn main() -> u32 {
             Ok(_) if lines.is_empty() => format!("No visible records"),
             Ok(_) if found.is_empty() => format!("No matches  -  Esc to clear"),
             Ok(_) => format!(
-                "{} records    Page {} of {}",
+                "{} record{}    Page {} of {}",
                 found.len(),
+                if found.len() == 1 { "" } else { "s" },
                 index + 1,
                 total.div_ceil(rows)
             ),

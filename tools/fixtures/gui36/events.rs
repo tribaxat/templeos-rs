@@ -117,6 +117,8 @@ fn queued_shrink() {
         ]
     );
     assert_eq!(run(Some(sys::E_BADHANDLE), &[CLEAR, CLOSE]).0, 1);
+    // A rejected draw with no pending resize must not wait forever.
+    assert_eq!(run(Some(E_INVAL), &[CLEAR]).0, 1);
 }
 
 #[test]
