@@ -4730,6 +4730,20 @@ mod tests {
     }
 
     #[test]
+    fn stale_child_id_misses_reused_slot() {
+        let (mut d, p) = one_window();
+        let r = [0, 0, 8, 8];
+        let old = d.create_child(1, p, WS_MENU, r).unwrap();
+        let old_id = d.window(old).unwrap().id;
+        assert_eq!(d.slot(old_id), Some(old));
+        d.close(old);
+        let new = d.create_child(1, p, WS_CHILD, r).unwrap();
+        assert_eq!(new, old);
+        assert_eq!(d.slot(old_id), None);
+        assert_eq!(d.slot(d.window(new).unwrap().id), Some(new));
+    }
+
+    #[test]
     fn transient_group() {
         let (mut d, p) = one_window();
         let r = [-10, 8, 72, 40];
