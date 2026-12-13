@@ -32,13 +32,13 @@ Write the block to a file with Write or Edit. Use numbered lists, not task-list 
 
 ## 3. Merge without losing anyone's text
 
-Save the present body to a file (`gh issue view N --json body -q .body`), or use an empty file for a new issue. Then run:
+Save the present body to a file (`gh issue view N --json body -q .body`), or use an empty file for a new issue. The capture appends one newline that the issue does not hold: drop it before merging, so repeated updates do not grow the body. Then run:
 
 ```sh
 py -I .claude/skills/issues/block.py CURRENT BLOCK OUT
 ```
 
-It replaces only the text between its two markers and keeps everything else byte for byte. Exit 3 means the issue already holds this block: publish nothing. Exit 2 means it refused, because markers are damaged or someone edited the block by hand. Read that edit, carry what still holds into the new block or into the text outside it, and only then use `--replace-edited`. Never rewrite a body by hand, and never edit or delete a comment.
+It replaces only the text between its two markers and keeps everything else byte for byte. Exit 3 means the issue already holds this block: publish nothing. Exit 2 means it refused, because markers are damaged or someone edited the block by hand. Read that edit, carry what still holds into the new block or into the text outside it, and only then use `--replace-edited`. For damaged markers, publish nothing and report the refusal to the user, who repairs the body. Never rewrite a body by hand, and never edit or delete a comment.
 
 ## 4. Publish with --apply
 

@@ -307,6 +307,16 @@ def shared_inputs(mine, theirs):
     return sorted({a if len(a) >= len(b) else b for a in mine for b in theirs if meet(a, b) or meet(b, a)})
 
 
+def plan_path(arg):
+    """`arg` as git names it: './', '..', a wrong case or a bare directory must not hide a conflict."""
+    root = Path(ROOT).resolve()
+    full = Path(root, arg).resolve()
+    if not full.is_relative_to(root):
+        raise SystemExit(f'{arg} is outside this checkout.')
+    path = full.relative_to(root).as_posix()
+    return path + '/' if full.is_dir() or arg.endswith(('/', os.sep)) else path
+
+
 def plan_report(groups):
     """The first group is the candidate; every later one is another owner's reservation or edits."""
     mine = plan(groups[0])
@@ -397,6 +407,18 @@ def test():
                                    {'reservation': 3, 'shared': ['klib/src/hid.rs']}]
     assert plan_report([['klib/src/hid.rs'], ['klib/src/hid2.rs'], ['klib/src/hid.rs/']])['conflicts'] == []
     assert shared_inputs(['kernel/'], ['kernel/src/cpu.rs', 'klib/src/app.rs']) == ['kernel/src/cpu.rs']
+    # Every spelling of a path is one reservation; the case variant only on a case-blind file system.
+    spellings = ['./klib/src/hid.rs', 'klib/src/../src/hid.rs', 'klib/src/hid.rs']
+    if Path(ROOT, 'KLIB').exists():
+        spellings.append('Klib/src/hid.rs')
+    assert {plan_path(p) for p in spellings} == {'klib/src/hid.rs'}
+    assert plan_path('klib/src') == plan_path('klib/src/') == 'klib/src/' and plan_path('klib/new/') == 'klib/new/'
+    try:
+        plan_path('../elsewhere.rs')
+    except SystemExit as error:
+        assert 'outside' in str(error)
+    else:
+        raise AssertionError('accepted a path outside the checkout')
     # The preflight leads every selection that boots the volume, and no other.
     assert with_sdk(gates(['tools/sdk/tos.rs']))[0] == SDK_CHECK
     assert with_sdk(gates(['tools/sdk/tos.rs'], focus=True))[0] == SDK_CHECK
@@ -533,7 +555,7 @@ if __name__ == '__main__':
             if arg == '--':
                 groups.append([])
             else:
-                groups[-1].append(arg.replace(os.sep, '/'))
+                groups[-1].append(plan_path(arg))
         # No candidate path: this branch's actual edits, to compare with what was reserved.
         groups[0] = groups[0] or sorted(changed())
         report = plan_report(groups)
