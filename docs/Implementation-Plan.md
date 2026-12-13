@@ -29,6 +29,8 @@ Phases 0 to 7 and 9 to 11 are done. Phase 8 physical validation waits for Phase 
 - Phase 13 is in progress. The [scripted AD20 chain](AD20-Product.md) passes with a fixture supervisor. The [release session](AD20-Product.md#installed-release-session) provisions the product apps, serves the workspace panel and supports export and recovery (#543). [Scripted release stability](AD20-Product.md#release-stability-at-b9464fee) passed on `b9464fee`. Two-service coverage and the live Codex workflow remain open (#65). AD21 waits for phase 8 and explicit hardware authorization.
 - [Phase 15](Agent-Desktop-Plan.md#phase-15-third-party-wasi-applications) is planned after AD20. AD26 and its first three follow-ups cover the runner, compatibility measurements, offline workflows and module packages. Browser evaluation is optional.
 
+- The opt-in [OpenCode pilot](Agent-Desktop-Plan.md#opencode-pilot-alongside-phase-13) is tracked as AD33 (#618) and can proceed alongside Phase 13. The scripted proof of concept passed on installed QEMU. Live sign-in and the AD20 fault-and-repair comparison remain open.
+
 ## Change from the first plan
 
 `Adam/Gr/GrAsm.HC` and `Adam/Gr/GrTextBase.HC` contain `asm{}` blocks and are compiled at every boot. The assembler is therefore needed in phase 4, not phase 5. It has moved.
