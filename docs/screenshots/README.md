@@ -7,6 +7,14 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-13 22:50:06 | [2026-12-13-225006-ad12-editor-1920x1080.png](2026-12-13-225006-ad12-editor-1920x1080.png) | 8348143ad699 | `target/ad12edit/1920x1080.ppm` | #376 Editor remains open after switching files and resizing |
+| 2026-12-13 22:48:22 | [2026-12-13-224822-ad12-editor-1920x1080-asks.png](2026-12-13-224822-ad12-editor-1920x1080-asks.png) | 227164114b37 | `target/ad12edit/1920x1080-asks.ppm` | #376 Editor prompts before closing unsaved text |
+| 2026-12-13 22:46:59 | [2026-12-13-224659-ad12-editor-1280x800.png](2026-12-13-224659-ad12-editor-1280x800.png) | 4e3a70f20418 | `target/ad12edit/1280x800.ppm` | #376 Editor remains open after switching files and resizing |
+| 2026-12-13 22:45:16 | [2026-12-13-224516-ad12-editor-1280x800-asks.png](2026-12-13-224516-ad12-editor-1280x800-asks.png) | c721373cdc00 | `target/ad12edit/1280x800-asks.ppm` | #376 Editor prompts before closing unsaved text |
+| 2026-12-13 22:37:11 | [2026-12-13-223711-gui25-1920x1080.png](2026-12-13-223711-gui25-1920x1080.png) | d26338beb30f | `target/ad12shell/1920x1080.ppm` | #376 Eve desktop at the end of the installed shell scenario |
+| 2026-12-13 22:37:08 | [2026-12-13-223708-gui25-launcher-960.png](2026-12-13-223708-gui25-launcher-960.png) | 1f4d5a024d81 | `target/ad12shell/launcher-960.ppm` | #376 Installed Eve shell showing launcher during screenshot checks |
+| 2026-12-13 22:35:03 | [2026-12-13-223503-gui25-1280x800.png](2026-12-13-223503-gui25-1280x800.png) | 4e0041279644 | `target/ad12shell/1280x800.ppm` | #376 Eve desktop at the end of the installed shell scenario |
+| 2026-12-13 22:35:00 | [2026-12-13-223500-gui25-launcher-1280.png](2026-12-13-223500-gui25-launcher-1280.png) | 72f2a9d598fa | `target/ad12shell/launcher-1280.ppm` | #376 Installed Eve shell showing launcher during screenshot checks |
 | 2026-12-13 21:08:01 | [2026-12-13-210801-gui50-build-built.png](2026-12-13-210801-gui50-build-built.png) | 12c16e8f2950 | `target/ad17local/build-built.ppm` | #486 Local build diagnostics and corrected guest application |
 | 2026-12-13 21:07:18 | [2026-12-13-210718-gui50-build-error.png](2026-12-13-210718-gui50-build-error.png) | 1e2b54a5f7b5 | `target/ad17local/build-error.ppm` | #486 Local build diagnostics and corrected guest application |
 | 2026-12-13 21:05:09 | [2026-12-13-210509-gui50-terminal.png](2026-12-13-210509-gui50-terminal.png) | da0bcdb0be9b | `target/ad26/terminal.ppm` | #486 WASI commands, cancellation and terminal input |
