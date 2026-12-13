@@ -46,7 +46,10 @@ remain untested.
 Before reading a signature, header or table body, the kernel checks that
 the whole span fits within one ACPI reclaim or ACPI nonvolatile descriptor.
 It rejects holes, conflicting descriptors, arithmetic overflow and spans
-outside the mapping. The [host checks](Commands.md#durability-ahci-usb-audio-and-the-network-device)
+outside the mapping. Both readers check the 20-byte root pointer prefix.
+Revision 0 ends there. For revision 2 or later the kernel checks the
+length field and the entire declared span, including the extended checksum,
+before selecting the root table. The [host checks](Commands.md#durability-ahci-usb-audio-and-the-network-device)
 use synthetic descriptors, including a header that fits while its body
 would extend into MMIO.
 
@@ -86,8 +89,9 @@ iommu: result=Ok(()) cleanup=Ok(())
 
 The WHPX cases below require a healthy compatibility desktop after each
 refusal or shutdown. The host requires the case markers in order before
-the first prompt event, desktop readiness, a reboot request, and a zero
-QEMU exit without timeout in the same run manifest. Run
+the first prompt event. At least two structured prompt events and the
+line `Adam serves` must precede the first reboot event. Plain prompt text
+does not count. The same run must have a zero QEMU exit without timeout. Run
 `py -I tools/scripts/test_iommu_probe.py --host` for synthetic checks
 of the exit and log requirements. The host bounds each boot at 120 seconds. The
 VT-d command waits have a fixed poll limit. HDA uses its existing

@@ -74,7 +74,7 @@ REBOOT = '@TOS-EVENT\t1\tdiagnostic\tinfo\ttermination.reboot\treboot requested'
 def check(case, log, result):
     if result.get('timed_out') is not False or result.get('qemu_exit') != 0 or not result.get('keys_typed'):
         raise AssertionError(f'{case}: incomplete QEMU exit {result}')
-    if 'panic' in log.lower() or 'fault:0x' in log.lower() or not run_kernel.ready_for_keys(log, ('prompt', 2)):
+    if 'panic' in log.lower() or 'fault:0x' in log.lower():
         raise AssertionError(f'{case}: unhealthy boot {log[-1500:]}')
     if case == 'default' and ('iommu:' in log or 'hda:' in log):
         raise AssertionError('default touched fixture')
@@ -82,9 +82,14 @@ def check(case, log, result):
         raise AssertionError('unexpected translation')
     if case == 'abort' and 'iommu: mapped' in log:
         raise AssertionError('abort continued')
-    lines = log.splitlines()
-    if READY not in lines or REBOOT not in lines or not run_kernel.ready_for_keys(
-            log.partition(REBOOT)[0], ('prompt', 2)):
+    lines = log.replace('\r\n', '\n').split('\n')
+    if REBOOT not in lines:
+        raise AssertionError(f'{case}: missing reboot event')
+    before_reboot = lines[:lines.index(REBOOT)]
+    # Require exact protocol lines before consulting the shared decoder, which
+    # also accepts legacy logs containing only plain prompt text.
+    if (before_reboot.count(READY) < 2 or 'Adam serves' not in before_reboot
+            or run_kernel.readiness('\n'.join(before_reboot) + '\n', 'prompt')[0] < 2):
         raise AssertionError(f'{case}: missing readiness or reboot sequence')
     before_ready = iter(lines[:lines.index(READY)])
     for marker in CASES[case]:
@@ -97,7 +102,10 @@ def test_oracle():
     tail = [READY, READY, 'Adam serves', REBOOT]
     good = PASS + tail
     check('whpx', '\n'.join(good), ok)
+    late = PASS + ['prompt', 'prompt', 'Adam serves', REBOOT, READY, READY]
     for lines, result in [(good, dict(ok, timed_out=True)), (good, dict(ok, qemu_exit=1)),
+                          (late, ok), (PASS + [READY, 'Adam serves', REBOOT, READY], ok),
+                          (PASS + [READY, READY, REBOOT, 'Adam serves', REBOOT], ok),
                           (PASS[::-1] + tail, ok), (tail + PASS, ok), (good[:-1], ok)]:
         try:
             check('whpx', '\n'.join(lines), result)

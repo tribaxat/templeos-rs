@@ -35,10 +35,14 @@ fn table(boot: &BootInfo, addr: u64, top: u64) -> Result<&'static [u8], &'static
     Ok(t)
 }
 
+fn root_pointer(boot: &BootInfo, top: u64) -> Result<acpi::Root, &'static str> {
+    acpi_span::rsdp(|len| bytes(boot, boot.acpi_rsdp, len, top))
+}
+
 /// The optional probe requires an unambiguous, checksummed DMAR.
 #[cfg(debug_assertions)]
 pub fn dmar(boot: &BootInfo, top: u64) -> Result<&'static [u8], &'static str> {
-    let root = acpi::rsdp(bytes(boot, boot.acpi_rsdp, HEADER, top)?)?;
+    let root = root_pointer(boot, top)?;
     let t = table(boot, root.addr, top)?;
     if t[..4] != *(if root.entry == 8 { b"XSDT" } else { b"RSDT" })
         || !(t.len() - HEADER).is_multiple_of(root.entry as usize)
@@ -57,7 +61,7 @@ pub fn dmar(boot: &BootInfo, top: u64) -> Result<&'static [u8], &'static str> {
 
 /// Reads the tables the kernel uses, starting at the root pointer the firmware gave.
 pub fn read(boot: &BootInfo, top: u64) -> Result<Tables, &'static str> {
-    let root = acpi::rsdp(bytes(boot, boot.acpi_rsdp, HEADER, top)?)?;
+    let root = root_pointer(boot, top)?;
     let (mut madt, mut hpet, mut mcfg, mut fadt) = (None, Err("no HPET table"), None, None);
     let mut madt_bytes = None;
     let mut ssdt_s5 = Err("no _S5_ in the DSDT or an SSDT");
