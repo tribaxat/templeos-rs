@@ -22,7 +22,7 @@ The full text and the reasons of every decision are in section 10 of [RustPort-P
 | Eve preview and release session (AD20) | D29, I106, I120 | [Checkpoints](Agent-Desktop-Plan.md#eve-developer-preview-1), [acceptance](Hard-Work-Decomposition.md#ad20-65-the-product-scenario), [fixture evidence](AD20-Product.md) |
 | Driver isolation before physical validation | D16, D22, D31 | [Phase order](RustPort-Plan.md#6-phases), [driver isolation](AD22-Driver-Agent.md) |
 | Third-party WASI applications and optional browser | D25, D27, D32 | [Phase 15](Agent-Desktop-Plan.md#phase-15-third-party-wasi-applications), [AD17 runtime](AD17-WASI.md) |
-| Opt-in OpenCode integration for Eve | D33 | [AD33 pilot and QEMU evidence](Agent-Desktop-Plan.md#opencode-pilot-alongside-phase-13) |
+| Retired OpenCode host pilot | D33 | [AD33 QEMU evidence](Agent-Desktop-Plan.md#retired-opencode-host-pilot) |
 | Eve AI independence and provider sign-in | D34 | [Phase 13.5](Agent-Desktop-Plan.md#phase-135-eve-ai-independence) |
 | Application packages: build record, revisions, previous version, export (AD18) | I116, D27, I64 | `docs/AD18-Packages.md`, `docs/AD8-Install.md` |
 | Application services: streams, files, diagnostics (AD7), large files (X1), nested directories (GUI30) | I63, I84, I124 | `docs/AD7-Services.md` |
