@@ -104,6 +104,10 @@ fn main() -> u32 {
         && remove(b"Pkg/App.TXT") == 0
         && remove(b"Pkg") == 0;
     ok &= project_create(b"ws") == 0
+        && project_create(b"ws/src") == 0
+        && project_create(b"ws/src/lib") == 0
+        && project_create(b"ws/none/lib") == E_NOENT
+        && put(b"ws/src/lib/data", KEY)
         && project_create(b"other") == 0
         && put(b"ws/a.txt", b"alpha\n")
         && put(b"other/Key.TXT", KEY)
@@ -149,6 +153,10 @@ fn main() -> u32 {
     verdict(
         b"ad16.readonly",
         run(b"readonly", LAUNCH_CONFINE | LAUNCH_READ_ONLY)
+            && get(b"ws/src/lib/data").as_deref() == Ok(KEY)
+            && remove(b"ws/src/lib/data") == 0
+            && remove(b"ws/src/lib") == 0
+            && remove(b"ws/src") == 0
             && get(b"ws/a.txt").as_deref() == Ok(b"alpha\n"),
     );
 

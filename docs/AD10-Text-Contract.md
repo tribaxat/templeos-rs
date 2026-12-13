@@ -20,11 +20,11 @@ no case on the guest, and one rule is met by the kernel instead of the commands:
   B10, B11, B14 and P04 therefore have empty command stderr on the guest.
 - The service has no symbolic links, permissions or special files, so R02, R12, R18's link
   and the `permission-denied` and `unsupported-type` cases cannot arise.
-- Names are 1 to 37 bytes of `A-Z a-z 0-9 _ . -`, and a file's name may also hold spaces
+- Names are 1 to 37 bytes of `A-Z a-z 0-9 _ . -`. Files and nested directories may also hold spaces
   inside it (`app::file`, #46); any other name is `invalid-name`. Names with control or
   non-ASCII bytes, and so the escaped-name vectors, run on the host only.
-- Its directories are `/` and the projects below it, so `grep -r` descends at most one level
-  on the guest; depth, path-length and width bounds are tested on the host.
+- On the guest, `grep -r` walks projects and nested directories within the [AD7 path limits](AD7-Services.md)
+  of eight components and 75 bytes. The host tests cover the wider traversal bounds.
 - A file holds at most 64 KiB (a larger one is `io-error: resource-limit`) and an
   intermediate pipeline stage at most 1 MiB (shell status 132), so the 64 MiB, 8 MiB and
   1 MiB bounds are reached on the host; the guest shows a 64 KiB file and 1 MiB streams.

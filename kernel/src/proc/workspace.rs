@@ -235,7 +235,7 @@ unsafe fn mkdirs(cx: &dsk::Ctx, dir: &[u8]) -> Result<(), dsk::Throw> {
     }
 }
 
-/// `file_open`'s check of a path to write: a file in a project needs the project, and no
+/// `file_open`'s check of a path to write: a nested file needs its parent, and no
 /// directory may be replaced by a file. `E_NOENT` or `E_EXIST`.
 pub(super) fn writable_path(path: &[u8]) -> Result<(), i64> {
     // SAFETY: `disk`'s context.
@@ -251,10 +251,10 @@ pub(super) unsafe fn writable_in(
     cx: &dsk::Ctx,
     path: &[u8],
 ) -> Result<Result<(), i64>, dsk::Throw> {
-    let project = path[FILES_DIR.len()..].iter().position(|&c| c == b'/');
+    let parent = path[FILES_DIR.len()..].iter().rposition(|&c| c == b'/');
     // SAFETY: the caller's.
     unsafe {
-        if let Some(i) = project
+        if let Some(i) = parent
             && !dsk::is_dir(cx, &path[..FILES_DIR.len() + i])?
         {
             return Ok(Err(E_NOENT));
@@ -267,15 +267,29 @@ pub(super) unsafe fn writable_in(
     }
 }
 
-/// `project_create(name, len)`: makes the project `name`, a directory of the file service.
+fn directory_in(ptr: u64, len: u64) -> Result<Vec<u8>, i64> {
+    if len > app::PATH_MAX as u64 {
+        return Err(E_INVAL);
+    }
+    let mut p = alloc::vec![0; len as usize];
+    copy_in(ptr, &mut p)?;
+    app::directory(&p)?;
+    Ok(p)
+}
+
+/// Make one directory. Only the service root itself may be created implicitly.
 /// `E_EXIST` when a file or directory of that name exists.
 pub(super) fn project_create(ptr: u64, len: u64) -> Result<i64, i64> {
     unconfined()?;
-    let p = name_in(ptr, len)?;
+    let p = directory_in(ptr, len)?;
     let dir = [FILES_DIR, &p, b"/"].concat();
     // SAFETY: `disk`'s context.
     disk(|cx| unsafe {
-        if dsk::file_find(cx, &dir[..dir.len() - 1], null_mut(), 0)? {
+        let path = &dir[..dir.len() - 1];
+        if let Err(e) = writable_in(cx, path)? {
+            return Ok(Err(e));
+        }
+        if dsk::file_find(cx, path, null_mut(), 0)? {
             return Ok(Err(E_EXIST));
         }
         room(cx, DIR_SLACK)?;
@@ -458,6 +472,8 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64, deadline: u64) -> Resu
         let path = path_in(ptr, len)?;
         let rel = &path[FILES_DIR.len()..];
         let slash = rel.iter().position(|&c| c == b'/').ok_or(E_INVAL)?;
+        // AD18 imports only a direct file of the project.
+        app::file(&rel[slash + 1..])?;
         (rel[..slash].to_vec(), Some(read_file(&path, xfile::MAX)?))
     } else {
         (name_in(ptr, len)?, None)
@@ -941,9 +957,9 @@ pub(super) fn app_launch(ptr: u64, len: u64, out: u64, flags: u64) -> Result<i64
 }
 
 /// `dir_list(name, len, buf, cap)` (AD9): the entries of the file service's directory (`len`
-/// 0) or of the project `name`, each a kind byte (`d` a project, `f` a file), the name and a
+/// 0) or of the directory `name`, each a kind byte (`d` a directory, `f` a file), the name and a
 /// NUL, written to `buf`; returns their length. Only names the service admits are listed.
-/// `E_NOENT` without the project, `E_LIMIT` when they pass `cap` (nothing is written).
+/// `E_NOENT` without the directory, `E_LIMIT` when they pass `cap` (nothing is written).
 pub(super) fn dir_list(ptr: u64, len: u64, buf: u64, cap: u64) -> Result<i64, i64> {
     let dir = match len {
         0 => {
@@ -951,7 +967,7 @@ pub(super) fn dir_list(ptr: u64, len: u64, buf: u64, cap: u64) -> Result<i64, i6
             FILES_DIR.to_vec()
         }
         _ => {
-            let n = name_in(ptr, len)?;
+            let n = directory_in(ptr, len)?;
             listable(Some(&n))?;
             [FILES_DIR, &n, b"/"].concat()
         }
@@ -959,28 +975,19 @@ pub(super) fn dir_list(ptr: u64, len: u64, buf: u64, cap: u64) -> Result<i64, i6
     // SAFETY: `disk`'s context.
     let entries = disk(|cx| unsafe {
         let mut out = Vec::new();
-        if !dsk::is_dir(cx, &dir[..dir.len() - 1])? {
+        let dv = dsk::let2drv(cx, dir[0])?;
+        let clus = dsk::name2dir_clus(cx, dv, &dir[2..])?;
+        if clus == 0 {
             // The service's directory appears with its first file; a project must exist.
             return Ok(if len == 0 { Ok(out) } else { Err(E_NOENT) });
         }
-        // Each entry takes at least 3 bytes, so `cap` bounds what is kept, and so does DIR_ENTRIES.
-        let max = DIR_ENTRIES.min(cap as usize / 3);
-        for (dirs, kind) in [(true, b'd'), (false, b'f')] {
-            let names = list(cx, &dir, dirs, max)?;
-            if names.len() > max {
-                return Ok(Err(E_LIMIT));
-            }
-            for n in names {
-                // A project keeps the stricter rule of application names (`app::name`).
-                let ok = if dirs { app::name(&n) } else { app::file(&n) };
-                if ok.is_ok() {
-                    out.push(kind);
-                    out.extend_from_slice(&n);
-                    out.push(0);
-                }
-                if out.len() as u64 > cap {
-                    return Ok(Err(E_LIMIT)); // nothing more is kept than `cap` allows
-                }
+        let Some([dirs, files]) = dsk::red_sea_dir_names(cx, dv, clus, DIR_ENTRIES)? else {
+            return Ok(Err(E_LIMIT));
+        };
+        let rel = &dir[FILES_DIR.len()..];
+        for (names, is_dir) in [(&dirs, true), (&files, false)] {
+            if let Err(e) = app::list_entries(&mut out, rel, names, is_dir, DIR_ENTRIES, cap) {
+                return Ok(Err(e));
             }
         }
         Ok(Ok(out))
@@ -1043,13 +1050,14 @@ fn path_in(ptr: u64, len: u64) -> Result<Vec<u8>, i64> {
 /// # Safety
 /// `cx` is `disk`'s context.
 unsafe fn has_history(cx: &dsk::Ctx, path: &[u8]) -> Result<bool, dsk::Throw> {
-    // SAFETY: the caller's.
-    unsafe { dsk::is_dir(cx, &[HISTORY, &path[FILES_DIR.len()..]].concat()) }
+    let p = &path[FILES_DIR.len()..];
+    // SAFETY: the caller's. Only projects own history.
+    unsafe { Ok(!p.contains(&b'/') && dsk::is_dir(cx, &[HISTORY, p].concat())?) }
 }
 
 /// `file_remove(name, len)` (AD10, docs/AD10-Files-Contract.md): removes the file `name`, or
-/// the project `name` when it holds no entry at all, in one transaction. `E_NOENT` when there
-/// is neither, `E_EXIST` for a project that holds an entry (a hidden one included, which
+/// the directory `name` when it holds no entry at all, in one transaction. `E_NOENT` when there
+/// is neither, `E_EXIST` for a directory that holds an entry (a hidden one included, which
 /// compatibility code can make), so nothing is ever left allocated without its directory, and
 /// `E_RIGHTS` for a project with checkpoints (`has_history`).
 pub(super) fn file_remove(ptr: u64, len: u64) -> Result<i64, i64> {
@@ -1074,44 +1082,63 @@ pub(super) fn file_remove(ptr: u64, len: u64) -> Result<i64, i64> {
     })?
 }
 
-/// `file_rename(from, flen, to, tlen)` (AD10): gives the file or project `from` the path `to`
+/// A longer directory name must not put descendants beyond the service path limit.
+/// One budget covers files and directories across the whole subtree.
+///
+/// # Safety
+/// `cx` is `disk`'s context.
+unsafe fn fits(cx: &dsk::Ctx, root: &[u8], new_len: usize) -> Result<bool, dsk::Throw> {
+    let room = FILES_DIR.len() + app::PATH_MAX - new_len;
+    // SAFETY: both paths were validated under FILES_DIR and the disk context is live.
+    unsafe {
+        let dv = dsk::let2drv(cx, root[0])?;
+        let clus = dsk::name2dir_clus(cx, dv, &root[2..])?;
+        dsk::red_sea_tree_fits(cx, dv, clus, DIR_ENTRIES, room, |n| app::file(n).is_ok())
+    }
+}
+
+/// `file_rename(from, flen, to, tlen)` (AD10): gives the file or directory `from` the path `to`
 /// in one transaction, so after a crash it lies under one of the two. Within one directory
 /// the entry is renamed in place (`dsk::rename`), a project with its files; a file moved to
 /// another directory is written there and deleted here, at most `FILE_MAX` bytes (`E_LIMIT`).
-/// A file `to` is replaced. `E_NOENT` without `from` or `to`'s project, `E_EXIST` when `to`
-/// is a directory or a project would replace a file, `E_INVAL` for a project moved into one,
+/// A file `to` is replaced. `E_NOENT` without `from` or `to`'s parent, `E_EXIST` when `to`
+/// is a directory or a directory would replace a file, `E_INVAL` for changing its parent,
 /// `E_RIGHTS` for a project with checkpoints (`has_history`).
 pub(super) fn file_rename(from: u64, flen: u64, to: u64, tlen: u64) -> Result<i64, i64> {
     let (a, b) = (path_in(from, flen)?, path_in(to, tlen)?);
-    let dir_of = |p: &[u8]| p[..p.iter().rposition(|&c| c == b'/').unwrap_or(0) + 1].to_vec();
-    let name_of = |p: &[u8]| p[dir_of(p).len()..].to_vec();
+    let split = |p: &[u8]| p.iter().rposition(|&c| c == b'/').unwrap_or(0);
+    let same = a[..split(&a)] == b[..split(&b)];
+    let confined = cur(state()).confine.is_some();
     // SAFETY: `disk`'s context.
     disk(|cx| unsafe {
-        let project = dsk::is_dir(cx, &a)?;
-        if !project && !dsk::file_find(cx, &a, null_mut(), 0)? {
+        let directory = dsk::is_dir(cx, &a)?;
+        if !directory && !dsk::file_find(cx, &a, null_mut(), 0)? {
             return Ok(Err(E_NOENT));
         }
         if a == b {
             return Ok(Ok(0));
         }
-        if project && (dir_of(&b) != FILES_DIR || app::name(&b[FILES_DIR.len()..]).is_err()) {
-            return Ok(Err(E_INVAL)); // a project stays at the top and keeps `app::name`
+        if directory && (!same || app::directory(&b[FILES_DIR.len()..]).is_err()) {
+            return Ok(Err(E_INVAL));
         }
-        if project && has_history(cx, &a)? {
+        if directory && has_history(cx, &a)? {
             return Ok(Err(E_RIGHTS));
         }
         if let Err(e) = writable_in(cx, &b)? {
             return Ok(Err(e));
         }
         let taken = dsk::file_find(cx, &b, null_mut(), 0)?;
-        if project && taken {
+        if directory && taken {
             return Ok(Err(E_EXIST));
         }
-        if dir_of(&a) == dir_of(&b) {
+        if same {
+            if directory && b.len() > a.len() && !fits(cx, &a, b.len())? {
+                return Ok(Err(E_LIMIT));
+            }
             if taken {
                 dsk::del(cx, &b, false, false)?;
             }
-            return match dsk::rename(cx, &a, &name_of(&b))? {
+            return match dsk::rename(cx, &a, &b[split(&b) + 1..])? {
                 true => Ok(Ok(0)),
                 false => Err(dsk::Throw::File), // checked above; abandon what `del` staged
             };
@@ -1120,7 +1147,12 @@ pub(super) fn file_rename(from: u64, flen: u64, to: u64, tlen: u64) -> Result<i6
             Ok(d) => d,
             Err(e) => return Ok(Err(e)),
         };
-        room(cx, blocks(data.len()))?;
+        let reserve = if confined {
+            RESERVE + dir_blocks(cx, &b[..split(&b)])? + 1
+        } else {
+            0
+        };
+        room(cx, blocks(data.len()) + reserve)?;
         if dsk::file_write(cx, &b, &data, 0, 0)? == 0 {
             return Err(dsk::Throw::File);
         }

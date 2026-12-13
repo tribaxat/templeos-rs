@@ -62,8 +62,13 @@ SEED = (f'U8 *b=CAlloc({(4 << 20) + 1}),*s;\nI64 n=0,z;\n'
         + ''.join(f'DirMk("C:/Modern/{d}");\n' for d in (
             'Files/Large', 'Files/Packed', 'Files/Odd', 'Apps', 'Apps/Alias', 'Apps/Tamp', 'Apps/Sub', 'Apps/Sub/D',
             'Apps/Dot', 'Apps/Clash', 'Apps/Clash/App.ELF', 'Files/Clash', 'Files/Clash/A.TXT', 'History',
-            'History/Clash', 'History/Clash/1'))
-        + f'n+=FileWrite("C:/Modern/Files/Large/Big.TXT",b,{(4 << 20) + 1})>0;\n'
+            'History/Clash', 'History/Clash/1', 'Files/Long', 'Files/Long/abcdefghijklmnopqrstuvwxyz0123456789',
+            *('Files/Deep' + '/d' * i for i in range(8))))
+        # Reachable parents with children outside AD7's depth and path byte limits.
+        + 'n+=FileWrite("C:/Modern/Files/Deep/d/d/d/d/d/d/d/x","x",1)>0;\n'
+        'n+=FileWrite("C:/Modern/Files/Long/abcdefghijklmnopqrstuvwxyz0123456789/'
+        'abcdefghijklmnopqrstuvwxyz0123456789","x",1)>0;\n'
+        f'n+=FileWrite("C:/Modern/Files/Large/Big.TXT",b,{(4 << 20) + 1})>0;\n'
         'n+=FileWrite("C:/Modern/Files/Packed/A.TXT.Z","zip",3)>0;\n'
         'n+=FileWrite("C:/Modern/Files/Odd/.x","x",1)>0;\n'
         'n+=FileWrite("C:/Modern/Apps/Sub/App.TXT","x",1)>0;\n'
@@ -109,9 +114,9 @@ def seed(base, hello):
     with open(test, 'w', newline='\n') as f:
         f.write(SEED)
     log = ad7.boot(base, timeout=180, test=test, image=image('seed', hello))
-    if 'seed=10' not in log:
+    if 'seed=12' not in log:
         sys.stdout.write(log[-3000:])
-        raise SystemExit('seed: missing seed=10')
+        raise SystemExit('seed: missing seed=12')
 
 
 def image(phase, hello):

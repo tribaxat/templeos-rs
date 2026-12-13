@@ -4,6 +4,7 @@
 use crate::sys::E_INVAL;
 use alloc::format;
 use alloc::string::String;
+use alloc::vec::Vec;
 
 /// Bytes of a file name: RedSea's 38-byte name field less its NUL (`CDIR_FILENAME_LEN`).
 pub const NAME_MAX: usize = 37;
@@ -44,16 +45,69 @@ pub fn file(n: &[u8]) -> Result<(), i64> {
     if ok { Ok(()) } else { Err(E_INVAL) }
 }
 
-/// Bytes of a file service path: a project, a `/` and a name (AD8).
+/// Keep the AD8 byte budget, including for batch requests.
 pub const PATH_MAX: usize = 2 * NAME_MAX + 1;
 
-/// Checks a path the file service is given: a `file` name, or a project's `name` and a file's
-/// name joined by one `/` (AD8, docs/AD8-Install.md). `E_INVAL` otherwise.
+/// A project and up to seven more components. No normalization at the syscall boundary.
 pub fn path(p: &[u8]) -> Result<(), i64> {
-    match p.iter().position(|&c| c == b'/') {
-        None => file(p),
-        Some(i) => name(&p[..i]).and(file(&p[i + 1..])),
+    if p.len() > PATH_MAX {
+        return Err(E_INVAL);
     }
+    for (i, part) in p.split(|&c| c == b'/').enumerate() {
+        if i >= 8 {
+            return Err(E_INVAL);
+        }
+        if i == 0 && part.len() != p.len() {
+            name(part)?;
+        } else {
+            file(part)?;
+        }
+    }
+    Ok(())
+}
+
+/// Only top-level directories are projects.
+pub fn directory(p: &[u8]) -> Result<(), i64> {
+    if p.contains(&b'/') { path(p) } else { name(p) }
+}
+
+/// One kind's records of a `dir_list` reply (call 23), appended to `out`: a kind byte, the name
+/// and a NUL for each of `names` the service admits under `dir` (empty, or ending in `/`).
+/// `names` are raw disk names, of which at most `limit` are read. `E_LIMIT` past `limit` names
+/// or once the admitted records pass `cap` bytes.
+pub fn list_entries(
+    out: &mut Vec<u8>,
+    dir: &[u8],
+    names: &[Vec<u8>],
+    dirs: bool,
+    limit: usize,
+    cap: u64,
+) -> Result<(), i64> {
+    // Not `cap / 3`: a name that is not listed takes no room in the reply.
+    if names.len() > limit {
+        return Err(crate::sys::E_LIMIT);
+    }
+    for n in names {
+        // A disk entry must be one name and reachable by its full service path.
+        if n.contains(&b'/') {
+            continue;
+        }
+        let child = [dir, n].concat();
+        let valid = if dirs {
+            directory(&child)
+        } else {
+            path(&child)
+        };
+        if valid.is_ok() {
+            out.push(if dirs { b'd' } else { b'f' });
+            out.extend_from_slice(n);
+            out.push(0);
+        }
+        if out.len() as u64 > cap {
+            return Err(crate::sys::E_LIMIT); // nothing more is kept than `cap` allows
+        }
+    }
+    Ok(())
 }
 
 /// Files one `files_write` call (40, I93) writes at most.
@@ -329,6 +383,83 @@ mod tests {
     use super::*;
     use alloc::vec::Vec;
 
+    // The reply of one `dir_list` over `dirs` then `files`, as the kernel builds it.
+    fn listing(
+        dir: &[u8],
+        dirs: &[&[u8]],
+        files: &[&[u8]],
+        limit: usize,
+        cap: u64,
+    ) -> Result<Vec<u8>, i64> {
+        let own = |v: &[&[u8]]| v.iter().map(|n| n.to_vec()).collect::<Vec<_>>();
+        let mut out = Vec::new();
+        list_entries(&mut out, dir, &own(dirs), true, limit, cap)?;
+        list_entries(&mut out, dir, &own(files), false, limit, cap)?;
+        Ok(out)
+    }
+
+    #[test]
+    fn listing_control() {
+        assert_eq!(
+            listing(b"P/", &[b"src"], &[b"a.txt", b"b"], 4096, 64),
+            Ok(b"dsrc\0fa.txt\0fb\0".to_vec())
+        );
+        assert_eq!(listing(b"", &[], &[], 4096, 0), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn listing_exact_fit_beside_hidden_entry() {
+        // `ab` takes 4 bytes; `.hid`, `x*y` and `c/d` are never listed and take none.
+        let files: &[&[u8]] = &[b".hid", b"ab", b"x*y", b"c/d"];
+        assert_eq!(listing(b"P/", &[], files, 4096, 4), Ok(b"fab\0".to_vec()));
+        assert_eq!(
+            listing(b"P/", &[b".git", b"ab"], &[], 4096, 4),
+            Ok(b"dab\0".to_vec())
+        );
+        // Hidden entries alone fit an empty buffer.
+        assert_eq!(
+            listing(b"P/", &[b".git"], &[b".hid"], 4096, 0),
+            Ok(Vec::new())
+        );
+    }
+
+    #[test]
+    fn listing_one_byte_short() {
+        use crate::sys::E_LIMIT;
+        let files: &[&[u8]] = &[b".hid", b"ab", b"x*y"];
+        assert_eq!(listing(b"P/", &[], files, 4096, 3), Err(E_LIMIT));
+        // The directory and the file fit alone, not together.
+        assert_eq!(
+            listing(b"P/", &[b"ab"], &[b"cd"], 4096, 8),
+            Ok(b"dab\0fcd\0".to_vec())
+        );
+        assert_eq!(listing(b"P/", &[b"ab"], &[b"cd"], 4096, 7), Err(E_LIMIT));
+    }
+
+    #[test]
+    fn listing_enumeration_bounded() {
+        use crate::sys::E_LIMIT;
+        // Hidden names still count against the entry bound, whatever the buffer holds.
+        let hidden: &[&[u8]] = &[b".a", b".b", b".c"];
+        assert_eq!(listing(b"P/", &[], hidden, 3, 1 << 20), Ok(Vec::new()));
+        assert_eq!(listing(b"P/", &[], hidden, 2, 1 << 20), Err(E_LIMIT));
+        assert_eq!(listing(b"P/", hidden, &[], 2, 1 << 20), Err(E_LIMIT));
+    }
+
+    #[test]
+    fn listing_omits_entries_past_depth_and_bytes() {
+        // GUI30-02: a child past eight components or 75 bytes cannot be reached, so is not listed.
+        assert_eq!(
+            listing(b"a/b/c/d/e/f/g/h/", &[b"x"], &[b"y"], 4096, 64),
+            Ok(Vec::new())
+        );
+        let dir = [&[b'a'; NAME_MAX][..], b"/", &[b'b'; NAME_MAX - 2], b"/"].concat();
+        assert_eq!(
+            listing(&dir, &[b"cc"], &[b"c", b"dd"], 4096, 64),
+            Ok(b"fc\0".to_vec())
+        );
+    }
+
     #[test]
     fn approval_expires_at_publication() {
         assert!(approval_valid(Some(99), 100));
@@ -417,6 +548,16 @@ mod tests {
     fn paths() {
         let long = [&[b'a'; NAME_MAX][..], b"/", &[b'b'; NAME_MAX]].concat();
         assert_eq!(long.len(), PATH_MAX);
+        assert_eq!(path(&[&long[..], b"/c"].concat()), Err(E_INVAL));
+        assert_eq!(directory(b"a b"), Err(E_INVAL));
+        assert_eq!(directory(b"a/b c/d"), Ok(()));
+        assert_eq!(directory(b"a/b//c"), Err(E_INVAL));
+        assert_eq!(directory(b"a/.hidden/c"), Err(E_INVAL));
+        assert_eq!(directory(b"a/b/c/"), Err(E_INVAL));
+        assert_eq!(path(b"a/b\0/c"), Err(E_INVAL));
+        assert_eq!(path(b"a/b\\c/d"), Err(E_INVAL));
+        assert_eq!(path(b"a/b*/c"), Err(E_INVAL));
+        assert_eq!(path(b"a/b/c/d/e/f/g/h"), Ok(()));
         assert_eq!(path(b"a b/c"), Err(E_INVAL));
         for good in [&b"a"[..], b"Proj/Main.rs", &long, b"a b", b"P/a b.txt"] {
             assert_eq!(path(good), Ok(()), "{good:?}");
@@ -424,7 +565,10 @@ mod tests {
         for bad in [
             &b"/a"[..],
             b"a/",
-            b"a/b/c",
+            b"a/b/c/d/e/f/g/h/i",
+            b"a/b.Z/c",
+            b"a/b /c",
+            b"a/../c",
             b"a//b",
             b"../a",
             b"a/..",
@@ -586,6 +730,11 @@ mod tests {
         // The number of files a request admits, or its error.
         let count = |set: &[(&[u8], &[u8])]| files(&files_request(set)).map(|v| v.len());
         let one = |p: &[u8], d: &[u8]| count(&[(p, d)]);
+        assert_eq!(one(b"P/src/lib/x", b""), Ok(1));
+        assert_eq!(
+            count(&[(b"P/src/x", b"1"), (b"P/src/../x", b"2")]),
+            Err(E_INVAL)
+        );
         assert_eq!(one(b"P/../x", b""), Err(E_INVAL));
         assert_eq!(one(b"P/x.Z", b""), Err(E_INVAL));
         assert_eq!(count(&[(b"P/a", b"1"), (b"P/A", b"2")]), Err(E_INVAL));

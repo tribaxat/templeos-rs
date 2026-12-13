@@ -3,7 +3,7 @@
 //! (`tools/apps/shell.rs`), the terminal (`tools/apps/term.rs`), the text commands
 //! (`tools/apps/text.rs`), the AD9 tool (`tools/fixtures/ad9/tool.rs`) and `notes.rs`. It
 //! installs them as `shell`, `Term`, `cat`, `grep`, `sort`, `uniq`, `args`, `spin` and
-//! `Notes`, writes `t/notes.txt`, logs the kernel's counts (`counts before`), reports
+//! `Notes`, writes `t/src/notes.txt`, logs the kernel's counts (`counts before`), reports
 //! `ready ad12term` and serves the panel's launcher: `Term` starts through `app_launch` with
 //! the argument `log`, so the terminal writes its transcript to the log, and anything else
 //! through `app_spawn`. Once both have ended it logs `counts after` and the screen's hash and
@@ -45,12 +45,13 @@ fn main() -> u32 {
         (b"spin", TOOL),
         (b"Notes", NOTES),
     ];
-    let mut ok = project_create(b"Pkg") == 0 && project_create(b"t") == 0;
+    let mut ok = project_create(b"Pkg") == 0 && project_create(b"t") == 0
+        && project_create(b"t/src") == 0;
     for (name, i) in apps {
         let (size, crc) = img(i);
         ok &= install(name, i, size, crc);
     }
-    ok &= put(b"t/notes.txt", b"error b\nok\nerror a\nerror b\n");
+    ok &= put(b"t/src/notes.txt", b"error b\nok\nerror a\nerror b\n");
     debug(if ok {
         b"session setup ok"
     } else {

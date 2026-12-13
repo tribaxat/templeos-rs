@@ -112,20 +112,16 @@ fn why(e: i64) -> &'static [u8] {
     }
 }
 
-/// The file service's name of `path` (`name` or `project/name`), None for a directory or a
-/// path deeper than a project.
+/// Resolve a non-root path. The service validates its components.
 fn service(cwd: &[u8], path: &[u8]) -> Option<Vec<u8>> {
     let p = expand::join(cwd, path);
     let rel = &p[1..];
-    (!rel.is_empty() && rel.iter().filter(|&&c| c == b'/').count() <= 1).then(|| rel.to_vec())
+    (!rel.is_empty()).then(|| rel.to_vec())
 }
 
-/// `expand`'s directory reads: `/` and the projects are the file service's directories.
+/// `expand`'s directory reads: the empty service name lists `/`.
 fn list(path: &[u8]) -> Option<Entries> {
     let name = &path[1..];
-    if name.contains(&b'/') {
-        return None;
-    }
     // shortcut: a listing past 64 KiB (about 1,700 names) is refused with a diagnostic; grow
     // the buffer on E_LIMIT when a directory can hold that many.
     let mut buf = alloc::vec![0u8; 64 << 10];
@@ -362,7 +358,7 @@ impl Sh {
             _ => return no(b"cd: too many arguments", 2),
         };
         let p = expand::join(&self.cwd, &target);
-        if p == b"/" || (!p[1..].contains(&b'/') && list(&p).is_some()) {
+        if p == b"/" || list(&p).is_some() {
             self.cwd = p;
             return 0;
         }
