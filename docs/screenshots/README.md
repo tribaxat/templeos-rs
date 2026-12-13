@@ -7,6 +7,10 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-13 20:07:06 | [2026-12-13-200706-ad12-terminal-1920x1080-completion.png](2026-12-13-200706-ad12-terminal-1920x1080-completion.png) | a867d44d0e22 | `target/ad12term/1920x1080-completion.ppm` | #486 Scale 2 after clear, process listing, denied kill and nested completion |
+| 2026-12-13 20:06:59 | [2026-12-13-200659-ad12-terminal-1920x1080-commands.png](2026-12-13-200659-ad12-terminal-1920x1080-commands.png) | 603c23901cf4 | `target/ad12term/1920x1080-commands.ppm` | #486 Scale 2 after clear, process listing, denied kill and nested completion |
+| 2026-12-13 20:01:32 | [2026-12-13-200132-ad12-terminal-1280x800-completion.png](2026-12-13-200132-ad12-terminal-1280x800-completion.png) | 3dc05215cb4c | `target/ad12term/1280x800-completion.ppm` | #486 Scale 1 after clear, process listing, denied kill and nested completion |
+| 2026-12-13 20:01:25 | [2026-12-13-200125-ad12-terminal-1280x800-commands.png](2026-12-13-200125-ad12-terminal-1280x800-commands.png) | 2efd587cb420 | `target/ad12term/1280x800-commands.ppm` | #486 Scale 1 after clear, process listing, denied kill and nested completion |
 | 2026-12-13 19:25:36 | [2026-12-13-192536-gui49-build-built.png](2026-12-13-192536-gui49-build-built.png) | 2b89e1477bba | `target/ad17local/build-built.ppm` | #485 Local build diagnostics and corrected build in the installed desktop. |
 | 2026-12-13 19:24:51 | [2026-12-13-192451-gui49-build-error.png](2026-12-13-192451-gui49-build-error.png) | b06931bd37df | `target/ad17local/build-error.ppm` | #485 Local build diagnostics and corrected build in the installed desktop. |
 | 2026-12-13 19:22:36 | [2026-12-13-192236-gui49-terminal.png](2026-12-13-192236-gui49-terminal.png) | bcc597db82ec | `target/ad26/terminal.ppm` | #485 Term runs local WASI programs with redirected input and output. |
