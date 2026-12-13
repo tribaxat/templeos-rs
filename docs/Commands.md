@@ -467,6 +467,8 @@ py -I tools/scripts/test_ad12_editor.py
 # Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host". The scrollback alone:
 # cargo test -p klib --lib term
 # cargo test -p klib --lib shell_session
+# Verify target/sdk/sdk.img, attached read-only as NVMe namespace 2 on both terminal boots.
+py -I tools/scripts/gate_overlap.py --sdk
 py -I tools/scripts/test_ad12_terminal.py
 # The modern desktop's fonts (docs/AD12-Look.md): cuts DejaVu Sans and DejaVu Sans Mono from <dir> to
 # printable ASCII into tools/fonts/Sans.TTF and Mono.TTF; needs fontTools. matplotlib ships both

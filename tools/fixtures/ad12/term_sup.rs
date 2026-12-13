@@ -92,6 +92,7 @@ fn check_line(line: &[u8], grant: bool, status: i64, error: &[u8]) -> bool {
         && next(h[2], &[0, 1, 0, 0, 0, 0, 0, 0, 0])
         && next(h[2], b"/ $ ")
         && (error.is_empty() || next(h[3], error))
+        && next(h[3], &[0; 9])
         && recv(h[2], &mut buf) == E_CLOSED
         && recv(h[3], &mut buf) == E_CLOSED;
     close(h[0]);
@@ -191,6 +192,8 @@ fn reboot((size, crc): (&[u8], &[u8])) -> u32 {
     if !broken_output()
         || !check_line(b"echo 'a b' '' -n >t/msg", false, 0, b"")
         || !read_file(b"t/msg", 32).is_ok_and(|bytes| bytes == b"a b  -n\n")
+        || !check_line(b"kill 0 2>t/err", false, 2, b"")
+        || !read_file(b"t/err", 64).is_ok_and(|bytes| bytes == b"shell: usage: kill <id>\n")
     {
         debug(b"echo checks failed");
         return 1;

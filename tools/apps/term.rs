@@ -149,7 +149,7 @@ impl App {
 
     /// Shows a line of the terminal's own in the scrollback.
     fn say(&mut self, text: &[u8]) {
-        self.term.plain(&[b"[", text, b"]\n"].concat(), true);
+        self.term.push(&[b"[", text, b"]\n"].concat(), true);
     }
 
     fn start_shell(&mut self) {
@@ -185,7 +185,7 @@ impl App {
         }) {
             self.note(b"history memory only");
         }
-        self.term.plain(&line_nl, false);
+        self.term.push(&line_nl, false);
         // A selection left over from before would turn the next Ctrl+C into a copy.
         self.term.clear_selection();
         self.field = TextField::new(field_rect(self.size), FIELD_MAX);
@@ -203,7 +203,7 @@ impl App {
             }
             self.term.finish_stream(false);
             self.term.finish_stream(true);
-            self.term.plain(b"^C\n", false);
+            self.term.push(b"^C\n", false);
             self.say(b"shell restarted");
             self.note(b"restart");
             return self.start_shell();
@@ -213,7 +213,7 @@ impl App {
             sh.out.push_front(vec![CANCEL]);
         }
         self.field = TextField::new(field_rect(self.size), FIELD_MAX);
-        self.term.plain(b"^C\n", false);
+        self.term.push(b"^C\n", false);
         self.note(if cancel.is_some() {
             b"cancel"
         } else {
@@ -279,7 +279,7 @@ impl App {
             }
             CompletionResult::List(names) => {
                 self.term
-                    .plain(&[line, b"\n", &names, b"\n", cwd, b" $ "].concat(), false);
+                    .push(&[line, b"\n", &names, b"\n", cwd, b" $ "].concat(), false);
             }
             CompletionResult::Unchanged => {}
         }
@@ -405,11 +405,11 @@ impl App {
                 }
                 continue;
             }
-            if !err && sh.pending.consume(m) {
-                self.term.finish_stream(false);
+            if sh.pending.consume(m, err) {
+                self.term.finish_stream(err);
                 continue;
             }
-            self.term.push(m, err);
+            self.term.push_shell(m, err);
         }
         while !sh.out.is_empty() && wait_poll(&[sh.to]) == 0 {
             if let Some(m) = sh.out.pop_front()

@@ -35,7 +35,7 @@ typed input answers line by line.
 
 ## Terminal built-ins (GUI50)
 
-The [AD9 shell](AD9-Shell-Contract.md#built-ins) runs these four commands itself, including in the minimal image. They use the shell's expansion and redirection rules. None accepts options. Success sets status 0. A usage error sets 2 before any process or terminal request. A failed call or output write sets 1. Diagnostics begin with `shell: ` on the selected error stream. Every line still gets its completion and prompt while the output channel remains open.
+The [AD9 shell](AD9-Shell-Contract.md#built-ins) runs these four commands itself, including in the minimal image. They use the shell's expansion and redirection rules. None accepts options. Success sets status 0. A usage error sets 2 before any process or terminal request. A failed call or output write sets 1. Diagnostics begin with `shell: ` on the selected error stream. The shell sends [completion markers and the prompt](AD9-Shell-Contract.md#command-completion-gui48-i121) outside redirection. The text and file test readers skip the stderr marker and wait for the stdout completion and prompt.
 
 | Vector | Input or condition | Expected result |
 |---|---|---|

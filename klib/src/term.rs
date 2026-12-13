@@ -245,7 +245,7 @@ impl Term {
 
     /// Parse only foreground and reset. Replay a rejected prefix as printable text
     /// and reconsider the offending byte, which might itself start an escape.
-    pub fn push(&mut self, data: &[u8], err: bool) {
+    pub fn push_shell(&mut self, data: &[u8], err: bool) {
         let stream = usize::from(err);
         let mut sgr = core::mem::take(&mut self.streams[stream]);
         for &b in data {
@@ -287,8 +287,8 @@ impl Term {
         }
     }
 
-    /// Local echoes and diagnostics are independent of the shell's streams.
-    pub fn plain(&mut self, data: &[u8], err: bool) {
+    /// Display literal text for shared views, local echoes and diagnostics.
+    pub fn push(&mut self, data: &[u8], err: bool) {
         for &b in data {
             self.write_byte(b, err, 8 + err as u8);
         }
@@ -714,12 +714,68 @@ mod tests {
     }
 
     #[test]
+    fn direct_output_is_literal_even_across_reflow() {
+        let mut t = small();
+        t.push(b"ab\x1b[3", false);
+        t.push(b"2mplain\x1b[0m", false);
+        t.set_size(46, 54, (0, 0));
+        t.select((0, 0), (t.done(), 100));
+        assert_eq!(t.selected(), b"ab?[32mplain?[0m");
+        assert!(t.lines.iter().all(|l| l.ink.iter().all(|&i| i == 8)));
+    }
+
+    #[test]
+    fn stderr_commands_cannot_complete_each_others_colours() {
+        use crate::shell_session::{Pending, announce};
+        for stdout_first in [false, true] {
+            let mut t = small();
+            let mut pending = Pending::default();
+            pending.submit();
+            let mut messages = Vec::new();
+            let mut marker = Vec::new();
+            assert!(announce(
+                1,
+                b"/",
+                Some(|m: &[u8]| {
+                    marker.extend_from_slice(m);
+                    0
+                }),
+                |m| {
+                    messages.push(m.to_vec());
+                    0
+                }
+            ));
+            t.push_shell(b"\x1b[3", true);
+            for stdout in [stdout_first, !stdout_first] {
+                if !stdout {
+                    // Old stderr can still be queued when stdout completes.
+                    t.push_shell(b"2mG\x1b[3", true);
+                }
+                let msg = if stdout { &messages[0] } else { &marker };
+                assert!(pending.consume(msg, !stdout));
+                t.finish_stream(!stdout);
+            }
+            t.push_shell(b"2mplain", true);
+            t.select((0, 0), (t.done(), 100));
+            assert_eq!(t.selected(), b"G?[32mplain");
+            assert_eq!(t.lines[0].ink[..4], [2; 4]);
+            assert_eq!(t.lines[0].ink[4..], [9; 6]);
+            assert_eq!(t.lines[1].ink, [9]);
+            t.push_shell(b"\x1b[31m\x1b[", true);
+            t.finish_stream(true); // EOF without a marker
+            t.push_shell(b"X", true);
+            assert_eq!(t.lines[1].text, b"n?[X");
+            assert_eq!(t.lines[1].ink, [9, 1, 1, 9]);
+        }
+    }
+
+    #[test]
     fn foreground_across_chunks_and_reflow() {
         let data = b"x\x1b[32mabcdefghijk\x1b[0mz";
         for split in 0..=data.len() {
             let mut t = small();
-            t.push(&data[..split], false);
-            t.push(&data[split..], false);
+            t.push_shell(&data[..split], false);
+            t.push_shell(&data[split..], false);
             for cols in [10, 3, 20, 10] {
                 t.set_size(6 + cols * 8, 54, (0, 0));
                 t.select((0, 0), (t.done(), 100));
@@ -734,36 +790,36 @@ mod tests {
     fn independent_foregrounds_and_boundaries() {
         let mut t = small();
         for n in 0..8 {
-            t.push(alloc::format!("\x1b[3{n}mx").as_bytes(), false);
+            t.push_shell(alloc::format!("\x1b[3{n}mx").as_bytes(), false);
         }
-        t.push(b"\x1b[mx\x1b[3", false);
-        t.push(b"e\x1b[34m", true);
-        t.push(b"6mc", false);
-        t.plain(b"p", false);
-        t.push(b"b\x1b[39me", true);
-        t.push(b"c", false);
+        t.push_shell(b"\x1b[mx\x1b[3", false);
+        t.push_shell(b"e\x1b[34m", true);
+        t.push_shell(b"6mc", false);
+        t.push(b"p", false);
+        t.push_shell(b"b\x1b[39me", true);
+        t.push_shell(b"c", false);
         t.finish_stream(false);
-        t.push(b"x", false);
+        t.push_shell(b"x", false);
         assert_eq!(t.lines[0].ink, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
         assert_eq!(t.lines[1].ink, [6, 8, 4, 9, 6, 8]);
-        t.push(b"\x1b[32m\x1b[3", false);
-        t.push(b"\x1b[35m", true);
+        t.push_shell(b"\x1b[32m\x1b[3", false);
+        t.push_shell(b"\x1b[35m", true);
         t.clear();
-        t.push(b"1m", false);
-        t.push(b"e", true);
+        t.push_shell(b"1m", false);
+        t.push_shell(b"e", true);
         assert_eq!(t.lines[0].ink, [8, 8, 9]);
     }
 
     #[test]
     fn rejected_and_partial_controls_are_text() {
         let mut t = small();
-        t.push(b"a\x1b[2Jb\x1b[31;9mc\x1b\x1b[31md\x1b[3", false);
+        t.push_shell(b"a\x1b[2Jb\x1b[31;9mc\x1b\x1b[31md\x1b[3", false);
         t.finish_stream(false);
-        t.push(b"2me", false);
+        t.push_shell(b"2me", false);
         t.select((0, 0), (t.done(), 100));
         assert_eq!(t.selected(), b"a?[2Jb?[31;9mc?d?[32me");
         for _ in 0..4096 {
-            t.push(b"\x1b[333333333", false);
+            t.push_shell(b"\x1b[333333333", false);
             assert!(t.streams[0].prefix.len() <= 4);
         }
         assert_eq!(t.lines.len(), LINES);

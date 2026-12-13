@@ -80,7 +80,7 @@ impl Shell {
                 continue;
             }
             let m = &buf[..n as usize];
-            if shell_session::is_clear(m) {
+            if shell_session::is_clear(m) || (s == 1 && shell_session::is_stderr_end(m)) {
                 continue;
             }
             if s == 0 && shell_session::completed(m).is_some() {
