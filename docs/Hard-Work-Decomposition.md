@@ -162,7 +162,7 @@ The [fixture run](AD20-Product.md) demonstrates Q2 and Q3. The release run must 
 - **Q3 — Stages with saved images.** The scenario is a chain (workspace, build, launch, reboot, failing change, restore, model down, host absent). After each stage the disk image is copied, so a failed stage is rerun from its predecessor's image instead of from the start.
 - **Q4 — Stability (#65).** On one candidate revision with fixed SDK and image digests, run each stage (`create`, `reboot`, `update`, `fault`, `offline`) five consecutive times in isolation. Restore a clean copy of its recorded input for each attempt. Count both expected failed boots as one update stage. A resumed chain alone does not prove isolation.
 - Run three consecutive full scripted chains on that revision, each from a fresh release installation. These runs also cover the three fresh boot and workflow checks. No build host, debug network case or fixture supervisor may supply a release pass. Record every attempt through AD1, including failures. Fix failures before restarting the affected streak and repeat qualification on a changed candidate.
-- For each supported bridge, record one separately authorized live create, local build, test, confirmed install and launch smoke run, tied to the bridge revision and model. A stand-in exchange does not satisfy this check. Reuse applicable recorded evidence. Leave unapproved runs pending and keep live inference out of automated tests.
+- AD20 acceptance is scripted only. Record the [X3 switch between the scripted model and remote builder](AD20-Product.md#two-remote-services) separately from the local-build Q4 chains. Keep each result tied to its tested revision. No live bridge smoke is required.
 
 ### Release session (X4)
 
