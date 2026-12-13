@@ -1,6 +1,6 @@
 # AD20: the product scenario
 
-Issue [#65](https://github.com/AMisljenovic/templeos-rs/issues/65) tracks AD20. The scripted scenario is implemented and passes in QEMU (`py -I tools/scripts/test_ad20_product.py`, evidence below). An installed app on a seeded disk passed a TCP smoke test in the opt-in modern release (`KERNEL_NET=qemu`, I119). [PR #542](https://github.com/AMisljenovic/templeos-rs/pull/542) records the [Claude subscription smoke](#real-model) at `5ac318eb` in the debug fixture. AD20 still needs X3's two-service coverage and the standalone Q4 stability runs in [Hard-Work-Decomposition.md](Hard-Work-Decomposition.md).
+Issue [#65](https://github.com/AMisljenovic/templeos-rs/issues/65) tracks AD20. The scripted scenario is implemented and passes in QEMU (`py -I tools/scripts/test_ad20_product.py`, evidence below). An installed app on a seeded disk passed a TCP smoke test in the opt-in modern release (`KERNEL_NET=qemu`, I119). [PR #542](https://github.com/AMisljenovic/templeos-rs/pull/542) records the [Claude subscription smoke](#real-model) at `5ac318eb` in the debug fixture. The [scripted release streaks](#release-stability-at-b9464fee) passed. X3's two-service coverage and the Codex live smoke remain open.
 
 The scenario joins the parts of phases 9 to 12 on one machine: the modern profile, the desktop, the guest agent with its panel ([AD15-Agent.md](AD15-Agent.md)), the local build ([AD17-Build.md](AD17-Build.md)), packages and the previous version ([AD18-Packages.md](AD18-Packages.md)), the system update's rollback ([AD19-Update.md](AD19-Update.md)) and the repair of a faulting application (AD25, D26).
 
@@ -11,9 +11,9 @@ The readiness report reads these rows. Update the relevant row with the revision
 | Evidence | Merged result |
 |---|---|
 | Fixture regression | Passed on `0ffb677e` with the debug HTTPS network case and the `Run.TXT` fixture supervisor. See [Evidence](#evidence). |
-| Release qualification | Pending. X3, X4 and the isolated and fresh-install [Q4 runs](Hard-Work-Decomposition.md#ad20-65-the-product-scenario) are required. |
-| Live bridge (Claude) | [Create smoke](#real-model) passed at `5ac318eb` with `claude-opus-5-5` in the debug fixture. Release qualification remains pending. |
-| Live bridge (Codex) | Pending bridge integration and separately authorized AD20 evidence. |
+| Release qualification | [Scripted Q4](#release-stability-at-b9464fee) passed at `b9464fee` in the X4 session. X3 two-service coverage remains open. |
+| Live bridge (Claude) | [Create smoke](#real-model) passed at `5ac318eb` with `claude-opus-5-5` in the debug fixture. The last change to the bridge at that revision was `067e9887`. |
+| Live bridge (Codex) | The [AD14 bridge](AD14-Bridge.md) is integrated. An authorized live AD20 workflow is still pending. |
 
 ## Installed release session
 
@@ -23,7 +23,7 @@ A separate disconnect test ends the session while a question is pending. On the 
 
 Session remains alive after a panel closes. The checks compare free frames, file and channel counts, handles, queued messages and window resources at idle. The monitor quits QEMU after the last action. Each stage records its run ID and serial digest under `target/ad20release/`. The test checks the kernel and image digests in the actual slot. A resumed stage reuses the preceding disk, binaries and model port.
 
-The WHPX run at `ad90db1c` passed all 27 release boots on 2026-12-12. The [creation screen](screenshots/2026-12-12-230031-x4-ad20release-created.png) shows Find after its local build, install, test and launch. Its 142,379-byte export matched the host package byte for byte (SHA-256 `53a9b26bfedfe8a27fbe91772898de60b2252ffba9451d1656535b8d5fba708d`). The [repair screen](screenshots/2026-12-12-231303-x4-ad20release-repaired.png) shows the recovered App. The debug fixture passed separately. These runs cover X4. The standalone Q4 streaks remain open under #65.
+The WHPX run at `ad90db1c` passed all 27 release boots on 2026-12-12. The [creation screen](screenshots/2026-12-12-230031-x4-ad20release-created.png) shows Find after its local build, install, test and launch. Its 142,379-byte export matched the host package byte for byte (SHA-256 `53a9b26bfedfe8a27fbe91772898de60b2252ffba9451d1656535b8d5fba708d`). The [repair screen](screenshots/2026-12-12-231303-x4-ad20release-repaired.png) shows the recovered App. The debug fixture passed separately. These runs cover X4.
 
 The release selector boots from the installed disk's own EFI partition. The test verifies the selector and profile on that partition and saves each run manifest with the serial log. A retained disk keeps its older Agent while the image runtime refuses a launch outside the selected workspace. A separate image without the product panel launches the installed Agent and AgentPanel as ordinary applications. Two process samples two seconds apart found Session blocked, with one additional millisecond of charged CPU time.
 
@@ -32,6 +32,38 @@ Separate copies start with the same staged Find 2 build. Refusal, cancellation, 
 A separately compiled test kernel advances the final clock sample after mapping. The rejected launch publishes no child or handles and releases the staged resources. On a separate disk copy, the same test kernel fails the first home write after the journal header flush. The panel reports recovery pending. The normal kernel replays 519 blocks, starts Find and reproduces the successful installation and checkpoint hashes. The ordinary installed panel and the current packaged Agent also completed a launch on the non-product image.
 
 The interruption boot cuts power after the first two product packages. The next boot installs only wasi and build and checks every existing package and workspace file plus the settings against their prior hashes. A 120-file workspace exceeded the 4 KiB listing buffer and reopened successfully. The ordinary installed panel accepted project input and closed on Ctrl+Q. The launcher also started Find while the trusted panel had a workspace open. Each Agent launch needed a separate key. Refusal, Ctrl+C and an expired prompt each left the target unstarted.
+
+## Release stability at b9464fee
+
+On 12–13 December 2026, all 25 isolated stage attempts and three consecutive fresh chains passed on WHPX at `b9464fee968134710bc3f22ddc3494a803843b5f`. There were no retries. The [AD1 run ledger](evidence/AD20-Q4-b9464fee.json) lists 60 boots across 48 steps, including preparation. It records the raw disk hashes, run IDs, manifest and serial hashes, toolchain, QEMU arguments and service outcomes. Each run recorded six untracked local skill directories. The tracked diff was empty throughout.
+
+| Fixed input | SHA-256 |
+|---|---|
+| Installed selector | `a24a870b006542b4103c90349123aa5d3d65f8deb4a80c87a3f1e53e7929c6fc` |
+| Release kernel | `85787734e7506dfabd5bc893c350552011a109f11c58c271aad91bdba80e5448` |
+| System image | `515dfb84a1afd1d763c645a4901e9ca1e8624135faa516158abdd610b48e004d` |
+| Read-only AD17 SDK | `f618410aeee4c70a3775125c65586f77f856db7033b3dcc43225f3dda3be52ac` |
+| Trial image without Session | `25e70a8c433392a2db7eb3b80d879a960f70a6b77b12bd7024b322c2aa5a4208` |
+
+A local driver used the pinned [release test](../tools/scripts/test_ad20_release.py)'s desktop keys, scripted server, boot checks, stage judgments and export comparison. It built the system image once and reused the same signed trial. It restored and verified a fresh copy of the recorded input before each attempt, flushed it before boot and saved the resulting disk separately. The isolated create input came from the first-use refusal and cancellation check. Each subsequent group used the fifth successful output of the preceding stage. The separate X4 variant tests above were excluded from the streaks.
+
+| Stage | Isolated passes | Observed result |
+|---|---:|---|
+| Create | 5/5 | Find 1 built locally, installed after confirmation, passed its test, searched the workspace, read the matching source and launched. The user exported the package. |
+| Reboot | 5/5 | Find 2 failed its test. Restoring Find 1 and source revision 1 recovered the match. |
+| Update | 5/5 | Both trial boots halted at the missing session in each attempt. The pair counted once. |
+| Fault | 5/5 | The selector returned to A. The agent diagnosed App's page fault, rebuilt App 2 locally and verified the square of 7 was 49. |
+| Offline | 5/5 | A dropped reply stopped the task. Find still launched. Continuing built and launched Find 3. |
+
+Each full chain started with a new blank 512 MiB disk, two installation boots and a first-use session. Each then ran all five stages using its own preceding output. All eight create exports matched the host byte for byte at 142,379 bytes, SHA-256 `53a9b26bfedfe8a27fbe91772898de60b2252ffba9451d1656535b8d5fba708d`. See [Find after creation](screenshots/2026-12-12-235205-ad20-q4-created.png) and [App after repair](screenshots/2026-12-13-004946-ad20-q4-repaired.png).
+
+| Chain | First install run | Last offline run | Result |
+|---|---|---|---|
+| 1 | `20261213-002522-39856-0` | `20261213-003234-39856-0` | Pass |
+| 2 | `20261213-003353-39856-0` | `20261213-004114-39856-0` | Pass |
+| 3 | `20261213-004233-39856-0` | `20261213-004953-39856-0` | Pass |
+
+**Coverage.** Q1 used the installed selector, release networking and X4 Session without a debug network case or fixture supervisor. Q2 used only the scripted TLS model with the test CA and transcript logging. It served 344 replies and deliberately dropped eight. Q3 retained each predecessor and checked the booted slot against the pinned images. The [agent](../tools/apps/agent.rs) closes both model handles when the exchange returns, before dispatching a build. These runs exercised local builds without a build host, so they do not establish a switch between two remote services. No live inference ran during qualification. Claude's existing subscription result applies only to the recorded fixture. Codex needs separate authorization for the multi-turn AD20 workflow.
 
 ## Debug fixture machine
 
@@ -73,7 +105,7 @@ An earlier run of the same chain found that `Find` searched its own `App.ELF` an
 
 ## Stability
 
-Q4 of [Hard-Work-Decomposition.md](Hard-Work-Decomposition.md) remains open. It requires consecutive passes of each stage run alone before integration. On 2026-12-12 the full scripted chain passed three consecutive times under `-accel whpx -cpu host` across two revisions. Each stage inherited its predecessor's disk. The table lists the run directories under `target/runs/`.
+The earlier debug runs did not establish isolation. On 2026-12-12 the full scripted chain passed three consecutive times under `-accel whpx -cpu host` across two revisions. Each stage inherited its predecessor's disk. The table lists the run directories under `target/runs/`.
 
 | Pass | Revision | `create` | `reboot` | `update` (two boots) | `fault` | `offline` |
 |---|---|---|---|---|---|---|
@@ -106,7 +138,7 @@ While the harness was written, a NVMe serial number holding the readiness word (
 ## Limits
 
 * The scripted model gives the same replies each run and exercises orchestration, the kernel and the tools. [PR #542](https://github.com/AMisljenovic/templeos-rs/pull/542) records the separate live create-stage result. Only `create` ran with the real model. The [AD15 ladder](AD15-Agent.md) also exercised create, build, install, test and launch on 2026-12-11.
-* The original debug regression retains `Run.TXT` and `KERNEL_NET_CASE=https`. The release run uses the scripted TLS model only. Two-service coverage and Q4 remain separate.
+* The original debug regression retains `Run.TXT` and `KERNEL_NET_CASE=https`. The release run uses the scripted TLS model only. The two-service path remains untested in this release qualification.
 * In the debug regression only, the supervisor fixture creates workspaces and performs recovery. The release scenario drives the desktop commands for both actions.
 * The bad system candidate is written into slot B by the host. Its staging, signature check and activation in the guest are `test_ad19_update.py`'s. As AD19 designs it, the candidate's signature is checked only by the supervisor before staging, never at boot: the selector verifies the slot's digests, not its signature.
 * The keys reach the desk through QEMU's PS/2 keyboard. The installed machine of P7 uses USB input, which `test_gui41_usb.py` tests on the desk.

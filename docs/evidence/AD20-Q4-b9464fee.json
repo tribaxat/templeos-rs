@@ -1,0 +1,1123 @@
+{
+  "revision": "b9464fee968134710bc3f22ddc3494a803843b5f",
+  "sha256": {
+    "sdk.img": "f618410aeee4c70a3775125c65586f77f856db7033b3dcc43225f3dda3be52ac",
+    "Select.efi": "a24a870b006542b4103c90349123aa5d3d65f8deb4a80c87a3f1e53e7929c6fc",
+    "K.efi": "85787734e7506dfabd5bc893c350552011a109f11c58c271aad91bdba80e5448",
+    "Slot.IMG": "515dfb84a1afd1d763c645a4901e9ca1e8624135faa516158abdd610b48e004d",
+    "Bad.IMG": "25e70a8c433392a2db7eb3b80d879a960f70a6b77b12bd7024b322c2aa5a4208",
+    "Bad.MAN": "f95d24fceddced4c6fa609018efd97cbbe75b1a858540c8bec24aa4b6f0f6bd3",
+    "Bad.SIG": "adc6eef66f9913f9b691ae3a58228754e0886504fa53c31e0c425084429a96d5"
+  },
+  "attempts": [
+    {
+      "name": "iso-install",
+      "stage": "install",
+      "source": "blank",
+      "runs": [
+        {
+          "id": "20261212-234843-39856-0",
+          "manifest": "885426026b258d68efa4a74e423dae3dadb24f4b3ca91308e85094baf5544fe0",
+          "serial": "712232420836032a651fe24a6c98866ea309d90fe9d5db4004f71a0752fa58fe",
+          "exit": 1,
+          "timeout": false,
+          "seconds": 39
+        },
+        {
+          "id": "20261212-234922-39856-0",
+          "manifest": "6425493b6c9a8148b790a97909c47200b08fa17ea8905f855e54e418064f9a25",
+          "serial": "42ad9c980963770e95c95d808cc9a256363826d3d0baef51ef595c8efc9d14dd",
+          "exit": 1,
+          "timeout": false,
+          "seconds": 26.3
+        }
+      ],
+      "output": "161e54eb69fe8797bfed501b5e5b168be21ce7275221666873e2511d386da83e",
+      "served": 0,
+      "dropped": 0,
+      "result": "pass"
+    },
+    {
+      "name": "iso-refusal",
+      "stage": "refusal",
+      "source": "iso-install",
+      "runs": [
+        {
+          "id": "20261212-234953-39856-0",
+          "manifest": "77a29803eadc71ba4c99c57476968fd692c9ae426b5e960f552233abb59fbe17",
+          "serial": "7eaac2b43029be526adab8215e0c256d865ba82b6f03323f5d437f3c4eee6d3a",
+          "exit": 0,
+          "timeout": false,
+          "seconds": 52.4
+        }
+      ],
+      "input": "161e54eb69fe8797bfed501b5e5b168be21ce7275221666873e2511d386da83e",
+      "output": "6df613babd76bc4891b6c88d6303382d54e5ffbdcfae4a67004cc4470c7f70ec",
+      "served": 2,
+      "dropped": 0,
+      "result": "pass"
+    },
+    {
+      "name": "iso-create-1",
+      "stage": "create",
+      "source": "iso-refusal",
+      "runs": [
+        {
+          "id": "20261212-235048-39856-0",
+          "manifest": "9799a0167093873922b7e86a22dc025791c3382a3846886b87dd2198cccd6ab1",
+          "serial": "db48f97447261410051389a39cea74a510516da6679c398eb4717022bf9dd2e6",
+          "exit": 0,
+          "timeout": false,
+          "seconds": 87.4
+        }
+      ],
+      "input": "6df613babd76bc4891b6c88d6303382d54e5ffbdcfae4a67004cc4470c7f70ec",
+      "package": "53a9b26bfedfe8a27fbe91772898de60b2252ffba9451d1656535b8d5fba708d",
+      "output": "99a8da6098fb3bbd5ad78bf57ddf694b7aeb02280a8db2fac362957d6247d2c6",
+      "served": 10,
+      "dropped": 0,
+      "result": "pass"
+    },
+    {
+      "name": "iso-create-2",
+      "stage": "create",
+      "source": "iso-refusal",
+      "runs": [
+        {
+          "id": "20261212-235219-39856-0",
+          "manifest": "e1739f24e356386220b7bd9d75fb697214ee4cf36f2228f5aca58e157a958790",
+          "serial": "e81c46bb3e549425f1d6a27c9dd0b4616d0376d50381930f6c7357f98faeb8f2",
+          "exit": 0,
+          "timeout": false,
+          "seconds": 87.9
+        }
+      ],
+      "input": "6df613babd76bc4891b6c88d6303382d54e5ffbdcfae4a67004cc4470c7f70ec",
+      "package": "53a9b26bfedfe8a27fbe91772898de60b2252ffba9451d1656535b8d5fba708d",
+      "output": "b99eb61cbcba814f87c01811b86fec3f4739270b13258be42c46062cd5a6f1b2",
+      "served": 10,
+      "dropped": 0,
+      "result": "pass"
+    },
+    {
+      "name": "iso-create-3",
+      "stage": "create",
+      "source": "iso-refusal",
+      "runs": [
+        {
+          "id": "20261212-235350-39856-0",
+          "manifest": "280c7f71d6e80ba07872106b556614bc5f673fc9d182c5996b3a4370befb03e9",
+          "serial": "e7355a9f801ab38f1df07b38facbdbd619ba77bb2d3e295825cadef191bcd099",
+          "exit": 0,
+          "timeout": false,
+          "seconds": 82.6
+        }
+      ],
+      "input": "6df613babd76bc4891b6c88d6303382d54e5ffbdcfae4a67004cc4470c7f70ec",
+      "package": "53a9b26bfedfe8a27fbe91772898de60b2252ffba9451d1656535b8d5fba708d",
+      "output": "985774a9d7c1af95841384628369154a2b850cb33fb292af8dc5823cc3150e26",
+      "served": 10,
+      "dropped": 0,
+      "result": "pass"
+    },
+    {
+      "name": "iso-create-4",
+      "stage": "create",
+      "source": "iso-refusal",
+      "runs": [
+        {
+          "id": "20261212-235516-39856-0",
+          "manifest": "6b3b9eda12de9bc68832e6181831218fe27e1ed7a7936fa406e5337d8e5d9ea7",
+          "serial": "4485a20db6693511c0878f20077af241b51874a1398b54650462810d1442d6ec",
+          "exit": 0,
+          "timeout": false,
+          "seconds": 90.2
+        }
+      ],
+      "input": "6df613babd76bc4891b6c88d6303382d54e5ffbdcfae4a67004cc4470c7f70ec",
+      "package": "53a9b26bfedfe8a27fbe91772898de60b2252ffba9451d1656535b8d5fba708d",
+      "output": "906c0cabebdd22668a25fc5ad21f12c4a74f30b683d444bee50a4a0f3b8db71e",
+      "served": 10,
+      "dropped": 0,
+      "result": "pass"
+    },
+    {
+      "name": "iso-create-5",
+      "stage": "create",
+      "source": "iso-refusal",
+      "runs": [
+        {
+          "id": "20261212-235650-39856-0",
+          "manifest": "5f368d35279285585eccb75b14b36eda9e1867715eeb5aca6368d261a1781f81",
+          "serial": "b9869d7f9193c6dc0ab3fd154fc4400ac8164c3b5e94dbbeb7e94c8be87d6f64",
+          "exit": 0,
+          "timeout": false,
+          "seconds": 85.3
+        }
+      ],
+      "input": "6df613babd76bc4891b6c88d6303382d54e5ffbdcfae4a67004cc4470c7f70ec",
+      "package": "53a9b26bfedfe8a27fbe91772898de60b2252ffba9451d1656535b8d5fba708d",
+      "output": "a7254d08ab54efb7a76deb9d6032bacb55d86626e3f555eb48c7aab5b1ef5d0b",
+      "served": 10,
+      "dropped": 0,
+      "result": "pass"
+    },
+    {
+      "name": "iso-reboot-1",
+      "stage": "reboot",
+      "source": "iso-create-5",
+      "runs": [
+        {
+          "id": "20261212-235818-39856-0",
+          "manifest": "480b35d1cebcc16fdde876ea2cdcca0d3057131fdb6dcfa9497607abe272d601",
+          "serial": "356d3ae13979d46a6bfe7ff2639a51a0a81c15b7a2ac828cb690573aa4390418",
+          "exit": 0,
+          "timeout": false,
+          "seconds": 83.9
+        }
+      ],
+      "input": "a7254d08ab54efb7a76deb9d6032bacb55d86626e3f555eb48c7aab5b1ef5d0b",
+      "output": "434a7f3e516cdeb970b12f269057edff1424416838cbcf00aaf65e21514560ab",
+      "served": 9,
+      "dropped": 0,
+      "result": "pass"
+    },
+    {
+      "name": "iso-reboot-2",
+      "stage": "reboot",
+      "source": "iso-create-5",
+      "runs": [
+        {
+          "id": "20261212-235945-39856-0",
+          "manifest": "bdcb22ccb82bbe2dd323e9d54f9c36c14c2ad749de29daa5b313f899c01805be",
+          "serial": "13bd698bc2f443456d04aec9123cc1d226606e20b2bd67e3712317131d3bca32",
+          "exit": 0,
+          "timeout": false,
+          "seconds": 85.8
+        }
+      ],
+      "input": "a7254d08ab54efb7a76deb9d6032bacb55d86626e3f555eb48c7aab5b1ef5d0b",
+      "output": "9167cb74089c87ffce7092c75c22881d42930b5940978aacaf37beddeba46437",
+      "served": 9,
+      "dropped": 0,
+      "result": "pass"
+    },
+    {
+      "name": "iso-reboot-3",
+      "stage": "reboot",
+      "source": "iso-create-5",
+      "runs": [
+        {
+          "id": "20261213-000114-39856-0",
+          "manifest": "d51b8bd5425c326e1487a91f9075395132f8b405cb042cc81f3ab58788bc311f",
+          "serial": "19c3adcecf70e4822fd39437ef6f552ab394566ee878cd1b5a069df91db5849c",
+          "exit": 0,
+          "timeout": false,
+          "seconds": 84.9
+        }
+      ],
+      "input": "a7254d08ab54efb7a76deb9d6032bacb55d86626e3f555eb48c7aab5b1ef5d0b",
+      "output": "6188393eaaef719c43752bbbfad8a5f3715a75d6c0cc75b38a736130425c28f6",
+      "served": 9,
+      "dropped": 0,
+      "result": "pass"
+    },
+    {
+      "name": "iso-reboot-4",
+      "stage": "reboot",
+      "source": "iso-create-5",
+      "runs": [
+        {
+          "id": "20261213-000242-39856-0",
+          "manifest": "ea150f33b4907f30dcd99b03596c34422bc2f42e3cf30952446d02dd15d22cc7",
+          "serial": "3e5b6e7e1ce86e1f9356abe4bc04efc9c371a688dbb890bd1601f0c14d5e8611",
+          "exit": 0,
+          "timeout": false,
+          "seconds": 83.7
+        }
+      ],
+      "input": "a7254d08ab54efb7a76deb9d6032bacb55d86626e3f555eb48c7aab5b1ef5d0b",
+      "output": "003725bd8252dddb082035ea4f60eb2baf20356cfdaab6d82da4801ddf490264",
+      "served": 9,
+      "dropped": 0,
+      "result": "pass"
+    },
+    {
+      "name": "iso-reboot-5",
+      "stage": "reboot",
+      "source": "iso-create-5",
+      "runs": [
+        {
+          "id": "20261213-000409-39856-0",
+          "manifest": "0a6a07047bc2cbd90a7efb7109515b7cc6c4628d3316c97ccf05be5772ee5c44",
+          "serial": "ea106ce45c08af5541da0bd194327dee2e3442a06d84af9a55783403fea19ebc",
+          "exit": 0,
+          "timeout": false,
+          "seconds": 82
+        }
+      ],
+      "input": "a7254d08ab54efb7a76deb9d6032bacb55d86626e3f555eb48c7aab5b1ef5d0b",
+      "output": "1e03b835a99aefedbcf37dfa9618550d9713e961f66c00069970287f6be56b8a",
+      "served": 9,
+      "dropped": 0,
+      "result": "pass"
+    },
+    {
+      "name": "iso-update-1",
+      "stage": "update",
+      "source": "iso-reboot-5",
+      "runs": [
+        {
+          "id": "20261213-000535-39856-0",
+          "manifest": "2733627815af27db7950c13050fe115f235e79197872e23982a6b3edc4025ab6",
+          "serial": "33a92dfb6def7be78596ee07ff4370171d9b8ab089bddb19f64c9fb8ffc43820",
+          "exit": 1,
+          "timeout": false,
+          "seconds": 20.2
+        },
+        {
+          "id": "20261213-000556-39856-0",
+          "manifest": "e5cd7ee297803d8be9dd2edfaa020f7cd358ed6d9234818ee548daca23c19c85",
+          "serial": "1aa7a35e36c4303e0bb8036bc84716eff4d85d2a8042ea2ba61a59a782b2d2b1",
+          "exit": 1,
+          "timeout": false,
+          "seconds": 20
+        }
+      ],
+      "input": "1e03b835a99aefedbcf37dfa9618550d9713e961f66c00069970287f6be56b8a",
+      "output": "9948ae72b87adc37735d52bfb62323c65f71b16d0f88aa7bd0809f0f8be880aa",
+      "served": 0,
+      "dropped": 0,
+      "result": "pass"
+    },
+    {
+      "name": "iso-update-2",
+      "stage": "update",
+      "source": "iso-reboot-5",
+      "runs": [
+        {
+          "id": "20261213-000619-39856-0",
+          "manifest": "f31549ce1708d3b532f09c6788e566530060fd1eeb0fa95be087c3b5ddfae13d",
+          "serial": "eadccd31537f20b862432c5ad71668617c446dd062e70cd5e2a522c2acdd880a",
+          "exit": 1,
+          "timeout": false,
+          "seconds": 20.3
+        },
+        {
+          "id": "20261213-000640-39856-0",
+          "manifest": "d9e42f3434f76f986dfe8876a4735814ace58a05c1fa434a9a342de5704b2126",
+          "serial": "1a0141e68e4c4fc666d1bb03cffaee9eb303940d74772a960ae83bd9881c3349",
+          "exit": 1,
+          "timeout": false,
+          "seconds": 20.8
+        }
+      ],
+      "input": "1e03b835a99aefedbcf37dfa9618550d9713e961f66c00069970287f6be56b8a",
+      "output": "cd464954f13fe56c35f1b64bd529f631084ca73e07197e080dd799164dc41ffe",
+      "served": 0,
+      "dropped": 0,
+      "result": "pass"
+    },
+    {
+      "name": "iso-update-3",
+      "stage": "update",
+      "source": "iso-reboot-5",
+      "runs": [
+        {
+          "id": "20261213-000704-39856-0",
+          "manifest": "5e6912eac01b9ad64e84cbec8df4ae85a08f22ed642ad3923fdc01d162238080",
+          "serial": "254429e8b07d395d840dce50a4b54e2e5b8f4cb07ac3b1b9644d266fdaa891af",
+          "exit": 1,
+          "timeout": false,
+          "seconds": 21.3
+        },
+        {
+          "id": "20261213-000726-39856-0",
+          "manifest": "9a1649c0c8ef443774ce649cb3deb80ad954814049726f3c5b2218eb83fce95e",
+          "serial": "e41df9bceaab358450ffbb71e4f19856b43a19ac30c9acffdb5ea615068ff009",
+          "exit": 1,
+          "timeout": false,
+          "seconds": 21
+        }
+      ],
+      "input": "1e03b835a99aefedbcf37dfa9618550d9713e961f66c00069970287f6be56b8a",
+      "output": "e338632d28b2f18b8f0cd022994ca281fa332154b2ca0d3edbe0c2079b5e6e0f",
+      "served": 0,
+      "dropped": 0,
+      "result": "pass"
+    },
+    {
+      "name": "iso-update-4",
+      "stage": "update",
+      "source": "iso-reboot-5",
+      "runs": [
+        {
+          "id": "20261213-000750-39856-0",
+          "manifest": "7709ec00e3b4e4d1dc6dfefea0604cebbe4f8f56164b544a2d15eccaa476f2c9",
+          "serial": "9cbbb805ed79487fa656d57bbc35396e1b304f86334e9418fde18f9c5cfcf9b8",
+          "exit": 1,
+          "timeout": false,
+          "seconds": 20.9
+        },
+        {
+          "id": "20261213-000811-39856-0",
+          "manifest": "11fe0d2bb8452f3005877b0cb2e4a96874b2402c1d94fd78dcf53ac38d1f3049",
+          "serial": "156c26174afc6cdd8c269af12acaf0a65b9931cbb55d58980a80abd5b559bf1a",
+          "exit": 1,
+          "timeout": false,
+          "seconds": 20.8
+        }
+      ],
+      "input": "1e03b835a99aefedbcf37dfa9618550d9713e961f66c00069970287f6be56b8a",
+      "output": "06e51774e9c0e0bae2cd686c2632c5c47ae276316aa17c25999e89d78dc588d3",
+      "served": 0,
+      "dropped": 0,
+      "result": "pass"
+    },
+    {
+      "name": "iso-update-5",
+      "stage": "update",
+      "source": "iso-reboot-5",
+      "runs": [
+        {
+          "id": "20261213-000836-39856-0",
+          "manifest": "10efd68f032fda892fef52583ebb7230ed17ee1b3e8c75a325e7045210d0a169",
+          "serial": "8f27c98e696ab073a80b6a1a6e68b07d9ef5f9a6d88cfe1759df368706482f98",
+          "exit": 1,
+          "timeout": false,
+          "seconds": 20.7
+        },
+        {
+          "id": "20261213-000857-39856-0",
+          "manifest": "2436491ae617ed1e61dc8f92a36b0817e7139778b9a3215d512e669bf7d3dadb",
+          "serial": "ac2684698117af4d695756d6a58d9ffeb4efa5bcbe4103abed28820012fccbb5",
+          "exit": 1,
+          "timeout": false,
+          "seconds": 20.7
+        }
+      ],
+      "input": "1e03b835a99aefedbcf37dfa9618550d9713e961f66c00069970287f6be56b8a",
+      "output": "80b3c01810e1faec47d016ef09971ec1cce0a6995e9a8381f26561fc808bde5d",
+      "served": 0,
+      "dropped": 0,
+      "result": "pass"
+    },
+    {
+      "name": "iso-fault-1",
+      "stage": "fault",
+      "source": "iso-update-5",
+      "runs": [
+        {
+          "id": "20261213-000920-39856-0",
+          "manifest": "346280871be3c1bf88943fc4431199f826faa249d47f0aa7b53c939ad395c441",
+          "serial": "499d3d175ffe967b5b13609284610fb89d96e4b2a4470b9cf685ee0b70346797",
+          "exit": 0,
+          "timeout": false,
+          "seconds": 113.4
+        }
+      ],
+      "input": "80b3c01810e1faec47d016ef09971ec1cce0a6995e9a8381f26561fc808bde5d",
+      "output": "3f43b7bea71d6b7ecbbcde9584aba6c45e4359a8132dc30c85f118d49cd7964c",
+      "served": 16,
+      "dropped": 0,
+      "result": "pass"
+    },
+    {
+      "name": "iso-fault-2",
+      "stage": "fault",
+      "source": "iso-update-5",
+      "runs": [
+        {
+          "id": "20261213-001117-39856-0",
+          "manifest": "7451a504fffd28e73bd788965f95580c816b303895837f2f1dd0e24f8bd06edd",
+          "serial": "2d8de0a87128bd4dba4507183d59ffe58e03294ce11a117da2f7bfd60f0b959c",
+          "exit": 0,
+          "timeout": false,
+          "seconds": 109.9
+        }
+      ],
+      "input": "80b3c01810e1faec47d016ef09971ec1cce0a6995e9a8381f26561fc808bde5d",
+      "output": "54583cfcfa82d13e90214d6de24c049263154025bd1d3c4415c2033563ad10d5",
+      "served": 16,
+      "dropped": 0,
+      "result": "pass"
+    },
+    {
+      "name": "iso-fault-3",
+      "stage": "fault",
+      "source": "iso-update-5",
+      "runs": [
+        {
+          "id": "20261213-001310-39856-0",
+          "manifest": "b332f484aee1476d7bb6c4245bb3fc3f8bfab452738d27dade45b79f2b51deb4",
+          "serial": "6aec9e15ff10b8feb6fdceda29f445fdd862081d4b1ea4b005418b975de1118c",
+          "exit": 0,
+          "timeout": false,
+          "seconds": 110.5
+        }
+      ],
+      "input": "80b3c01810e1faec47d016ef09971ec1cce0a6995e9a8381f26561fc808bde5d",
+      "output": "dc496b13d980e102fb5067590aa33341bba9dcf6ec4718df001df6b9d29f613f",
+      "served": 16,
+      "dropped": 0,
+      "result": "pass"
+    },
+    {
+      "name": "iso-fault-4",
+      "stage": "fault",
+      "source": "iso-update-5",
+      "runs": [
+        {
+          "id": "20261213-001504-39856-0",
+          "manifest": "6f943e17f24f622964df0ec28cb2cb3c4bfe2df11e31545a9dd59c8f466457b0",
+          "serial": "3e4ce58f8803cec056469c7173e53f00bbf4e53ea1eb4b399a9fdc8f8c2c7b2a",
+          "exit": 0,
+          "timeout": false,
+          "seconds": 112.3
+        }
+      ],
+      "input": "80b3c01810e1faec47d016ef09971ec1cce0a6995e9a8381f26561fc808bde5d",
+      "output": "ab7a5b16277ca60caacee65b0bbd63bbe324fdc76dc2c521ca6391647df0fee8",
+      "served": 16,
+      "dropped": 0,
+      "result": "pass"
+    },
+    {
+      "name": "iso-fault-5",
+      "stage": "fault",
+      "source": "iso-update-5",
+      "runs": [
+        {
+          "id": "20261213-001659-39856-0",
+          "manifest": "783b1ecc657ea94f37bda374fe3ac5f268a595a63523a79350e47a81d79a8cdd",
+          "serial": "108ad4f041c166cda29a49a91a023fda325bdfc4cd34f475eb9f493407913044",
+          "exit": 0,
+          "timeout": false,
+          "seconds": 112.7
+        }
+      ],
+      "input": "80b3c01810e1faec47d016ef09971ec1cce0a6995e9a8381f26561fc808bde5d",
+      "output": "7280c39355468c50bd9f6e4f107b6c07d2ce4f50a60603419bd0983b790339af",
+      "served": 16,
+      "dropped": 0,
+      "result": "pass"
+    },
+    {
+      "name": "iso-offline-1",
+      "stage": "offline",
+      "source": "iso-fault-5",
+      "runs": [
+        {
+          "id": "20261213-001855-39856-0",
+          "manifest": "78aa3d7353bc0aec0da4d3c0cbcb3eadea46b30ee3d64ec936d71eb2b4c34900",
+          "serial": "73ffcb7eabf64e8ecd5a1d7b690a509f5dee6a217f7a00826d761034689d269f",
+          "exit": 0,
+          "timeout": false,
+          "seconds": 75.5
+        }
+      ],
+      "input": "7280c39355468c50bd9f6e4f107b6c07d2ce4f50a60603419bd0983b790339af",
+      "output": "0780bc398c0866b2a0f368bb210cf6bf5619d8182b18f45ee94a41f3fc7e2397",
+      "served": 7,
+      "dropped": 1,
+      "result": "pass"
+    },
+    {
+      "name": "iso-offline-2",
+      "stage": "offline",
+      "source": "iso-fault-5",
+      "runs": [
+        {
+          "id": "20261213-002015-39856-0",
+          "manifest": "8c797dc599b0b10618533ca1616d91ea537b890f774ff04a5d1c0cc76adc7c37",
+          "serial": "0f1b60a4e55c01852bc49886e86cecde604442724d486714558e54a59be12ad7",
+          "exit": 0,
+          "timeout": false,
+          "seconds": 74.5
+        }
+      ],
+      "input": "7280c39355468c50bd9f6e4f107b6c07d2ce4f50a60603419bd0983b790339af",
+      "output": "d2ff0936081c56c6f9e80dee7a47dfb9a713151bdd39fb6a136d5b4fc451b955",
+      "served": 7,
+      "dropped": 1,
+      "result": "pass"
+    },
+    {
+      "name": "iso-offline-3",
+      "stage": "offline",
+      "source": "iso-fault-5",
+      "runs": [
+        {
+          "id": "20261213-002133-39856-0",
+          "manifest": "8ae5fe8fc0c2c4fab6515b8ee3729090d9919a87ccf0dbc8188eb34ef9d555c5",
+          "serial": "b7e2072724896ee422abbfeb814fe7b67aa5a4f409306163281bbe9206a96fbd",
+          "exit": 0,
+          "timeout": false,
+          "seconds": 73.4
+        }
+      ],
+      "input": "7280c39355468c50bd9f6e4f107b6c07d2ce4f50a60603419bd0983b790339af",
+      "output": "fe0801fd053e31862dbda0b2dd07ed2cb8af8f290f696dcbaec0f68ebd1fba4c",
+      "served": 7,
+      "dropped": 1,
+      "result": "pass"
+    },
+    {
+      "name": "iso-offline-4",
+      "stage": "offline",
+      "source": "iso-fault-5",
+      "runs": [
+        {
+          "id": "20261213-002250-39856-0",
+          "manifest": "f143ebb560c5170e5bca4f57fde28b7d2a439347237878b211311b130ca8cba7",
+          "serial": "7de37f54220492764ec936ee43ec711b149c3184e07e0edf80355e71bfb3ae09",
+          "exit": 0,
+          "timeout": false,
+          "seconds": 73.8
+        }
+      ],
+      "input": "7280c39355468c50bd9f6e4f107b6c07d2ce4f50a60603419bd0983b790339af",
+      "output": "1db9c38cfd7321ec0be7ef20088dc7511ecd0ad4e4ea66a08d34896681240759",
+      "served": 7,
+      "dropped": 1,
+      "result": "pass"
+    },
+    {
+      "name": "iso-offline-5",
+      "stage": "offline",
+      "source": "iso-fault-5",
+      "runs": [
+        {
+          "id": "20261213-002406-39856-0",
+          "manifest": "1bdbbeb7d7512b819da95243f0ab2be1d75d7c5658974110fc1866673c6354c0",
+          "serial": "7c7b537f5b4af1cbfe486f31c97e26844818ed8f5b30ef202e6eeacb6a3b5d20",
+          "exit": 0,
+          "timeout": false,
+          "seconds": 74.5
+        }
+      ],
+      "input": "7280c39355468c50bd9f6e4f107b6c07d2ce4f50a60603419bd0983b790339af",
+      "output": "75b5ce38c7591fc2589f3a81a3230085f002d82d9158a6adf93dab58c72435c0",
+      "served": 7,
+      "dropped": 1,
+      "result": "pass"
+    },
+    {
+      "name": "chain-1-install",
+      "stage": "install",
+      "source": "blank",
+      "runs": [
+        {
+          "id": "20261213-002522-39856-0",
+          "manifest": "ebe096ce3bfc89f07c6d08527a3dbf65c256c4da8d57769cec932e6bcfdd0b83",
+          "serial": "e24435774c9e1384f20bf2b622bb2b0af85723801d25f2d7256936816b6c7f07",
+          "exit": 1,
+          "timeout": false,
+          "seconds": 31.5
+        },
+        {
+          "id": "20261213-002554-39856-0",
+          "manifest": "3560c5f478d70bb73f39371319ade8ce1e80443e60c04aba5a76b247eee5b141",
+          "serial": "2cfe247abe5cac3d5ebfaef3059179650aba183b727672193802b571f75fc4c2",
+          "exit": 1,
+          "timeout": false,
+          "seconds": 22.8
+        }
+      ],
+      "output": "f712d746d22d3150daaf256c328011e660b0dc4c871272264012d00b74d505fe",
+      "served": 0,
+      "dropped": 0,
+      "result": "pass"
+    },
+    {
+      "name": "chain-1-refusal",
+      "stage": "refusal",
+      "source": "chain-1-install",
+      "runs": [
+        {
+          "id": "20261213-002620-39856-0",
+          "manifest": "99a1e2677d5085361744dbbce77c77b477b11eb85f4d46e04a6c7fc34d5f29b8",
+          "serial": "ce897770baf5d3843400749184c5944af0bd690c44162047d3ced15aef57892e",
+          "exit": 0,
+          "timeout": false,
+          "seconds": 47.5
+        }
+      ],
+      "input": "f712d746d22d3150daaf256c328011e660b0dc4c871272264012d00b74d505fe",
+      "output": "b662e5a7d70e68a8ce63bd5c72d583b17e608895f2f7aeff7ed005836f0c6798",
+      "served": 2,
+      "dropped": 0,
+      "result": "pass"
+    },
+    {
+      "name": "chain-1-create",
+      "stage": "create",
+      "source": "chain-1-refusal",
+      "runs": [
+        {
+          "id": "20261213-002711-39856-0",
+          "manifest": "9902399cb6cd75eefd83bdad4e1532e38287a4ab1cfc12a104abdc3ebcd18958",
+          "serial": "b5affbfd3911d1c10f5887a1f16ba6385acb1d02c895f8cd207415f89508dac5",
+          "exit": 0,
+          "timeout": false,
+          "seconds": 81.7
+        }
+      ],
+      "input": "b662e5a7d70e68a8ce63bd5c72d583b17e608895f2f7aeff7ed005836f0c6798",
+      "package": "53a9b26bfedfe8a27fbe91772898de60b2252ffba9451d1656535b8d5fba708d",
+      "output": "8efbad9baccc109eb0627a54cb8848f8570aa9a6ec18cd0ef90eef008f287568",
+      "served": 10,
+      "dropped": 0,
+      "result": "pass"
+    },
+    {
+      "name": "chain-1-reboot",
+      "stage": "reboot",
+      "source": "chain-1-create",
+      "runs": [
+        {
+          "id": "20261213-002836-39856-0",
+          "manifest": "bf9109569067e9e351b4916200777dfde79212bfeed95c2c6015c695a2303908",
+          "serial": "e4433f18b2601c18ca008d22878748a37b1c8343d1fc58723cd54eb19e5e5d76",
+          "exit": 0,
+          "timeout": false,
+          "seconds": 80.1
+        }
+      ],
+      "input": "8efbad9baccc109eb0627a54cb8848f8570aa9a6ec18cd0ef90eef008f287568",
+      "output": "fb809300ccf6ccc91ad32792a2dff70a9020fbfb7913eadb475cdef1051b17b0",
+      "served": 9,
+      "dropped": 0,
+      "result": "pass"
+    },
+    {
+      "name": "chain-1-update",
+      "stage": "update",
+      "source": "chain-1-reboot",
+      "runs": [
+        {
+          "id": "20261213-002959-39856-0",
+          "manifest": "42ca188a7856d59e0a9f381173e3f4c62ce78f3a26654bca06aa60c49839ac3a",
+          "serial": "667ad9a2c919aee589212020787c6bcdf5a09d5fa9f6fbfe6260cfb9913b4f45",
+          "exit": 1,
+          "timeout": false,
+          "seconds": 18.8
+        },
+        {
+          "id": "20261213-003018-39856-0",
+          "manifest": "4de81a50618c277af2b1de94a0647ef2317d5d3052996b40221e7d030c6f75e0",
+          "serial": "81a7dd27023defb2d3258ccca4ee95767ded28d115c09c077d60d7ba67c682ba",
+          "exit": 1,
+          "timeout": false,
+          "seconds": 19.7
+        }
+      ],
+      "input": "fb809300ccf6ccc91ad32792a2dff70a9020fbfb7913eadb475cdef1051b17b0",
+      "output": "7045dc1590246517cbf0fdd723c3113e0ef502d912bcd60c3fab5e5c1ff9a171",
+      "served": 0,
+      "dropped": 0,
+      "result": "pass"
+    },
+    {
+      "name": "chain-1-fault",
+      "stage": "fault",
+      "source": "chain-1-update",
+      "runs": [
+        {
+          "id": "20261213-003041-39856-0",
+          "manifest": "70003a1d813a1610e56a72d53570eff05eed993928926a142a6b078bf5212d76",
+          "serial": "23b2c2772484594e4363c488b8a983947809ae81e407e7c946c3b1977c9344b1",
+          "exit": 0,
+          "timeout": false,
+          "seconds": 110.4
+        }
+      ],
+      "input": "7045dc1590246517cbf0fdd723c3113e0ef502d912bcd60c3fab5e5c1ff9a171",
+      "output": "151eeaceb9835b7770c730c764f218ed26ae9ccaa6ac1fe9c95a1ba6f58d5eba",
+      "served": 16,
+      "dropped": 0,
+      "result": "pass"
+    },
+    {
+      "name": "chain-1-offline",
+      "stage": "offline",
+      "source": "chain-1-fault",
+      "runs": [
+        {
+          "id": "20261213-003234-39856-0",
+          "manifest": "8402747ea7bbff1e4d6f07d13a9f756c2d9c7bf20d961a85603bd874b6e1fe9d",
+          "serial": "c87ebd7ae5140d487096e6e0d742ba0e7bb7a3e0dfdc593ee69349cc053a05a0",
+          "exit": 0,
+          "timeout": false,
+          "seconds": 77.7
+        }
+      ],
+      "input": "151eeaceb9835b7770c730c764f218ed26ae9ccaa6ac1fe9c95a1ba6f58d5eba",
+      "output": "cc1989cc89b0e6cdc1857576fba27eab8f2fc4e7185093c0c0def4fb3d249951",
+      "served": 7,
+      "dropped": 1,
+      "result": "pass"
+    },
+    {
+      "name": "chain-2-install",
+      "stage": "install",
+      "source": "blank",
+      "runs": [
+        {
+          "id": "20261213-003353-39856-0",
+          "manifest": "0567b321ec71d050a98cd79831665d82009ae78283b56a3106e204cca9ed1d1e",
+          "serial": "4efa16bded0e7a4e3816dbcd5f47db710a404f40bc6fc409078a7a0ef8cf901c",
+          "exit": 1,
+          "timeout": false,
+          "seconds": 34.5
+        },
+        {
+          "id": "20261213-003428-39856-0",
+          "manifest": "97ad04441d0969a367809dc0ceee2cedfa5fb6786ce033eb05e339cc6717480d",
+          "serial": "b5f481c4b3896e505c57000efb6875f9d9b51829c7a8671af2d58beea28441da",
+          "exit": 1,
+          "timeout": false,
+          "seconds": 23.6
+        }
+      ],
+      "output": "3774046104e68309e434b69174bf019f801c39d952c656806172527843951dc0",
+      "served": 0,
+      "dropped": 0,
+      "result": "pass"
+    },
+    {
+      "name": "chain-2-refusal",
+      "stage": "refusal",
+      "source": "chain-2-install",
+      "runs": [
+        {
+          "id": "20261213-003455-39856-0",
+          "manifest": "21d223ece86f41a48eb3630f79b5d5249b4a4dbe00d4d4be14f6af1c2bb1b161",
+          "serial": "6fcd405b5b294f90635301c962520fa33807ae08df8e7de020173b90e2ee0e2f",
+          "exit": 0,
+          "timeout": false,
+          "seconds": 48.8
+        }
+      ],
+      "input": "3774046104e68309e434b69174bf019f801c39d952c656806172527843951dc0",
+      "output": "f715c84323abf126ee654b11d4c36f50ef991984171737b5632fcd320c6d30a6",
+      "served": 2,
+      "dropped": 0,
+      "result": "pass"
+    },
+    {
+      "name": "chain-2-create",
+      "stage": "create",
+      "source": "chain-2-refusal",
+      "runs": [
+        {
+          "id": "20261213-003547-39856-0",
+          "manifest": "5a5092855a555c28f77d89140784e133c2d29843c21034820f74bd9297a9d728",
+          "serial": "b64d9891b63ab7ea30a1f66efee338e40129aee290883ea354091455f1901233",
+          "exit": 0,
+          "timeout": false,
+          "seconds": 81.1
+        }
+      ],
+      "input": "f715c84323abf126ee654b11d4c36f50ef991984171737b5632fcd320c6d30a6",
+      "package": "53a9b26bfedfe8a27fbe91772898de60b2252ffba9451d1656535b8d5fba708d",
+      "output": "f285db9afd10b822299bfdae0d82dc2114b889db214b81c9612c0d9763eb56fa",
+      "served": 10,
+      "dropped": 0,
+      "result": "pass"
+    },
+    {
+      "name": "chain-2-reboot",
+      "stage": "reboot",
+      "source": "chain-2-create",
+      "runs": [
+        {
+          "id": "20261213-003711-39856-0",
+          "manifest": "3cd1702ab7a4f340e3a824c8490b7ce29eb2b350bb2b8ef1555a09d659adc2d5",
+          "serial": "4e004c24aab809cc25ff3533e067313d6f0f0c559926c74478f44b53df7220ff",
+          "exit": 0,
+          "timeout": false,
+          "seconds": 83.5
+        }
+      ],
+      "input": "f285db9afd10b822299bfdae0d82dc2114b889db214b81c9612c0d9763eb56fa",
+      "output": "98ecfdc2ffb974c6d22749172201e608422e5dc9beb5746e92c8ff8925d4364d",
+      "served": 9,
+      "dropped": 0,
+      "result": "pass"
+    },
+    {
+      "name": "chain-2-update",
+      "stage": "update",
+      "source": "chain-2-reboot",
+      "runs": [
+        {
+          "id": "20261213-003838-39856-0",
+          "manifest": "9765c4e2e8671748aa764d8a7f99a657267f8656c0b189374af0ce2d4c70ff2c",
+          "serial": "37838ea71a825b7e012d9e0b2c8f3da9903e1c4b45235b29540e73794a9614c9",
+          "exit": 1,
+          "timeout": false,
+          "seconds": 20
+        },
+        {
+          "id": "20261213-003859-39856-0",
+          "manifest": "419725e5db2e0dd0128a4575a4c3dc199409a22e946711897dfb37e7ccf9ef0b",
+          "serial": "7a440c426c01566e0d70f4a1bbbb760acd44b84f2e570c9eb5601b790ef484ff",
+          "exit": 1,
+          "timeout": false,
+          "seconds": 19.9
+        }
+      ],
+      "input": "98ecfdc2ffb974c6d22749172201e608422e5dc9beb5746e92c8ff8925d4364d",
+      "output": "d38894625513f83162f53970d130f63a8c97f107787416b690dbf8aa2cea1d19",
+      "served": 0,
+      "dropped": 0,
+      "result": "pass"
+    },
+    {
+      "name": "chain-2-fault",
+      "stage": "fault",
+      "source": "chain-2-update",
+      "runs": [
+        {
+          "id": "20261213-003921-39856-0",
+          "manifest": "296a2e6d11afefe2d2f98f4729ce3ace695d33f86af598d83650f9f8c75586d9",
+          "serial": "7d3c8234d18cb50101489880c3978e58ba584f2a0d0393d26b72111e626293c4",
+          "exit": 0,
+          "timeout": false,
+          "seconds": 109.4
+        }
+      ],
+      "input": "d38894625513f83162f53970d130f63a8c97f107787416b690dbf8aa2cea1d19",
+      "output": "73709f234ca3ec079f0333d14932f355e22a6355083194137663912bf82e77d2",
+      "served": 16,
+      "dropped": 0,
+      "result": "pass"
+    },
+    {
+      "name": "chain-2-offline",
+      "stage": "offline",
+      "source": "chain-2-fault",
+      "runs": [
+        {
+          "id": "20261213-004114-39856-0",
+          "manifest": "13409b31783209f3151d33cc580856eaaf53c26f7df2fe4451cd0ba16dce47b0",
+          "serial": "a42e4ac7badef992ac77cbf0ae2efb247801dd420b0a3dcdb600f703368fc03d",
+          "exit": 0,
+          "timeout": false,
+          "seconds": 77.3
+        }
+      ],
+      "input": "73709f234ca3ec079f0333d14932f355e22a6355083194137663912bf82e77d2",
+      "output": "3e05b1edfae73f5834dcd660a70eaf1f61d2fc3be4f9aef2401f68b136db9bdc",
+      "served": 7,
+      "dropped": 1,
+      "result": "pass"
+    },
+    {
+      "name": "chain-3-install",
+      "stage": "install",
+      "source": "blank",
+      "runs": [
+        {
+          "id": "20261213-004233-39856-0",
+          "manifest": "5f201f9a38d409854c1f00c6a59d8946d31c9f66fc0a268dd82ee5d8e038931f",
+          "serial": "8dc5082d1db41e4862c34070e77f003afd827fd1d38240a403f9064f472773e0",
+          "exit": 1,
+          "timeout": false,
+          "seconds": 33.5
+        },
+        {
+          "id": "20261213-004306-39856-0",
+          "manifest": "8a60e5d9c34abfc74d834351c44863dfcd450e62ab3330b2df22c79555f9b924",
+          "serial": "f708af3cb21ee007d6a90d800337350609fe0286e2caf229e8cffe0a5a7252ac",
+          "exit": 1,
+          "timeout": false,
+          "seconds": 24
+        }
+      ],
+      "output": "59489ed6b309117518da74c240e2d96e82b6a216c838615d9365d5c433a39095",
+      "served": 0,
+      "dropped": 0,
+      "result": "pass"
+    },
+    {
+      "name": "chain-3-refusal",
+      "stage": "refusal",
+      "source": "chain-3-install",
+      "runs": [
+        {
+          "id": "20261213-004335-39856-0",
+          "manifest": "1eb2c4e337507116721ecc3df3a56e9dd3f89dcf5516e89d79ff9d86ab53d1b1",
+          "serial": "dccb1d4a57d2783e6191372e449d831c80ea77e60342a6df95530abac174fd5e",
+          "exit": 0,
+          "timeout": false,
+          "seconds": 49.8
+        }
+      ],
+      "input": "59489ed6b309117518da74c240e2d96e82b6a216c838615d9365d5c433a39095",
+      "output": "3de99db83e1ae7478e82749089045655c9738523294a93b7192812a954cb44f1",
+      "served": 2,
+      "dropped": 0,
+      "result": "pass"
+    },
+    {
+      "name": "chain-3-create",
+      "stage": "create",
+      "source": "chain-3-refusal",
+      "runs": [
+        {
+          "id": "20261213-004428-39856-0",
+          "manifest": "b05b95ad995f72fe2fc43f4d29188e3bcb027e1c1f4caf032b652bf9c4ff4c80",
+          "serial": "5090acb253097828239c0554ba1c66872b61118fabec97628e3273343bfd65bf",
+          "exit": 0,
+          "timeout": false,
+          "seconds": 83.2
+        }
+      ],
+      "input": "3de99db83e1ae7478e82749089045655c9738523294a93b7192812a954cb44f1",
+      "package": "53a9b26bfedfe8a27fbe91772898de60b2252ffba9451d1656535b8d5fba708d",
+      "output": "67cf398af8302f6b6446654c18699556b2075593dce3e6a7bfbb0a84a8acbf8d",
+      "served": 10,
+      "dropped": 0,
+      "result": "pass"
+    },
+    {
+      "name": "chain-3-reboot",
+      "stage": "reboot",
+      "source": "chain-3-create",
+      "runs": [
+        {
+          "id": "20261213-004554-39856-0",
+          "manifest": "57b00d0a448a7292ea7ceba1ac896b9bb5773b894d6a149b52035a607f4d10b7",
+          "serial": "71c7efe2b9ce2c43269c988c991374844969670e8ebc9dbfe487eef90006eb2a",
+          "exit": 0,
+          "timeout": false,
+          "seconds": 83.2
+        }
+      ],
+      "input": "67cf398af8302f6b6446654c18699556b2075593dce3e6a7bfbb0a84a8acbf8d",
+      "output": "eb0f03f04c5a44c55c6aa3565fc023298aad42667fdfe9beca9f7d54f618091a",
+      "served": 9,
+      "dropped": 0,
+      "result": "pass"
+    },
+    {
+      "name": "chain-3-update",
+      "stage": "update",
+      "source": "chain-3-reboot",
+      "runs": [
+        {
+          "id": "20261213-004721-39856-0",
+          "manifest": "5bd7dbe79cd778f3745e1fa4af884e6dcbb8e063db9c2d5c49f639c0b7cdb073",
+          "serial": "ba37d554649cd44975b3b25a47cb6e4e1caff7a8a7abc6d5be1c8fb70804f3d9",
+          "exit": 1,
+          "timeout": false,
+          "seconds": 20
+        },
+        {
+          "id": "20261213-004741-39856-0",
+          "manifest": "869beb13450ef6ea36adda6e14bf5e5cf54fe79f5a15404cbd605b0ebb3b3dac",
+          "serial": "99a83b0f4cc9cbd1fcc02f95ac25d1ca51a34634eb76b73146340953fe03926c",
+          "exit": 1,
+          "timeout": false,
+          "seconds": 19.9
+        }
+      ],
+      "input": "eb0f03f04c5a44c55c6aa3565fc023298aad42667fdfe9beca9f7d54f618091a",
+      "output": "d7a204f384be70c1f17cd02cf4cc94f4aefc4237e2a839f79f50876ea2f433db",
+      "served": 0,
+      "dropped": 0,
+      "result": "pass"
+    },
+    {
+      "name": "chain-3-fault",
+      "stage": "fault",
+      "source": "chain-3-update",
+      "runs": [
+        {
+          "id": "20261213-004804-39856-0",
+          "manifest": "54e8bef6fefd3a0e8a8f2ac8b0ff8957cbde7e09e0d1293d137ef578db82e16f",
+          "serial": "7de25609a123a4d960ec254754e3403db9d4723367661535d5c47fad56764670",
+          "exit": 0,
+          "timeout": false,
+          "seconds": 107
+        }
+      ],
+      "input": "d7a204f384be70c1f17cd02cf4cc94f4aefc4237e2a839f79f50876ea2f433db",
+      "output": "e1a6aa053ab3d9abd2e57f86752d07706b058cb8795b3f363dd8dce469f7aa06",
+      "served": 16,
+      "dropped": 0,
+      "result": "pass"
+    },
+    {
+      "name": "chain-3-offline",
+      "stage": "offline",
+      "source": "chain-3-fault",
+      "runs": [
+        {
+          "id": "20261213-004953-39856-0",
+          "manifest": "909a93b362b7e72ec39342c648d47ebcb092f47b0c9efd925d8a5457cc58bf4d",
+          "serial": "88ca6ee27ec7e7176b61f67a0e2358e34c155f20659c0ae84b27ec5987ccc26b",
+          "exit": 0,
+          "timeout": false,
+          "seconds": 72.7
+        }
+      ],
+      "input": "e1a6aa053ab3d9abd2e57f86752d07706b058cb8795b3f363dd8dce469f7aa06",
+      "output": "a5531c86480b363c86fe49aa2d0e2db37ef0d25dc11f3d5837d200b2f177c540",
+      "served": 7,
+      "dropped": 1,
+      "result": "pass"
+    }
+  ],
+  "toolchain": {
+    "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+    "rustc": [
+      "rustc 1.100.1 (20ddd0171 2026-11-25)",
+      "binary: rustc",
+      "commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
+      "commit-date: 2026-11-25",
+      "host: x86_64-pc-windows-msvc",
+      "release: 1.100.1",
+      "LLVM version: 23.1.5"
+    ],
+    "qemu": [
+      "QEMU emulator version 11.1.0 (v11.1.0-12130-ge470268ff4)"
+    ],
+    "python": "3.14.6",
+    "host": "Windows-11-10.0.26300-SP0"
+  },
+  "qemu_extra": [
+    "-machine",
+    "pc-i440fx-11.1",
+    "-accel",
+    "whpx",
+    "-cpu",
+    "host",
+    "-nic",
+    "none",
+    "-netdev",
+    "user,id=ad13net,net=10.0.2.0/24,dhcpstart=10.0.2.15,ipv6=off,restrict=off",
+    "-device",
+    "virtio-net-pci,id=ad13nic,netdev=ad13net,mac=52:54:00:13:00:01,disable-legacy=on,disable-modern=off,vectors=0,rx_queue_size=256,tx_queue_size=256,mq=off,packed=off,mrg_rxbuf=off,csum=off,guest_csum=off,gso=off,ctrl_vq=off,indirect_desc=off,event_idx=off,in_order=off,queue_reset=off,romfile=",
+    "-drive",
+    "file=target/ad20release/disk.img,format=raw,if=none,id=nv0",
+    "-device",
+    "nvme,serial=prod0,id=nvme0,drive=nv0,bootindex=0",
+    "-drive",
+    "file=target/sdk/sdk.img,format=raw,if=none,id=sdk,readonly=on",
+    "-device",
+    "nvme-ns,drive=sdk,bus=nvme0,nsid=2"
+  ],
+  "untracked": [
+    "?? .agents/skills/coordinator/",
+    "?? .agents/skills/debug-hung-kernel/",
+    "?? .agents/skills/delegate-brief/",
+    "?? .agents/skills/kernel-gates/",
+    "?? .agents/skills/ref-check/",
+    "?? .agents/skills/ship/"
+  ],
+  "hash_algorithm": "SHA-256",
+  "description": "AD1 IDs identify target/runs/<id>. Each manifest and serial digest covers the original run.json and serial.log bytes. Input and output digests cover whole raw disks. Each update includes both expected failed trial boots."
+}
