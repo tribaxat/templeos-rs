@@ -73,7 +73,7 @@ fn change_apps(size: &[u8], crc: &[u8]) -> bool {
 fn reboot((size, crc): (&[u8], &[u8])) -> u32 {
     let history = || read_file(b"TermHistory.TXT", 8192);
     if !history().is_ok_and(|data| {
-        data.ends_with(b"args saved\n")
+        data.ends_with(&[b"args small\nargs ".as_slice(), &[b'w'; 90], b"\n"].concat())
             && data.len() <= 7727
             && data.iter().filter(|&&b| b == b'\n').count() == 33
             && !data.starts_with(b"Term history 1\nseed0\n")
