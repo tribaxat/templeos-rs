@@ -165,6 +165,67 @@ fn runs_a_module_and_names_an_unrecorded_call() {
 }
 
 #[test]
+fn project_root_and_limits() {
+    let (s, _) = setup();
+    for bad in [b"".as_slice(), b".", b"..", b"p/q", b"p\0q"] {
+        assert!(Wasi::project(Box::new(s.clone()), bad).is_err());
+    }
+    let mut w = Wasi::project(Box::new(s.clone()), b"p").unwrap();
+    for bad in [
+        b"/hi.wasm".as_slice(),
+        b"../p/hi.wasm",
+        b"../other/m.rs",
+        b"sdk/top",
+    ] {
+        assert!(w.load(bad).is_err());
+    }
+    let hi = w.load(b"./hi.wasm").unwrap();
+    let (w, r) = w.run(hi, vec![], vec![]);
+    assert_eq!(r, Ok(7));
+    assert_eq!(s.0.borrow().out, b"hi");
+    let (w, r) = w.run(SOCK.to_vec(), vec![], vec![]);
+    assert!(
+        r.unwrap_err()
+            .contains("wasi_snapshot_preview1::sock_accept")
+    );
+
+    // A one-page memory, _start growing it by 1024 pages (64 MiB).
+    let grow = b"\0asm\x01\0\0\0\x01\x04\x01\x60\0\0\x03\x02\x01\0\
+                 \x05\x03\x01\0\x01\x07\x0a\x01\x06_start\0\0\
+                 \x0a\x0a\x01\x08\0\x41\x80\x08\x40\0\x1a\x0b";
+    let (w, r) = w.run(grow.to_vec(), vec![], vec![]);
+    assert!(r.unwrap_err().contains("growth operation limited"));
+    // Instantiation itself must enforce the same limit.
+    let large = b"\0asm\x01\0\0\0\x05\x04\x01\0\x81\x08";
+    let (w, r) = w.run(large.to_vec(), vec![], vec![]);
+    assert!(r.unwrap_err().starts_with("instantiation:"));
+    assert_eq!(w.run(HI.to_vec(), vec![], vec![]).1, Ok(7));
+}
+
+#[test]
+fn project_file_boundaries() {
+    let (s, _) = setup();
+    let mut w = Wasi::project(Box::new(s.clone()), b"p").unwrap();
+    let root = w.open(b"/".to_vec(), O_DIRECTORY, 0, 0).unwrap() as i32;
+    for path in [b"../other/mark".as_slice(), b"/other/mark", b"../p/m.rs"] {
+        assert_eq!(
+            w.path(&mut path.to_vec(), root, 0, path.len() as u32),
+            Err(ENOTCAPABLE)
+        );
+    }
+    let mut path = *b"m.rs";
+    let p = w.path(&mut path, root, 0, 4).unwrap();
+    let file = w.open(p, O_TRUNC, RIGHT_FD_WRITE, 0).unwrap() as i32;
+    w.fd(file).unwrap().pos = 4 << 20;
+    assert_eq!(w.write(file, b"x"), Err(ENOSPC));
+    w.fd(file).unwrap().pos = 0;
+    assert_eq!(w.write(file, b"new"), Ok(3));
+    assert_eq!(s.0.borrow().files[b"p/m.rs".as_slice()], b"fn");
+    w.close(file).unwrap();
+    assert_eq!(s.0.borrow().files[b"p/m.rs".as_slice()], b"new");
+}
+
+#[test]
 fn every_recorded_call_is_linked() {
     // `HI` imports two of them; the rest are defined whether or not a module imports them.
     assert_eq!(CALLS.len(), 27);

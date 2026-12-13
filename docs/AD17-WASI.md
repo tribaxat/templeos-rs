@@ -2,7 +2,25 @@
 
 Status: implemented on 2026-12-11 (issue #323, step T6 of [Hard-Work-Decomposition.md](Hard-Work-Decomposition.md), AD17 #61 and #62, decisions D19, D24, D25, I101 and I105). The guest builds `tools/fixtures/ad8/hello.rs` and `tools/apps/files.rs` with the SDK's `rustc.wasm` and `wild.wasm` under Wasmi, and both images install and run. `py -I tools/scripts/test_ad17_wasi.py` is the acceptance run.
 
-## What runs
+## Project programs (AD26)
+
+In Term, change to the project directory and type `wasi run hello.wasm world`.
+The command loads a project file through the file service and calls its Preview 1
+`_start`. The module sees `hello.wasm` as argument zero and `world` as argument one.
+All following words, including `--then`, are arguments. The environment is empty.
+Standard input, output and error use the shell streams, including redirection.
+The shell receives the program's exit status, or 125 on a load error or trap.
+
+The sole preopen is the project's root at `/`. This mode exposes direct files
+only, with no SDK, temporary mounts or network. Files are limited to 4 MiB each.
+Wasmi permits one linear memory up to 64 MiB and one table up to 262144 entries.
+These limits apply at instantiation and on growth. The application's existing
+process grant also bounds interpreter and file buffers. Ctrl+C cancels the
+process. The kernel drops open write handles without committing their buffers.
+Writes already closed remain visible. The call list and deterministic random
+generator below also apply to project programs. Do not use this generator for secrets.
+
+## Compiler invocation
 
 `tools/apps/wasi.rs` is an ordinary guest application, installed as `wasi`. It runs WebAssembly modules one after the other in one process:
 
