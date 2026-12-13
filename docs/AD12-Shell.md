@@ -35,6 +35,8 @@ At boot the kernel reads up to 4,096 bytes from `C:/Modern/Settings.TXT` outside
 
 ### Notifications (GUI17)
 
+While the calendar is open, toasts appear above it or to its left on short displays. Opening or closing the calendar moves active toasts without restarting their expiry timers. Background notifications leave the keyboard focus on the calendar.
+
 Call `notify(title, text)` from an application. The service stacks up to three toasts above the right end of the panel. Each expires after 5,000 desktop ticks. Toasts posted during startup get their full time when the first window or shell request enables desktop composition. The per-process limit still runs from the successful call. A tick is about a millisecond and the clock pauses during long system calls. `shell_notice` posts under `Shell`. A process fault posts the full application name (up to 37 bytes), exception vector and reason. Normal exit and cancellation do not post.
 
 Click `Alerts` or press Alt+P, Left three times (twice without a clock) and Enter to read up to 32 entries, newest first. Scroll with Up, Down or the wheel. Click `Silence` or press Enter or Space to dismiss current toasts and suppress new ones. Messages still enter history. `Unmute` restores future toasts. Escape restores focus. The history and switch last for the desktop session.

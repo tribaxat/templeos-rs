@@ -1062,7 +1062,18 @@ impl Desk {
 
     fn toast_area(&self) -> (i64, i64, i64, i64) {
         let h = 3 * ALERT_ROW;
-        (self.w - 308, self.h - PANEL - 6 - h, 302, h)
+        let bottom = self.h - PANEL - 6;
+        if self.chrome == Some(Chrome::Calendar)
+            && self.switching.is_none()
+            && let Some((x, y, _, _)) = self.popup()
+        {
+            if y >= h + 6 {
+                return (self.w - 308, y - 6 - h, 302, h);
+            }
+            // Short displays can fit the stack beside the calendar instead.
+            return ((x - 308).max(0), bottom - h, 302, h);
+        }
+        (self.w - 308, bottom - h, 302, h)
     }
 
     fn alert_rows(&self) -> usize {
@@ -1197,6 +1208,10 @@ impl Desk {
 
     fn damage_shell(&mut self) {
         self.damage((0, self.h - PANEL, self.w, PANEL));
+        // Both sides of a popup transition must repaint the active stack.
+        if self.history.front().is_some_and(|n| self.now < n.until) {
+            self.damage(self.toast_area());
+        }
         if let Some(p) = self.popup() {
             self.damage(p);
         }
@@ -4091,6 +4106,68 @@ mod tests {
         let mut full = [b'x'; NOTICE_MAX];
         full[5] = b' ';
         assert_eq!(alert_lines(&full), full.split_at(ALERT_COLS));
+    }
+
+    #[test]
+    fn calendar_keeps_background_toasts_readable() {
+        for scale in [1, 2] {
+            let (w, h) = (640 * scale, 480 * scale);
+            let mut d = Desk::new(w, h, scale);
+            let mut px = vec![0; w * h];
+            let mut s = Surface::new(w, h, w, true, &mut px).unwrap();
+            d.set_clock(Calendar::local(1_704_067_200, 0).unwrap());
+            d.set_notice(b"Earlier");
+            d.set_time(TOAST_MS);
+            d.set_chrome(Some(Chrome::Calendar));
+            d.compose(&mut s).unwrap();
+            let idle = s.hash();
+            for title in [b"One", b"Two", b"End"] {
+                d.post(title, &[b'X'; NOTICE_MAX]);
+            }
+            d.compose(&mut s).unwrap();
+            assert_eq!(d.chrome(), Some(Chrome::Calendar));
+            let open = s.hash();
+            let stack = |s: &Surface, bottom: i64| {
+                let mut pixels = Vec::new();
+                for y in (bottom - 3 * ALERT_ROW) as usize * scale..bottom as usize * scale {
+                    for x in w - 308 * scale..w - 6 * scale {
+                        // The gaps between cards expose a position-dependent gradient.
+                        pixels.push(matches!(s.get(x, y), ui::FOCUS | ui::FG));
+                    }
+                }
+                pixels
+            };
+            let (_, y, _, height) = d.toast_area();
+            let raised = stack(&s, y + height);
+            d.key(27, 0);
+            d.compose(&mut s).unwrap();
+            let normal = stack(&s, 480 - PANEL - 6);
+            assert!(normal.iter().any(|&ink| ink));
+            assert!(
+                raised == normal,
+                "calendar obscured toast pixels at scale {scale}"
+            );
+            let restored = s.hash();
+            d.damage((0, 0, d.w, d.h));
+            d.compose(&mut s).unwrap();
+            assert_eq!(s.hash(), restored);
+            d.set_chrome(Some(Chrome::Calendar));
+            d.compose(&mut s).unwrap();
+            assert_eq!(s.hash(), open);
+            d.set_time(2 * TOAST_MS - 1);
+            d.compose(&mut s);
+            assert_eq!(s.hash(), open);
+            d.set_time(2 * TOAST_MS);
+            d.compose(&mut s).unwrap();
+            assert_eq!(s.hash(), idle);
+            assert_eq!(d.chrome(), Some(Chrome::Calendar));
+            assert_eq!(d.history.len(), 4);
+        }
+        let mut short = Desk::new(640, 360, 1);
+        short.set_clock(Calendar::local(1_704_067_200, 0).unwrap());
+        short.set_chrome(Some(Chrome::Calendar));
+        let (x, y, width, _) = short.toast_area();
+        assert!(x >= 0 && y >= 0 && x + width <= short.popup().unwrap().0);
     }
 
     #[test]

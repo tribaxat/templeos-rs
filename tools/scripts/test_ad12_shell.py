@@ -125,8 +125,11 @@ def inputs(w, h):
         'x', key('esc'), '\n',                                             # Esc closes it; Pad: "text hello"
         task_inputs(w, h, agent),
         key('meta_l-spc'), '\x01', mon(f'screendump {launcher_shot(w)}'),  # Super+Space, a dump of the launcher
-        key('ret'), '\x01',                                                # Gone fails
+        key('ret'), '\x05shell notice launch Gone failed\n\x05win screen hash\n',
         mon(f'screendump {toast_shot(w)}'),
+        key('alt-p'), key('left'), key('left'), key('ret'),
+        '\x05shell focus calendar\n\x05win screen hash\n',
+        mon(f'screendump {toast_shot(w, calendar=True)}'), key('esc'),
         key('alt-p'), key('left'), key('left'), key('left'), key('ret'),   # Agent, clock, Alerts
     ])
 
@@ -166,8 +169,9 @@ def calendar_pixels(path, size, scale):
     return []
 
 
-def toast_shot(w):
-    return os.path.join(OUT, f'toasts-{w}.ppm').replace(os.sep, '/')
+def toast_shot(w, calendar=False):
+    label = 'calendar-toasts' if calendar else 'toasts'
+    return os.path.join(OUT, f'{label}-{w}.ppm').replace(os.sep, '/')
 
 
 def task_shot(w):
@@ -295,7 +299,8 @@ STEPS = [
     'proc {p}: close requested', 'win 1 closed',
     'shell tasks 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21',
     'shell launcher: Gone Notes Pad', 'shell launch Gone', 'shell apps: Notes Pad',
-    'shell notice launch Gone failed: not installed', 'shell focus alerts', 'win screen hash',
+    'shell notice launch Gone failed: not installed', 'shell focus calendar', 'shell focus none',
+    'shell focus alerts', 'win screen hash',
 ]
 
 
@@ -405,6 +410,21 @@ def judge(log, shot, size, boot):
         if not os.path.exists(path):
             fails.append('missing toast capture')
         else:
+            # Compare every card pixel, excluding the two-pixel gaps showing the desktop.
+            raised = toast_shot(w // scale, calendar=True)
+            if not os.path.exists(raised):
+                fails.append('missing calendar toast capture')
+            else:
+                normal, above = ppm(path)[2], ppm(raised)[2]
+                for i in range(3):
+                    top = h - (PANEL + 6 + (i + 1) * 56) * scale
+                    offset = (196 + 4) * scale * w * 3
+                    for row in range(top, top + 54 * scale):
+                        start = (row * w + w - 308 * scale) * 3
+                        end = start + 302 * scale * 3
+                        if normal[start:end] != above[start-offset:end-offset]:
+                            fails.append(f'calendar obscured toast {i}')
+                            break
             for label, pixels, gap in [('toast', ppm(path)[2], 6), ('history', px, 4)]:
                 for i in range(3):
                     top = h - (PANEL + gap + (i + 1) * 56) * scale
@@ -452,7 +472,8 @@ def main():
         keylist = keys_shot(size[0] // scale)
         tasks = task_shot(size[0] // scale)
         calendar = calendar_shot(size[0] // scale)
-        for old in (shot, launcher, keylist, tasks, calendar, toast_shot(size[0] // scale)):
+        for old in (shot, launcher, keylist, tasks, calendar, toast_shot(size[0] // scale),
+                    toast_shot(size[0] // scale, calendar=True)):
             if os.path.exists(old):
                 os.remove(old)
         keys = inputs(size[0] // scale, size[1] // scale)

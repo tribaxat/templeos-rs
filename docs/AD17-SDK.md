@@ -6,7 +6,7 @@ Status: done on 2026-12-11 (issue #322, step T5 of [Hard-Work-Decomposition.md](
 
 ## What the volume is
 
-The inventory and image digest below record the **2026-12-12 T9 baseline**, before AD30 added the live installer call. For the current SDK file sizes and hashes, see [the pinned manifest](../tools/sdk/Manifest.TXT).
+The inventory and image digest below describe the **combined AD30 and GUI17 image** with the live installer and notification calls. See [the pinned manifest](../tools/sdk/Manifest.TXT) for individual file hashes and [the T9 comparison](#host-and-guest-builds-t9) for the historical SDK digest used to verify reproducibility.
 
 A GPT disk image built on the host and attached as namespace 2 of QEMU's NVMe controller, beside drive C on namespace 1. Its one partition, at block 2048, holds a RedSea file system formatted in place:
 
