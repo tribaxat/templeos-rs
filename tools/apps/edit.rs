@@ -149,17 +149,8 @@ impl App {
             return Err(E_BADHANDLE);
         }
         let mut px = Vec::new();
+        let mut rejected_size = false;
         loop {
-            let (w, h) = d.size();
-            px.resize((w * h) as usize, ui::BG);
-            px.fill(ui::BG);
-            let mut c = Canvas::new(&mut px, w as usize)
-                .ok_or(E_INVAL)?
-                .styled(&mut self.look, 1);
-            d.draw(&mut c);
-            if window_draw(child, 0, 0, w as u32, &px) < 0 {
-                return Err(E_BADHANDLE);
-            }
             // Drain pre-modal parent input. Preserve geometry and focus, never replay a close.
             while let Some(ev) = window_event(self.h)? {
                 match ev[0] {
@@ -168,29 +159,51 @@ impl App {
                     _ => {}
                 }
             }
-            let Some(ev) = window_event(child)? else {
-                let r = wait_any(&[child, self.h]);
-                if r < 0 {
-                    return Err(r);
+            // A wake can mean the surface has already shrunk. Apply queued
+            // events in order before sizing the frame, including repeated resizes.
+            while let Some(ev) = window_event(child)? {
+                let reply = match ev[0] {
+                    EV_KEY => d.key(ev[1], ev[2]),
+                    EV_POINTER => d.pointer(ev[1] as i32 as i64, ev[2] as i32 as i64, ev[3]),
+                    EV_CLOSE => Some(Reply::Cancel),
+                    EV_RESIZE => {
+                        d.layout(ev[1] as i64, ev[2] as i64);
+                        rejected_size = false;
+                        None
+                    }
+                    EV_WHEEL => {
+                        d.wheel(ev[3] as i32);
+                        None
+                    }
+                    _ => None,
+                };
+                if let Some(r) = reply {
+                    return Ok(r);
                 }
+            }
+            if rejected_size {
+                return Err(E_INVAL);
+            }
+            let (w, h) = d.size();
+            px.resize((w * h) as usize, ui::BG);
+            px.fill(ui::BG);
+            let mut c = Canvas::new(&mut px, w as usize)
+                .ok_or(E_INVAL)?
+                .styled(&mut self.look, 1);
+            d.draw(&mut c);
+            let drawn = window_draw(child, 0, 0, w as u32, &px);
+            if drawn == E_INVAL {
+                // A shrink can race the draw itself. Retry only if the next
+                // drain actually delivers a resize. Never wait on a bad frame.
+                rejected_size = true;
                 continue;
-            };
-            let reply = match ev[0] {
-                EV_KEY => d.key(ev[1], ev[2]),
-                EV_POINTER => d.pointer(ev[1] as i32 as i64, ev[2] as i32 as i64, ev[3]),
-                EV_CLOSE => Some(Reply::Cancel),
-                EV_RESIZE => {
-                    d.layout(ev[1] as i64, ev[2] as i64);
-                    None
-                }
-                EV_WHEEL => {
-                    d.wheel(ev[3] as i32);
-                    None
-                }
-                _ => None,
-            };
-            if let Some(r) = reply {
-                return Ok(r);
+            }
+            if drawn < 0 {
+                return Err(drawn);
+            }
+            let r = wait_any(&[child, self.h]);
+            if r < 0 {
+                return Err(r);
             }
         }
     }

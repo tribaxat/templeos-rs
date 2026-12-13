@@ -117,14 +117,21 @@ def image(app, scenario=''):
     return path
 
 
-def overwrite(img, display):
+def overwrite(img, display, size):
     """Trigger supervisor writes through the launcher while Replace owns focus."""
     save_as = key('ctrl-shift-s') + PAUSE
     confirm = keys('tab', 'ret') + PAUSE
     writer = keys('alt-spc', 'ret')
+    shrink = PAUSE + key('alt-shift-left') + PAUSE
+    draft = os.path.join(OUT, f'{size[0]}x{size[1]}-draft.ppm')
+    if os.path.exists(draft):
+        os.remove(draft)
     actions = ''.join([
+        '\x05proc 2: open /w/a.txt\n',
+        key('ctrl-o'), PAUSE, key('tab'), 'a.', shrink, 'txt\n',
         '\x05proc 2: open /w/a.txt\n', key('ctrl-a'), 'one',
-        save_as, 'ok\n', PAUSE, confirm, 'x',
+        save_as, 'o', shrink, mon('screendump ' + draft.replace(os.sep, '/')), 'k\n',
+        PAUSE, key('tab'), shrink, key('ret'), PAUSE, 'x',
         save_as, 'change\n', PAUSE, writer, '\x05proc 1: target replaced\n', confirm, key('ret'),
         save_as, 'gone\n', PAUSE, writer, '\x05proc 1: target deleted\n', confirm, key('ret'),
         key('esc'), PAUSE, keys('tab', 'ret'), '\x05proc 1: overwrite done\n', mon('quit'),
@@ -137,6 +144,20 @@ def overwrite(img, display):
     for case in ('setup', 'empty', 'exit', 'replaced', 'deleted', 'prompt'):
         if f'test\tedit.{case}\tpass' not in log:
             raise SystemExit(f'FAILED edit.{case}')
+    if not os.path.exists(draft) or ppm(draft)[:2] != size:
+        raise SystemExit('missing resized Save As capture')
+    if any(s in log for s in ('dialog unavailable', 'draw failed', 'panic', 'halted')):
+        raise SystemExit('dialog or draw failed during resize')
+    events = iter(log.splitlines())
+    for child, title, height in [(2, 'Open', 304), (3, 'Save As', 304), (4, 'Replace file', 152)]:
+        if (f'win {child} title {title}' not in events or f'win focus {child}' not in events
+                or not any(line.startswith(f'win {child} at ') and line.endswith(f' size 440x{height}')
+                           for line in events)
+                or f'win {child} closed' not in events):
+            raise SystemExit(f'missing focused resize and close of {title}')
+    for event in ('win focus 1', 'proc 2: bye', 'proc 2 exit 0', 'win 1 closed', 'proc 1: overwrite done'):
+        if event not in events:
+            raise SystemExit(f'missing or out of order after resize: {event}')
     for name, event in [('change', 'replaced'), ('gone', 'deleted')]:
         pattern = (rf'win (\d+) title Replace file\r?\n(?:(?!win \1 closed).)*?'
                    rf'proc 1: target {event}.*?win \1 closed.*?proc 2: save failed /w/{name}:')
@@ -234,7 +255,7 @@ def main():
                                    '-device nvme,serial=tosdesk0,drive=nv0')
     failed = False
     for name, display, size, k in CASES:
-        overwrite(race, display)
+        overwrite(race, display, size)
         shot, asked = (os.path.join(OUT, f'{size[0]}x{size[1]}{s}.ppm') for s in ('', '-asks'))
         opened = asked.replace('-asks', '-open')
         for p in (shot, asked, opened):

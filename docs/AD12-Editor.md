@@ -41,7 +41,9 @@ The path ends at the first colon, as no name of the file service holds one; the 
 
 ## Scenario
 
-`test_ad12_editor.py` installs on a QEMU NVMe image and boots the modern profile without networking at 1280x800 and 1920x1080. At each scale the supervisor first launches Edit on a.txt. Save As replaces an unchanged empty file named ok. While two subsequent Replace prompts are open, launcher requests tell the supervisor to write competing bytes to change and delete gone. Both confirmations must fail. Save in the unsaved prompt then writes the preserved draft to ok. The supervisor checks all four paths.
+`test_ad12_editor.py` installs on a QEMU NVMe image and boots the modern profile without networking at 1280x800 and 1920x1080. At each scale the supervisor first launches Edit on a.txt. The host shrinks Open and Save As while idle, typing part of each filename before the resize and the rest afterward. It captures the resized Save As dialog and shrinks the confirmation with Replace focused. Enter must still replace the unchanged empty file named ok.
+
+While two subsequent Replace prompts are open, launcher requests tell the supervisor to write competing bytes to change and delete gone. Both confirmations must fail. Save in the unsaved prompt then writes the preserved draft to ok. The supervisor checks all four paths. The host checks focus, child closure and clean editor shutdown.
 
 In a separate boot at each scale the supervisor prepares project w and starts the selected launcher entry.
 
