@@ -158,7 +158,23 @@ impl Keyboard {
     /// a key does not shift it. A report with ErrorRollOver, POSTFail or ErrorUndefined in
     /// the array (phantom state) updates only the modifiers; the held keys stay down.
     pub fn report(&mut self, report: &[u8], emit: &mut impl FnMut(u8)) -> Result<(), Error> {
-        let r: &[u8; 8] = report.first_chunk().ok_or(Error::Invalid)?;
+        self.apply_report(report.first_chunk().ok_or(Error::Invalid)?, emit);
+        Ok(())
+    }
+
+    /// As `apply_report`, for bytes that go straight to the desk. The desk commits on the
+    /// last Alt break, so a report that swaps Alt sides presses the incoming Alt first.
+    fn desktop_report(&mut self, r: &[u8; 8], emit: &mut impl FnMut(u8)) {
+        const ALT: u8 = (1 << 2) | (1 << 6);
+        let old = self.modifiers & ALT;
+        let new = r[0] & ALT;
+        if old != 0 && new != 0 && old & new == 0 {
+            self.press_modifiers(new, emit);
+        }
+        self.apply_report(r, emit);
+    }
+
+    fn apply_report(&mut self, r: &[u8; 8], emit: &mut impl FnMut(u8)) {
         let mut keys = [0; 6];
         keys.copy_from_slice(&r[2..]);
         // Non-US # (0x32) is the backslash key's position (0x31): one key, one press.
@@ -187,7 +203,6 @@ impl Keyboard {
             }
         }
         (self.modifiers, self.keys) = (new, keys);
-        Ok(())
     }
 
     fn press_modifiers(&mut self, bits: u8, emit: &mut impl FnMut(u8)) {
@@ -252,17 +267,8 @@ impl Typist {
 
     /// One report at `now`, as `Keyboard::report`; a newly held key repeats after the delay.
     pub fn report(&mut self, r: &[u8], now: i64, emit: &mut impl FnMut(u8)) -> Result<(), Error> {
-        // The desktop commits on the last Alt break. When one report swaps sides,
-        // register the incoming Alt first so the desk never observes a false release.
-        const ALT: u8 = (1 << 2) | (1 << 6);
-        if let Some(report) = r.first_chunk::<8>() {
-            let old = self.kbd.modifiers & ALT;
-            let new = report[0] & ALT;
-            if old != 0 && new != 0 && old & new == 0 {
-                self.kbd.press_modifiers(new, emit);
-            }
-        }
-        self.kbd.report(r, emit)?;
+        self.kbd
+            .desktop_report(r.first_chunk().ok_or(Error::Invalid)?, emit);
         if self.kbd.held() != self.held {
             (self.held, self.at) = (self.kbd.held(), now + self.rate.0);
         }
@@ -545,6 +551,27 @@ mod tests {
         assert_eq!(mouse(&[0, 0, 0, 0x80]).unwrap().dz, 128);
         for n in 0..3 {
             assert_eq!(mouse(&[0; 3][..n]), Err(Error::Invalid));
+        }
+    }
+
+    /// Both directions of an Alt swap press before they release, and a short report
+    /// between them changes neither the state nor the output.
+    #[test]
+    fn desktop_alt_swap_is_atomic_and_short_reports_do_nothing() {
+        for (from, to, bytes) in [(4, 64, [0xe0, 0x38, 0xb8]), (64, 4, [0x38, 0xe0, 0xb8])] {
+            let mut t = Typist::new(0x2b);
+            let mut keys = [from, 0, 43, 0, 0, 0, 0, 0];
+            assert_eq!(t.report(&keys, 0, &mut |_| {}), Ok(()));
+            keys[0] = to;
+            let before = t;
+            let mut out = alloc::vec::Vec::new();
+            assert_eq!(
+                t.report(&keys[..7], 1, &mut |b| out.push(b)),
+                Err(Error::Invalid)
+            );
+            assert_eq!(t, before);
+            assert_eq!(t.report(&keys, 2, &mut |b| out.push(b)), Ok(()));
+            assert_eq!(out, bytes);
         }
     }
 

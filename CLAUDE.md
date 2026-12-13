@@ -67,7 +67,7 @@ Use no_std in kernel and support host std builds and tests in the compiler. Keep
 
 Host-test hardware-independent logic. Compare compiler output with the reference machine and RedSea and .Z with `tools/scripts/redsea_extract.py`. Bound recursion and cycle tests. Stop hung tests.
 
-Start with `py -I tools/scripts/gate_overlap.py --focus path` and the affected scenario. Run `py -I tools/scripts/gate_overlap.py --gates` commands once on stable inputs. Kernel changes require all three [kernel checks](kernel/CLAUDE.md) even after smoke tests. Follow kernel-gates for failures and rebases. Never relax timing to pass TCG.
+Before editing, state the invariant, transitions and failure cases, and test them. Start with `py -I tools/scripts/gate_overlap.py --focus path` and the affected scenario. Run `py -I tools/scripts/gate_overlap.py --gates` commands once on stable inputs. Kernel changes require all three [kernel checks](kernel/CLAUDE.md) even after smoke tests. Follow kernel-gates for failures and rebases. Never relax timing to pass TCG.
 
 ### Documentation
 
@@ -97,7 +97,7 @@ Read red CI before merging. Fix regressions and file and link issues for unrelat
 
 Before reporting work as done, in this order:
 
-1. Run applicable gates, including `cargo fmt` and both `cargo clippy` lines for Rust changes. For AI configuration alone validate configuration and hooks. Long gates run in the background while the next steps proceed.
+1. Run focused checks. Coordinated work is reviewed here, before long gates ([item 21](docs/Coordination-Policy.md)). Then run applicable gates, including `cargo fmt` and both `cargo clippy` lines for Rust changes. For AI configuration alone validate configuration and hooks. Long gates run in the background while the next steps proceed.
 2. `code-review` on the diff; fix findings after verifying HolyC claims on the reference machine.
 3. `security-review` when `unsafe` code, a parser of disk or firmware data, or the JIT changed.
 4. `simplify`, then `ponytail:ponytail-audit` at the end of a phase or a large change.
@@ -121,7 +121,7 @@ See [usage](docs/Commands.md#agent-commands) and [Codex equivalents](AGENTS.md).
 | Area | Claude skills |
 |---|---|
 | Status | [/progress](.claude/skills/progress/SKILL.md), [/fleet](.claude/skills/fleet/SKILL.md), [/blockers](.claude/skills/blockers/SKILL.md), [/next](.claude/skills/next/SKILL.md) |
-| Delivery | [/investigate](.claude/skills/investigate/SKILL.md), [/implement](.claude/skills/implement/SKILL.md), [/ship](.claude/skills/ship/SKILL.md), [/review-change](.claude/skills/review-change/SKILL.md) |
+| Delivery | [/investigate](.claude/skills/investigate/SKILL.md), [/implement](.claude/skills/implement/SKILL.md), [/ship](.claude/skills/ship/SKILL.md), [/review-change](.claude/skills/review-change/SKILL.md), [/issues](.claude/skills/issues/SKILL.md) |
 | Project | [/roadmap-audit](.claude/skills/roadmap-audit/SKILL.md), [/agent-doctor](.claude/skills/agent-doctor/SKILL.md), [/cleanup](.claude/skills/cleanup/SKILL.md), [/screenshots](.claude/skills/screenshots/SKILL.md) |
 | Support | [/kernel-gates](.claude/skills/kernel-gates/SKILL.md), [/debug-hung-kernel](.claude/skills/debug-hung-kernel/SKILL.md), [/ref-check](.claude/skills/ref-check/SKILL.md), [/delegate-brief](.claude/skills/delegate-brief/SKILL.md), [/coordinator](.claude/skills/coordinator/SKILL.md), [/guide-maintenance](.claude/skills/guide-maintenance/SKILL.md) |
 

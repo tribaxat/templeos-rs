@@ -107,6 +107,8 @@ py -I tools/scripts/mksdk.py check target/sdk/sdk.img --expect tools/sdk/Manifes
 py -I tools/scripts/test_sdk.py --real
 ```
 
+Before the first boot of any test that uses the volume, and after a change to `tools/sdk/` or the compiler pins, run `py -I tools/scripts/gate_overlap.py --sdk` ([focused checks](Commands.md#focused-checks)). It runs the `check` above and also compares the pinned manifest with this checkout's sources and pins, so a stale manifest or image is found before a boot.
+
 `build` takes about a second and writes `target/sdk/sdk.img.manifest` beside the image. To attach the volume to a QEMU run of a `KERNEL_NVME=qemu` kernel:
 
 ```sh

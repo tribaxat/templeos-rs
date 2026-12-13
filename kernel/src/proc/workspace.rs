@@ -664,7 +664,7 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64, deadline: u64) -> Resu
             use crate::journal::Install;
             match crate::journal::commit_install(bd, || {
                 let (reg, reg_b) = crate::timer::cmos_time();
-                klib::date::unix_time(reg, reg_b).is_some_and(|now| now < deadline)
+                app::approval_valid(klib::date::unix_time(reg, reg_b), deadline)
             })? {
                 Install::Published => return Ok(Ok(())),
                 Install::RecoveryPending => {

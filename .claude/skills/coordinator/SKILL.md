@@ -23,6 +23,7 @@ The scripts, the task template and the handoff and review packets are in `C:/Use
 - A finished long gate is never rerun for a rebase ([kernel-gates](../kernel-gates/SKILL.md)).
 - Use the Codex-only role profiles in Fast path item 19, with the Fast service tier explicitly set for every role. Wait for the evidenced Codex quota reset. A provider content or safety block stops the affected task pending permitted resolution.
 - Before a handoff, delete finished worktrees with the policy's `clean_worktrees.py --apply`.
+- Follow Fast path item 21. Write or revise the ticket with [issues](../issues/SKILL.md) before dispatch. Reserve each owner's inputs with `py -I tools/scripts/gate_overlap.py --plan`, including parked work and the SDK generation, and dispatch a disjoint issue first. Send a fresh reviewer at the owner's focused checkpoint, before long gates, and regrant resources for final validation only after its blockers are cleared. Record the ten-issue measurement in the ledger.
 - Use the [review brief](../delegate-brief/SKILL.md#review-brief) for each fresh reviewer and recheck. Every brief carries the three standard blocks of that skill.
 
 When a phase or a gate does not close, use the `phase-stall-triage` skill of the user's profile.
