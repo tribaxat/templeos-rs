@@ -38,7 +38,8 @@ Usage: py -I tools/scripts/test_ad12_terminal.py
    target/ad12term/<size>-session.ppm, <size>-resized.ppm, <size>-wheel.ppm, <size>-max.ppm, <size>-shown.ppm,
    <size>-hidden.ppm, <size>-back.ppm, <size>-minhover.ppm and <size>-close.ppm.
 4. Reboot the same drive C and verify bounded recall, catalogue output and confinement,
-   command changes during install and removal, and nested file completion (<size>-completion.ppm).
+   command changes during install and removal, nested file completion (<size>-completion.ppm)
+   and GUI50 built-ins (<size>-commands.ppm).
 A CPU without SMEP, SMAP, NX or syscall is reported as "not run" (exit 2). Exit 1 on failure.
 Needs TOS_TREE or extracted/TempleOS, QEMU, qemu-img and rustc with the x86_64-unknown-none target.
 """
@@ -432,26 +433,40 @@ def judge(log, shot, size, scale, session, resized, wheeled, maxshot, mins, clos
 def reboot(img, display, tag):
     """Same drive C. Change the installed set while the first terminal stays open."""
     capture = os.path.join(OUT, tag + '-completion.ppm')
-    if os.path.exists(capture):
-        os.remove(capture)
+    commands = os.path.join(OUT, tag + '-commands.ppm')
+    for path in (capture, commands):
+        if os.path.exists(path):
+            os.remove(path)
+    # Term is the supervisor's first child on reboot. Synchronize with
+    # its transcript so the extra commands fit the same deadline.
+    def seen(event):
+        return f'\x05proc 2: term {event}\n'
+
     keys = ''.join([
-        WAIT, key('up') * 3, key('down'), '\n', '\x01',
-        'unse', key('tab'), ' v\n', '\x01',
+        seen('shell started'), key('up') * 3, key('down'), '\n', seen('out [small]'),
+        'unse', key('tab'), ' v\n', seen('out / $ unset v'),
         key('alt-spc'), key('ret'), '\x05proc 1: installed env\n',
-        'en', key('tab'), '\n', '\x01',
+        'en', key('tab'), '\n', seen('out cwd=/'),
         key('alt-spc'), key('ret'), '\x05proc 1: removed env\n',
-        'en', key('tab'), '\n', '\x01',
-        'c', key('tab'), 'd t/src\n', '\x01',
-        'X=1 ar', key('tab'), ' assigned\n', '\x01',
-        '>out ar', key('tab'), ' redirected\n', '\x01',
+        'en', key('tab'), '\n', seen('out / $ en'),
+        'c', key('tab'), 'd t/src\n', seen('out / $ cd t/src'),
+        'X=1 ar', key('tab'), ' assigned\n', seen('out [assigned]'),
+        '>out ar', key('tab'), ' redirected\n', seen('out /t/src $ >out args redirected'),
         # Tab between the two '>' bytes must neither list names nor move the caret.
         # One Right then inserts the missing 'o' at the start of the append target.
         'args more >>ut', key('left') * 3, key('tab'), key('right'), 'o\n', '\x01',
-        'cat out\n', '\x01',
-        'args n', key('tab'), 'e', key('tab'), '\n', '\x01',
-        'cat ne', key('tab'), '\n', '\x01', 'args missing', key('tab'), '\x01', dump(capture),
-        '\n', '\x01', key('ctrl-q'), WAIT,
-        key('up'), 'ar', key('tab'), 'gs local\n', '\x01', key('up'), '\n', '\x01', key('ctrl-q'), WAIT,
+        'cat out\n', seen('out [more]'),
+        'ec', key('tab'), ' saved >msg\n', 'cat msg\n', seen('out saved'),
+        'cl', key('tab'), '\n', seen('cleared'),
+        'echo fresh\n', seen('out fresh'),
+        'ps\n', seen('out PID NAME'),
+        'kill 1\n', seen('err shell: kill: permission denied'),
+        typed('echo status $?\n'), '\x01', dump(commands),
+        'args n', key('tab'), 'e', key('tab'), '\n', seen('out [new file.txt]'),
+        'cat ne', key('tab'), '\n', seen('out spaced name'), 'args missing', key('tab'), '\x01', dump(capture),
+        '\n', seen('out [missing]'), key('ctrl-q'), WAIT,
+        key('up'), 'ar', key('tab'), 'gs local\n', '\x01', key('up'), '\n', '\x01',
+        'ps\n', '\x01', 'kill 1\n', '\x01', key('ctrl-q'), WAIT,
     ])
     log = run_kernel.run(timeout=100, keys=keys, ready=('termreboot', 1), image=img,
                          boot_profile=b'modern\n', boot_display=display)
@@ -460,16 +475,22 @@ def reboot(img, display, tag):
     expected = [
         'catalogue and history bounds ok', 'term out / $ args small', 'term out [small]', 'term out / $ unset v',
         'installed env', 'term out / $ env', 'term out cwd=/', 'removed env', 'term out / $ en',
-        'term out / $ c', 'term out cat', 'term out cd', 'term out / $ cd t/src',
+        'term out / $ c', 'term out cat', 'term out cd', 'term out clear', 'term out / $ cd t/src',
         'term out /t/src $ X=1 args assigned', 'term out [assigned]',
         'term out /t/src $ >out args redirected', 'term out /t/src $ args more >>out',
         'term out /t/src $ cat out', 'term out [redirected]', 'term out [more]',
+        'term out /t/src $ echo saved >msg', 'term out /t/src $ cat msg', 'term out saved',
+        'term cleared', 'term out /t/src $ echo fresh', 'term out fresh',
+        'term out /t/src $ ps', 'term out PID NAME', 'term out /t/src $ kill 1',
+        'term err shell: kill: permission denied', 'term out /t/src $ echo status $?', 'term out status 1',
         'term out /t/src $ args n', 'term out new file.txt', 'term out notes.txt',
         r'term out /t/src $ args new\ file.txt', 'term out [new file.txt]',
         r'term out /t/src $ cat new\ file.txt', 'term out spaced name',
         'term out /t/src $ args missing', 'term out [missing]', 'starting confined terminal',
         'term catalogue denied', 'term history memory only', 'term out / $ args local', 'term out [local]',
-        'term out / $ args local', 'term out [local]', 'history intact',
+        'term out / $ args local', 'term out [local]', 'term out / $ ps', 'term out PID NAME',
+        'term out / $ kill 1', 'term err shell: kill: permission denied', 'history intact',
+        'echo file and closed reader ok', 'kill denied, granted, ended and stale ok',
     ]
     if 'term out /t/src $ args more >>ut' in log:
         return ['Tab listed matches inside the append operator']
@@ -477,7 +498,18 @@ def reboot(img, display, tag):
     for step in expected:
         if not any(re.fullmatch(r'proc \d+: ' + re.escape(step), line) for line in lines):
             return [f'reboot missing or out of order: {step}']
-    if not os.path.exists(capture) or re.search(r'^fault 0x|panic|halted|draw failed', log, re.M):
+    normal, _, confined = log.partition('starting confined terminal')
+    def listing(part):
+        rows = part.split('term out PID NAME', 1)[1].split(' $ kill 1', 1)[0]
+        return re.findall(r'^proc \d+: term out (\d+) (.*)$', rows, re.M)
+    rows = listing(confined)
+    if len(rows) != 1 or rows[0][1].strip() != 'shell':
+        return [f'confined ps exposed {rows}']
+    if not {'Term', 'shell'} <= {name.strip() for _, name in listing(normal)}:
+        return ['ps did not show both Term and shell']
+    if len(re.findall(r'^proc \d+: term out saved\r?$', normal, re.M)) != 1:
+        return ['redirected echo leaked output']
+    if not all(map(os.path.exists, (capture, commands))) or re.search(r'^fault 0x|panic|halted|draw failed', log, re.M):
         return ['reboot failed or missing completion capture']
     print(f'ok   {tag} installed history, completion and confinement')
     return []

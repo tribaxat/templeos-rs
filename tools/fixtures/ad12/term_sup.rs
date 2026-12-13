@@ -12,6 +12,9 @@
 #![no_main]
 extern crate alloc;
 
+#[allow(dead_code)]
+#[path = "../../../klib/src/procs.rs"]
+mod procs;
 #[path = "../session.rs"]
 #[allow(dead_code)]
 mod session;
@@ -68,6 +71,78 @@ fn change_apps(size: &[u8], crc: &[u8]) -> bool {
     true
 }
 
+/// Run one line in a fresh installed shell. Its exit status is the line's
+/// status. Only these test shells can receive the supervisor's grant.
+fn check_line(line: &[u8], grant: bool, status: i64, error: &[u8]) -> bool {
+    let mut h = [0; 4];
+    if app_spawn(b"shell", SPAWN_STDERR, &mut h) != 0
+        || (grant && process_grant(h[0], procs::GRANT_END) != 0)
+        || send(h[1], line) != 0
+        || close(h[1]) != 0
+        || wait(h[0]) != status
+    {
+        return false;
+    }
+    let mut buf = [0; CHUNK];
+    let mut next = |stream, expected: &[u8]| {
+        recv(stream, &mut buf) == expected.len() as i64 && &buf[..expected.len()] == expected
+    };
+    let ok = next(h[2], &[0; 9])
+        && next(h[2], b"/ $ ")
+        && next(h[2], &[0, 1, 0, 0, 0, 0, 0, 0, 0])
+        && next(h[2], b"/ $ ")
+        && (error.is_empty() || next(h[3], error))
+        && recv(h[2], &mut buf) == E_CLOSED
+        && recv(h[3], &mut buf) == E_CLOSED;
+    close(h[0]);
+    close(h[2]);
+    close(h[3]);
+    ok
+}
+
+/// Close the reader after startup. An unsuccessful echo must not exit zero.
+fn broken_output() -> bool {
+    let mut h = [0; 4];
+    let mut buf = [0; CHUNK];
+    if app_spawn(b"shell", 0, &mut h) != 0
+        || recv(h[2], &mut buf) != 9
+        || recv(h[2], &mut buf) != 4
+        || close(h[2]) != 0
+        || send(h[1], b"echo lost") != 0
+        || close(h[1]) != 0
+    {
+        return false;
+    }
+    wait(h[0]) == 1 && close(h[0]) == 0
+}
+
+fn process_checks() -> bool {
+    // Keep sort waiting for input until the shell ends it.
+    let mut target = [0; 4];
+    let mut buf = [0; procs::LIST_BYTES];
+    let req = [&1u32.to_le_bytes()[..], b"sort\0/\0"].concat();
+    if launch(&req, 0, &mut target) != 0 || process_list(&mut buf) < 0 {
+        return false;
+    }
+    let Some(row) = procs::parse_list(&buf)
+        .and_then(|(rows, _)| rows.into_iter().find(|p| p.name() == b"sort"))
+    else {
+        return false;
+    };
+    let cmd = alloc::format!("kill {}", row.pid);
+    let kill = cmd.as_bytes();
+    let denied = b"shell: kill: permission denied\n";
+    check_line(kill, false, 1, denied)
+        && check_line(b"kill 1", true, 1, denied)
+        && check_line(b"kill 4294967296", true, 2, b"shell: usage: kill <id>\n")
+        && wait_poll(&target[..1]) == 1
+        && check_line(kill, true, 0, b"")
+        && wait(target[0]) == -200
+        && check_line(kill, true, 0, b"") // ended record is still held
+        && target[..3].iter().all(|&h| close(h) == 0)
+        && check_line(kill, true, 1, b"shell: kill: no such process\n")
+}
+
 /// Reuse the previous boot's installs and drive C. The second terminal must neither
 /// inherit nor modify the first one's disk history.
 fn reboot((size, crc): (&[u8], &[u8])) -> u32 {
@@ -113,6 +188,19 @@ fn reboot((size, crc): (&[u8], &[u8])) -> u32 {
         }
     }
     debug(b"history intact");
+    if !broken_output()
+        || !check_line(b"echo 'a b' '' -n >t/msg", false, 0, b"")
+        || !read_file(b"t/msg", 32).is_ok_and(|bytes| bytes == b"a b  -n\n")
+    {
+        debug(b"echo checks failed");
+        return 1;
+    }
+    debug(b"echo file and closed reader ok");
+    if !process_checks() {
+        debug(b"process checks failed");
+        return 1;
+    }
+    debug(b"kill denied, granted, ended and stale ok");
     debug(b"screen");
     0
 }
