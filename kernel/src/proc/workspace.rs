@@ -975,15 +975,18 @@ pub(super) fn dir_list(ptr: u64, len: u64, buf: u64, cap: u64) -> Result<i64, i6
     // SAFETY: `disk`'s context.
     let entries = disk(|cx| unsafe {
         let mut out = Vec::new();
-        if !dsk::is_dir(cx, &dir[..dir.len() - 1])? {
+        let dv = dsk::let2drv(cx, dir[0])?;
+        let clus = dsk::name2dir_clus(cx, dv, &dir[2..])?;
+        if clus == 0 {
             // The service's directory appears with its first file; a project must exist.
             return Ok(if len == 0 { Ok(out) } else { Err(E_NOENT) });
         }
-        // DIR_ENTRIES bounds the names read and `cap` the records kept (`app::list_entries`).
-        for dirs in [true, false] {
-            let names = list(cx, &dir, dirs, DIR_ENTRIES)?;
-            let rel = &dir[FILES_DIR.len()..];
-            if let Err(e) = app::list_entries(&mut out, rel, &names, dirs, DIR_ENTRIES, cap) {
+        let Some([dirs, files]) = dsk::red_sea_dir_names(cx, dv, clus, DIR_ENTRIES)? else {
+            return Ok(Err(E_LIMIT));
+        };
+        let rel = &dir[FILES_DIR.len()..];
+        for (names, is_dir) in [(&dirs, true), (&files, false)] {
+            if let Err(e) = app::list_entries(&mut out, rel, names, is_dir, DIR_ENTRIES, cap) {
                 return Ok(Err(e));
             }
         }

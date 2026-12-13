@@ -67,6 +67,14 @@ pub(super) fn cfile_name(src: &[u8]) -> Option<[u8; CDIR_FILENAME_LEN as usize]>
     Some(dst)
 }
 
+fn dir_blocks(first: &[u8], drive_size: i64) -> Result<i64, Throw> {
+    let blks = ent_i64(first, SIZE) >> BLK_SIZE_BITS;
+    if blks < 1 || blks > drive_size {
+        return Err(Throw::Drv);
+    }
+    Ok(blks)
+}
+
 /// The directory that starts at block `clus`, in whole blocks. The original reads the
 /// size from the first entry and trusts it. Block 0 is what `Name2DirClus` returns for a
 /// directory that does not exist; the original then reads the boot block as a directory,
@@ -79,10 +87,7 @@ unsafe fn dir_read(cx: &Ctx, dv: *mut CDrv, clus: i64) -> Result<Vec<u8>, Throw>
     // SAFETY: each buffer has room for the blocks read into it.
     unsafe {
         blk_read(cx, dv, first.as_mut_ptr(), clus, 1)?;
-        let blks = ent_i64(&first, SIZE) >> BLK_SIZE_BITS;
-        if blks < 1 || blks > (*dv).size {
-            return Err(Throw::Drv);
-        }
+        let blks = dir_blocks(&first, (*dv).size)?;
         let mut buf = zeroed((blks << BLK_SIZE_BITS) as usize)?;
         blk_read(cx, dv, buf.as_mut_ptr(), clus, blks)?;
         Ok(buf)
@@ -103,6 +108,54 @@ unsafe fn dir_read_dot(cx: &Ctx, dv: *mut CDrv, clus: i64) -> Result<Vec<u8>, Th
 fn entries(buf: &[u8]) -> impl Iterator<Item = &[u8]> {
     let entries = buf.as_chunks::<CDIR>().0.iter().map(|e| &e[..]);
     entries.take_while(|e| e[NAME] != 0)
+}
+
+/// Workspace listing in FilesFind order, directories then files. Stop at the first
+/// live child over either limit, before sorting or reading any further blocks.
+pub unsafe fn red_sea_dir_names(
+    cx: &Ctx,
+    dv: *mut CDrv,
+    clus: i64,
+    limit: usize,
+) -> Result<Option<[Vec<Vec<u8>>; 2]>, Throw> {
+    let mut names = [Vec::new(), Vec::new()];
+    let mut block = [0; BLK];
+    // SAFETY: the drive is checked and each read fills exactly one block.
+    unsafe {
+        redsea_drv(dv)?;
+        blk_read(cx, dv, block.as_mut_ptr(), clus, 1)?;
+        let count = dir_blocks(&block, (*dv).size)?;
+        block[NAME..NAME + 2].copy_from_slice(b".\0");
+        'blocks: for i in 0..count {
+            if i != 0 {
+                blk_read(
+                    cx,
+                    dv,
+                    block.as_mut_ptr(),
+                    clus.checked_add(i).ok_or(Throw::Drv)?,
+                    1,
+                )?;
+            }
+            for e in block.chunks_exact(CDIR) {
+                if e[NAME] == 0 {
+                    break 'blocks;
+                }
+                let (attr, name) = (ent_attr(e), ent_name(e));
+                if attr & RS_ATTR_DELETED != 0 || matches!(name, b"." | b"..") {
+                    continue;
+                }
+                let kind = &mut names[usize::from(attr & RS_ATTR_DIR == 0)];
+                if kind.len() == limit {
+                    return Ok(None);
+                }
+                kind.push(name.to_vec());
+            }
+        }
+    }
+    for kind in &mut names {
+        kind.sort_unstable_by(|a, b| file::name_key(a).cmp(&file::name_key(b)));
+    }
+    Ok(Some(names))
 }
 
 /// Writes the block of a directory buffer that holds entry `i`.

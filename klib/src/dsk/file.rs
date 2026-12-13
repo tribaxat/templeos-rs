@@ -4,7 +4,7 @@ use super::redsea::{cfile_name, de_zero};
 use super::*;
 use crate::compress::{HEADER, compress, expand_buf};
 use crate::qsort::qsort_i64;
-use crate::str::{mstr_util, str_cmp, str_first_rem, str_last_rem, str_occ};
+use crate::str::{mstr_util, str_first_rem, str_last_rem, str_occ};
 
 const TRIM: i64 = SUF_REM_LEADING | SUF_REM_TRAILING | SUF_REM_CTRL_CHARS;
 
@@ -49,6 +49,13 @@ pub unsafe fn dir_tree_del(mut tmpde: *mut CDirEntry) {
     }
 }
 
+pub(super) fn name_key(name: &[u8]) -> (&[u8], &[u8]) {
+    match file_ext_dot(name) {
+        Some(i) => (&name[i + 1..], &name[..i]),
+        None => (&[], name),
+    }
+}
+
 /// `DirEntryCompareName` (DskDirA.HC:59): directories first, then by extension, then by name.
 unsafe fn dir_entry_compare_name(e1: *mut CDirEntry, e2: *mut CDirEntry) -> i64 {
     // SAFETY: both are live nodes.
@@ -60,12 +67,7 @@ unsafe fn dir_entry_compare_name(e1: *mut CDirEntry, e2: *mut CDirEntry) -> i64 
         if d1 != d2 {
             return if d2 != 0 { 1 } else { -1 };
         }
-        let (mut buf1, mut buf2) = (de_name(e1).to_vec(), de_name(e2).to_vec());
-        let (buf3, buf4) = (file_ext_rem(&mut buf1), file_ext_rem(&mut buf2));
-        match str_cmp(&buf3, &buf4) {
-            0 => str_cmp(&buf1, &buf2),
-            d => d,
-        }
+        name_key(de_name(e1)).cmp(&name_key(de_name(e2))) as i64
     }
 }
 

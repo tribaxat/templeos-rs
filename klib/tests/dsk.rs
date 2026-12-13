@@ -816,6 +816,52 @@ fn original_iso() {
     assert_eq!(packed, 644);
 }
 
+#[test]
+fn bounded_directory_stops_before_unreadable_tail() {
+    const LIMIT: usize = 4096;
+    let mut disk = image("bounded", &small_tree(), "1");
+    // Advertise one more block than is readable. A whole-directory read fails.
+    let bytes = (LIMIT / 8 + 1) * 512;
+    let start = disk.len() - bytes;
+    let dir = &mut disk[start..];
+    dir[66..68].copy_from_slice(b"..");
+    dir[48..56].copy_from_slice(&((bytes + 512) as i64).to_le_bytes());
+    dir[128..].fill(0);
+    for (i, e) in dir.chunks_exact_mut(64).enumerate().skip(2) {
+        e[2] = b'x';
+        if i == 2 {
+            e[..2].copy_from_slice(&(RS_ATTR_DELETED as u16).to_le_bytes());
+        } else if i == 3 {
+            e[..2].copy_from_slice(&(RS_ATTR_DIR as u16).to_le_bytes());
+        }
+    }
+    let next = start + (4 + LIMIT) * 64;
+    disk[next + 2] = 0; // stop even with live entries after it
+    let mut m = machine(disk, 0).unwrap();
+    // SAFETY: the mounted RAM disk stays allocated, only entry bytes change between calls.
+    unsafe {
+        let root = (*m.dv).root_clus;
+        let names = red_sea_dir_names(&m.cx, m.dv, root, LIMIT)
+            .unwrap()
+            .unwrap();
+        let expected: Vec<_> = m
+            .list("/*", 0)
+            .unwrap()
+            .into_iter()
+            .filter(|(n, _)| n != "/." && n != "/..")
+            .map(|(n, _)| n.as_bytes()[1..].to_vec())
+            .collect();
+        assert_eq!(names.concat(), expected);
+        let scan = |limit| red_sea_dir_names(&m.cx, m.dv, (start / 512) as i64, limit);
+        let [dirs, files] = scan(LIMIT).unwrap().unwrap();
+        assert_eq!(dirs, [b"x"]);
+        assert_eq!(files.len(), LIMIT);
+        m.disk[next + 2..next + 6].copy_from_slice(b".hid");
+        assert_eq!(scan(LIMIT), Ok(None)); // hidden, still a live file
+        assert_eq!(scan(LIMIT + 4), Err(Throw::Drv)); // reaches the missing block
+    }
+}
+
 /// Damaged images give errors, not panics or reads outside the disk.
 #[test]
 fn damaged_images() {
