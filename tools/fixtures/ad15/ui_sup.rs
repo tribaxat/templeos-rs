@@ -325,6 +325,10 @@ fn popup(
             EV_CLOSE => break,
             EV_FOCUS if ev[1] == 0 => break,
             EV_KEY => menu.key(ev[1]),
+            EV_RESIZE => {
+                debug(format!("popup {serial} resize {}x{}", ev[1], ev[2]).as_bytes());
+                None
+            }
             EV_WHEEL => {
                 menu.wheel(ev[3] as i32);
                 None

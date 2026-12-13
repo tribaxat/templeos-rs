@@ -402,6 +402,8 @@ pub struct Window {
     pub h: usize,
     px: Vec<u32>,
     queue: VecDeque<Event>,
+    /// The last queued event is a menu press whose row must survive motion.
+    menu_press: bool,
     /// Events dropped because the queue was full.
     dropped: u32,
     /// Shown in the title bar and the task button; empty until `Desk::set_title`.
@@ -544,14 +546,17 @@ impl Window {
     }
 
     /// Queues `e`. A pointer event replaces a queued last one with the same buttons, so motion
-    /// costs one slot, and a wheel event adds its steps to a queued last one; a resize replaces
-    /// any queued resize, so the last size is the one read, and a close request any queued one.
+    /// costs one slot after any menu press. A wheel event adds its steps to a queued last one.
+    /// A resize replaces any queued resize, and a close request replaces any queued one.
     /// A focus, resize or close event is never lost: in a full queue the oldest key, pointer or
     /// wheel event makes room for it. Every event dropped is counted.
-    fn push(&mut self, e: Event) {
+    fn push(&mut self, e: Event, pressed: bool) {
+        let menu_press = self.kind == WS_MENU && pressed;
         if let (Event::Pointer { buttons, .. }, Some(last @ Event::Pointer { .. })) =
             (e, self.queue.back_mut())
             && matches!(last, Event::Pointer { buttons: b, .. } if *b == buttons)
+            && !self.menu_press
+            && !menu_press
         {
             *last = e;
             return;
@@ -586,6 +591,7 @@ impl Window {
             let i = self.queue.iter().position(input).unwrap_or(0);
             self.queue.remove(i);
         }
+        self.menu_press = menu_press;
         self.queue.push_back(e);
     }
 }
@@ -1731,6 +1737,7 @@ impl Desk {
             h,
             px,
             queue: VecDeque::new(),
+            menu_press: false,
             dropped: 0,
             title: Vec::new(),
             restore: None,
@@ -1911,6 +1918,10 @@ impl Desk {
     }
 
     fn send(&mut self, slot: usize, e: Event) {
+        self.enqueue(slot, e, false);
+    }
+
+    fn enqueue(&mut self, slot: usize, e: Event, pressed: bool) {
         if let Some(w) = self.wins.get_mut(slot).and_then(Option::as_mut) {
             if w.queue.is_empty() {
                 w.since = self.now;
@@ -1918,7 +1929,7 @@ impl Desk {
             if e == Event::Close {
                 w.close_at.get_or_insert(self.now); // a repeated request replaces, not restarts
             }
-            w.push(e);
+            w.push(e, pressed);
         }
     }
 
@@ -2040,6 +2051,7 @@ impl Desk {
             return false;
         };
         let (ow, oh) = (win.w, win.h);
+        let menu_parent = win.parent.filter(|_| win.kind == WS_MENU);
         if (w, h) == (ow, oh) {
             return true;
         }
@@ -2058,7 +2070,11 @@ impl Desk {
             (win.w, win.h, win.px) = (w, h, px);
         }
         self.pixels = self.pixels - ow * oh + w * h;
-        self.damage_window(slot);
+        if let Some(parent) = menu_parent {
+            self.place_child(parent, slot);
+        } else {
+            self.damage_window(slot);
+        }
         self.send(
             slot,
             Event::Resize {
@@ -2165,7 +2181,7 @@ impl Desk {
         if self.grab.is_some_and(|g| grab_slot(g) == slot) {
             // Release before hiding. A closed slot has already lost its event queue.
             if self.grab == Some(Grab::Content(slot)) {
-                self.pointer_event(slot, 0);
+                self.pointer_event(slot, 0, false);
             }
             self.grab = None;
             self.swallow = true;
@@ -2356,11 +2372,11 @@ impl Desk {
         Some((clamp(x), clamp(y)))
     }
 
-    fn pointer_event(&mut self, slot: usize, buttons: u32) {
+    fn pointer_event(&mut self, slot: usize, buttons: u32, pressed: bool) {
         let Some((x, y)) = self.local_ptr(slot) else {
             return;
         };
-        self.send(slot, Event::Pointer { x, y, buttons });
+        self.enqueue(slot, Event::Pointer { x, y, buttons }, pressed);
     }
 
     /// Only the report that dismisses the preview loses its accompanying wheel steps.
@@ -2512,7 +2528,7 @@ impl Desk {
                 frame,
             }) => self.drag_edges(slot, edges, at, frame),
             Some(Grab::Content(slot)) => {
-                self.pointer_event(slot, buttons);
+                self.pointer_event(slot, buttons, pressed != 0);
                 if buttons != 0 {
                     return;
                 }
@@ -2525,7 +2541,7 @@ impl Desk {
                     })
                 });
                 if let Some(s) = over {
-                    self.pointer_event(s, buttons);
+                    self.pointer_event(s, buttons, pressed != 0);
                 }
             }
         }
@@ -5571,6 +5587,61 @@ mod tests {
         d.close(c);
         d.scan(0xb8);
         assert_eq!(d.focus(), Some(p));
+    }
+
+    #[test]
+    fn menu_resize_reclamps_without_changing_anchor() {
+        let (mut d, p) = one_window();
+        let x = 640 - 184 - 2 * BORDER;
+        let y = 480 - PANEL - TITLE - 54 - BORDER;
+        let rect = [(x - 100 - BORDER) as i32, (y - 100 - TITLE) as i32, 184, 54];
+        for kind in [WS_CHILD, WS_MODAL, WS_MENU] {
+            let m = d.create_child(1, p, kind, rect).unwrap();
+            assert_eq!(geometry(&d, m), (x, y, 184, 54));
+            d.damage = None;
+            assert!(d.resize(m, 192, 62));
+            let shift = if kind == WS_MENU { 8 } else { 0 };
+            assert_eq!(geometry(&d, m), (x - shift, y - shift, 192, 62));
+            let (left, top, right, bottom) = d.damage.take().unwrap();
+            assert!(left <= x - shift && top <= y - shift && right >= 640 && bottom >= 480 - PANEL);
+            assert!(d.set_size(m, 184, 54));
+            assert_eq!(geometry(&d, m), (x, y, 184, 54));
+            let (left, top, _, _) = d.damage.take().unwrap();
+            assert!(left <= x - shift && top <= y - shift);
+            d.close(m);
+        }
+    }
+
+    #[test]
+    fn menu_press_survives_queued_motion_and_release() {
+        use crate::ui::{Menu, MenuKind, Rect};
+        let (mut d, p) = one_window();
+        let mut menu = Menu::new(
+            Rect::new(0, 0, 184, 32),
+            MenuKind::Context,
+            vec![
+                b"Open".to_vec(),
+                b"Copy path".to_vec(),
+                b"Properties".to_vec(),
+            ],
+        );
+        menu.open_key(32).unwrap();
+        let m = d.create_child(1, p, WS_MENU, [0, 32, 184, 54]).unwrap();
+        let (x, y, _, _) = geometry(&d, m);
+        to_at(&mut d, (x + BORDER + 30, y + TITLE + 9));
+        events(&mut d, m);
+        d.pointer(0, 0, 1);
+        d.pointer(0, 18, 1);
+        d.pointer(0, 18, 1);
+        d.pointer(0, 0, 0);
+        let pointer = |y, buttons| Event::Pointer { x: 30, y, buttons };
+        let queued = events(&mut d, m);
+        assert_eq!(queued, [pointer(9, 1), pointer(45, 1), pointer(45, 0)]);
+        let Event::Pointer { x, y, .. } = queued[0] else {
+            unreachable!()
+        };
+        assert_eq!(menu.click(x.into(), y.into()), Some(0));
+        assert!(d.grab.is_none());
     }
 
     #[test]
