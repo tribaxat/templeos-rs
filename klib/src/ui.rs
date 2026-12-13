@@ -609,6 +609,16 @@ impl Menu {
         self.commit(index)
     }
 
+    /// Scroll long menus without leaving an invisible row armed for Enter.
+    pub fn wheel(&mut self, dz: i32) {
+        if self.open {
+            self.list.wheel(dz);
+            let top = self.list.top;
+            self.list
+                .select(self.list.sel.clamp(top, top + self.list.rows() - 1));
+        }
+    }
+
     /// A fresh primary press in child content coordinates. Ignore the outline and bar.
     pub fn click(&mut self, x: i64, y: i64) -> Option<usize> {
         let r = self.list.r;
@@ -1071,6 +1081,13 @@ mod tests {
                 menu.open_press(41, 26, button),
                 Some(Rect::new(x, y, 38, 134))
             );
+            menu.wheel(i32::MAX);
+            assert_eq!(menu.highlighted(), Some(2));
+            menu.wheel(i32::MIN);
+            assert_eq!(menu.click(3, 3), Some(0));
+            menu.wheel(1);
+            assert_eq!(menu.highlighted(), None);
+            menu.open_key(10);
             for _ in 0..12 {
                 menu.key(K_DOWN);
             }
@@ -1080,6 +1097,9 @@ mod tests {
             }
             assert_eq!(menu.click(31, 130), Some(9));
             assert_eq!(menu.click(31, 130), None);
+            menu.open_key(10);
+            menu.wheel(i32::MAX);
+            assert_eq!(menu.click(31, 130), Some(9));
             menu.open_key(10);
             menu.key(9);
             assert_eq!(menu.highlighted(), None);

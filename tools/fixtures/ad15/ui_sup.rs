@@ -274,9 +274,203 @@ fn widgets() -> u32 {
     }
 }
 
+#[cfg(widgets)]
+fn popup(
+    child: u64,
+    menu: &mut ui::Menu,
+    rect: ui::Rect,
+    look: &mut look::Look,
+    serial: usize,
+) -> Result<Option<usize>, i64> {
+    let (_, _, w, h) = rect.parts();
+    if sc(50, child, 1, w as u64, h as u64) < 0 {
+        return Err(E_INVAL);
+    }
+    let mut px = alloc::vec![0; (w * h) as usize];
+    let mut buttons = 0;
+    while let Some(row) = menu.highlighted() {
+        let canvas = ui::Canvas::new(&mut px, w as usize).ok_or(E_INVAL)?;
+        menu.draw_child(&mut canvas.styled(look, 1));
+        let drawn = window_draw(child, 0, 0, w as u32, &px);
+        if drawn < 0 {
+            return Err(drawn);
+        }
+        debug(format!("popup {serial} row {row}").as_bytes());
+        debug(b"screen");
+        let ev = loop {
+            if let Some(ev) = window_event(child)? {
+                break ev;
+            }
+            wait_any(&[child]);
+        };
+        let action = match ev[0] {
+            EV_CLOSE => break,
+            EV_FOCUS if ev[1] == 0 => break,
+            EV_KEY => menu.key(ev[1]),
+            EV_WHEEL => {
+                menu.wheel(ev[3] as i32);
+                None
+            }
+            EV_POINTER => {
+                let pressed = ev[3] & !buttons;
+                buttons = ev[3];
+                if pressed == 1 {
+                    menu.click(ev[1] as i32 as i64, ev[2] as i32 as i64)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        if action.is_some() {
+            return Ok(action);
+        }
+    }
+    Ok(None)
+}
+
+#[cfg(widgets)]
+fn menus() -> Result<(), i64> {
+    use ui::{Canvas, Menu, MenuKind, Rect};
+    const W: usize = 416;
+    const H: usize = 194;
+    let h = window_create(W as u64, H as u64)?;
+    if sc(50, h, 1, W as u64, H as u64) < 0
+        || window_child(h, WS_MENU, [0, 0, -1, 32]) != Err(E_INVAL)
+    {
+        return Err(E_INVAL);
+    }
+    window_title(h, b"Workspace");
+    let mut look = look::Look::new(
+        include_bytes!("../../fonts/Sans.TTF"),
+        include_bytes!("../../fonts/Mono.TTF"),
+    );
+    let labels: [&[u8]; 3] = [b"Sort by", b"Actions", b"Notes.txt"];
+    let rows: [[&[u8]; 3]; 3] = [
+        [b"Name", b"Date modified", b"Size"],
+        [b"New folder", b"Refresh", b"Select all"],
+        [b"Open", b"Copy path", b"Properties"],
+    ];
+    let make = |x, y, kind, items: [&[u8]; 3]| {
+        Menu::new(
+            Rect::new(x, y, 184, 32),
+            kind,
+            items.iter().map(|s| s.to_vec()).collect(),
+        )
+    };
+    let mut menus = [
+        make(16, 42, MenuKind::DropDown, rows[0]),
+        make(216, 42, MenuKind::Commands, rows[1]),
+        make(16, 110, MenuKind::Context, rows[2]),
+    ];
+    let enabled = menus.each_ref().map(Menu::focusable);
+    let mut focus = 0;
+    let mut active = true;
+    let mut buttons = 0;
+    let mut serial = 0;
+    let mut status: &[u8] = b"Right-click Notes.txt or focus it and press Enter";
+    let mut px = alloc::vec![ui::BG; W * H];
+    let mut ready = false;
+    loop {
+        px.fill(ui::BG);
+        let mut c = Canvas::new(&mut px, W).ok_or(E_INVAL)?.styled(&mut look, 1);
+        c.text(18, 16, b"Sort by", 20, ui::DIM);
+        c.text(18, 87, b"Selected file", 20, ui::DIM);
+        c.text(18, 158, status, 47, ui::FG);
+        for (i, menu) in menus.iter().enumerate() {
+            menu.draw(&mut c, labels[i], active && focus == i);
+        }
+        if window_draw(h, 0, 0, W as u32, &px) < 0 {
+            return Err(E_INVAL);
+        }
+        if !ready {
+            debug(b"ready gui14menus");
+            ready = true;
+        }
+        let Some(ev) = window_event(h)? else {
+            wait_any(&[h]);
+            continue;
+        };
+        let rect = match ev[0] {
+            EV_CLOSE => return Ok(()),
+            EV_FOCUS => {
+                active = ev[1] == 1;
+                buttons = 0;
+                continue;
+            }
+            EV_KEY if active && ev[1] == 9 => {
+                focus = ui::next_focus(focus, &enabled, ev[2] & MOD_SHIFT != 0);
+                continue;
+            }
+            EV_KEY if active => menus[focus].open_key(ev[1]),
+            EV_POINTER if active => {
+                let pressed = ev[3] & !buttons;
+                buttons = ev[3];
+                menus.iter_mut().enumerate().find_map(|(i, menu)| {
+                    let r = menu.open_press(ev[1] as i32 as i64, ev[2] as i32 as i64, pressed)?;
+                    focus = i;
+                    Some(r)
+                })
+            }
+            _ => None,
+        };
+        let Some(rect) = rect else { continue };
+        let (x, y, w, height) = rect.parts();
+        // Clear the parent's outline before the child takes keyboard focus.
+        let mut c = Canvas::new(&mut px, W).ok_or(E_INVAL)?.styled(&mut look, 1);
+        for (i, menu) in menus.iter().enumerate() {
+            menu.draw(&mut c, labels[i], false);
+        }
+        if window_draw(h, 0, 0, W as u32, &px) < 0 {
+            return Err(E_INVAL);
+        }
+        let menu = &mut menus[focus];
+        let child = match window_child(h, WS_MENU, [x as i32, y as i32, w as i32, height as i32]) {
+            Ok(child) => child,
+            Err(e) => {
+                menu.dismiss();
+                return Err(e);
+            }
+        };
+        window_title(child, labels[focus]);
+        serial += 1;
+        let result = popup(child, menu, rect, &mut look, serial);
+        menu.dismiss();
+        if close(child) != 0 {
+            return Err(E_BADHANDLE);
+        }
+        let outcome = match result {
+            Ok(Some(i)) => {
+                status = rows[focus][i];
+                format!("action {i}")
+            }
+            Ok(None) => "cancel".into(),
+            Err(E_BADHANDLE) => "outside".into(),
+            Err(e) => return Err(e),
+        };
+        active = false;
+        debug(
+            format!(
+                "menu {serial} trigger {focus} {outcome} sort {:?}",
+                menus[0].selected()
+            )
+            .as_bytes(),
+        );
+    }
+}
+
 fn main() -> u32 {
     #[cfg(widgets)]
     if args().next().is_none() {
+        if cfg!(menus) {
+            return match menus() {
+                Ok(()) => 0,
+                Err(e) => {
+                    debug(format!("menu error {e}").as_bytes());
+                    1
+                }
+            };
+        }
         return widgets();
     }
     let a: Vec<&[u8]> = args().collect();

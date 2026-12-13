@@ -249,6 +249,9 @@ py -I tools/scripts/test_ad15_ui.py
 # Run this explicitly during focused and final validation. Both WHPX boots try to shrink below
 # 384x172 before checking keyboard selection and focus at scales 1 and 2. See target/ad15ui/choices-*.ppm.
 py -I tools/scripts/test_ad15_ui.py --widgets
+# Run GUI14 menus explicitly as well. Two standalone WHPX boots use keyboard and pointer input
+# to select and cancel, dismiss outside a GUI13 child and reopen it. See target/ad15ui/menus-*.ppm.
+py -I tools/scripts/test_ad15_ui.py --menus
 # The one real-model run, by hand (it calls api.anthropic.com and spends the user's credit): the same desktop
 # with the credential read from <key file> (outside the repository; one line), an agent built with Mozilla's
 # roots, and one panel task that lists the workspace. Prints the panel's lines for the user to judge and keeps
