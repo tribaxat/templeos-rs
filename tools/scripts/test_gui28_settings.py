@@ -19,7 +19,8 @@ The first boot needs every row's `test gui28.<row> pass`, the kernel's start-up 
 offset 120 after the last write, the culprit's grant and its write logged, and the supervisor's
 writes logged; the second needs `test gui28.reboot pass` and the offset 120 read at start-up,
 before the supervisor starts. Each boot needs a screen dump of the frame buffer's size with the
-hash the kernel logged, and no halt, panic or fault dump.
+hash the kernel logged, taken right after the supervisor's `screen` line (finish_after), so the
+taskbar clock cannot change between the two, and no halt, panic or fault dump.
 A CPU without SMEP, SMAP, NX or syscall is reported as "not run" (exit 2). Exit 1 on failure.
 Needs TOS_TREE or extracted/TempleOS, QEMU and rustc with the x86_64-unknown-none target.
 """
@@ -157,7 +158,7 @@ def main():
             if os.path.exists(shot):
                 os.remove(shot)
             log = run_kernel.run(timeout=120, shot=shot, keys='', ready=('modern', 1), image=img,
-                                 boot_profile=b'modern\n', boot_display=display)
+                                 boot_profile=b'modern\n', boot_display=display, finish_after='proc 1: screen')
             with open(os.path.join(OUT, f'serial-{tag}.log'), 'w', newline='\n') as f:
                 f.write(log)
             if check is judge:
