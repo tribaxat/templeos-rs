@@ -1,6 +1,7 @@
 //! The editor model of the modern profile (AD12, issue #52): `TextArea`, a
 //! multi-line text widget of the shared set `ui` with line numbers, a selection, the
-//! clipboard's actions, undo and a modified state against the saved file, and `location`, which
+//! clipboard's actions, undo, redo, find and replace-all (GUI35) and a modified state against
+//! the saved file, and `location`, which
 //! reads the source location at the start of a search result or a compiler diagnostic. Like
 //! `ui`, it needs only `alloc`, calls nothing and touches no hardware; an application includes
 //! it with `#[path]` beside `ui.rs` and `font.rs`, and performs what a key returns.
@@ -313,7 +314,8 @@ impl TextArea {
             return false;
         };
         let end = (u.at + u.gone.len()).min(self.text.len());
-        self.text.splice(u.at.min(end)..end, u.added.iter().copied());
+        self.text
+            .splice(u.at.min(end)..end, u.added.iter().copied());
         self.go(u.at + u.added.len(), false);
         self.undo.push(u);
         true
@@ -774,7 +776,10 @@ mod tests {
         c.delete_selection();
         c.undo();
         assert!(c.redo());
-        assert_eq!((c.text(), c.cursor(), c.selection().is_empty()), (&b"bc"[..], 0, true));
+        assert_eq!(
+            (c.text(), c.cursor(), c.selection().is_empty()),
+            (&b"bc"[..], 0, true)
+        );
         // Undo then redo of all 256 records restores the text.
         let mut b = TextArea::new(Rect::new(0, 0, 200, 70), 4096);
         for _ in 0..UNDO_MAX + 2 {
@@ -855,7 +860,10 @@ mod tests {
             (b"o", &[b'z'; 64][..], b"no room"),
         ] {
             assert_eq!(r.replace_all(pat, with), Err(why));
-            assert_eq!((r.text().to_vec(), r.cursor(), r.undo.len(), r.redo.len()), before);
+            assert_eq!(
+                (r.text().to_vec(), r.cursor(), r.undo.len(), r.redo.len()),
+                before
+            );
         }
         // Exactly at the bound it fits; a successful replace ends redo.
         assert_eq!(r.replace_all(b"one", &[b'z'; 60]), Ok(1));

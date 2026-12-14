@@ -225,6 +225,7 @@ The [GUI roadmap](Modern-GUI-Roadmap.md) tracks GUI1 to GUI72 with one GitHub is
 - [x] GUI14 (#365) extends the [shared widgets](AD12-Shell.md#shared-widgets) with check boxes, radio groups, tabs, drop-downs, command menus, context menus, scroll views, sliders, progress bars, tooltips and multiline labels. The [GUI14 scenarios](Commands.md#ad15-agent-and-ad25-repair) cover both display scales.
 
 - [x] GUI15 (#366) uses [shared modal dialogs](AD12-Shell.md#common-dialogs-gui15) for [Open, Save As and unsaved changes](AD12-Editor.md) at both scales.
+- [x] GUI35 (#386), editor part: [find and replace, redo and a typed tab](AD12-Editor.md#find-replace-redo-and-tab-gui35) in `klib::edit` with host tests, and Save As through GUI15. A third editor boot covers them at both scales. The terminal part is in [AD12-Terminal.md](AD12-Terminal.md#foreground-colours-gui35-655).
 
 GUI30 (#381, I124) extends the [application file service](AD7-Services.md) and shell to nested directories. The AD10 and AD16 scenarios cover tree operations and confinement. The terminal scenario runs its pipeline in a nested project at both scales. GUI31 owns the file manager.
 - [x] GUI16 (#367) — [Panel clock and month view](AD12-Shell.md) at both desktop scales.

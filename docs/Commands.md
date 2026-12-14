@@ -446,8 +446,9 @@ py -I tools/scripts/test_ad12_shell.py
 # restarted 8 times and then refused (about 7 minutes).
 # Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host".
 py -I tools/scripts/test_gui24_session.py
-# AD12 editor (#52, #366, docs/AD12-Editor.md). Install onto target/ad12edit/disk.img and boot twice
-# at 1280x800 and 1920x1080 without networking. Exercise Open, Save As, replacement and dirty prompts,
+# AD12 editor (#52, #366, #386, docs/AD12-Editor.md). Install onto target/ad12edit/disk.img and boot three
+# times at 1280x800 and 1920x1080 without networking. The first boot covers find and replace, redo, a typed
+# tab and Save As over an existing file. The others exercise Open, Save As, replacement and dirty prompts,
 # parent input blocking, saved bytes, source locations and stale handles. The second editor starts with
 # "hits.txt:2", is resized and stays open. Each boot ends at its 150 s timeout with a screen dump whose
 # hash must equal the logged one
