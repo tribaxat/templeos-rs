@@ -286,6 +286,8 @@ def sdk_compiler(pins):
     if done.is_dir():
         return done
     stage, got = Path(ROOT, 'target/sdk/stage'), Path(ROOT, 'target/sdk/pins.txt')
+    if not re.match(r'[A-Za-z]:[\\/]', ROOT):
+        raise SystemExit(f'{ROOT} is not on a drive letter, so WSL cannot run stage.sh from it.')
     script = '/mnt/' + ROOT[0].lower() + ROOT[2:].replace('\\', '/') + '/tools/sdk/stage.sh'
     print(f'AD17: no cached compiler for these pins; staging it in WSL ({script})')
     if subprocess.run(['wsl', '-d', 'templeos-build', '-u', 'root', '--', 'sh', script]).returncode:
@@ -295,11 +297,16 @@ def sdk_compiler(pins):
         raise SystemExit(f'The WSL compiler in /work is not the generation of {SDK_MANIFEST} '
                          f'(compare {got} with its comment lines). Rebuild it by hand (docs/AD17-SDK.md).')
     tmp = done.with_name(f'{done.name}.{os.getpid()}.tmp')
-    shutil.copytree(stage, tmp / 'stage', ignore=lambda d, names: {'tos.rs', 'doc'} if Path(d) == stage else ())
+    shutil.rmtree(tmp, ignore_errors=True)   # left by a killed run with the same pid
     try:
+        shutil.copytree(stage, tmp / 'stage', ignore=lambda d, names: {'tos.rs', 'doc'} if Path(d) == stage else ())
         tmp.rename(done)
-    except OSError:   # another checkout published the same generation first
-        shutil.rmtree(tmp)
+    except OSError:
+        if not done.is_dir():
+            raise
+        # another checkout published the same generation first
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
     return done
 
 
@@ -310,8 +317,10 @@ def build_sdk(image, pins, expect):
     import mksdk
     stage = Path(image).with_name(f'stage.{os.getpid()}.tmp')
     tmp = f'{image}.{os.getpid()}.tmp'
-    shutil.copytree(sdk_compiler(pins) / 'stage', stage, copy_function=link_or_copy)
+    compiler = sdk_compiler(pins) / 'stage'
+    shutil.rmtree(stage, ignore_errors=True)   # left by a killed run with the same pid
     try:
+        shutil.copytree(compiler, stage, copy_function=link_or_copy)
         for name in SDK_FILES:
             Path(stage, name).parent.mkdir(exist_ok=True)
             shutil.copyfile(Path(ROOT, 'tools/sdk', name), Path(stage, name))
@@ -323,7 +332,10 @@ def build_sdk(image, pins, expect):
             os.replace(tmp, image)
         except PermissionError:
             raise SystemExit(f'{image} is in use, probably by a running boot; kept it. Rerun after the boot ends.')
-        os.replace(tmp + '.manifest', image + '.manifest')
+        try:   # the copy of the manifest beside the image is informational; the preflight reads the image
+            os.replace(tmp + '.manifest', image + '.manifest')
+        except OSError as error:
+            raise SystemExit(f'Replaced {image}, but not {image}.manifest ({error}); that copy is stale, delete it.')
         return text
     finally:
         shutil.rmtree(stage, ignore_errors=True)
@@ -573,6 +585,7 @@ def test():
         cached.mkdir(parents=True)
         Path(cached, 'rustc.wasm').write_bytes(b'x')
         image = os.path.join(tmp, 'sdk.img')
+        Path(tmp, f'stage.{os.getpid()}.tmp', 'old').mkdir(parents=True)   # a killed run's stage
         text = build_sdk(image, pins, None)
         assert b'# p 1\n' in text and text.endswith(b' tos.rs\n') and b' doc/SDK.TXT\n' in text, text
         assert sorted(os.listdir(tmp)) == ['cache', 'sdk.img', 'sdk.img.manifest'], os.listdir(tmp)
