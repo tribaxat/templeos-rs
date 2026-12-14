@@ -4,13 +4,17 @@ Usage: py -I tools/scripts/gate_overlap.py            before starting a long gat
        py -I tools/scripts/gate_overlap.py --gated SHA after rebasing a branch whose gates ran at SHA
        py -I tools/scripts/gate_overlap.py --gates     the gates this branch's changed files need
        py -I tools/scripts/gate_overlap.py --focus [path ...]   development checks, never PR evidence alone
-       py -I tools/scripts/gate_overlap.py --sdk [image]        AD17 preflight before the first boot
+       py -I tools/scripts/gate_overlap.py --sdk [--manifest] [image]   AD17 preflight before the first boot
        py -I tools/scripts/gate_overlap.py --plan [path ...] [-- path ...]...   shared inputs before dispatch
        py -I tools/scripts/gate_overlap.py --test      self-check, no git or network
 
 With --sdk it checks, without a VM, that tools/sdk/Manifest.TXT describes this checkout's copied SDK files
 and compiler pins, and that the volume (target/sdk/sdk.img or another image under this checkout's target/) holds exactly
-that manifest's files. It exits 1 on any difference. It names cached consumer disks older than the volume,
+that manifest's files. A missing or stale volume is rebuilt from the compiler cached for the pins (shared by all
+worktrees under target/sdk-cache/ of the main checkout, or TOS_SDK_CACHE; the first use of a generation runs
+tools/sdk/stage.sh in WSL) and replaces the old one in one step, never while a boot holds it open. With
+--manifest it also rewrites tools/sdk/Manifest.TXT for changed files of tools/sdk/. It exits 1 when the pins
+differ from this checkout's, which needs a compiler rebuild by hand. It names cached consumer disks older than the volume,
 which a resumed stage or --reuse must not boot. --focus and --gates print it first whenever a listed test
 boots the volume.
 
@@ -45,11 +49,13 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # mksdk; -I drops the script directory
 UNGATED = ('docs/', '.github/', '.claude/', '.codex/', 'tools/prototypes/')
 SHORT = 'kernel build, both clippy lines, one test_kernel_diff.py boot'
 
@@ -228,29 +234,122 @@ SHARED = {('tools/sdk/',) + SDK_PINS: (SDK_MANIFEST,),
           ('hcbindgen/', 'kernel/exports.txt'): ('klib/src/hc.rs', 'kernel/src/exports.rs')}
 
 
-def sdk_sources(root):
-    """The pinned manifest must describe this checkout's copied files and compiler pins."""
+# The files stage.sh copies from tools/sdk/; everything else on the volume comes from the compiler build.
+SDK_FILES = ('tos.rs', 'doc/Calls.TXT', 'doc/Hello.rs', 'doc/SDK.TXT')
+
+
+def sdk_sources(root, files=True):
+    """The pinned manifest must describe this checkout's copied files (unless `files` is false) and
+    compiler pins."""
     rows = Path(root, SDK_MANIFEST).read_text(encoding='ascii').splitlines()
 
-    def stale(name):
-        raise SystemExit(f'AD17 SDK mismatch: {name} differs from {SDK_MANIFEST}. Restage and rebuild the '
-                         'volume (docs/AD17-SDK.md), then commit the new manifest.')
+    def stale(name, fix):
+        raise SystemExit(f'AD17 SDK mismatch: {name} differs from {SDK_MANIFEST}. {fix}')
 
     def digest(path):
         return hashlib.sha256(Path(root, path).read_bytes()).hexdigest()
 
-    for name in ('tos.rs', 'doc/Calls.TXT', 'doc/Hello.rs', 'doc/SDK.TXT'):
+    for name in SDK_FILES if files else ():
         size = Path(root, 'tools/sdk', name).stat().st_size
         if [row for row in rows if row.endswith(' ' + name)] != [f'{digest("tools/sdk/" + name)} {size} {name}']:
-            stale(name)
+            stale(name, f'Run {SDK_CHECK} --manifest to rebuild the volume and rewrite the manifest, then commit it.')
     # stage.sh lists this checkout's patches after the last third-party one, in name order.
     patches = sorted(p.name for p in Path(root, SDK_PINS[0]).glob('*.patch'))
     pinned = [row for row in rows if row.startswith('# rust-patch ')]
     last = [i for i, row in enumerate(pinned) if row.endswith(' ' + SDK_THIRD_PARTY)]
+    rebuild = 'The compiler must be rebuilt by hand (docs/AD17-SDK.md), then the volume restaged.'
     if len(last) != 1 or pinned[last[0] + 1:] != [f'# rust-patch {digest(SDK_PINS[0] + p)} {p}' for p in patches]:
-        stale(SDK_PINS[0])
+        stale(SDK_PINS[0], rebuild)
     if f'# bootstrap.toml {digest(SDK_PINS[1])}' not in rows:
-        stale(SDK_PINS[1])
+        stale(SDK_PINS[1], rebuild)
+
+
+def sdk_pins(root):
+    """The pins file of the pinned manifest: its comment lines, as stage.sh wrote them."""
+    rows = Path(root, SDK_MANIFEST).read_text(encoding='ascii').splitlines()
+    return ''.join(row[2:] + '\n' for row in rows if row.startswith('# ')).encode('ascii')
+
+
+def sdk_cache():
+    """Where the compiler part of each stage is kept, shared by every worktree of this repository."""
+    if os.environ.get('TOS_SDK_CACHE'):
+        return Path(os.environ['TOS_SDK_CACHE'])
+    common = sh('git', '-C', ROOT, 'rev-parse', '--path-format=absolute', '--git-common-dir')
+    return Path(common).parent / 'target' / 'sdk-cache'
+
+
+def sdk_compiler(pins):
+    """The stage without this checkout's SDK_FILES, for `pins`. The first request for a generation runs
+    stage.sh in WSL and keeps its result; a published generation is never changed, so a worktree that
+    restages another one cannot alter it."""
+    done = sdk_cache() / hashlib.sha256(pins).hexdigest()[:16]
+    if done.is_dir():
+        return done
+    stage, got = Path(ROOT, 'target/sdk/stage'), Path(ROOT, 'target/sdk/pins.txt')
+    if not re.match(r'[A-Za-z]:[\\/]', ROOT):
+        raise SystemExit(f'{ROOT} is not on a drive letter, so WSL cannot run stage.sh from it.')
+    script = '/mnt/' + ROOT[0].lower() + ROOT[2:].replace('\\', '/') + '/tools/sdk/stage.sh'
+    print(f'AD17: no cached compiler for these pins; staging it in WSL ({script})')
+    if subprocess.run(['wsl', '-d', 'templeos-build', '-u', 'root', '--', 'sh', script]).returncode:
+        raise SystemExit('stage.sh failed: build the compiler first (docs/AD17-SDK.md, setup.sh and build.sh).')
+    # /work is one build for every worktree; it may hold another generation than this checkout pins.
+    if got.read_bytes().replace(b'\r', b'') != pins:
+        raise SystemExit(f'The WSL compiler in /work is not the generation of {SDK_MANIFEST} '
+                         f'(compare {got} with its comment lines). Rebuild it by hand (docs/AD17-SDK.md).')
+    tmp = done.with_name(f'{done.name}.{os.getpid()}.tmp')
+    shutil.rmtree(tmp, ignore_errors=True)   # left by a killed run with the same pid
+    try:
+        shutil.copytree(stage, tmp / 'stage', ignore=lambda d, names: {'tos.rs', 'doc'} if Path(d) == stage else ())
+        tmp.rename(done)
+    except OSError:
+        if not done.is_dir():
+            raise
+        # another checkout published the same generation first
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return done
+
+
+def build_sdk(image, pins, expect):
+    """Rebuild `image` from the cached compiler and this checkout's SDK_FILES, and return its manifest.
+    The new image replaces the old one only if its manifest is `expect` (any when None), and only in
+    one step: a running boot that holds the old image open keeps it."""
+    import mksdk
+    stage = Path(image).with_name(f'stage.{os.getpid()}.tmp')
+    tmp = f'{image}.{os.getpid()}.tmp'
+    compiler = sdk_compiler(pins) / 'stage'
+    shutil.rmtree(stage, ignore_errors=True)   # left by a killed run with the same pid
+    try:
+        shutil.copytree(compiler, stage, copy_function=link_or_copy)
+        for name in SDK_FILES:
+            Path(stage, name).parent.mkdir(exist_ok=True)
+            shutil.copyfile(Path(ROOT, 'tools/sdk', name), Path(stage, name))
+        mksdk.build(str(stage), tmp, pins)
+        text = Path(tmp + '.manifest').read_bytes()
+        if expect is not None and text != expect:
+            raise SystemExit(f'The rebuilt volume is not the generation of {SDK_MANIFEST}; kept {image}.')
+        try:
+            os.replace(tmp, image)
+        except PermissionError:
+            raise SystemExit(f'{image} is in use, probably by a running boot; kept it. Rerun after the boot ends.')
+        try:   # the copy of the manifest beside the image is informational; the preflight reads the image
+            os.replace(tmp + '.manifest', image + '.manifest')
+        except OSError as error:
+            raise SystemExit(f'Replaced {image}, but not {image}.manifest ({error}); that copy is stale, delete it.')
+        return text
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+        for leftover in (tmp, tmp + '.manifest'):
+            if os.path.exists(leftover):
+                os.remove(leftover)
+
+
+def link_or_copy(src, dst):
+    """Hard links keep a rebuild from copying 233 MiB; nothing writes to a stage file in place."""
+    try:
+        os.link(src, dst)
+    except OSError:
+        shutil.copy2(src, dst)
 
 
 def stale_caches(root, image):
@@ -260,18 +359,29 @@ def stale_caches(root, image):
                   if p.stat().st_mtime < built)
 
 
-def check_sdk(image):
-    sdk_sources(ROOT)
+def sdk_matches(image):
+    """mksdk.py rereads every file of the image, so a volume from an older stage fails here."""
+    return os.path.isfile(image) and not subprocess.run(
+        [sys.executable, '-I', os.path.join(ROOT, 'tools/scripts/mksdk.py'),
+         'check', image, '--expect', os.path.join(ROOT, SDK_MANIFEST)]).returncode
+
+
+def check_sdk(image, manifest=False):
+    """Rebuild a missing or stale volume; with `manifest`, also rewrite the pinned manifest for this
+    checkout's SDK_FILES. The pins themselves are never rewritten."""
+    sdk_sources(ROOT, files=not manifest)
     if not Path(image).resolve().is_relative_to(Path(ROOT, 'target').resolve()):
         raise SystemExit('Copy the AD17 image under target/ in this checkout before checking it.')
-    if not os.path.isfile(image):
-        raise SystemExit(f'Missing AD17 volume {image}. Build it (docs/AD17-SDK.md) or copy a matching '
-                         'image to target/sdk/sdk.img in this checkout.')
-    # mksdk.py rereads every file of the image, so a volume from an older stage fails here.
-    done = subprocess.run([sys.executable, '-I', os.path.join(ROOT, 'tools/scripts/mksdk.py'),
-                           'check', image, '--expect', os.path.join(ROOT, SDK_MANIFEST)])
-    if done.returncode:
-        raise SystemExit(f'AD17 volume {image} is not the generation of {SDK_MANIFEST}. Rebuild it before any boot.')
+    if manifest or not sdk_matches(image):
+        print(f'AD17: rebuilding {image}')
+        Path(image).parent.mkdir(parents=True, exist_ok=True)
+        pinned = Path(ROOT, SDK_MANIFEST)
+        text = build_sdk(str(image), sdk_pins(ROOT), None if manifest else pinned.read_bytes())
+        if manifest and text != pinned.read_bytes():
+            pinned.write_bytes(text)
+            print(f'rewrote {SDK_MANIFEST}: commit it with the change to tools/sdk/')
+        if not sdk_matches(image):
+            raise SystemExit(f'AD17 volume {image} is not the generation of {SDK_MANIFEST} after the rebuild.')
     for path in stale_caches(ROOT, image):
         print(f'stale {path}: older than the volume. Run its test from the start, without --from, a stage or --reuse.')
 
@@ -385,7 +495,6 @@ def before():
 def test():
     from unittest.mock import patch
     import tempfile
-    import shutil
 
     with patch(__name__ + '.sdk_sources'), patch.object(subprocess, 'run') as run:
         try:
@@ -466,6 +575,44 @@ def test():
             os.utime(made, (1000 + age, 1000 + age))
         assert stale_caches(tmp, image) == [SDK_CACHES[1] + '/after-create.img']
 
+    # The rebuild: the pins come back from the manifest as stage.sh wrote them.
+    import mksdk
+    rows = Path(ROOT, SDK_MANIFEST).read_bytes().splitlines()
+    assert mksdk.manifest([], sdk_pins(ROOT)).splitlines() == rows[:1] + [r for r in rows if r[:2] == b'# ']
+    with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'TOS_SDK_CACHE': tmp + '/cache'}):
+        pins = b'p 1\n'
+        cached = Path(tmp, 'cache', hashlib.sha256(pins).hexdigest()[:16], 'stage')
+        cached.mkdir(parents=True)
+        Path(cached, 'rustc.wasm').write_bytes(b'x')
+        image = os.path.join(tmp, 'sdk.img')
+        Path(tmp, f'stage.{os.getpid()}.tmp', 'old').mkdir(parents=True)   # a killed run's stage
+        text = build_sdk(image, pins, None)
+        assert b'# p 1\n' in text and text.endswith(b' tos.rs\n') and b' doc/SDK.TXT\n' in text, text
+        assert sorted(os.listdir(tmp)) == ['cache', 'sdk.img', 'sdk.img.manifest'], os.listdir(tmp)
+        assert os.listdir(cached) == ['rustc.wasm'] and Path(cached, 'rustc.wasm').read_bytes() == b'x'
+        built = Path(image).read_bytes()
+        # Another generation, or an image a boot holds open, leaves the old image and no stray files.
+        holds = [False] + ([True] if os.name == 'nt' else [])
+        for hold in holds:
+            with open(image, 'rb') if hold else open(os.devnull, 'rb'):
+                try:
+                    build_sdk(image, pins, None if hold else b'other')
+                except SystemExit as error:
+                    assert ('in use' if hold else 'not the generation') in str(error), error
+                else:
+                    raise AssertionError('replaced the image')
+            assert Path(image).read_bytes() == built
+            assert sorted(os.listdir(tmp)) == ['cache', 'sdk.img', 'sdk.img.manifest'], os.listdir(tmp)
+        # A failed stage.sh publishes no generation.
+        with patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], 1)):
+            try:
+                sdk_compiler(b'p 2\n')
+            except SystemExit as error:
+                assert 'stage.sh failed' in str(error)
+            else:
+                raise AssertionError('accepted a failed stage')
+        assert os.listdir(Path(tmp, 'cache')) == [cached.parent.name]
+
     sched = 'tools/fixtures/ad6/sched.rs'
     assert gates([sched]) == ['cargo fmt', 'py -I tools/scripts/test_ad6_sched.py']
     assert gates([sched], focus=True) == ['py -I tools/scripts/test_ad6_sched.py']
@@ -545,8 +692,12 @@ if __name__ == '__main__':
     args = sys.argv[1:]
     if args == ['--test']:
         sys.exit(test())
-    if args[:1] == ['--sdk'] and len(args) <= 2:
-        check_sdk(args[1] if len(args) == 2 else os.path.join(ROOT, SDK_IMAGE))
+    if args[:1] == ['--sdk'] and len(args) <= 3:
+        write = '--manifest' in args
+        rest = [a for a in args[1:] if a != '--manifest']
+        if len(rest) > 1:
+            sys.exit(__doc__)
+        check_sdk(rest[0] if rest else os.path.join(ROOT, SDK_IMAGE), write)
         print('AD17 preflight ok')
         sys.exit(0)
     if args[:1] == ['--plan']:

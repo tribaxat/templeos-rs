@@ -738,7 +738,10 @@ py -I tools/scripts/gate_overlap.py --focus [path ...]
 py -I tools/scripts/gate_overlap.py --focus tools/fixtures/ad6/sched.rs
 py -I tools/scripts/test_kernel.py --smoke
 # AD17 preflight, no VM, a few seconds. --focus and --gates print it first when a listed test boots the volume.
-py -I tools/scripts/gate_overlap.py --sdk [image]
+# It rebuilds a missing or stale volume from the compiler cached for the pins in target/sdk-cache/ of the main
+# checkout (the first use of a generation runs stage.sh in WSL, about 10 s). --manifest also rewrites
+# tools/sdk/Manifest.TXT after a change to tools/sdk/. Changed compiler pins still need a compiler rebuild by hand.
+py -I tools/scripts/gate_overlap.py --sdk [--manifest] [image]
 # Shared inputs before dispatch or a scope change. Each group after -- is another owner's reservation or edits.
 py -I tools/scripts/gate_overlap.py --plan [path ...] [-- path ...]...
 # One machine set-up of the kernel gate, unchanged, up to count times. A diagnostic, never the gate.
