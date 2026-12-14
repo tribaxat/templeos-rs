@@ -72,15 +72,29 @@ granted the right), 47 process_grant. 41 is not assigned.
 
 56   settings_read(buf)     all apps, including confined. Returns bytes copied, E_LIMIT
                             for short output. One utc_offset_minutes=N line with LF.
+     settings_get(key, buf) the same with a key: open.<ending> gives open.<ending>=<app>
+                            with LF, E_NOENT when unset, E_INVAL for another key.
 57   settings_write(line)   unconfined holder of process_grant right 4 only (E_RIGHTS).
-                            At most 32 bytes, decimal -720 through 840, optional LF or
-                            CRLF. Invalid input gives E_INVAL, oversize E_LIMIT.
+                            At most 64 bytes, optional LF or CRLF:
+                            utc_offset_minutes=N, decimal -720 through 840, or
+                            open.<ending>=<app> (ending 1-8 of a-z 0-9), the application
+                            for a file ending several open; open.<ending>= clears it.
+                            At most 8 choices (E_LIMIT for a ninth).
+                            Invalid input gives E_INVAL, oversize E_LIMIT.
                             Requires writable journaled C, including for a no-op.
                             E_IO on refusal or pre-header failure. E_RECOVERY means
                             the header may be durable. Reboot and read again after
                             replay. Neither error changes session values or signals.
                             Returns 0 on success. A committed change signals event
                             [7,0,0,0] once per window until read. Reread with 56.
+58   app_open(path)         unconfined only (E_RIGHTS). Queues the file service path for the
+                            session supervisor with the installed application whose
+                            manifest line opens=<ending>[,...] names its ending in any case;
+                            several: the settings' choice, else the first by name. shell_take
+                            then gives <app> NUL <path> (at most 113 bytes) and app_spawn of
+                            that entry starts the app with the arguments app and path.
+                            E_NOENT when no application opens the ending (nothing queued),
+                            E_LIMIT when 4 launches wait, E_INVAL for a bad path.
 
 Bounds of the agent's tools
 - read and doc: a window of at most 15 KiB, 4096 bytes by default.

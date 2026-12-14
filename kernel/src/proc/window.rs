@@ -584,14 +584,32 @@ pub fn clip_get(ptr: u64, cap: u64) -> Result<i64, i64> {
     Ok(s.clip.len() as i64)
 }
 
+/// Queues `app_open`'s entry, the application's name, a NUL and the file (GUI32). `E_LIMIT`
+/// when the launcher's queue is full, `E_IO` without a desk.
+pub fn queue_open(entry: Vec<u8>) -> Result<(), i64> {
+    let s = svc().ok_or(E_IO)?;
+    let shown = shown(&entry);
+    if !s.desk.queue_launch(entry) {
+        return Err(E_LIMIT);
+    }
+    log!("shell open {shown}");
+    Ok(())
+}
+
+/// A launcher entry for the log: the NUL before a file shown as a space.
+fn shown(entry: &[u8]) -> alloc::string::String {
+    text(entry).replace('\0', " ")
+}
+
 /// Whether a `shell_take` that blocks ends: a launch is queued (#508).
 pub fn launch_pending() -> bool {
     svc().is_none_or(|s| s.desk.next_launch().is_some())
 }
 
 /// `shell_take(ptr, cap, flags)`, the supervisor only: blocks until the launcher has queued an
-/// application, then copies its name to `ptr` and returns its length; `E_LIMIT` when `cap` is
-/// too small (the launch stays queued: a buffer of `app::NAME_MAX` bytes holds every name).
+/// application, then copies its entry to `ptr` and returns its length: the name, or for
+/// `app_open` the name, a NUL and the file (GUI32). `E_LIMIT` when `cap` is too small (the
+/// launch stays queued: a buffer of `app::ENTRY_MAX` bytes holds every entry).
 /// With `flags` exactly `WAIT_POLL` it never blocks and returns 0 when none waits (#508).
 /// The first call shows the desktop: a session serves it.
 pub fn shell_take(ptr: u64, cap: u64, flags: u64) -> Result<i64, i64> {
@@ -614,7 +632,7 @@ pub fn shell_take(ptr: u64, cap: u64, flags: u64) -> Result<i64, i64> {
     writable(state(), ptr, name.len() as u64)?;
     copy_out(ptr, name)?;
     let name = s.desk.take_launch().unwrap_or_default();
-    log!("shell launch {}", text(&name));
+    log!("shell launch {}", shown(&name));
     Ok(name.len() as i64)
 }
 

@@ -897,20 +897,67 @@ pub(super) fn app_source(ptr: u64, len: u64, buf: u64, cap: u64) -> Result<i64, 
     Ok(rec.len() as i64)
 }
 
-/// `app_spawn(name, len, out, flags)`, the supervisor only: `process_spawn` of the installed
-/// application `name`, without arguments. `E_NOENT` when it is not installed, `E_INVAL` when
-/// its manifest no longer matches its image.
+/// `app_spawn(entry, len, out, flags)`, the supervisor only: `process_spawn` of the installed
+/// application a launcher entry names (`app::entry`). An entry of a name alone starts it
+/// without arguments; a name, a NUL and a file service path (GUI32) start it with the
+/// arguments name and path. `E_INVAL` for a malformed entry, `E_NOENT` when the application is
+/// not installed, `E_INVAL` when its manifest no longer matches its image.
 pub(super) fn app_spawn(ptr: u64, len: u64, out: u64, flags: u64) -> Result<i64, i64> {
     supervisor()?;
-    let name = name_in(ptr, len)?;
-    let (image, bound) = installed(&name)?;
+    if len > app::ENTRY_MAX as u64 {
+        return Err(E_INVAL);
+    }
+    let mut buf = [0u8; app::ENTRY_MAX];
+    let e = &mut buf[..len as usize];
+    copy_in(ptr, e)?;
+    let (name, file) = app::entry(e)?;
+    let (image, bound) = installed(name)?;
+    let (args, argc) = match file {
+        Some(_) => ([&e[..], b"\0"].concat(), 2),
+        None => (Vec::new(), 0),
+    };
     let mut img = Img {
         elf: Elf::File(image),
-        args: Vec::new(),
-        argc: 0,
-        name,
+        args,
+        argc,
+        name: name.to_vec(),
     };
     spawn(Some(&mut img), 0, out, flags, None, None, bound)
+}
+
+/// `app_open(path, len)` (GUI32, call 58), unconfined processes only: queues the file service
+/// path for the session supervisor, as the launcher queues a name, with the installed
+/// application that opens its ending (`app::opener`, the settings' choice among several).
+/// The supervisor's `shell_take` gives the entry and its `app_spawn` starts the application
+/// with the path as its argument. Nothing reads the file. `E_RIGHTS` when confined, `E_INVAL`
+/// for a path `app::path` refuses, `E_NOENT` when no installed application opens the ending
+/// (nothing is queued), `E_LIMIT` when the launcher's queue is full, `E_IO` without a desk.
+pub(super) fn app_open(ptr: u64, len: u64) -> Result<i64, i64> {
+    unconfined()?;
+    if len > app::PATH_MAX as u64 {
+        return Err(E_INVAL);
+    }
+    let mut buf = [0u8; app::PATH_MAX];
+    let p = &mut buf[..len as usize];
+    copy_in(ptr, p)?;
+    app::path(p)?;
+    // SAFETY: As for app_list; the snapshot is copied before any disk access.
+    let names = unsafe { &*(&raw const CATALOGUE) }.clone()?;
+    let mut apps = Vec::new();
+    for n in names.split(|&c| c == 0).filter(|n| !n.is_empty()) {
+        // A manifest unreadable since the snapshot opens nothing.
+        let dir = [APPS, n, b"/", MANIFEST].concat();
+        if let Ok(text) = read_file(&dir, app::MANIFEST_MAX)
+            && let Ok(m) = app::manifest(&text)
+        {
+            apps.push((n.to_vec(), m.opens.to_vec()));
+        }
+    }
+    let k = state();
+    let pairs = apps.iter().map(|(n, o)| (&n[..], &o[..]));
+    let name = app::opener(p, pairs, |e| k.settings.choice(e))?;
+    super::window::queue_open([name, b"\0", p].concat())?;
+    Ok(0)
 }
 
 /// `app_launch(req, len, out, flags)`, any process (AD9): `process_spawn` of the installed

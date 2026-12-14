@@ -239,7 +239,7 @@ struct Img {
 }
 
 struct Kernel {
-    utc_offset: i16,
+    settings: settings::Settings,
     procs: [Option<Box<Proc>>; MAX_PROCS],
     chans: Chans,
     files: [Option<File>; FILES],
@@ -522,7 +522,7 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
     // SAFETY: no process exists yet; this is the only write.
     unsafe {
         (&raw mut K).write(Some(Kernel {
-            utc_offset: 0,
+            settings: settings::Settings::default(),
             procs: Default::default(),
             chans: Chans::default(),
             files: Default::default(),
@@ -544,9 +544,9 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
     };
     log_counts("start");
     workspace::refresh_apps();
-    let offset = settings::load(&read_file(settings::PATH, settings::FILE_MAX).unwrap_or_default());
-    state().utc_offset = offset;
-    window::apply_settings(offset, false);
+    let s = settings::load(&read_file(settings::PATH, settings::FILE_MAX).unwrap_or_default());
+    window::apply_settings(s.offset, false);
+    state().settings = s;
     let k = state();
     match load(k, 0, None, 0, [0; 4], vm::PROC_FRAMES) {
         Ok(p) => {
@@ -1180,7 +1180,8 @@ pub extern "sysv64" fn syscall(f: &mut SysFrame) {
         LOG_READ => log_read(a[0], a[1], a[2]),
         APP_SOURCE => workspace::app_source(a[0], a[1], a[2], a[3]),
         APP_LIST => workspace::app_list(a[0], a[1]),
-        SETTINGS_READ => settings_read(a[0], a[1]),
+        SETTINGS_READ => settings_read(a[0], a[1], a[2], a[3]),
+        APP_OPEN => workspace::app_open(a[0], a[1]),
         SETTINGS_WRITE => settings_write(a[0], a[1]),
         APP_PREVIOUS => workspace::app_previous(a[0], a[1]),
         APP_EXPORT => workspace::app_export(a[0], a[1], a[2], a[3]),
@@ -1996,13 +1997,21 @@ fn process_end(pid: u64) -> Result<i64, i64> {
     Ok(0)
 }
 
-fn settings_read(ptr: u64, cap: u64) -> Result<i64, i64> {
-    let text = settings::text(state().utc_offset);
+/// Call 56: the line of the setting `key` names (`Settings::read`), the offset line for an
+/// empty key (GUI32).
+fn settings_read(ptr: u64, cap: u64, at: u64, len: u64) -> Result<i64, i64> {
+    if len > SETTINGS_MAX as u64 {
+        return Err(E_LIMIT);
+    }
+    let mut buf = [0; SETTINGS_MAX];
+    let key = &mut buf[..len as usize];
+    copy_in(at, key)?;
+    let text = state().settings.read(key)?;
     if cap < text.len() as u64 {
         return Err(E_LIMIT);
     }
     writable(state(), ptr, text.len() as u64)?;
-    copy_out(ptr, text.as_bytes())?;
+    copy_out(ptr, &text)?;
     Ok(text.len() as i64)
 }
 
@@ -2017,8 +2026,8 @@ fn settings_write(ptr: u64, len: u64) -> Result<i64, i64> {
     let mut buf = [0; SETTINGS_MAX];
     let line = &mut buf[..len as usize];
     copy_in(ptr, line)?;
-    let new = settings::parse(line)?;
-    let changed = new != state().utc_offset;
+    let mut new = state().settings.clone();
+    let changed = new.apply(settings::change(line)?)?;
     // SAFETY: disk supplies Adam's locked context. The device stays mounted
     // throughout this call and both path and data are kernel-owned.
     disk(|cx| unsafe {
@@ -2049,7 +2058,7 @@ fn settings_write(ptr: u64, len: u64) -> Result<i64, i64> {
         if dsk::is_dir(cx, settings::PATH)? {
             return Err(dsk::Throw::File);
         }
-        let bytes = settings::encode(new);
+        let bytes = new.encode();
         if dsk::file_write(cx, settings::PATH, &bytes, 0, 0)? <= 0 {
             return Err(dsk::Throw::File);
         }
@@ -2060,8 +2069,11 @@ fn settings_write(ptr: u64, len: u64) -> Result<i64, i64> {
         }
     })??;
     if changed {
-        state().utc_offset = new;
-        window::apply_settings(new, true);
+        // `change` admitted only printable ASCII and a line end.
+        let line = core::str::from_utf8(line.trim_ascii_end()).unwrap_or("?");
+        log!("settings set {line}");
+        window::apply_settings(new.offset, true);
+        state().settings = new;
     }
     Ok(0)
 }

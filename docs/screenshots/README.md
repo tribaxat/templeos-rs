@@ -7,6 +7,8 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-15 00:21:10 | [2026-12-15-002110-gui32-1920x1080.png](2026-12-15-002110-gui32-1920x1080.png) | 2bf06986ba60 | `target/gui32/1920x1080.ppm` | #383 w/a.txt opened by type: Edit by default, then Pad by the settings' choice |
+| 2026-12-15 00:20:35 | [2026-12-15-002035-gui32-1280x800.png](2026-12-15-002035-gui32-1280x800.png) | 8b4c38b50fcd | `target/gui32/1280x800.ppm` | #383 w/a.txt opened by type: Edit by default, then Pad by the settings' choice |
 | 2026-12-14 23:15:21 | [2026-12-14-231521-ad12-editor-1920x1080-find.png](2026-12-14-231521-ad12-editor-1920x1080-find.png) | 188705aeea70 | `target/ad12edit/1920x1080-find.ppm` | #386 find bar after replacing cat with cow, scale 1 and 2 |
 | 2026-12-14 23:10:44 | [2026-12-14-231044-ad12-editor-1280x800-find.png](2026-12-14-231044-ad12-editor-1280x800-find.png) | 9e1a0a62cf78 | `target/ad12edit/1280x800-find.ppm` | #386 find bar after replacing cat with cow, scale 1 and 2 |
 | 2026-12-14 22:05:11 | [2026-12-14-220511-ad11-windows-1920x1080.png](2026-12-14-220511-ad11-windows-1920x1080.png) | 9987c1ffd6a1 | `target/ad11win/1920x1080.ppm` | #548 PS/2 setup and ordered window movement recheck |

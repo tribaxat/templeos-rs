@@ -322,7 +322,9 @@ pub fn app_install(project: &[u8], index: u64) -> i64 {
     sc(19, project.as_ptr() as u64, project.len() as u64, index, 0)
 }
 
-/// Supervisor only: [`spawn`] of the installed application `name`.
+/// Supervisor only: [`spawn`] of the installed application `name`, or of a launcher entry
+/// [`shell_take`] gave: a name, a NUL and a file path, which starts the application with the
+/// arguments name and path.
 pub fn app_spawn(name: &[u8], flags: u64, out: &mut [u64; 4]) -> i64 {
     sc(
         20,
@@ -475,14 +477,22 @@ pub fn app_list(buf: &mut [u8]) -> i64 {
 }
 
 pub const GRANT_SETTINGS: u64 = 4;
-pub const SETTINGS_MAX: usize = 32;
+pub const SETTINGS_MAX: usize = 64;
 
 /// Canonical utc_offset_minutes=N line including LF. Returns bytes copied.
 pub fn settings_read(buf: &mut [u8]) -> i64 {
     sc(56, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0)
 }
 
-/// Replace the settings with one line (minutes east of UTC, -720..=840).
+/// The line of one setting with LF, for the key `open.<ending>` the application chosen
+/// for that file ending (GUI32); E_NOENT when none is chosen. Returns bytes copied.
+pub fn settings_get(key: &[u8], buf: &mut [u8]) -> i64 {
+    sc(56, buf.as_mut_ptr() as u64, buf.len() as u64, key.as_ptr() as u64, key.len() as u64)
+}
+
+/// Change one setting: utc_offset_minutes=N (minutes east of UTC, -720..=840),
+/// or open.<ending>=<app> to choose the application for a file ending that
+/// several open, open.<ending>= to clear the choice (GUI32, at most 8 kept).
 /// Requires writable journaled C. On E_RECOVERY reboot and reread after
 /// replay. Errors leave the current session and window events unchanged.
 pub fn settings_write(line: &[u8]) -> i64 {
@@ -583,7 +593,8 @@ pub fn clip_get(buf: &mut [u8]) -> i64 {
 }
 
 /// Supervisor only: blocks until the launcher asks for an application, and returns the
-/// length of its name. A buffer of 37 bytes holds every name.
+/// length of its entry: the name, or for [`app_open`] the name, a NUL and the file's path.
+/// A buffer of `ENTRY_MAX` bytes holds every entry.
 pub fn shell_take(buf: &mut [u8]) -> i64 {
     sc(30, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0)
 }
@@ -591,6 +602,18 @@ pub fn shell_take(buf: &mut [u8]) -> i64 {
 /// [`shell_take`] without blocking: 0 when none is queued.
 pub fn shell_poll(buf: &mut [u8]) -> i64 {
     sc(30, buf.as_mut_ptr() as u64, buf.len() as u64, 1, 0)
+}
+
+/// Bytes of a launcher entry at most: a 37-byte name, a NUL and a 75-byte file path.
+pub const ENTRY_MAX: usize = 113;
+
+/// Unconfined processes: opens the file at the file service path `path` in the installed
+/// application whose manifest names its ending (`opens=`), the settings' choice when several
+/// do (GUI32). The session supervisor starts it with the path as its argument. E_NOENT
+/// when no application opens the ending, E_LIMIT when four launches wait, E_INVAL for a bad
+/// path, E_RIGHTS when confined.
+pub fn app_open(path: &[u8]) -> i64 {
+    sc(58, path.as_ptr() as u64, path.len() as u64, 0, 0)
 }
 
 /// Post 1..=32 printable ASCII title bytes and 1..=64 text bytes, once per second.

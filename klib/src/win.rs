@@ -1364,14 +1364,21 @@ impl Desk {
 
     /// Queues the launcher's row `i` for the session and leaves the shell.
     fn launch(&mut self, i: usize) {
-        if let Some(name) = self.apps.get(i) {
-            if self.launches.len() < LAUNCH_MAX {
-                self.launches.push_back(name.clone());
-            } else {
-                self.set_notice(b"launches are waiting");
-            }
+        if let Some(name) = self.apps.get(i).cloned()
+            && !self.queue_launch(name)
+        {
+            self.set_notice(b"launches are waiting");
         }
         self.set_chrome(None);
+    }
+
+    /// Queues a launcher entry, a name or a file to open (GUI32); false when `LAUNCH_MAX` wait.
+    pub fn queue_launch(&mut self, entry: Vec<u8>) -> bool {
+        let room = self.launches.len() < LAUNCH_MAX;
+        if room {
+            self.launches.push_back(entry);
+        }
+        room
     }
 
     /// A key while a shell element has the focus.

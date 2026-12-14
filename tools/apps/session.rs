@@ -50,6 +50,9 @@ fn start(what: &[u8], name: &[u8], panel: &mut Option<Panel>) {
     }
     let mut out = [0u64; 4];
     let r = app_spawn(name, 0, &mut out);
+    // A file to open follows the name after a NUL (GUI32); show a space.
+    let name: alloc::vec::Vec<u8> = name.iter().map(|&c| if c == 0 { b' ' } else { c }).collect();
+    let name = &name[..];
     if r == 0 {
         for h in &out[..3] {
             close(*h);
@@ -531,7 +534,7 @@ fn main() -> u32 {
     debug(format!("sup session pid {}", block().pid).as_bytes());
     debug(b"ready session");
     debug(b"counts session");
-    let mut name = [0u8; 64];
+    let mut name = [0u8; ENTRY_MAX];
     loop {
         if panel.as_mut().is_some_and(|p| !p.pump()) {
             panel = None;

@@ -238,6 +238,9 @@ pub struct Manifest<'a> {
     pub version: u32,
     /// The memory grant in MiB, `GRANT_MIN` when the manifest names none (X2).
     pub memory: u32,
+    /// The file endings the application opens, comma-separated; empty when it names none
+    /// (GUI32, [`opener`]).
+    pub opens: &'a [u8],
     size: u32,
     crc: &'a [u8],
 }
@@ -256,9 +259,11 @@ fn number(v: &[u8]) -> Result<u32, i64> {
 /// `name=<name>`, `abi=1`, `version=<n>`, `size=<bytes of the image>` and `crc=<CRC-32 of the
 /// image, 8 lowercase hex digits>`, in this order, each ending in a line feed, at most 256
 /// bytes; that is version 1. Version 2 (X2, shared with K1) may add one more line,
-/// `memory=<MiB>`, the grant the process gets at launch, at least 16. The name follows `name`;
-/// the version and the grant are decimal `u32` without a leading zero, the version at least 1.
-/// `E_INVAL` otherwise. [`Manifest::check`] binds it to an image.
+/// `memory=<MiB>`, the grant the process gets at launch, at least 16. Any version may end with
+/// `opens=<ending>[,<ending>...]` (GUI32): 1 to `OPENS_MAX` distinct file endings, each
+/// `ending_ok`. The name follows `name`; the version and the grant are decimal `u32` without a
+/// leading zero, the version at least 1. `E_INVAL` otherwise. [`Manifest::check`] binds it to
+/// an image.
 pub fn manifest(text: &[u8]) -> Result<Manifest<'_>, i64> {
     if text.len() > MANIFEST_MAX {
         return Err(E_INVAL);
@@ -275,13 +280,27 @@ pub fn manifest(text: &[u8]) -> Result<Manifest<'_>, i64> {
     let version = number(field(b"version=")?)?;
     let size = number(field(b"size=")?)?;
     let crc = field(b"crc=")?;
-    let memory = match lines.next() {
+    let mut next = lines.next();
+    let memory = match next.and_then(|l| l.strip_prefix(b"memory=")) {
         None => GRANT_MIN,
+        Some(v) => {
+            next = lines.next();
+            number(v.strip_suffix(b"\n").ok_or(E_INVAL)?)?
+        }
+    };
+    let opens = match next {
+        None => &[][..],
         Some(l) => {
             let v = l
-                .strip_prefix(b"memory=")
+                .strip_prefix(b"opens=")
                 .and_then(|v| v.strip_suffix(b"\n"));
-            number(v.ok_or(E_INVAL)?)?
+            let v = v.ok_or(E_INVAL)?;
+            let list: Vec<&[u8]> = v.split(|&c| c == b',').collect();
+            let distinct = list.iter().enumerate().all(|(i, e)| !list[..i].contains(e));
+            if list.len() > OPENS_MAX || !distinct || !list.iter().all(|e| ending_ok(e)) {
+                return Err(E_INVAL);
+            }
+            v
         }
     };
     let hex = |c: &u8| c.is_ascii_digit() || (b'a'..=b'f').contains(c);
@@ -298,9 +317,84 @@ pub fn manifest(text: &[u8]) -> Result<Manifest<'_>, i64> {
         name: app,
         version,
         memory,
+        opens,
         size,
         crc,
     })
+}
+
+/// File endings one manifest names at most, and bytes of one ending at most (GUI32).
+pub const OPENS_MAX: usize = 8;
+pub const ENDING_MAX: usize = 8;
+
+/// A canonical ending, as manifests and the settings name it: 1 to `ENDING_MAX` bytes of
+/// `a-z 0-9`.
+pub fn ending_ok(e: &[u8]) -> bool {
+    (1..=ENDING_MAX).contains(&e.len())
+        && e.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+}
+
+/// The ending of the last component of `path`, after its last dot, in the case the path has:
+/// 1 to `ENDING_MAX` bytes of `A-Z a-z 0-9`. `None` without a dot, for a name whose only dot
+/// starts it, or for an ending no manifest can name.
+pub fn ending(path: &[u8]) -> Option<&[u8]> {
+    let last = path.rsplit(|&c| c == b'/').next()?;
+    let dot = last.iter().rposition(|&c| c == b'.').filter(|&i| i > 0)?;
+    let e = &last[dot + 1..];
+    let ok = (1..=ENDING_MAX).contains(&e.len()) && e.iter().all(u8::is_ascii_alphanumeric);
+    ok.then_some(e)
+}
+
+/// The most a launcher entry takes: an application's name, or the name, a NUL and the file
+/// service path of the file it opens (GUI32).
+pub const ENTRY_MAX: usize = NAME_MAX + 1 + PATH_MAX;
+
+/// A launcher entry, as `shell_take` gives it and `app_spawn` takes it: `name`, or
+/// `name`, a NUL and the path of a file to open. The name follows `name`, the path `path`.
+/// `E_INVAL` otherwise.
+pub fn entry(e: &[u8]) -> Result<(&[u8], Option<&[u8]>), i64> {
+    if e.len() > ENTRY_MAX {
+        return Err(E_INVAL);
+    }
+    let (n, file) = match e.iter().position(|&c| c == 0) {
+        Some(i) => (&e[..i], Some(&e[i + 1..])),
+        None => (e, None),
+    };
+    name(n)?;
+    if let Some(f) = file {
+        path(f)?;
+    }
+    Ok((n, file))
+}
+
+/// The application that opens `path` (GUI32). The candidates are those of `apps`, (name,
+/// `Manifest::opens`) pairs in launcher order, that name the path's ending in any case. The
+/// application `choice` gives for the lowercase ending wins when it is a candidate; otherwise
+/// the first candidate does, so a choice of a removed application, or of one that no longer
+/// opens the ending, is ignored. `E_NOENT` when no application opens it: nothing is launched.
+pub fn opener<'a, 'c>(
+    path: &[u8],
+    apps: impl IntoIterator<Item = (&'a [u8], &'a [u8])>,
+    choice: impl FnOnce(&[u8]) -> Option<&'c [u8]>,
+) -> Result<&'a [u8], i64> {
+    let e = ending(path).ok_or(crate::sys::E_NOENT)?;
+    let mut buf = [0u8; ENDING_MAX];
+    let lower = &mut buf[..e.len()];
+    lower.copy_from_slice(e);
+    lower.make_ascii_lowercase();
+    let pick = choice(lower);
+    let mut first = None;
+    for (n, opens) in apps {
+        if !opens.split(|&c| c == b',').any(|o| o == &lower[..]) {
+            continue;
+        }
+        if pick == Some(n) {
+            return Ok(n);
+        }
+        first.get_or_insert(n);
+    }
+    first.ok_or(crate::sys::E_NOENT)
 }
 
 impl Manifest<'_> {
@@ -708,6 +802,121 @@ mod tests {
         for n in 0..m.len() {
             assert_eq!(manifest(&m[..n]), Err(E_INVAL), "{n}");
         }
+    }
+
+    #[test]
+    fn manifest_opens() {
+        let img = crate::elf::tests::good();
+        let m = text("Edit", "1", "3", &img);
+        let opens = |tail: &str| {
+            let t = [&m[..], tail.as_bytes()].concat();
+            manifest(&t).map(|m| (m.memory, m.opens.to_vec()))
+        };
+        assert_eq!(manifest(&m).unwrap().opens, b"");
+        assert_eq!(opens("opens=txt\n"), Ok((16, b"txt".to_vec())));
+        assert_eq!(
+            opens("memory=32\nopens=txt,md,12345678\n"),
+            Ok((32, b"txt,md,12345678".to_vec()))
+        );
+        assert_eq!(opens("opens=a,b,c,d,e,f,g,h\n").map(|o| o.1.len()), Ok(15));
+        for bad in [
+            "opens=\n",
+            "opens=txt\nmemory=32\n",
+            "opens=txt,\n",
+            "opens=,txt\n",
+            "opens=TXT\n",
+            "opens=.txt\n",
+            "opens=t xt\n",
+            "opens=123456789\n",
+            "opens=txt,txt\n",
+            "opens=a,b,c,d,e,f,g,h,i\n",
+            "opens=txt",
+            "opens=txt\nopens=md\n",
+            "Opens=txt\n",
+        ] {
+            assert_eq!(opens(bad), Err(E_INVAL), "{bad}");
+        }
+    }
+
+    #[test]
+    fn endings() {
+        assert_eq!(ending(b"w/a.txt"), Some(&b"txt"[..]));
+        assert_eq!(ending(b"w/a.b.TXT"), Some(&b"TXT"[..]));
+        assert_eq!(ending(b"a.12345678"), Some(&b"12345678"[..]));
+        for none in [
+            &b"w/README"[..],
+            b"w.d/README",
+            b"a.",
+            b".txt",
+            b"w/.txt",
+            b"a.123456789",
+            b"a.t-x",
+            b"",
+        ] {
+            assert_eq!(ending(none), None, "{}", String::from_utf8_lossy(none));
+        }
+    }
+
+    #[test]
+    fn entries() {
+        assert_eq!(entry(b"Edit"), Ok((&b"Edit"[..], None)));
+        assert_eq!(
+            entry(b"Edit\0w/a.txt"),
+            Ok((&b"Edit"[..], Some(&b"w/a.txt"[..])))
+        );
+        let long = [
+            &[b'E'; NAME_MAX][..],
+            b"\0",
+            &[b'p'; NAME_MAX],
+            b"/",
+            &[b'f'; NAME_MAX],
+        ]
+        .concat();
+        assert_eq!(long.len(), ENTRY_MAX);
+        assert!(entry(&long).is_ok());
+        for bad in [
+            &b""[..],
+            b"\0w/a.txt",
+            b"Edit\0",
+            b"Edit\0../a.txt",
+            b"Edit\0w/a.txt\0x",
+            b"../Edit\0w/a.txt",
+            b"Edit\0/w/a.txt",
+        ] {
+            assert_eq!(entry(bad), Err(E_INVAL), "{}", String::from_utf8_lossy(bad));
+        }
+        assert_eq!(entry(&[&long[..], b"x"].concat()), Err(E_INVAL));
+    }
+
+    #[test]
+    fn openers() {
+        use crate::sys::E_NOENT;
+        let apps: &[(&[u8], &[u8])] = &[
+            (b"Edit", b"txt,md"),
+            (b"Gone", b""),
+            (b"Pad", b"txt"),
+            (b"View", b"ppm"),
+        ];
+        let open = |p: &[u8], c: Option<&'static [u8]>| {
+            opener(p, apps.iter().copied(), |e| {
+                assert!(ending_ok(e));
+                c
+            })
+        };
+        // The first candidate in launcher order, unless the settings choose another.
+        assert_eq!(open(b"w/a.txt", None), Ok(&b"Edit"[..]));
+        assert_eq!(open(b"w/a.TXT", Some(b"Pad")), Ok(&b"Pad"[..]));
+        assert_eq!(open(b"w/a.md", None), Ok(&b"Edit"[..]));
+        assert_eq!(open(b"shot.ppm", None), Ok(&b"View"[..]));
+        // A choice that is no candidate (removed, or opening other endings) is ignored.
+        assert_eq!(open(b"w/a.txt", Some(b"Removed")), Ok(&b"Edit"[..]));
+        assert_eq!(open(b"w/a.txt", Some(b"View")), Ok(&b"Edit"[..]));
+        assert_eq!(open(b"w/a.md", Some(b"Pad")), Ok(&b"Edit"[..]));
+        // Nothing opens these: no launch.
+        for p in [&b"w/a.rs"[..], b"w/README", b"w/a.", b"w/a.tx"] {
+            assert_eq!(open(p, Some(b"Edit")), Err(E_NOENT));
+        }
+        assert_eq!(opener(b"a.txt", [], |_| None), Err(E_NOENT));
     }
 
     fn rec(version: u32, level: u32, file: &[u8], text: &[u8]) -> Vec<u8> {
