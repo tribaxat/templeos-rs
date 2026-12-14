@@ -219,13 +219,11 @@ pub fn stable_time(
     None
 }
 
-/// GUI16. Minutes east of UTC. Ignore unrelated settings and default to UTC.
+/// GUI16. Minutes east of UTC from the settings store (GUI28); UTC by default.
 pub fn utc_offset(settings: &[u8]) -> i16 {
-    settings
-        .split(|&b| b == b'\n')
-        .find_map(|line| line.trim_ascii().strip_prefix(b"utc_offset_minutes="))
-        .and_then(|v| core::str::from_utf8(v).ok()?.parse::<i16>().ok())
-        .filter(|v| (-720..=840).contains(v))
+    crate::settings::get(settings, crate::settings::UTC_OFFSET)
+        .and_then(|v| crate::settings::int(v, -720, 840))
+        .and_then(|v| i16::try_from(v).ok())
         .unwrap_or(0)
 }
 

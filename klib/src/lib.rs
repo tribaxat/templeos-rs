@@ -47,6 +47,7 @@ pub mod que;
 pub mod rbuild;
 pub mod scan;
 pub mod sdk;
+pub mod settings;
 pub mod shell;
 pub mod shell_session;
 pub mod str;

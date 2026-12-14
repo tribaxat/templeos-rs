@@ -33,7 +33,15 @@ Task buttons shrink together from 100 to 76 logical pixels, with a gap of four p
 
 The modern panel samples the same UTC seconds as call 34 at startup and every 1,000 desktop ticks. The reader requires two consecutive matching sets of RTC fields and mode within eight attempts. An update in progress breaks the pair. If the reading fails, call 34 returns `E_IO` and the panel retains its last valid time. The button appears with the first valid reading and preserves keyboard selection of Agent. The panel repaints on a minute change.
 
-At boot the kernel reads up to 4,096 bytes from `C:/Modern/Settings.TXT` outside workspaces. The first `utc_offset_minutes=` line sets a fixed offset in minutes east of UTC from -720 through +840, for example `utc_offset_minutes=330`. Missing, oversized or invalid settings give UTC. Call 34 stays in UTC. GUI28 and GUI29 cover writing settings and changing them interactively.
+At boot the kernel reads the [settings store](#settings-store-gui28). Its `utc_offset_minutes` setting is a fixed offset in minutes east of UTC from -720 through +840, for example `utc_offset_minutes=330`. A missing, oversized or invalid setting gives UTC. Call 34 stays in UTC. GUI29 covers changing settings interactively.
+
+### Settings store (GUI28)
+
+`C:/Modern/Settings.TXT` lies outside every workspace and holds at most 4,096 bytes of `key=value` lines (I126). A key is 1 to 32 bytes of `a` to `z`, `0` to `9` and `_`. A value is up to 128 bytes of printable ASCII, space included. Reading trims spaces and a carriage return from each line. The first well-formed line of a key decides its value, and later lines of the same key are never read. A line without `=`, with a malformed key or with a non-printable byte is skipped. A file over 4,096 bytes reads as empty.
+
+`klib::settings` holds the rule. `get` returns the first value of a key, or nothing when the store's rule for that key refuses it, so the reader uses the default. `set` checks the key and value, then returns the whole new file: the first line of the key takes the new value, its later lines are dropped, and a missing key is appended. Other well-formed lines keep their order, so a key that a later version knows survives an older writer. Malformed lines are dropped. `set` refuses a key the store does not know, a value its rule refuses or that has spaces at either end, and a result over 4,096 bytes; the file is then unchanged. The known keys are `utc_offset_minutes` (an integer from -720 through +840, default 0). Each later row adds its settings to the table in `klib/src/settings.rs`.
+
+The kernel uses the rule for the panel clock today. The call through which applications read settings, the right that lets only the settings application write them, and the event that announces a change to windows are still open in #379.
 
 ### Screenshots (GUI25)
 
