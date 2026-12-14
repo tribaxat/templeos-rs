@@ -25,7 +25,7 @@ In the compatibility environment, only the kernel and compiler are rewritten. Ad
 
 The [implementation plan](../docs/Implementation-Plan.md) covers the original desktop, multicore support, drivers and hardware validation. The [modern desktop](../docs/Agent-Desktop-Plan.md) runs protected applications in QEMU and includes a terminal, editor, UNIX-style tools and an agent panel.
 
-The guest can [compile applications](../docs/AD17-Build.md), [export packages](../docs/AD18-Packages.md) and [recover from failed updates](../docs/AD19-Update.md). Phase 13 integrates these features in QEMU. See the [architecture and decisions](../docs/RustPort-Plan.md) and [project guide](../CLAUDE.md).
+The guest can [compile applications](../docs/AD17-Build.md), [export packages](../docs/AD18-Packages.md) and [recover from failed updates](../docs/AD19-Update.md). Phase 13 integrates these features in QEMU. See the [architecture and decisions](../docs/RustPort-Plan.md) and [project guide](../AGENTS.md).
 
 ## Licence
 

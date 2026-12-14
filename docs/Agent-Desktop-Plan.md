@@ -233,6 +233,6 @@ Prioritize the release session and repeatable acceptance. Advance the distributi
 
 ## Verification and maintenance
 
-Every implementation task records the exact checks run and links its evidence. Kernel and compiler changes retain the gates in `CLAUDE.md`; new services add host tests and QEMU integration tests for their own contracts. Modern UI tests cover input, focus, resize and recovery rather than relying only on screenshots. Compatibility profile regressions are tested separately from modern-profile acceptance.
+Every implementation task records the exact checks run and links its evidence. Kernel and compiler changes retain the gates in `AGENTS.md`; new services add host tests and QEMU integration tests for their own contracts. Modern UI tests cover input, focus, resize and recovery rather than relying only on screenshots. Compatibility profile regressions are tested separately from modern-profile acceptance.
 
 Update task checkboxes only after their exit evidence exists. Keep phase summaries in the implementation index and scope/decision changes in the main plan and shared guide. Planning this track does not mark any runtime feature implemented.

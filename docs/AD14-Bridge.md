@@ -43,7 +43,7 @@ Implemented: the host bridge `tools/scripts/claude_bridge.py` with its `--selfte
 | `tools/scripts/claude_standin.py` | A stand-in for `claude -p` that checks its flags and working directory and plays scripted runs |
 | `tools/scripts/test_ad14_bridge.py` | The QEMU test, and with `--live` the manual run against the real CLI |
 
-Python's standard library is the only dependency of the bridge (decision 2 of `CLAUDE.md`); `init` also runs the `openssl` command (3.4 or later, for `-not_before`), as `build_server.py` and the test PKI's `gen.py` already do.
+Python's standard library is the only dependency of the bridge (decision 2 of `AGENTS.md`); `init` also runs the `openssl` command (3.4 or later, for `-not_before`), as `build_server.py` and the test PKI's `gen.py` already do.
 
 ## The bridge directory
 

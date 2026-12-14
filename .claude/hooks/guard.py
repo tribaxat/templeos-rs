@@ -83,6 +83,10 @@ def unsafe_git(command):
     for action, tail in GIT.findall(command):
         args = tail.lower().replace('"', '').replace("'", "").split()
         action = action.lower()
+        options = args[:args.index("--")] if "--" in args else args
+        if action in ("push", "clean") and "--no-dry-run" not in options and any(
+                a == "--dry-run" or re.fullmatch(r"-[a-z]*n[a-z]*", a) for a in options):
+            continue
         if action == "reset" and "--hard" in args:
             return True
         if action in ("push", "commit") and "--no-verify" in args:

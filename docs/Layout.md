@@ -1,6 +1,6 @@
 # Repository layout
 
-What each top-level path holds and the rule that applies to it. `CLAUDE.md` keeps the hard rules; this table is the full list.
+What each top-level path holds and the rule that applies to it. `AGENTS.md` keeps the hard rules; this table is the full list.
 
 | Path | Content | Rule |
 |---|---|---|
@@ -23,9 +23,10 @@ What each top-level path holds and the rule that applies to it. `CLAUDE.md` keep
 | `tools/prototypes/ad5/` | AD5 application prototype: a `no_std` program built with plain `rustc` as a Windows host control, as a PE32+ image for `x86_64-unknown-uefi` and as the selected static PIE ELF for `x86_64-unknown-none` (D15); `run.py` builds, runs and inspects it, and `tools/scripts/test_ad5.py` runs the ELF in the kernel under QEMU. Evidence in `docs/AD5-Prototype.md` | Experimental: its `Svc` table is not an application ABI. Only the debug `KERNEL_AD5=qemu` runner (`kernel/src/ad5.rs`, decision I51) uses it; AD6 and AD7 define the real entry and loader |
 | `vm/` | Disk images of the reference machine, not in git | Rebuild with `py -I tools/scripts/tos_ref.py make-base` |
 | `tools/ree/` | Third-party clone | Do not edit. It cannot read TempleOS formats; do not spend time on it |
-| `docs/` | Plans, contracts, findings and records; `docs/README.md` indexes every file | Keep current, see "Documentation" in `CLAUDE.md`. A new document gets a line in the index; `py -I tools/scripts/check_docs.py` enforces it |
-| `.claude/` | Project settings for Claude Code: `settings.json`, `hooks/guard.py` (refuses shell-written text with backslashes; puts `cargo` on `PATH`; refuses a pull request merge whose head fails `tools/scripts/check_docs.py`) and the project skills in `skills/<name>/SKILL.md` | Keep the hook small; test a change with sample commands before relying on it. Every skill has a row in "Skills to use" of `CLAUDE.md`. A skill holds a procedure; the rule it applies stays in `CLAUDE.md` |
+| `docs/` | Plans, contracts, findings and records; `docs/README.md` indexes every file | Keep current, see "Documentation" in `AGENTS.md`. A new document gets a line in the index; `py -I tools/scripts/check_docs.py` enforces it |
+| `.claude/`, `CLAUDE.md` | Claude imports the sibling AGENTS.md and exposes commands through thin adapters. The shared hooks check shell and merge operations and add Cargo to PATH for Claude. | Keep the Claude command table linked to the adapters. |
+| `.githooks/` | Lightweight staged checks | See [setup](AI-Setup.md) before enabling in a clone. |
 | `.github/workflows/ci.yml`, `.github/workflows/docs.yml` | GitHub Actions. `ci.yml`, on pull requests that change Rust or Cargo files: `cargo fmt`, both clippy lines, `cargo test` and the host Python tests on a Linux runner. `docs.yml`, on every pull request: `tools/scripts/check_docs.py` | No VM, no Windows host and no extracted tree there: the kernel gates, the JIT differential test and the tests that read `extracted/` run locally only. Keep it within the account's free minutes: a Windows runner costs double |
-| `.agents/skills/` | Each Codex skill links to the shared procedure in `.claude/skills/` | Add its link to [AGENTS.md](../AGENTS.md) and keep the procedure in one place. |
-| `AGENTS.md`, `.codex/` | Codex entry point to this shared guide, its shell guard and its local Rust `PATH` configuration (`.codex/config.toml`, generated and not tracked) | `py -I .codex/setup_local.py` prepares the local config; `py -I .codex/hooks/test_guard.py` checks the guard. Keep project facts in `CLAUDE.md` |
+| `.agents/skills/` | Shared procedures used by Codex, T3 and Claude Code | Add its link to [AGENTS.md](../AGENTS.md) and keep the procedure in one place. |
+| `AGENTS.md`, `.codex/` | Canonical rules, Codex shell guard and its local Rust `PATH` configuration (`.codex/config.toml`, generated and not tracked) | `py -I .codex/setup_local.py` prepares the local config; `py -I .codex/hooks/test_guard.py` checks the guard. Keep project facts in `AGENTS.md` |
 | `.gitattributes` (local, when present) | LF line endings for every text file except reference output kept byte for byte | Not tracked: `docs/evidence/` holds logs with CRLF that a tracked `text=auto` rule would rewrite. Preserve LF even in checkouts without this file |
