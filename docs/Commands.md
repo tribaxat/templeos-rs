@@ -659,7 +659,7 @@ py -I tools/scripts/test_net_release.py
 
 ## Agent commands
 
-Claude Code exposes [project skills](../CLAUDE.md#skills-to-use) as slash commands. In Codex and T3 use the [paired skills](../AGENTS.md) with the same arguments or ask for the workflow in plain language. These are prompt instructions. Replace example IDs and counts with your own.
+Claude Code exposes [project skills](../CLAUDE.md#skills-to-use) as slash commands. In Codex and T3 use the [paired skills](../AGENTS.md) with the same arguments or ask for the workflow in plain language. In the [skill table](../AGENTS.md#skills-to-use), ↳ links the short Codex alias. For example, `$implement` follows `$templeos-implement` with exactly the same arguments and publication limits. Replace example IDs and counts with your own.
 
 | Claude Code | Codex | Result |
 |---|---|---|

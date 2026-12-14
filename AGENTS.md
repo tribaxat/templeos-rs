@@ -1,24 +1,24 @@
 # TempleOS Rust port
 ## What this project is
-Rust replaces the BIOS platform, kernel and compiler of 64-bit TempleOS 5.03 on x86-64 UEFI. Preserve the original environment separately from the agent-first modern desktop and UNIX-style tools.
+Port TempleOS 5.03 platform, kernel and compiler to Rust on x86-64 UEFI. Keep compatibility separate from the agent-first desktop and UNIX tools.
 
 Status: phases 0–7 and 9–11 complete. Phase 12 builds, packaging, recovery and app repair implemented. Phase 13 QEMU integration underway. See [implementation evidence](docs/Implementation-Plan.md) and the [Eve preview checkpoints](docs/Agent-Desktop-Plan.md#eve-developer-preview-1).
 ## Read before working
-Use the [index](docs/README.md), [decisions](docs/Decision-Index.md), [layout](docs/Layout.md), relevant design and [commands](docs/Commands.md). Before edits, reviews and scope changes run `py -I tools/scripts/check_docs.py --rules PATH...` at root. Read matching rules and applicable guides, including parents and cross-directory routes even in graph reviews.
+Use the [index](docs/README.md), [decisions](docs/Decision-Index.md), [layout](docs/Layout.md), relevant design and [commands](docs/Commands.md). Before edits, reviews and scope changes run `py -I tools/scripts/check_docs.py --rules PATH...` at root. Read matching rules, local and parent guides and cross-directory routes even in graph reviews.
 
 - [Compiler](holyc/AGENTS.md), [kernel library](klib/AGENTS.md), [reference probes](tools/scripts/probes/AGENTS.md).
 - [Kernel](kernel/AGENTS.md), [HolyC API](kernel/src/api/AGENTS.md), [bindings](hcbindgen/AGENTS.md), [HolyC patches](patches/AGENTS.md).
 - [Guest apps](tools/apps/AGENTS.md), [host scripts](tools/scripts/AGENTS.md), [documentation](docs/AGENTS.md).
 - For apps, SDKs, packages and images read [Distribution](docs/Distribution.md) and [its commands](docs/Commands.md#distributions-and-the-host-sdk). Edit source, never generated kits.
 
-Claude imports for [holyc](holyc/CLAUDE.md), [klib](klib/CLAUDE.md), [probes](tools/scripts/probes/CLAUDE.md), [kernel](kernel/CLAUDE.md), [API](kernel/src/api/CLAUDE.md), [bindings](hcbindgen/CLAUDE.md), [patches](patches/CLAUDE.md), [apps](tools/apps/CLAUDE.md), [scripts](tools/scripts/CLAUDE.md) and [docs](docs/CLAUDE.md).
+Imports: [holyc](holyc/CLAUDE.md), [klib](klib/CLAUDE.md), [probes](tools/scripts/probes/CLAUDE.md), [kernel](kernel/CLAUDE.md), [API](kernel/src/api/CLAUDE.md), [bindings](hcbindgen/CLAUDE.md), [patches](patches/CLAUDE.md), [apps](tools/apps/CLAUDE.md), [scripts](tools/scripts/CLAUDE.md) and [docs](docs/CLAUDE.md).
 ## Layout
 - Never modify `TempleOS_v5-03.ISO`. `extracted/TempleOS/` is read-only. See [extraction](README.md).
 - Leave the unrelated third-party clone `tools/ree/` untouched.
 - `tls/` and `wasirt/` are never dependencies of `kernel`.
 - Keep the base OS in one workspace. Build new external apps from the exported SDK. Keep the pinned AD17 compiler volume separate.
 - `kernel` and `select` build only with `-p <crate> --target x86_64-unknown-uefi`; they are not default workspace members.
-- Never edit `klib/src/hc.rs` or `kernel/src/exports.rs`. Regenerate only with `sh tools/scripts/gen.sh`. Direct redirection can empty a build input.
+- Never edit or redirect onto `klib/src/hc.rs` or `kernel/src/exports.rs`. Use only `sh tools/scripts/gen.sh`.
 ## Decisions already made
 Preserve decisions and IDs unless asked. See [port plan §10](docs/RustPort-Plan.md) and [desktop plan](docs/Agent-Desktop-Plan.md).
 
@@ -26,7 +26,7 @@ Preserve decisions and IDs unless asked. See [port plan §10](docs/RustPort-Plan
 2. Ask before adding dependencies outside approved firmware and CPU plumbing (`uefi`, `x86_64`), TLS (D17), drawing and fonts (D18), slot hashes (D21), guest linker and interpreter (D24–25). Respect their approved scopes. Write drivers and compiler in-house.
 3. Use SSE2. Last-bit differences from x87 are allowed.
 4. Scale 640x480 in 16 colours onto GOP for compatibility. Modern uses separate high-resolution full-colour graphics and text.
-5. The first release target was the original desktop under UEFI in QEMU.
+5. First target: original desktop under UEFI in QEMU.
 6. Port Print to Rust in klib.
 7. Phase 2 includes HolyC-visible symbols and metadata.
 8. It also includes register variables and speed steps.
@@ -49,9 +49,9 @@ Use no_std in kernel and support host std builds and tests in the compiler. Keep
 ### Testing
 Host-test hardware-independent logic. Compare compiler output with the reference machine and RedSea and .Z with `tools/scripts/redsea_extract.py`. Bound recursion and cycle tests. Stop hung tests.
 
-Before editing, state the invariant, transitions and failure cases, and test them. Start with `py -I tools/scripts/gate_overlap.py --focus path` and the affected scenario. Run `py -I tools/scripts/gate_overlap.py --gates` commands once on stable inputs. Kernel changes require all three [kernel checks](kernel/AGENTS.md) even after smoke tests. Follow kernel-gates for failures and rebases. Never relax timing to pass TCG.
+State invariants, transitions and failures before editing. Test them. Start with `py -I tools/scripts/gate_overlap.py --focus path` and the affected scenario. Run `py -I tools/scripts/gate_overlap.py --gates` commands once on stable inputs. Kernel changes require all three [kernel checks](kernel/AGENTS.md) even after smoke tests. Follow kernel-gates for failures and rebases. Never relax timing to pass TCG.
 ### Documentation
-Apply the [documentation checklist](docs/AGENTS.md) before reporting every iteration, including research. Update affected docs in the same change and report which changed or why none did. Keep root guides small. Record UI screenshots with `py -I tools/scripts/shots.py add AREA IMAGE...`.
+Follow the [docs checklist](docs/AGENTS.md) even for research. Update docs together and report changes or why none apply. Keep guides small. Record screenshots with `py -I tools/scripts/shots.py add AREA IMAGE...`.
 - Plan items carry stable prefixed IDs (G1, D3, F6). When the user names a bare number, quote back the item meant before starting work.
 - When the user asks for a plan or report "as md", write it as a file in `docs/`.
 ### Shell
@@ -70,20 +70,20 @@ Read red CI before merging. Fix regressions and file and link issues for unrelat
 4. `simplify`, then `ponytail:ponytail-audit` at the end of a phase or a large change.
 5. The "Documentation" check, with `py -I tools/scripts/check_docs.py`.
 
-Report checks run and skipped, including untested boots.
+Report checks run, skips and untested boots.
 ### Parallel work and delegation
 [Fast path](docs/Coordination-Policy.md) overrides older policy and handoffs. Separate worktrees for different fault or trace builds. At most two disjoint delegates. Use delegate-brief. Parent owns shared files and reference outputs. Inspect landed files after failures.
 ### Safety of the working machine
 - Never write to a physical disk, partition or the host's EFI partition. All disk and boot testing happens in QEMU against image files.
 - Ask before installing toolchains or system software.
 ## Skills to use
-| Area | Codex skills (prefix each with `$templeos-`) |
+| Area | `$templeos-` skills · ↳ short alias |
 |---|---|
-| Status | [progress](.agents/skills/templeos-progress/SKILL.md), [fleet](.agents/skills/templeos-fleet/SKILL.md), [blockers](.agents/skills/templeos-blockers/SKILL.md), [next](.agents/skills/templeos-next/SKILL.md) |
-| Delivery | [investigate](.agents/skills/templeos-investigate/SKILL.md), [implement](.agents/skills/templeos-implement/SKILL.md), [ship](.agents/skills/templeos-ship/SKILL.md), [review-change](.agents/skills/templeos-review-change/SKILL.md), [issues](.agents/skills/templeos-issues/SKILL.md) |
-| Project | [roadmap-audit](.agents/skills/templeos-roadmap-audit/SKILL.md), [agent-doctor](.agents/skills/templeos-agent-doctor/SKILL.md), [cleanup](.agents/skills/templeos-cleanup/SKILL.md), [screenshots](.agents/skills/templeos-screenshots/SKILL.md) |
-| Support | [kernel-gates](.agents/skills/templeos-kernel-gates/SKILL.md), [debug-hung-kernel](.agents/skills/templeos-debug-hung-kernel/SKILL.md), [ref-check](.agents/skills/templeos-ref-check/SKILL.md), [delegate-brief](.agents/skills/templeos-delegate-brief/SKILL.md), [coordinator](.agents/skills/templeos-coordinator/SKILL.md), [guide-maintenance](.agents/skills/templeos-guide-maintenance/SKILL.md) |
+| Status | [progress](.agents/skills/templeos-progress/SKILL.md) [↳](.agents/skills/progress/SKILL.md), [fleet](.agents/skills/templeos-fleet/SKILL.md) [↳](.agents/skills/fleet/SKILL.md), [blockers](.agents/skills/templeos-blockers/SKILL.md) [↳](.agents/skills/blockers/SKILL.md), [next](.agents/skills/templeos-next/SKILL.md) [↳](.agents/skills/next/SKILL.md) |
+| Delivery | [investigate](.agents/skills/templeos-investigate/SKILL.md) [↳](.agents/skills/investigate/SKILL.md), [implement](.agents/skills/templeos-implement/SKILL.md) [↳](.agents/skills/implement/SKILL.md), [ship](.agents/skills/templeos-ship/SKILL.md), [review-change](.agents/skills/templeos-review-change/SKILL.md) [↳](.agents/skills/review-change/SKILL.md), [issues](.agents/skills/templeos-issues/SKILL.md) [↳](.agents/skills/issues/SKILL.md) |
+| Project | [roadmap-audit](.agents/skills/templeos-roadmap-audit/SKILL.md) [↳](.agents/skills/roadmap-audit/SKILL.md), [agent-doctor](.agents/skills/templeos-agent-doctor/SKILL.md) [↳](.agents/skills/agent-doctor/SKILL.md), [cleanup](.agents/skills/templeos-cleanup/SKILL.md) [↳](.agents/skills/cleanup/SKILL.md), [screenshots](.agents/skills/templeos-screenshots/SKILL.md) [↳](.agents/skills/screenshots/SKILL.md) |
+| Support | [kernel-gates](.agents/skills/templeos-kernel-gates/SKILL.md), [debug-hung-kernel](.agents/skills/templeos-debug-hung-kernel/SKILL.md), [ref-check](.agents/skills/templeos-ref-check/SKILL.md), [delegate-brief](.agents/skills/templeos-delegate-brief/SKILL.md), [coordinator](.agents/skills/templeos-coordinator/SKILL.md), [guide-maintenance](.agents/skills/templeos-guide-maintenance/SKILL.md) [↳](.agents/skills/guide-maintenance/SKILL.md) |
 
-Use `caveman:lean-build` for phase work, `caveman:surgical-patch` for small fixes, `Explore` for original source location and `caveman:caveman-commit` for commits. Rebuild before sampling hangs. For coordinated work follow the [policy](docs/Coordination-Policy.md).
+Use `caveman:lean-build` for phase work, `caveman:surgical-patch` for small fixes, `Explore` for original source location and `caveman:caveman-commit` for commits. Rebuild before sampling hangs.
 ## Codex equivalents
 Use `apply_patch` and LF. Follow [host setup](docs/Commands.md#codex-setup-and-verification) and [command equivalents](docs/Commands.md#agent-commands). Respect host delegation limits.

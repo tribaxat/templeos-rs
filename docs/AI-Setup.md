@@ -1,6 +1,6 @@
 # Agent setup and evaluation
 
-[AGENTS.md](../AGENTS.md) owns shared decisions. Each local Claude file imports its sibling guide. Edit procedures in [.agents/skills](../.agents/skills/) and keep [.claude/skills](../.claude/skills/) as command adapters. Preserve the paired links so the merge checker on the previous main revision can validate the migration. When a short local skill duplicates a tracked one, compare it first. Preserve unique work outside the discovery directories before retiring a copy. Never stage an extra copy to silence the checker.
+[AGENTS.md](../AGENTS.md) owns shared decisions. Each local Claude file imports its sibling guide. Edit only the templeos-prefixed procedures in [.agents/skills](../.agents/skills/). Short names forward to them. Check alias targets and keep [.claude/skills](../.claude/skills/) as command adapters. Preserve the paired links so the merge checker on the previous main revision can validate the migration. When a short local skill duplicates a tracked one, compare it first. Preserve unique work outside the discovery directories before retiring a copy. Never stage an extra copy to silence the checker.
 
 ## Workstation checks
 

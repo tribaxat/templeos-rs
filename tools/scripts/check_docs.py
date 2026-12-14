@@ -159,6 +159,10 @@ def check(files, read, tracked=None):
             shared = '.claude/skills/' + name.removeprefix('templeos-') + '/SKILL.md'
             if shared not in links:
                 bad.append(f'{f}: must link to {shared}')
+            if not name.startswith('templeos-'):
+                canonical = f'.agents/skills/templeos-{name}/SKILL.md'
+                if canonical not in links:
+                    bad.append(f'{f}: alias must link to {canonical}')
             header, end, _ = text.partition('\n---\n')
             if (not end or not header.startswith('---\n') or f'name: {name}' not in header.splitlines()
                     or not re.search(r'^description: \S', header, re.M)):
@@ -256,6 +260,12 @@ def test():
     for path in ('CLAUDE.md', 'lib/CLAUDE.md'):
         missing = {**tree, path: ''}
         assert f'{path}: missing @AGENTS.md import' in check(set(missing), missing.__getitem__)
+    alias = '.agents/skills/a/SKILL.md'
+    aliases = {**tree, alias: tree[entry].replace('name: templeos-a', 'name: a')}
+    error = f'{alias}: alias must link to {entry}'
+    assert error in check(set(aliases), aliases.__getitem__)
+    aliases[alias] += ' [procedure](../templeos-a/SKILL.md)'
+    assert error not in check(set(aliases), aliases.__getitem__)
     broken = {**tree, entry: '', 'lib/AGENTS.md': '', 'AGENTS.md': '',
               'docs/screenshots/README.md': '[missing](missing.png)'}
     assert check(set(broken), broken.get, set(tree) - {entry}) == [
