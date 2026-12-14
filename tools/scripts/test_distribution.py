@@ -275,7 +275,8 @@ def check():
                 if profile == 'minimal':
                     assert bundled == {'Term', 'shell'}
                 else:
-                    assert {'Term', 'shell', 'Edit', 'pwd', 'ls', 'cp', 'mkdir', 'cat', 'grep', 'Logs'} <= bundled
+                    assert {'Term', 'shell', 'Edit', 'pwd', 'ls', 'cp', 'mkdir', 'cat', 'grep', 'Logs',
+                            'Settings'} <= bundled
                 assert b'setup interrupted before install' not in session
             for app in apps:
                 expected.update(dist.OPTIONAL.get(app, '').split())
@@ -287,9 +288,10 @@ def check():
                 assert members['App.ELF'].startswith(b'\x7fELF')
                 assert (b'memory=1024\n' in members['App.TXT']) == (path.stem == 'wasi')
             assert (dest / 'overlay/Modern/Session.ELF').exists() == bool(apps)
-            for name in ('Agent', 'AgentPanel', 'wasi', 'build'):
+            for name in ('Agent', 'AgentPanel', 'wasi', 'build', 'Settings'):
                 image = dest / 'overlay/Modern' / (name + '.ELF')
-                assert image.exists() == (profile == 'developer')
+                fixed = ('desktop', 'developer') if name == 'Settings' else ('developer',)
+                assert image.exists() == (profile in fixed)
                 if image.exists():
                     package = dest / 'packages' / (name + '.XFILE')
                     assert image.read_bytes() == dict(app_export.unpack(package.read_bytes()))['App.ELF']

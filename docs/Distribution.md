@@ -25,10 +25,10 @@ The standalone [release medium](Commands.md#nvme-and-install) includes a second 
 |---|---|---|
 | compatibility | compatibility | Original environment with the port patches |
 | minimal | modern | Session, Term and shell. Term gives the shell an input stream and a window |
-| desktop | modern | Minimal plus Edit, Logs, pwd, ls, cp, mkdir, cat and grep |
+| desktop | modern | Minimal plus Edit, Logs, [Settings](AD12-Settings.md), pwd, ls, cp, mkdir, cat and grep |
 | developer | modern | Desktop plus build, wasi, Agent, AgentPanel and RBuild |
 
-Desktop and developer also emit find, mv, rm, head, tail, wc, sort, uniq and diff as optional packages beside the image. The launcher lists 16 applications. The developer set uses 15 entries. The session itself runs from the image.
+Desktop and developer also emit find, mv, rm, head, tail, wc, sort, uniq and diff as optional packages beside the image. The launcher lists 16 applications. The developer set uses all 16 entries, so a user application can show only after one is removed. The session itself runs from the image.
 
 Open **Logs** from the launcher or run `Logs fault` to start with a filter. Type to match the application name, event kind or message, ignoring ASCII case. Up and Down page through the snapshot, newest first. Esc clears the filter or closes an unfiltered window. Enter refreshes the snapshot and keeps the filter. Resizing keeps the filter and returns to the first page. The minimum content size is 616 by 228 logical pixels. The [system log](AD6-Process-Contract.md) holds up to 256 records. A confined viewer sees only its own records.
 

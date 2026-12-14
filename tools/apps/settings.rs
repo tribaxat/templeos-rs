@@ -1,0 +1,316 @@
+//! GUI29 (#380, docs/AD12-Settings.md). Settings: date and time zone, network
+//! and about pages. Only the copy the session supervisor starts from its fixed
+//! image holds the write right of call 57. Appearance waits on themes (GUI33,
+//! #384) and keyboard and pointer on GUI37 (#388): their pages say so.
+#![no_std]
+#![no_main]
+extern crate alloc;
+
+#[path = "../../klib/src/display.rs"]
+#[allow(dead_code)]
+mod display;
+#[path = "../../klib/src/font.rs"]
+#[allow(dead_code)]
+mod font;
+#[path = "../../klib/src/look.rs"]
+#[allow(dead_code)]
+mod look;
+#[path = "../../klib/src/prefs.rs"]
+mod prefs;
+#[path = "../../klib/src/procs.rs"]
+#[allow(dead_code)]
+mod procs;
+#[path = "../sdk/tos.rs"]
+#[allow(dead_code)]
+mod tos;
+#[path = "../../klib/src/ui.rs"]
+#[allow(dead_code)]
+mod ui;
+
+use alloc::{format, string::String, vec, vec::Vec};
+use tos::*;
+use ui::{Canvas, Edit, List, Rect, TextField};
+
+const PAGES: [&str; 5] = [
+    "Date and time",
+    "Network",
+    "About",
+    "Appearance",
+    "Keyboard and pointer",
+];
+const DATE: usize = 0;
+const NETWORK: usize = 1;
+const ABOUT: usize = 2;
+const LIST_W: i64 = 184;
+const X: i64 = LIST_W + 28;
+
+/// Focus order: the page list, then the date page's field and Apply.
+const F_LIST: usize = 0;
+const F_FIELD: usize = 1;
+const F_APPLY: usize = 2;
+
+fn stored() -> Option<i16> {
+    let mut buf = [0; SETTINGS_MAX];
+    let n = usize::try_from(settings_read(&mut buf)).ok()?;
+    prefs::read(&buf[..n])
+}
+
+fn totals() -> Option<procs::Totals> {
+    let mut buf = [0; procs::TOTALS];
+    (system_totals(&mut buf) >= 0)
+        .then(|| procs::Totals::parse(&buf))
+        .flatten()
+}
+
+fn mib(bytes: u64) -> u64 {
+    bytes >> 20
+}
+
+fn field_rect() -> Rect {
+    Rect::new(X + 112, 140, 128, 28)
+}
+
+fn apply_rect() -> Rect {
+    Rect::new(X + 252, 140, 76, 28)
+}
+
+fn new_field(offset: Option<i16>) -> TextField {
+    let mut f = TextField::new(field_rect(), 16);
+    if let Some(v) = offset {
+        f.insert(prefs::zone(v).as_bytes());
+    }
+    f
+}
+
+/// The rows of a page other than the date page: a label and its value, or a
+/// sentence with an empty label.
+fn lines(page: usize) -> Vec<(&'static str, String)> {
+    let t = totals();
+    let say = |s: &str| vec![("", s.into())];
+    match (page, t) {
+        (NETWORK, Some(t)) if t.flags & procs::NET != 0 => vec![
+            ("", "A network device is running.".into()),
+            ("Frames received", format!("{}", t.net_rx)),
+            ("Frames sent", format!("{}", t.net_tx)),
+        ],
+        (NETWORK, Some(_)) => say("No network device is running."),
+        (ABOUT, Some(t)) => {
+            let s = t.uptime_ms / 1000;
+            let up = format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60);
+            let mut v = vec![
+                (
+                    "",
+                    "Eve, the modern profile of the TempleOS Rust port".into(),
+                ),
+                ("Up for", up),
+                ("Free memory", format!("{} MiB", mib(t.free_frames * 4096))),
+                ("Processes", format!("{}", t.procs)),
+            ];
+            if t.flags & procs::DRIVE_C != 0 {
+                let free = format!("{} of {} MiB free", mib(t.drive_free), mib(t.drive_size));
+                v.push(("Drive C", free));
+            }
+            v
+        }
+        (NETWORK | ABOUT, None) => say("System totals are unavailable."),
+        // Hooks for GUI33 (#384) and GUI37 (#388).
+        (3, _) => say("Themes are not available yet."),
+        _ => say("Keyboard and pointer settings are not available yet."),
+    }
+}
+
+/// Labels at the left edge and values in one column beside them.
+fn rows(c: &mut Canvas, rows: &[(&str, String)]) {
+    for (i, (label, value)) in rows.iter().enumerate() {
+        let y = 56 + 24 * i as i64;
+        let x = if label.is_empty() { X } else { X + 136 };
+        c.text(X, y, label.as_bytes(), 17, ui::FG);
+        c.text(x, y, value.as_bytes(), 60, ui::FG);
+    }
+}
+
+struct App {
+    page: usize,
+    focus: usize,
+    saved: Option<i16>,
+    field: TextField,
+    status: String,
+}
+
+impl App {
+    fn apply(&mut self) {
+        let r = match prefs::parse_zone(self.field.text()) {
+            Ok(v) => {
+                let r = settings_write(prefs::line(v).as_bytes());
+                self.status = prefs::write_status(r).into();
+                r
+            }
+            Err(e) => {
+                self.status = if e == "range" {
+                    "Out of range: use -12:00 to +14:00. Nothing changed.".into()
+                } else {
+                    "Type an offset such as +5:30. Nothing changed.".into()
+                };
+                E_INVAL
+            }
+        };
+        self.saved = stored();
+        debug(format!("settings write {r} stored {:?}", self.saved).as_bytes());
+        if r == 0 {
+            self.field = new_field(self.saved);
+        }
+    }
+
+    fn draw(&mut self, c: &mut Canvas, list: &List, h: usize) {
+        list.draw(c, self.focus == F_LIST);
+        c.text(X, 16, PAGES[self.page].as_bytes(), 60, ui::FG);
+        c.fill(Rect::new(X, 38, 360, 1), ui::EDGE);
+        if self.page != DATE {
+            rows(c, &lines(self.page));
+            return;
+        }
+        let now = clock_time();
+        let at = |offset| now.map_or("unavailable".into(), |t| prefs::clock(t, offset));
+        let zone = self.saved.map_or("unknown".into(), prefs::zone);
+        rows(
+            c,
+            &[
+                ("Local time", at(self.saved.unwrap_or(0))),
+                ("UTC", at(0)),
+                ("Time zone", zone),
+            ],
+        );
+        c.text(X, 146, b"New offset", 14, ui::FG);
+        self.field.draw(c, self.focus == F_FIELD);
+        ui::button(c, apply_rect(), b"Apply", self.focus == F_APPLY, true);
+        c.text(X, 184, self.status.as_bytes(), 60, ui::FG);
+        if h > 240 {
+            c.text(X, 212, b"From -12:00 to +14:00. Applies now", 60, ui::DIM);
+            c.text(X, 232, b"and after a restart.", 60, ui::DIM);
+        }
+    }
+}
+
+fn main() -> u32 {
+    let (mut w, mut h) = (600usize, 300usize);
+    let Ok(win) = window_create(w as u64, h as u64) else {
+        return 1;
+    };
+    // GUI8 window_set(WS_MIN): the list and the date page's controls.
+    if sc(50, win, 1, 560, 260) < 0 {
+        return 1;
+    }
+    window_title(win, b"Settings");
+    let mut look = look::Look::new(
+        include_bytes!("../fonts/Sans.TTF"),
+        include_bytes!("../fonts/Mono.TTF"),
+    );
+    let mut pixels = vec![ui::BG; w * h];
+    let list_rect = |h: usize| Rect::new(12, 12, LIST_W, h as i64 - 24);
+    let names = PAGES.iter().map(|p| p.as_bytes().to_vec()).collect();
+    let mut list = List::new(list_rect(h), names);
+    let saved = stored();
+    debug(format!("settings stored {saved:?}").as_bytes());
+    let mut app = App {
+        page: DATE,
+        focus: F_LIST,
+        saved,
+        field: new_field(saved),
+        status: String::new(),
+    };
+    let mut pressed = false;
+    loop {
+        pixels.fill(ui::BG);
+        let Some(c) = Canvas::new(&mut pixels, w) else {
+            return 1;
+        };
+        let mut c = c.styled(&mut look, 1);
+        app.draw(&mut c, &list, h);
+        let draw = window_draw(win, 0, 0, w as u32, &pixels);
+        if draw >= 0 {
+            debug(format!("settings page {} focus {}", app.page, app.focus).as_bytes());
+        } else if draw != E_INVAL {
+            return 1;
+        }
+        let ev = loop {
+            match window_event(win) {
+                Ok(Some(ev)) => break ev,
+                Ok(None) if draw == E_INVAL => return 1,
+                Ok(None) => {
+                    wait_any(&[win]);
+                }
+                Err(_) => return 1,
+            }
+        };
+        let date = app.page == DATE;
+        match ev[0] {
+            EV_CLOSE => return 0,
+            EV_SETTINGS => {
+                // Another writer, or this one, committed. Show the stored value.
+                app.saved = stored();
+                if app.focus != F_FIELD {
+                    app.field = new_field(app.saved);
+                }
+            }
+            EV_RESIZE => {
+                (w, h) = (ev[1] as usize, ev[2] as usize);
+                pixels.resize(w * h, ui::BG);
+                let sel = list.selected().unwrap_or(0);
+                list = List::new(
+                    list_rect(h),
+                    PAGES.iter().map(|p| p.as_bytes().to_vec()).collect(),
+                );
+                list.select(sel);
+            }
+            EV_KEY => {
+                let (code, mods) = (ev[1], ev[2]);
+                if code == u32::from(b'\t') {
+                    app.focus =
+                        ui::next_focus(app.focus, &[true, date, date], mods & ui::SHIFT != 0);
+                    if app.focus == F_FIELD {
+                        // Typing replaces the whole offset.
+                        app.field.key(u32::from(b'a'), ui::CTRL);
+                    }
+                } else if code == 27 {
+                    return 0;
+                } else {
+                    match app.focus {
+                        F_LIST => {
+                            list.key(code);
+                            app.page = list.selected().unwrap_or(0);
+                        }
+                        F_FIELD => {
+                            if app.field.key(code, mods) == Edit::Enter {
+                                app.apply();
+                            }
+                        }
+                        _ if ui::activates(code) => app.apply(),
+                        _ => {}
+                    }
+                }
+            }
+            EV_POINTER => {
+                let (x, y) = (ev[1] as i32 as i64, ev[2] as i32 as i64);
+                let down = ev[3] & 1 != 0;
+                let click = down && !pressed;
+                pressed = down;
+                if date {
+                    app.field.pointer(x, y, ev[3]);
+                }
+                if click {
+                    if let Some(i) = list.click(x, y) {
+                        app.page = i;
+                        app.focus = F_LIST;
+                    } else if date && field_rect().contains(x, y) {
+                        app.focus = F_FIELD;
+                    } else if date && apply_rect().contains(x, y) {
+                        app.focus = F_APPLY;
+                        app.apply();
+                    }
+                }
+            }
+            EV_WHEEL => list.wheel(ev[3] as i32),
+            _ => {}
+        }
+    }
+}

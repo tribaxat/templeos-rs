@@ -1,0 +1,34 @@
+# AD12: the Settings application (GUI29)
+
+Status: issue #380, split by page. The date and time, network and about pages are implemented. Display (`Display.TXT`, applied at the next boot), installed applications with removal and system updates and slots (AD19) follow in later pull requests. Appearance waits for themes (GUI33, #384) and keyboard and pointer for GUI37 (#388); their pages say that they are not available yet. Claimed for QEMU only (D16).
+
+| File | What |
+|---|---|
+| `klib/src/prefs.rs` | The rules, with host tests: typed time zones, their labels, the line of calls 56 and 57, the local clock and what each write result tells the user |
+| `tools/apps/settings.rs` | The application, in the desktop and developer images as `Settings` and `/Modern/Settings.ELF` |
+| `tools/apps/session.rs` | Starts Settings from its fixed image and grants right 4 |
+| `tools/scripts/test_gui29_settings.py` | The QEMU scenario below |
+
+## Who may write
+
+The settings store of [GUI28](AD12-Shell.md#settings-gui28) accepts call 57 only from a process the supervisor granted right 4 (`GRANT_SETTINGS`). The installed session loads `/Modern/Settings.ELF` as fixed image 5, after the four first-use images of I120 (I127). When the launcher asks for `Settings`, the session starts image 5 with `process_spawn`, grants right 4 and logs `launch Settings grant 0`. It never grants the right to an installed package, so an application someone installs or a product agent publishes under the name `Settings` cannot write settings: product sessions refuse such an install with `E_RIGHTS`, and a copy started any other way, for example `Settings` typed in Term, runs without the right. Its writes return `E_RIGHTS` and the page says to open Settings from the launcher. Try Eve has no fixed images, so its launcher starts the installed package without the right; its RAM drive C refuses writes anyway.
+
+## Pages
+
+The window opens at 600 by 300 logical pixels with a minimum of 560 by 260. A list on the left selects the page: Date and time, Network, About, Appearance, Keyboard and pointer. Up and Down move through it, Tab and Shift+Tab move between the list, the offset field and Apply, Esc closes the window.
+
+**Date and time.** The page shows the local time, UTC and the saved time zone, for example `UTC+05:30`. Tab into the field selects the whole offset, so typing replaces it. The field accepts an optional `UTC`, a sign, one or two hour digits and optional minutes, with or without a colon: `+5:30`, `utc-3`, `0545`. Enter or Apply writes it. A value outside -12:00 to +14:00, or one that does not parse, is refused before any call and the saved value stays. A successful write updates the page, the panel clock and every window that listens for event 7. Each result has one message: saved; not allowed; refused; drive C cannot save; or interrupted, which asks for a restart. The application rereads the store after every attempt and on event 7, so the page always shows what is saved.
+
+**Network.** Whether a network device runs and its received and sent frame counts, from call 45.
+
+**About.** The system name, uptime, free memory, processes and the free and total space of drive C, from call 45.
+
+## Scenario
+
+`test_gui29_settings.py` builds the desktop image, installs it on a QEMU NVMe disk and boots it three times with `-nic none`.
+
+1. Scale 1. Settings from the launcher reads `+00:00`. `+15:00` is refused with the store unchanged (`settings write -8 stored Some(0)`). `+5:30` is saved (`Some(330)`). `Settings` typed in Term reads `+05:30`; its `-3` returns `E_RIGHTS` and the store stays at 330.
+2. Scale 2, the same disk. Settings reads `+05:30` after the reboot, saves `-3:30`, and shows the network and about pages.
+3. Scale 1. Settings reads `-3:30`.
+
+Each boot requires exactly one grant, the expected write results in order and screen dumps of the display's size. The screenshots are in [docs/screenshots](screenshots/README.md).

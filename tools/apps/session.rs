@@ -20,6 +20,8 @@ use tos::*;
 const STARTUP: &[u8] = b"Startup.TXT";
 /// Bytes of the start-up list read at most.
 const STARTUP_MAX: usize = 4096;
+/// The kernel's fixed image `/Modern/Settings.ELF` (I120 indices, GUI29).
+const SETTINGS_IMAGE: u64 = 5;
 
 fn error_name(e: i64) -> &'static [u8] {
     match e {
@@ -49,6 +51,23 @@ fn start(what: &[u8], name: &[u8], panel: &mut Option<Panel>) {
         return;
     }
     let mut out = [0u64; 4];
+    // GUI29: only the fixed image gets the settings right, never a package
+    // someone installed under the same name. Without that image (the live
+    // session) the installed copy runs without the right.
+    if name == b"Settings" && spawn(SETTINGS_IMAGE, 0, &mut out) == 0 {
+        let granted = process_grant(out[0], GRANT_SETTINGS);
+        for h in &out[..3] {
+            close(*h);
+        }
+        debug(
+            format!(
+                "{} Settings grant {granted}",
+                core::str::from_utf8(what).unwrap_or("?")
+            )
+            .as_bytes(),
+        );
+        return;
+    }
     let r = app_spawn(name, 0, &mut out);
     // A file to open follows the name after a NUL (GUI32); show a space.
     let name: alloc::vec::Vec<u8> = name.iter().map(|&c| if c == 0 { b' ' } else { c }).collect();
