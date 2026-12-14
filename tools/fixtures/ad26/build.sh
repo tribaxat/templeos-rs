@@ -5,6 +5,7 @@ out=$PWD
 src=$(realpath ../../tools/fixtures/ad26)
 cc=/work/wasi-sdk-34.0-x86_64-linux/bin/clang
 work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
 cd "$work"
 tar xf "$out/lua.tar.gz"
 tar xf "$out/jq.tar.gz"
