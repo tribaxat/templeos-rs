@@ -1,11 +1,1 @@
-# Host tools and validation
-
-Environment: Rust stable with the `x86_64-unknown-uefi` target is in `%USERPROFILE%/.cargo/bin`, which a project hook adds to `PATH` for the Bash tool (other shells may lack it). QEMU 11.1.0 is in `C:\Program Files\qemu` (not on `PATH`); its `share/edk2-x86_64-code.fd` is the OVMF firmware. `tools/scripts/tos_ref.py` runs a HolyC file on the original TempleOS (the reference machine) in QEMU and returns its output.
-
-- Concurrent `run_kernel.py` boots in one checkout are safe: each has its own directory under `target/runs/`. Concurrent builds share `target/x86_64-unknown-uefi`, so a session that builds other `KERNEL_FAULT` or `KERNEL_TRACE` settings works in its own worktree.
-- `tools/scripts/redsea_extract.py` is an independent implementation of RedSea and `.Z`. Use its output to check the Rust versions.
-- Read the [probe rules](probes/CLAUDE.md) for reference output. For SDK or image changes use the [distribution matrix](../../docs/Distribution.md#verification).
-
-In a worktree without `extracted/`, set `TOS_TREE` to a read-only extracted tree. Add `TOS_QEMU_ARGS="-accel whpx"` when a gate is rerun to check a failure.
-
-Keep commands and timings in the [command reference](../../docs/Commands.md). Follow [kernel-gates](../../.claude/skills/kernel-gates/SKILL.md) for gate selection and retries.
+@AGENTS.md

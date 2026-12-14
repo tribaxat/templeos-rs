@@ -9,7 +9,7 @@ Usage: py -I tools/scripts/check_docs.py            the working tree
 It exits 1 and lists each problem when
 - a decision or desktop task ID occurs twice, or an indexed AD task is absent;
 - a docs/*.md file or a directory of docs/ is not linked from docs/README.md;
-- a shared skill lacks a Codex entry, either guide omits its skill, or the entry links elsewhere;
+- a shared skill lacks a Claude command, either guide omits its skill, or the entry links elsewhere;
 - a relative link in a guide or any Markdown file under docs/ leads nowhere;
 - a guide names, in backticks, a repository path that does not exist;
 - (working tree only) a document, skill or instruction file is not tracked: docs/ is in a local
@@ -159,10 +159,16 @@ def check(files, read, tracked=None):
             shared = '.claude/skills/' + name.removeprefix('templeos-') + '/SKILL.md'
             if shared not in links:
                 bad.append(f'{f}: must link to {shared}')
+            if not name.startswith('templeos-'):
+                canonical = f'.agents/skills/templeos-{name}/SKILL.md'
+                if canonical not in links:
+                    bad.append(f'{f}: alias must link to {canonical}')
             header, end, _ = text.partition('\n---\n')
             if (not end or not header.startswith('---\n') or f'name: {name}' not in header.splitlines()
                     or not re.search(r'^description: \S', header, re.M)):
                 bad.append(f'{f}: expected matching name and description in frontmatter')
+        if f.endswith('CLAUDE.md') and 'AGENTS.md' in files and '@AGENTS.md' not in text.splitlines():
+            bad.append(f'{f}: missing @AGENTS.md import')
         linked[f] = links
         for p in sorted(links | (cited if guide else set())):
             if p not in files and p not in dirs and not (p + '/').startswith(LOCAL):
@@ -185,8 +191,14 @@ def check(files, read, tracked=None):
             entry = f'.agents/skills/templeos-{skill[1]}/SKILL.md'
             if entry not in files:
                 bad.append(f'{f}: missing {entry}')
+            elif entry not in linked[f]:
+                bad.append(f'{f}: must link to {entry}')
         if f.startswith('.agents/skills/') and f.endswith('/SKILL.md') and f not in linked.get('AGENTS.md', ()):
             bad.append(f'{f}: not linked from AGENTS.md')
+        if f.endswith('/AGENTS.md'):
+            adapter = posixpath.join(posixpath.dirname(f), 'CLAUDE.md')
+            if adapter not in files or f not in linked.get('AGENTS.md', ()):
+                bad.append(f'{f}: missing Claude import file or root guide link')
         if f.endswith('/CLAUDE.md'):
             local = posixpath.join(posixpath.dirname(f), 'AGENTS.md')
             if f not in linked.get(local, ()) or f not in linked.get('AGENTS.md', ()):
@@ -235,13 +247,25 @@ def test():
     entry = '.agents/skills/templeos-a/SKILL.md'
     tree[entry] = '---\nname: templeos-a\ndescription: Test\n---\n[a](../../../.claude/skills/a/SKILL.md)'
     tree['AGENTS.md'] = f'[a]({entry}) [local](lib/CLAUDE.md)'
-    tree['lib/CLAUDE.md'] = ''
+    tree['lib/CLAUDE.md'] = '@AGENTS.md'
+    tree['CLAUDE.md'] = '@AGENTS.md\n' + tree['CLAUDE.md']
+    tree['AGENTS.md'] += ' [guide](lib/AGENTS.md)'
+    tree['.claude/skills/a/SKILL.md'] += f' [shared](../../../{entry})'
     tree['lib/AGENTS.md'] = '[rules](CLAUDE.md)'
     assert check(set(tree), tree.get, set(tree)) == []
     sample = {**tree, RULES + 'test.md': rule, 'src/lib.rs': ''}
     assert check(set(sample), sample.get, set(sample)) == [
         '.claude/rules/test.md: no tracked match for **/Cargo.toml',
         'CLAUDE.md: missing path rule lookup', 'AGENTS.md: missing path rule lookup']
+    for path in ('CLAUDE.md', 'lib/CLAUDE.md'):
+        missing = {**tree, path: ''}
+        assert f'{path}: missing @AGENTS.md import' in check(set(missing), missing.__getitem__)
+    alias = '.agents/skills/a/SKILL.md'
+    aliases = {**tree, alias: tree[entry].replace('name: templeos-a', 'name: a')}
+    error = f'{alias}: alias must link to {entry}'
+    assert error in check(set(aliases), aliases.__getitem__)
+    aliases[alias] += ' [procedure](../templeos-a/SKILL.md)'
+    assert error not in check(set(aliases), aliases.__getitem__)
     broken = {**tree, entry: '', 'lib/AGENTS.md': '', 'AGENTS.md': '',
               'docs/screenshots/README.md': '[missing](missing.png)'}
     assert check(set(broken), broken.get, set(tree) - {entry}) == [
@@ -249,6 +273,7 @@ def test():
         f'{entry}: expected matching name and description in frontmatter',
         'docs/screenshots/README.md: docs/screenshots/missing.png does not exist',
         f'{entry}: not linked from AGENTS.md', f'{entry}: not tracked, stage it with git add -f',
+        'lib/AGENTS.md: missing Claude import file or root guide link',
         'lib/CLAUDE.md: link from both AGENTS.md and lib/AGENTS.md']
     tree.update({'docs/Two.md': '[gone](Gone.md)', 'docs/art/x.svg': '', '.claude/skills/b/SKILL.md': '`kernel/no.rs`'})
     assert check(set(tree), tree.get, set(tree) - {'docs/Two.md', 'docs/art/x.svg'}) == [

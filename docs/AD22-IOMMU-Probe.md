@@ -12,7 +12,7 @@ bytes on that page retained their initial value. This answers
 ## Reproduce
 
 Run from the repository root on the Windows development host with the
-[host tool setup](../tools/scripts/CLAUDE.md). The first command runs
+[host tool setup](../tools/scripts/AGENTS.md). The first command runs
 all cases. The second selects only the two enforcement boots.
 
 ```powershell

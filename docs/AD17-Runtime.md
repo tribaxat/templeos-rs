@@ -1,6 +1,6 @@
 # AD17 route 4, step T3: how the compiler's wasm runs
 
-Status: measured on 2026-12-11 (issue #320, step T3 of [Hard-Work-Decomposition.md](Hard-Work-Decomposition.md), AD17 #61, decision D19). Decision: the guest runs the compiler's wasm under the **Wasmi interpreter**, chosen by the user on 2026-12-11 (D25), who approved its 8 crates (`wasmi`, `wasmi_core`, `wasmi_ir`, `wasmi_collections`, `wasmparser`, `libm`, `spin` and `bitflags`) as dependencies under decision 2 of `CLAUDE.md`. They are added by T6, the step that uses them. The native translation with w2c2 stays the fallback if T6's guest build times require it. Nothing in the kernel, in `klib` or in any Cargo file changed. The scripts are in `tools/prototypes/ad17/`.
+Status: measured on 2026-12-11 (issue #320, step T3 of [Hard-Work-Decomposition.md](Hard-Work-Decomposition.md), AD17 #61, decision D19). Decision: the guest runs the compiler's wasm under the **Wasmi interpreter**, chosen by the user on 2026-12-11 (D25), who approved its 8 crates (`wasmi`, `wasmi_core`, `wasmi_ir`, `wasmi_collections`, `wasmparser`, `libm`, `spin` and `bitflags`) as dependencies under decision 2 of `AGENTS.md`. They are added by T6, the step that uses them. The native translation with w2c2 stays the fallback if T6's guest build times require it. Nothing in the kernel, in `klib` or in any Cargo file changed. The scripts are in `tools/prototypes/ad17/`.
 
 ## Question and answer
 

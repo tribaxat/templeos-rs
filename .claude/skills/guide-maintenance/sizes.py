@@ -11,11 +11,11 @@ GUIDES = ("CLAUDE.md", "AGENTS.md")
 def target(path):
     if path.startswith(".claude/rules/"):
         return 1024
-    if path == "CLAUDE.md":
+    if path == "AGENTS.md":
         return 12000
-    if path in ("AGENTS.md", "docs/CLAUDE.md"):
+    if path in ("CLAUDE.md", "docs/AGENTS.md"):
         return 5000
-    return 3000 if path.endswith("/CLAUDE.md") else 512
+    return 3000 if path.endswith("/AGENTS.md") else 512
 
 
 def main():

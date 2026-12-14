@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+if command -v py >/dev/null 2>&1; then
+    exec py -I .githooks/staged.py
+fi
+exec python3 -I .githooks/staged.py
