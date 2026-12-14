@@ -536,7 +536,7 @@ impl App {
             return self.layout();
         }
         // The bar's fields take the keys but for the editor's commands.
-        let command = ['z', 'y', 's', 'g'].iter().any(|&c| letter(c as u8));
+        let command = b"zysg".iter().any(|&c| letter(c));
         if let Some(b) = self.bar.as_mut().filter(|b| b.focus < 2 && !command) {
             if code == 9 {
                 b.focus ^= 1;
