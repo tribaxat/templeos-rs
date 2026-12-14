@@ -24,6 +24,26 @@ The terminal never blocks on one source. It waits with `handle_wait` on its wind
 
 A left drag over the scrollback selects text. A copy places it on the clipboard and clears the selection. A copy and a cancel are never the same action: Ctrl+C copies whenever a selection exists, and only Ctrl+C with nothing selected cancels. The clipboard rules of AD12-Shell apply unchanged: the terminal can set or read the clipboard only while its window has the focus and the user has used it.
 
+## Tabs, panes and search (GUI60)
+
+Each pane starts its own installed shell at `/`. It owns its directory, variables, line editor, search, scrollback, selection, recall and pending input. Each reads the shared history once at startup. All shells continue to run while hidden. Each gets up to 16 reads per turn. When pending writes would exceed the eight handles of one wait, Term yields and tries all queues again. The limit is three panes per window, at most two in one tab. This keeps the six receive handles and window in one idle wait. The scrollback stores text and colour in the row itself because the guest allocator would otherwise need two pages per row.
+
+| Keys | Action |
+|---|---|
+| Ctrl+T, Ctrl+Tab, Ctrl+Shift+Tab | Add a tab, switch forward or switch back. Click a tab to select it. |
+| Ctrl+H, Ctrl+J | Split above and below or side by side. Focus moves to the new shell. |
+| Ctrl+O, Ctrl+W | Switch panes or close the focused pane and its running work. Closing the last pane closes the tab. Click a pane to focus it. |
+| Ctrl+=, Ctrl+Minus, Ctrl+0 | Enlarge the focused pane's text to twice its size or return to normal. |
+| Ctrl+Left, Ctrl+Right | Move to the start or end of the line. Hold Shift to select. |
+| Ctrl+R, Ctrl+F | Search history or scrollback. Up and Down step through matching lines from newest to oldest and back, stopping at each end. |
+| Ctrl+G | Open the selected output, selected input or whole draft in Edit, in that order. |
+
+Search ignores ASCII case and finds text across a soft wrap. Enter accepts a match without running it. History replaces the field. Scrollback selects the match for copying. An empty query or a miss cannot be accepted. Esc dismisses the search and keeps the draft.
+
+At an idle prompt, type a path such as `new file.txt` or select a diagnostic such as `src/main.rs:4:5: error` and press Ctrl+G. Term checks that the file opens for reading relative to that pane, then launches Edit with a single path or location argument. The message after the location stays in Term. A missing file or unavailable editor leaves the draft intact. The read check and Edit's open are separate operations.
+
+The footer shows running or the last exit code and elapsed wall time. For example, a cancelled stage shows 130. The [private shell record](AD9-Shell-Contract.md#command-completion-gui48-i121) uses the guest clock's whole seconds. An unchanged reading shows `<1s`. A missing or backwards reading shows `?`. With an older shell the footer returns to ready. GUI65 can document these bindings alongside the existing commands. GUI70 can use the same Edit location syntax. Neither a build nor installation runs when following a diagnostic.
+
 ## Completion and recall (GUI49)
 
 At an idle prompt, Tab uses the shell lexer to identify the word at the caret. Inside `2>`, `>>`, `2>>` or `2>&1`, Tab leaves the text and caret unchanged and lists no matches. The command word of a stage, even after leading assignments and redirections, matches built-ins and the installed names returned by [call 55](AD6-Process-Contract.md) on that keypress. A confined terminal gets only built-ins. If the catalogue exceeds its limit, Term leaves the command alone. Redirection targets and command arguments match files and directories in the current directory or the directory named by a path prefix. Only the prompt immediately following the shell's completion boundary sets that directory. A queued command, a selection, a failed directory read, a miss or a suffix that would exceed the 240-byte field leaves the line alone. Directory listings have the shell's 64 KiB limit.
@@ -32,7 +52,7 @@ For example, in a directory with `new file.txt` and `notes.txt`, type `cat n` an
 
 Term reads `C:/Modern/Files/TermHistory.TXT` on startup. This root file lies outside all workspaces. It holds the header `Term history 1` and up to 32 printable ASCII lines of at most 240 bytes each, each record including the header ending in LF. A header followed by its LF alone represents an empty history. An empty record or a missing final LF makes the file invalid. The maximum size is 7,727 bytes. Submitted input to running commands is included. Unconfined applications can read the file. Do not type secrets into this terminal.
 
-Each window keeps its own recall position. The first Up that finds a line saves the current field, including an empty draft. Down past the newest entry restores that draft with the caret at the end. Editing a recalled line makes the edited text the new draft. Cancelling or submitting resets recall. Only submission can write history. Before saving a nonempty submission, Term rereads the file, drops consecutive duplicates and evicts the oldest entry as needed. A single journal transaction replaces the file. Interleaved windows keep each other's submissions, though simultaneous read-modify-write operations can still lose an update because the last write wins. Closing a window never writes a stale snapshot. A missing file starts empty. A refused read, malformed file or failed write leaves recall available in memory. A confined terminal cannot reach the root file.
+Each pane keeps its own recall position. The first Up that finds a line saves the current field, including an empty draft. Down past the newest entry restores that draft with the caret at the end. Editing a recalled line makes the edited text the new draft. Cancelling or submitting resets recall. Only submission can write history. Before saving a nonempty submission, Term rereads the file, drops consecutive duplicates and evicts the oldest entry as needed. A single journal transaction replaces the file. Interleaved windows keep each other's submissions, though simultaneous read-modify-write operations can still lose an update because the last write wins. Closing a window never writes a stale snapshot. A missing file starts empty. A refused read, malformed file or failed write leaves recall available in memory. A confined terminal cannot reach the root file.
 
 ## Scrollback
 
@@ -42,7 +62,7 @@ Each window keeps its own recall position. The first Up that finds a line saves 
 
 `ESC [` followed by one number from `30` through `37` and `m` selects grey, red, green, yellow, blue, magenta, cyan or white. `ESC [ m`, `ESC [ 0 m` and `ESC [ 39 m` reset the stream to its default. Spaces here separate bytes and are omitted on the wire. For example, `\x1b[32mok\x1b[0m done` shows green `ok` followed by ordinary ` done`.
 
-Term launches `shell --term-stderr-v1` and displays stderr literally until the first private marker acknowledges the request. An older shell ignores the argument, so stderr stays literal and stdout still supports colours. An older Term launches `shell` alone and receives no stderr completion bytes. Neither side waits for negotiation.
+Term launches `shell --term-status-v2` and displays stderr literally until the first private marker acknowledges the request. An older shell ignores the argument, so stderr stays literal and stdout still supports colours. An older Term launches `shell` alone and receives no stderr completion bytes. Neither side waits for negotiation.
 
 Each stream keeps at most four pending bytes across messages. Unsupported and malformed sequences appear literally with `?` for ESC. A stream close or shell restart flushes its unfinished prefix and resets its colour. Each [AD9 completion marker](AD9-Shell-Contract.md#command-completion-gui48-i121) does the same for its own stream. This keeps a partial stderr escape from changing the next command’s output even when the stdout prompt arrives first. Paired clear discards both states. Only the shell streams opt in through `Term::push_shell`. Shared views such as AgentPanel, local echoes and terminal diagnostics use `Term::push`, which displays ESC as `?` and leaves the following bytes visible. Reflow moves the foreground with each byte. Selection and the transcript use the plain text.
 
@@ -105,6 +125,6 @@ After the resize and window checks, the driver reboots the same NVMe image at ea
 
 - The terminal is claimed for QEMU only (D16), with the polled PS/2 input of AD11. The scenario runs at scales 1 and 2.
 - Output is printable ASCII with the single-parameter foreground controls above. Cursor movement, background colours, compound attributes and Unicode are unsupported.
-- A resize (a border, Alt+Shift+arrow, maximise or restore) changes the columns and the rows: the scrollback and the field follow the window's size, and the scrollback's lines wrap again at the new column count (`klib::term::Term::set_size`, GUI5). A reflow renumbers the lines, so it clears the selection and shows the bottom. The log keeps its place across a reflow: the parts of an unfinished line that the new width finishes are logged when they are finished, and a part holding bytes that were logged before the resize is logged from its first byte not yet logged, so no byte is logged twice (#432, #523). Tabs were expanded to spaces when the output arrived and keep their old stops.
+- A resize (a border, Alt+Shift+arrow, maximise or restore) changes the columns and the rows: the scrollback and the field follow the window's size, and the scrollback's lines wrap again at the new column count (`klib::term::Term::set_size`, GUI5). A reflow shows the bottom and moves the selection with its text unless reflow evicts it. The log keeps its place across a reflow: the parts of an unfinished line that the new width finishes are logged when they are finished, and a part holding bytes that were logged before the resize is logged from its first byte not yet logged, so no byte is logged twice (#432, #523). Tabs were expanded to spaces when the output arrived and keep their old stops.
 - A forced restart loses the shell's current directory and variables. The scrollback is kept.
 - Scrollback is lost when the terminal ends. Recall persists only when the history file is writable and drive C survives reboot.

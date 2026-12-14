@@ -1,5 +1,5 @@
 //! AD12 terminal session supervisor (#51), image 0 of `test_ad12_terminal.py`'s
-//! `/Modern/Run.TXT`, with the arguments `<size> <crc>` of images 1 to 5: the shell
+//! `/Modern/Run.TXT`, with the arguments `<size> <crc>` of images 1 to 6: the shell
 //! (`tools/apps/shell.rs`), the terminal (`tools/apps/term.rs`), the text commands
 //! (`tools/apps/text.rs`), the AD9 tool (`tools/fixtures/ad9/tool.rs`) and `notes.rs`. It
 //! installs them as `shell`, `Term`, `cat`, `grep`, `sort`, `uniq`, `args`, `spin` and
@@ -179,7 +179,7 @@ fn process_checks() -> bool {
 
 /// Reuse the previous boot's installs and drive C. The second terminal must neither
 /// inherit nor modify the first one's disk history.
-fn reboot((size, crc): (&[u8], &[u8])) -> u32 {
+fn reboot((size, crc): (&[u8], &[u8]), edit: (&[u8], &[u8])) -> u32 {
     let history = || read_file(b"TermHistory.TXT", 8192);
     if !history().is_ok_and(|data| {
         data.ends_with(&[b"args small\nargs ".as_slice(), &[b'w'; 90], b"\n"].concat())
@@ -205,7 +205,7 @@ fn reboot((size, crc): (&[u8], &[u8])) -> u32 {
         }
         close(out[1]);
         close(out[2]);
-        if flags == 0 && !change_apps(size, crc) {
+        if flags == 0 && (!change_apps(size, crc) || !install(b"Edit", 6, edit.0, edit.1)) {
             return 1;
         }
         if wait(out[0]) != 0 {
@@ -248,13 +248,13 @@ fn reboot((size, crc): (&[u8], &[u8])) -> u32 {
 
 fn main() -> u32 {
     let a: Vec<&[u8]> = args().collect();
-    if a.len() < 10 {
-        debug(b"session: needs the size and crc of images 1 to 5");
+    if a.len() < 12 {
+        debug(b"session: needs the size and crc of images 1 to 6");
         return 1;
     }
     let img = |i: u64| (a[2 * i as usize - 2], a[2 * i as usize - 1]);
     if read_file(b"t/src/notes.txt", 128).is_ok() {
-        return reboot(img(TOOL));
+        return reboot(img(TOOL), img(6));
     }
     let apps: [(&[u8], u64); 9] = [
         (b"shell", SHELL),

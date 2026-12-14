@@ -235,6 +235,7 @@ GUI30 (#381, I124) extends the [application file service](AD7-Services.md) and s
 
 - [x] GUI49 (#485) adds [bounded terminal history and Tab completion](AD12-Terminal.md#completion-and-recall-gui49). Call 55 lists installed names. The two-scale reboot scenario covers install, removal, nested files, recall and confinement.
 - [x] GUI50 (#486) adds [echo, clear, ps and kill](AD10-Text-Contract.md#terminal-built-ins-gui50). The installed terminal checks redirection, scrollback, confinement and process rights at both scales.
+- [x] GUI60 (#568) adds [terminal tabs, splits and search](AD12-Terminal.md#tabs-panes-and-search-gui60), pane-local cancellation, inline editing, zoom, command results and opening source locations.
 
 ## Order and dependencies
 

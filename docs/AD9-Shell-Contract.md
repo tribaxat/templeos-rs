@@ -513,11 +513,24 @@ On startup and after every command line, including a blank line, an error or a c
 1. A nine-byte control message holds a zero byte followed by a little-endian `u64`. Zero means startup. The maximum value is reserved for `clear` (GUI50). Every other count includes one command line and every message accepted as that command's terminal input. It excludes cancel and end-of-input bytes and lines queued for later commands.
 2. The prompt is one display message with the shell's current directory followed by ` $ `. It reads `/ $ ` at startup in the terminal and `/t $ ` after `cd t`. A client can display or skip this message without inspecting its text.
 
-Only a client launching exactly `shell --term-stderr-v1` with a separate stderr requests ordered stderr completion. The shell acknowledges with one message of nine zero bytes on stderr before its startup announcement and repeats that marker before each stdout completion. A plain launch leaves stderr free of completion traffic, even when its reader closes or never drains it. This private marker follows the command’s last diagnostic and precedes all stderr from the next command, even with `2>` or `2>&1`. It never enters a redirected file or pipe. The receiver can observe either stream first. Only the stdout count retires input and identifies the next prompt. The terminal finishes each stream’s colour parser on that stream’s own marker. The scripted readers use the plain launch.
+A client launching exactly `shell --term-stderr-v1` or `shell --term-status-v2` with a separate stderr requests ordered stderr completion. The shell acknowledges with one message of nine zero bytes on stderr before its startup announcement and repeats that marker before each stdout completion. A plain launch leaves stderr free of completion traffic, even when its reader closes or never drains it. This private marker follows the command’s last diagnostic and precedes all stderr from the next command, even with `2>` or `2>&1`. It never enters a redirected file or pipe. The receiver can observe either stream first. Only the stdout count retires input and identifies the next prompt. The terminal finishes each stream’s colour parser on that stream’s own marker. The scripted readers use the plain launch.
 
 Only a whole message of that size and prefix carries a control. The shell sends the reserved `clear` marker first to its standard error, then to its standard output, even with command redirection. Neither marker retires a line. The negotiated stderr completion (if requested), stdout completion and prompt follow. A failed stderr send gives status 1 without sending the stdout marker. A failed second send closes stdout and ends the session with status 1. The shared and AD10 file fixture readers skip both markers and wait for the ordinary completion and prompt before sending the next command. When relaying a stage to either stream the shell splits control lookalikes after their first byte. This preserves all bytes, even through `2>&1`. Files and pipe buffers carry ordinary data. The kernel's existing channel calls preserve message boundaries. The AD9 supervisor checks that an eight-byte receive returns `E_LIMIT` and leaves the startup message queued, and that receiving on the process handle returns `E_BADHANDLE`.
 
 If any completion or prompt send fails, the shell exits with its last status before taking another line, including one already queued. The AD9 supervisor closes the output reader while `spin` reads a file, queues `status 7` and cancels `spin`. The shell must exit with 130. The host test also injects a failure at each of the three sends.
+
+### Terminal results (GUI60)
+
+An exact launch of `shell --term-status-v2` requests the same stderr markers as v1 when stderr is present. The startup, clear and prompt messages are unchanged. For command completion the shell keeps the protected nine-byte stdout envelope and encodes the following little-endian word.
+
+| Bits | Value |
+|---|---|
+| 0 through 31 | The same consumed line count |
+| 32 through 47 | Elapsed RTC seconds from command dispatch through completion, capped at 65534. The value 65535 means unavailable or the clock went backwards. |
+| 48 through 55 | The shell's exit status including 130 for cancellation |
+| 56 through 63 | The tag 0x80 |
+
+Counts above the 32-bit range retain the ordinary count format. Only the count retires input. The result adds no channel writes. Plain and v1 launches receive the original counts. Older shells ignore the new argument and send ordinary counts, which Term accepts without claiming a status. Their stderr stays literal.
 
 ### Evidence
 

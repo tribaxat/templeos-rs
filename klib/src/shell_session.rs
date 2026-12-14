@@ -4,6 +4,23 @@
 use alloc::vec::Vec;
 
 pub const STDERR_ARG: &[u8] = b"--term-stderr-v1";
+pub const STATUS_ARG: &[u8] = b"--term-status-v2";
+
+/// Keep the protected nine-byte envelope. Startup and old sessions are unchanged.
+/// Saturate only the duration. Fall back to an ordinary count on overflow.
+pub fn report(lines: u64, status: u8, seconds: Option<u64>) -> u64 {
+    if lines == 0 || lines > u32::MAX as u64 {
+        return lines;
+    }
+    let elapsed = seconds.map_or(0xffff, |s| s.min(0xfffe));
+    (1 << 63) | (u64::from(status) << 48) | (elapsed << 32) | lines
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ResultInfo {
+    pub status: u8,
+    pub seconds: Option<u64>,
+}
 
 /// A separate stderr alone says nothing about whether its reader knows the protocol.
 pub fn wants_stderr_markers<'a>(args: impl Iterator<Item = &'a [u8]>) -> bool {
@@ -90,6 +107,7 @@ impl Clear {
 
 #[derive(Default)]
 pub struct Pending {
+    pub result: Option<ResultInfo>,
     lines: u64,
     cancelled: bool,
     expect_prompt: bool,
@@ -98,6 +116,10 @@ pub struct Pending {
 }
 
 impl Pending {
+    pub fn running(&self) -> bool {
+        self.lines != 0
+    }
+
     pub fn submit(&mut self) {
         self.lines += 1;
     }
@@ -117,12 +139,19 @@ impl Pending {
             }
             return false;
         }
-        let Some(n) = completed(msg) else {
+        let Some(word) = completed(msg) else {
             return false;
         };
+        let tagged = word >> 56 == 0x80;
+        let n = if tagged { word & 0xffff_ffff } else { word };
         self.cwd.clear();
         self.expect_prompt = true;
         if n > 0 && n <= self.lines {
+            let elapsed = (word >> 32) & 0xffff;
+            self.result = tagged.then_some(ResultInfo {
+                status: (word >> 48) as u8,
+                seconds: (elapsed != 0xffff).then_some(elapsed),
+            });
             self.lines -= n;
             self.cancelled = false;
         }
@@ -149,6 +178,61 @@ impl Pending {
 mod tests {
     use super::*;
     use alloc::vec::Vec;
+
+    #[test]
+    fn negotiated_results_preserve_startup_clear_and_old_shell_input() {
+        assert_eq!(report(0, 255, None), 0);
+        assert_eq!(report(1 << 32, 0, Some(4)), 1 << 32);
+        for (status, duration, expected) in [
+            (0, Some(0), Some(0)),
+            (127, None, None),
+            (255, Some(u64::MAX), Some(65534)),
+        ] {
+            let mut p = Pending::default();
+            let msg = boundary(report(2, status, duration));
+            assert!(!is_clear(&msg));
+            p.submit();
+            p.submit();
+            relay(&msg, |part| assert!(!p.consume(part, false)));
+            assert!(p.running());
+            assert!(p.consume(&msg, false));
+            assert_eq!(
+                p.result,
+                Some(ResultInfo {
+                    status,
+                    seconds: expected
+                })
+            );
+            assert!(!p.running());
+            assert!(!p.consume(b"/p $ ", false));
+            assert_eq!(p.idle_directory(), Some(b"/p".as_slice()));
+            // An ordinary count still retires a command, with no stale status.
+            p.submit();
+            assert!(p.consume(&boundary(1), false));
+            assert_eq!(p.result, None);
+            assert!(!p.styled(true));
+        }
+    }
+
+    #[test]
+    fn status_retires_only_the_current_command() {
+        for word in [1, report(1, 130, Some(3))] {
+            let mut p = Pending::default();
+            p.submit();
+            p.submit();
+            assert_eq!(p.cancel(), Some(false));
+            assert!(p.consume(&boundary(word), false));
+            assert_eq!(p.lines, 1);
+            assert_eq!(
+                p.result,
+                (word != 1).then_some(ResultInfo {
+                    status: 130,
+                    seconds: Some(3)
+                })
+            );
+            assert_eq!(p.cancel(), Some(false));
+        }
+    }
 
     #[test]
     fn clear_waits_for_old_output_on_both_streams() {
