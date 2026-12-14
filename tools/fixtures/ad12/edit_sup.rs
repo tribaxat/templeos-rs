@@ -46,6 +46,48 @@ fn num(v: i64) -> Vec<u8> {
     alloc::format!("{v}").into_bytes()
 }
 
+/// In the overwrite scenario, launcher requests signal a competing writer while
+/// Edit has its Replace prompt open. Leave the editor running until it exits.
+fn overwrite() -> u32 {
+    for path in [b"w/ok".as_slice(), b"w/change", b"w/gone"] {
+        if !put(path, b"") {
+            return 1;
+        }
+    }
+    let req = [&2u32.to_le_bytes()[..], b"Edit\0a.txt\0/w\0"].concat();
+    let mut out = [0; 4];
+    if launch(&req, 0, &mut out) != 0 {
+        return 1;
+    }
+    close(out[1]);
+    close(out[2]);
+    debug(b"ready overwrite");
+    let mut name = [0; 64];
+    if shell_take(&mut name) != 4 || !put(b"w/change", b"other") {
+        return 1;
+    }
+    verdict(b"edit.empty", get(b"w/ok") == b"one");
+    debug(b"target replaced");
+    if shell_take(&mut name) != 4 || remove(b"w/gone") != 0 {
+        return 1;
+    }
+    debug(b"target deleted");
+    verdict(b"edit.exit", wait(out[0]) == 0);
+    verdict(b"edit.replaced", get(b"w/change") == b"other");
+    verdict(
+        b"edit.deleted",
+        read_file(b"w/gone", FILE_MAX) == Err(E_NOENT),
+    );
+    verdict(
+        b"edit.prompt",
+        get(b"w/ok") == b"onex" && get(b"w/a.txt") == A,
+    );
+    debug(b"overwrite done");
+    loop {
+        yield_now();
+    }
+}
+
 fn main() -> u32 {
     let mut a = args();
     let (Some(size), Some(crc)) = (a.next(), a.next()) else {
@@ -71,7 +113,11 @@ fn main() -> u32 {
         ]
         .iter()
         .all(|(n, d)| put(n, d));
-    verdict(b"edit.setup", installed && files);
+    let clean = matches!(remove(b"w/copy.txt"), 0 | E_NOENT);
+    verdict(b"edit.setup", installed && files && clean);
+    if a.next() == Some(b"overwrite") {
+        return overwrite();
+    }
     // A stage name no earlier line holds: before the first event the runner counts plain text.
     debug(b"ready editor");
     let mut name = [0u8; 64];
@@ -93,6 +139,29 @@ fn main() -> u32 {
     debug(&[b"edit exit ", &num(wait(out[0]))[..]].concat());
     verdict(b"edit.saved", get(b"w/a.txt") == SAVED);
     verdict(b"edit.discarded", get(b"w/b.txt") == B);
+    let expected = [&B[..46], b"xy", &B[47..]].concat();
+    verdict(b"edit.copy", get(b"w/copy.txt") == expected);
+    // Exercise the same AD7 stale read and AD11 dead child errors the editor must refuse.
+    if let Ok(file) = open(b"w/copy.txt", OPEN_READ) {
+        verdict(
+            b"edit.stale",
+            put(b"w/copy.txt", &expected) && read_at(file, 0, &mut [0]) == E_IO,
+        );
+        close(file);
+    }
+    if let Ok(parent) = window_create(160, 100) {
+        if let Ok(child) = window_child(parent, WS_MODAL, [0, 0, 120, 80]) {
+            close(parent);
+            verdict(
+                b"edit.closed",
+                window_event(child) == Err(E_BADHANDLE)
+                    && window_child(parent, WS_MODAL, [0, 0, 120, 80]) == Err(E_BADHANDLE),
+            );
+            close(child);
+        } else {
+            close(parent);
+        }
+    }
     // The editor started with a location argument, resolved against its current directory.
     let req = [&2u32.to_le_bytes()[..], b"Edit\0hits.txt:2\0/w\0"].concat();
     if launch(&req, 0, &mut out) != 0 {

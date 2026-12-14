@@ -1078,10 +1078,243 @@ impl TextField {
     }
 }
 
+/// A modal returns a request to its owner. Only the owner resolves paths or performs I/O.
+#[derive(Debug, PartialEq)]
+pub enum Reply {
+    Cancel,
+    Accept,
+    Discard,
+    Path(Vec<u8>),
+}
+
+pub enum DialogKind {
+    Message,
+    Confirm(&'static [u8]),
+    Unsaved,
+    Open,
+    SaveAs,
+}
+
+pub struct Dialog {
+    kind: DialogKind,
+    prompt: Vec<u8>,
+    list: List,
+    name: TextField,
+    focus: usize,
+    pressed: bool,
+    size: (i64, i64),
+}
+
+impl Dialog {
+    /// File rows end in '/' for directories. Confirmations start on Cancel.
+    pub fn new(kind: DialogKind, prompt: Vec<u8>, rows: Vec<Vec<u8>>) -> Self {
+        let focus = match kind {
+            DialogKind::Open => 0,
+            DialogKind::SaveAs => 1,
+            DialogKind::Message => 2,
+            _ => 4,
+        };
+        let r = Rect::new(0, 0, 0, 0);
+        let mut d = Self {
+            kind,
+            prompt,
+            list: List::new(r, rows),
+            name: TextField::new(r, 256),
+            focus,
+            pressed: false,
+            size: (0, 0),
+        };
+        d.layout(448, if d.file() { 304 } else { 152 });
+        d
+    }
+
+    pub fn size(&self) -> (i64, i64) {
+        self.size
+    }
+
+    fn file(&self) -> bool {
+        matches!(self.kind, DialogKind::Open | DialogKind::SaveAs)
+    }
+
+    pub fn layout(&mut self, w: i64, h: i64) {
+        self.size = (w, h);
+        self.list.r = Rect::new(12, 52, w - 24, h - 138);
+        self.name.r = Rect::new(12, h - 78, w - 24, 28);
+        if let Some(i) = self.list.selected() {
+            self.list.select(i);
+        }
+    }
+
+    fn fits(&self) -> bool {
+        self.size.0 >= 344 && self.size.1 >= if self.file() { 176 } else { 152 }
+    }
+
+    fn enabled(&self) -> [bool; 5] {
+        [
+            self.list.selected().is_some() && self.file(),
+            self.file(),
+            !self.file() || !self.name.text().is_empty() || self.list.selected().is_some(),
+            matches!(self.kind, DialogKind::Unsaved),
+            !matches!(self.kind, DialogKind::Message),
+        ]
+    }
+
+    fn button_rect(&self, i: usize) -> Rect {
+        let (w, h) = self.size;
+        let after = self.enabled()[i + 1..].iter().filter(|&&v| v).count() as i64;
+        Rect::new(w - 112 - 108 * after, h - 40, 100, 28)
+    }
+
+    fn activate(&self, i: usize) -> Option<Reply> {
+        match i {
+            4 => Some(Reply::Cancel),
+            3 => Some(Reply::Discard),
+            2 if !self.file() => Some(Reply::Accept),
+            0 => Some(Reply::Path(
+                self.list.items.get(self.list.selected()?)?.clone(),
+            )),
+            2 if self.name.text().is_empty() => self.activate(0),
+            _ if !self.name.text().is_empty() => Some(Reply::Path(self.name.text().to_vec())),
+            _ => None,
+        }
+    }
+
+    pub fn key(&mut self, code: u32, mods: u32) -> Option<Reply> {
+        if code == 27 {
+            return Some(Reply::Cancel);
+        }
+        if !self.fits() || mods & (ALT | SUPER) != 0 {
+            return None;
+        }
+        if code == 9 {
+            self.focus = next_focus(self.focus, &self.enabled(), mods & SHIFT != 0);
+        } else if self.focus == 1 {
+            if self.name.key(code, mods) == Edit::Enter {
+                return self.activate(1);
+            }
+        } else if mods & CTRL == 0 {
+            if self.focus == 0 {
+                self.list.key(code)?;
+            } else if !activates(code) {
+                return None;
+            }
+            return self.activate(self.focus);
+        }
+        None
+    }
+
+    pub fn pointer(&mut self, x: i64, y: i64, buttons: u32) -> Option<Reply> {
+        let down = buttons & 1 != 0;
+        let first = down && !self.pressed;
+        self.pressed = down;
+        if !self.fits() {
+            return None;
+        }
+        if self.file() {
+            self.name.pointer(x, y, buttons);
+        }
+        if !first {
+            return None;
+        }
+        if self.file() && self.name.r.contains(x, y) {
+            self.focus = 1;
+        } else if self.file() && self.list.click(x, y).is_some() {
+            return self.activate(0);
+        } else {
+            for i in 2..=4 {
+                if self.enabled()[i] && self.button_rect(i).contains(x, y) {
+                    return self.activate(i);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn wheel(&mut self, dz: i32) {
+        self.list.wheel(dz);
+    }
+
+    pub fn draw(&mut self, c: &mut Canvas) {
+        let (w, h) = self.size;
+        if !self.fits() {
+            c.text(
+                4,
+                4,
+                b"Enlarge dialog or press Esc",
+                (w / CELL) as usize,
+                FG,
+            );
+            return;
+        }
+        multiline(
+            c,
+            Rect::new(12, 10, w - 24, if self.file() { 40 } else { h - 54 }),
+            &self.prompt,
+            FG,
+        );
+        if self.file() {
+            self.list.draw(c, self.focus == 0);
+            self.name.draw(c, self.focus == 1);
+        }
+        let primary: &[u8] = match self.kind {
+            DialogKind::Message => b"OK",
+            DialogKind::Confirm(label) => label,
+            DialogKind::Open => b"Open",
+            _ => b"Save",
+        };
+        for (i, label) in [(2, primary), (3, b"Discard"), (4, b"Cancel")] {
+            if self.enabled()[i] {
+                button(c, self.button_rect(i), label, self.focus == i, true);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use alloc::vec;
+
+    #[test]
+    fn modal_choices_are_explicit() {
+        use DialogKind::*;
+        let mut d = Dialog::new(Unsaved, vec![], vec![]);
+        assert_eq!(d.key(10, 0), Some(Reply::Cancel));
+        d.key(9, SHIFT);
+        assert_eq!(d.key(10, 0), Some(Reply::Discard));
+        d.key(9, SHIFT);
+        assert_eq!(d.key(10, 0), Some(Reply::Accept));
+        let mut d = Dialog::new(Confirm(b"Replace"), vec![], vec![]);
+        assert_eq!(d.key(10, 0), Some(Reply::Cancel));
+        assert_eq!(d.pointer(230, 120, 1), Some(Reply::Accept));
+        assert_eq!(d.pointer(350, 120, 1), None);
+        d.pointer(0, 0, 0);
+        assert_eq!(d.pointer(350, 120, 1), Some(Reply::Cancel));
+        d.layout(343, 152);
+        assert_eq!(d.key(10, 0), None);
+        assert_eq!(d.key(27, 0), Some(Reply::Cancel));
+        let mut d = Dialog::new(Message, vec![], vec![]);
+        assert_eq!(d.key(10, 0), Some(Reply::Accept));
+    }
+
+    #[test]
+    fn file_dialog_keeps_paths_separate_from_navigation() {
+        let mut d = Dialog::new(
+            DialogKind::Open,
+            vec![],
+            vec![b"../".to_vec(), b"src".to_vec()],
+        );
+        assert_eq!(d.key(10, 0), Some(Reply::Path(b"../".to_vec())));
+        d.key(K_DOWN, 0);
+        assert_eq!(d.key(10, 0), Some(Reply::Path(b"src".to_vec())));
+        let mut d = Dialog::new(DialogKind::SaveAs, vec![], vec![]);
+        assert_eq!(d.key(10, 0), None);
+        for &b in b"../new file" {
+            d.key(b as u32, 0);
+        }
+        assert_eq!(d.key(10, 0), Some(Reply::Path(b"../new file".to_vec())));
+        assert_eq!(d.key(27, 0), Some(Reply::Cancel));
+    }
 
     #[test]
     fn scroll_view_bounds_layout_and_focus() {
