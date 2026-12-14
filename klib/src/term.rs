@@ -41,9 +41,90 @@ const LIMIT: i64 = 1 << 24;
 /// a byte in it.
 pub type Pos = (u64, usize);
 
+/// The field along the bottom of a pane content `(w, h)`, left of the status. Its width
+/// is never negative, however narrow the pane.
+pub fn field_rect((w, h): (usize, usize)) -> Rect {
+    let width = w as i64 - 8 - (w / 2).min(110) as i64;
+    Rect::new(4, h as i64 - 28, width.max(0), 24)
+}
+
+/// Pane `i` of `n` (one or two) below a tab strip `top` pixels high in a `(w, h)`
+/// window. Two panes split the rest side by side when `vertical`, else one above the
+/// other, and together cover it exactly.
+pub fn pane_area((w, h): (usize, usize), top: usize, n: usize, vertical: bool, i: usize) -> Rect {
+    let mut r = (0, top.min(h), w, h.saturating_sub(top));
+    if n == 2 {
+        if vertical {
+            r.0 = i * (w / 2);
+            r.2 = if i == 0 { w / 2 } else { w - w / 2 };
+        } else {
+            let half = r.3 / 2;
+            r.1 += i * half;
+            r.3 = if i == 0 { half } else { r.3 - half };
+        }
+    }
+    Rect::new(r.0 as i64, r.1 as i64, r.2 as i64, r.3 as i64)
+}
+
+/// Return the file to check and the single Edit argument. Keep spaces
+/// literal and strip a compiler's trailing ": message".
+pub fn location(input: &[u8]) -> Option<(&[u8], &[u8])> {
+    let input = input.trim_ascii();
+    if input.is_empty() || input.len() > FIELD_MAX || !input.iter().all(|b| (32..=126).contains(b))
+    {
+        return None;
+    }
+    let value = input
+        .windows(2)
+        .position(|s| s == b": ")
+        .map_or(input, |i| &input[..i]);
+    let mut parts = value.split(|&b| b == b':');
+    let path = parts.next()?;
+    if path.is_empty() || path.ends_with(b"/") {
+        return None;
+    }
+    for (i, n) in parts.enumerate() {
+        if i > 1
+            || !n.iter().all(u8::is_ascii_digit)
+            || core::str::from_utf8(n).ok()?.parse::<u32>().ok()? == 0
+        {
+            return None;
+        }
+    }
+    Some((path, value))
+}
+
+struct Row {
+    bytes: [u8; COLS_MAX],
+    used: usize,
+}
+
+impl Row {
+    fn from(data: &[u8]) -> Self {
+        let mut bytes = [0; COLS_MAX];
+        bytes[..data.len()].copy_from_slice(data);
+        Self {
+            bytes,
+            used: data.len(),
+        }
+    }
+
+    fn push(&mut self, byte: u8) {
+        self.bytes[self.used] = byte;
+        self.used += 1;
+    }
+}
+
+impl core::ops::Deref for Row {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.bytes[..self.used]
+    }
+}
+
 struct Line {
-    text: Vec<u8>,
-    ink: Vec<u8>,
+    text: Row,
+    ink: Row,
     /// Standard error wrote a byte of it.
     err: bool,
     /// It continues the line before it, which reached the column count.
@@ -140,55 +221,47 @@ impl Term {
         };
         if cols != self.cols {
             self.cols = cols;
-            let at = (mark.0 - self.first) as usize;
-            // The text holding the mark's byte, and that byte's offset in it.
-            let mut held = None;
-            let mut texts: Vec<Line> = Vec::new();
-            for (i, l) in core::mem::take(&mut self.lines).into_iter().enumerate() {
-                let k = texts.len();
-                let byte = mark.1.min(l.text.len());
-                match texts.last_mut() {
-                    Some(t) if l.cont => {
-                        if i == at {
-                            held = Some((k - 1, t.text.len() + byte));
-                        }
-                        t.text.extend_from_slice(&l.text);
-                        t.ink.extend_from_slice(&l.ink);
-                        t.err |= l.err;
-                    }
-                    _ => {
-                        if i == at {
-                            held = Some((k, byte));
-                        }
-                        texts.push(Line { cont: false, ..l });
-                    }
-                }
-            }
+            // The guest allocator spends a page per allocation. Keep both
+            // arrays inline and only one logical line of scratch during reflow.
+            let mut old = core::mem::take(&mut self.lines);
+            let mut text = Vec::new();
+            let mut ink = Vec::new();
+            let mut source = self.first;
+            let mut target = self.first;
+            let original = mark;
             mark = (u64::MAX, 0);
-            for (j, t) in texts.into_iter().enumerate() {
-                if let Some((_, off)) = held.filter(|h| h.0 == j) {
-                    mark = (
-                        self.first + (self.lines.len() + off / cols) as u64,
-                        off % cols,
-                    );
+            while !old.is_empty() {
+                text.clear();
+                ink.clear();
+                let mut err = false;
+                while let Some(l) = old.pop_front() {
+                    if original.0 == source {
+                        let off = text.len() + original.1.min(l.text.len());
+                        mark = (target + (off / cols) as u64, off % cols);
+                    }
+                    text.extend_from_slice(&l.text);
+                    ink.extend_from_slice(&l.ink);
+                    err |= l.err;
+                    source += 1;
+                    if !old.front().is_some_and(|l| l.cont) {
+                        break;
+                    }
                 }
-                let mut parts = t.text.chunks(cols).peekable();
-                if parts.peek().is_none() {
-                    self.lines.push_back(t);
-                    continue;
-                }
-                for (i, p) in parts.enumerate() {
+                for i in 0..text.len().div_ceil(cols).max(1) {
+                    let part = i * cols..((i + 1) * cols).min(text.len());
                     self.lines.push_back(Line {
-                        text: p.to_vec(),
-                        ink: t.ink[i * cols..i * cols + p.len()].to_vec(),
-                        err: t.err,
-                        cont: i > 0,
+                        text: Row::from(&text[part.clone()]),
+                        ink: Row::from(&ink[part]),
+                        err,
+                        cont: i != 0,
                     });
+                    target += 1;
+                    if self.lines.len() > LINES {
+                        self.lines.pop_front();
+                        self.first += 1;
+                    }
                 }
             }
-            let over = self.lines.len().saturating_sub(LINES);
-            self.lines.drain(..over);
-            self.first += over as u64;
             self.sel = None;
             self.scroll = 0;
         }
@@ -222,8 +295,8 @@ impl Term {
     /// Starts a line, evicting the oldest past `LINES`; a selection that touched it is cleared.
     fn start(&mut self, cont: bool) {
         self.lines.push_back(Line {
-            text: Vec::new(),
-            ink: Vec::new(),
+            text: Row::from(&[]),
+            ink: Row::from(&[]),
             err: false,
             cont,
         });
@@ -436,6 +509,75 @@ impl Term {
         out
     }
 
+    /// Map a selection by logical byte offset when changing pane geometry.
+    pub fn layout(&mut self, w: i64, h: i64, mark: Pos) -> Pos {
+        let cols = (((w.clamp(0, LIMIT) - 2 * PAD) / 8).max(1) as usize).min(COLS_MAX);
+        let map = |(n, x): Pos| {
+            let mut base = self.first;
+            let mut bytes: usize = 0;
+            for (i, l) in self.lines.iter().enumerate() {
+                if i != 0 && !l.cont {
+                    base += bytes.div_ceil(cols).max(1) as u64;
+                    bytes = 0;
+                }
+                if self.first + i as u64 == n {
+                    let offset = bytes + x;
+                    let row = offset.saturating_sub(1) / cols;
+                    return (base + row as u64, offset - row * cols);
+                }
+                bytes += l.text.len();
+            }
+            (n, x)
+        };
+        let selection = self.sel.map(|(a, b)| (map(a), map(b)));
+        let next = self.set_size(w, h, mark);
+        self.sel = selection.filter(|(a, b)| a.0.min(b.0) >= self.first);
+        next
+    }
+
+    /// Search whole logical lines, newest first, including a soft wrap.
+    pub fn find(&self, query: &[u8], mut skip: usize) -> Option<(Pos, Pos)> {
+        if query.is_empty() {
+            return None;
+        }
+        let mut end = self.lines.len();
+        let mut text = Vec::new();
+        while end > 0 {
+            let mut start = end - 1;
+            while start > 0 && self.lines[start].cont {
+                start -= 1;
+            }
+            text.clear();
+            for l in self.lines.range(start..end) {
+                text.extend_from_slice(&l.text);
+            }
+            if let Some(i) = text
+                .windows(query.len())
+                .position(|s| s.eq_ignore_ascii_case(query))
+            {
+                if skip == 0 {
+                    let n = self.first + start as u64;
+                    let j = i + query.len() - 1;
+                    return Some((
+                        (n + (i / self.cols) as u64, i % self.cols),
+                        (n + (j / self.cols) as u64, j % self.cols + 1),
+                    ));
+                }
+                skip -= 1;
+            }
+            end = start;
+        }
+        None
+    }
+
+    pub fn reveal(&mut self, (a, b): (Pos, Pos)) {
+        self.select(a, b);
+        self.scroll = self
+            .lines
+            .len()
+            .saturating_sub((a.0 - self.first) as usize + self.rows());
+    }
+
     pub fn draw(&self, c: &mut Canvas, focused: bool) {
         let r = self.rect();
         c.fill(r, FIELD);
@@ -495,6 +637,20 @@ pub struct History {
 }
 
 impl History {
+    pub fn find(&self, query: &[u8], skip: usize) -> Option<&[u8]> {
+        if query.is_empty() {
+            return None;
+        }
+        self.items
+            .iter()
+            .rev()
+            .filter(|s| {
+                s.windows(query.len())
+                    .any(|w| w.eq_ignore_ascii_case(query))
+            })
+            .nth(skip)
+            .map(Vec::as_slice)
+    }
     /// Reject a foreign file, an interrupted record or text the field would silently change.
     pub fn decode(data: &[u8]) -> Option<Self> {
         let mut history = Self::default();
@@ -595,6 +751,89 @@ mod tests {
     /// A terminal of 10 columns (86 pixels wide) and 3 rows (54 pixels high).
     fn small() -> Term {
         Term::new(0, 0, 86, 54)
+    }
+
+    #[test]
+    fn pane_geometry_stays_inside_narrow_and_zoomed_panes() {
+        for w in 0..=260 {
+            let (x, _, fw, fh) = field_rect((w, 30)).parts();
+            assert!(fw >= 0 && fh == 24 && (w < 8 || x + fw <= w as i64), "{w}");
+        }
+        assert_eq!(field_rect((640, 400)).parts(), (4, 372, 522, 24));
+        // Window sizes from nothing through the 16-pixel minimum and a small window.
+        for (w, h) in [(0, 0), (1, 1), (16, 16), (17, 25), (160, 90)] {
+            for top in [0, 24] {
+                for vertical in [false, true] {
+                    let parts: Vec<_> = (0..2)
+                        .map(|i| pane_area((w, h), top, 2, vertical, i).parts())
+                        .collect();
+                    let (a, b) = (parts[0], parts[1]);
+                    assert!(a.2 >= 0 && a.3 >= 0 && b.2 >= 0 && b.3 >= 0);
+                    if vertical {
+                        assert_eq!((a.0 + a.2, a.2 + b.2, a.1, b.1), (b.0, w as i64, b.1, a.1));
+                    } else {
+                        assert_eq!(
+                            (a.1 + a.3, a.3 + b.3, a.0, b.0),
+                            (b.1, h.saturating_sub(top) as i64, 0, 0)
+                        );
+                    }
+                    // Zoom 2 halves the content; the field still has no negative width.
+                    for (_, _, pw, ph) in parts {
+                        let content = (pw as usize / 2, ph as usize / 2);
+                        assert!(field_rect(content).parts().2 >= 0);
+                    }
+                }
+                let (_, y, pw, ph) = pane_area((w, h), top, 1, false, 0).parts();
+                assert_eq!(
+                    (y, pw, ph),
+                    (top.min(h) as i64, w as i64, h.saturating_sub(top) as i64)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn diagnostic_target_is_one_argument() {
+        assert_eq!(
+            location(b"new file:2:3: error"),
+            Some((b"new file".as_slice(), b"new file:2:3".as_slice()))
+        );
+        assert_eq!(
+            location(b"/p/a"),
+            Some((b"/p/a".as_slice(), b"/p/a".as_slice()))
+        );
+        for bad in [
+            b"file:0".as_slice(),
+            b"file:1:2:3",
+            b"x:4294967296",
+            b"a\nb",
+            b"a\0b",
+            b":5",
+            b"",
+        ] {
+            assert_eq!(location(bad), None);
+        }
+    }
+
+    #[test]
+    fn pane_search_and_reflow() {
+        let mut t = small();
+        t.push(b"123456789Needle\nother\nNEEDLE\n", false);
+        assert_eq!(t.find(b"", 0), None);
+        assert_eq!(t.find(b"miss", 0), None);
+        assert_eq!(t.find(b"needle", 2), None);
+        t.reveal(t.find(b"needle", 1).unwrap());
+        assert_eq!(t.selected(), b"Needle");
+        t.layout(38, 120, (0, 0));
+        assert_eq!(t.selected(), b"Needle");
+        let mut h = History::default();
+        h.push(b"echo first");
+        h.push(b"echo second");
+        assert_eq!(h.find(b"", 0), None);
+        assert_eq!(h.find(b"ECHO", 1), Some(b"echo first".as_slice()));
+        assert_eq!(h.find(b"echo", 2), None);
+        assert_eq!(h.back(b"draft"), Some(b"echo second".as_slice()));
+        assert_eq!(h.forward(), Some(b"draft".as_slice()));
     }
 
     #[test]
@@ -760,12 +999,12 @@ mod tests {
             assert_eq!(t.selected(), b"G?[32mplain");
             assert_eq!(t.lines[0].ink[..4], [2; 4]);
             assert_eq!(t.lines[0].ink[4..], [9; 6]);
-            assert_eq!(t.lines[1].ink, [9]);
+            assert_eq!(t.lines[1].ink[..], [9]);
             t.push_shell(b"\x1b[31m\x1b[", true);
             t.finish_stream(true); // EOF without a marker
             t.push_shell(b"X", true);
-            assert_eq!(t.lines[1].text, b"n?[X");
-            assert_eq!(t.lines[1].ink, [9, 1, 1, 9]);
+            assert_eq!(&t.lines[1].text[..], b"n?[X");
+            assert_eq!(t.lines[1].ink[..], [9, 1, 1, 9]);
         }
     }
 
@@ -800,14 +1039,14 @@ mod tests {
         t.push_shell(b"c", false);
         t.finish_stream(false);
         t.push_shell(b"x", false);
-        assert_eq!(t.lines[0].ink, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
-        assert_eq!(t.lines[1].ink, [6, 8, 4, 9, 6, 8]);
+        assert_eq!(t.lines[0].ink[..], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        assert_eq!(t.lines[1].ink[..], [6, 8, 4, 9, 6, 8]);
         t.push_shell(b"\x1b[32m\x1b[3", false);
         t.push_shell(b"\x1b[35m", true);
         t.clear();
         t.push_shell(b"1m", false);
         t.push_shell(b"e", true);
-        assert_eq!(t.lines[0].ink, [8, 8, 9]);
+        assert_eq!(t.lines[0].ink[..], [8, 8, 9]);
     }
 
     #[test]

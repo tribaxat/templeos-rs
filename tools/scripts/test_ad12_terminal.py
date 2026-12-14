@@ -7,7 +7,7 @@ minimise and restore (GUI6), in modern-profile boots of the debug KERNEL_NVME=qe
 Usage: py -I tools/scripts/test_ad12_terminal.py
 
 1. Builds tools/fixtures/ad12/term_sup.rs (the session supervisor), tools/apps/shell.rs,
-   tools/apps/term.rs, tools/apps/text.rs, tools/fixtures/ad9/tool.rs and tools/fixtures/ad12/notes.rs
+   tools/apps/term.rs, tools/apps/text.rs, tools/fixtures/ad9/tool.rs, tools/fixtures/ad12/notes.rs and tools/apps/edit.rs
    as static PIE ELF images (D15).
 2. For each of two scales, at the firmware's 1280x800 (scale 1) and with Display.TXT asking for
    1920x1080 (scale 2): makes target/ad12term/disk.img afresh and installs onto it with a
@@ -63,7 +63,8 @@ OUT = os.path.join(ROOT, 'target', 'ad12term')
 DISK = 'target/ad12term/disk.img'
 IMAGES = [('TermSup.ELF', 'tools/fixtures/ad12/term_sup.rs'), ('Shell.ELF', 'tools/apps/shell.rs'),
           ('Term.ELF', 'tools/apps/term.rs'), ('Text.ELF', 'tools/apps/text.rs'),
-          ('Tool.ELF', 'tools/fixtures/ad9/tool.rs'), ('Notes.ELF', 'tools/fixtures/ad12/notes.rs')]
+          ('Tool.ELF', 'tools/fixtures/ad9/tool.rs'), ('Notes.ELF', 'tools/fixtures/ad12/notes.rs'),
+          ('Edit.ELF', 'tools/apps/edit.rs')]
 CASES = [('1280x800 scale 1', None, (1280, 800), 1), ('1920x1080 scale 2', b'1920x1080\n', (1920, 1080), 2)]
 IDLE = 'modern idle: the processor halts until input'
 # The terminal is window 1, centred above the panel (test_display.placed). Its scrollback starts 4
@@ -458,7 +459,8 @@ def reboot(img, display, tag, size, scale):
     """Same drive C. Change the installed set while the first terminal stays open."""
     capture = os.path.join(OUT, tag + '-completion.ppm')
     commands = os.path.join(OUT, tag + '-commands.ppm')
-    for path in (capture, commands):
+    panes = os.path.join(OUT, tag + '-panes.ppm')
+    for path in (capture, commands, panes):
         if os.path.exists(path):
             os.remove(path)
     # Term is the supervisor's first child on reboot. Synchronize with
@@ -480,19 +482,38 @@ def reboot(img, display, tag, size, scale):
         '>out ar', key('tab'), ' redirected\n', seen('out /t/src $ >out args redirected'),
         # Tab between the two '>' bytes must neither list names nor move the caret.
         # One Right then inserts the missing 'o' at the start of the append target.
-        'args more >>ut', key('left') * 3, key('tab'), key('right'), 'o\n', '\x01',
+        'args more >>ut', key('left') * 3, key('tab'), key('right'), 'o\n', seen('out /t/src $ args more >>out'),
         'cat out\n', seen('out [more]'),
         'ec', key('tab'), ' saved >msg\n', 'cat msg\n', seen('out saved'),
         'kill 0\n', 'cl', key('tab'), '\n', seen('cleared'),
         'echo fresh\n', seen('out fresh'),
         'ps\n', seen('out PID NAME'),
         'kill 1\n', seen('err shell: kill: permission denied'),
-        typed('echo status $?\n'), '\x01', dump(commands),
+        typed('echo status $?\n'), seen('out status 1'), dump(commands),
         'args n', key('tab'), 'e', key('tab'), '\n', seen('out [new file.txt]'),
-        'cat ne', key('tab'), '\n', seen('out spaced name'), 'args missing', key('tab'), '\x01', dump(capture),
-        '\n', seen('out [missing]'), key('ctrl-q'), WAIT,
-        key('up'), 'ar', key('tab'), 'gs local\n', '\x01', key('up'), '\n', '\x01',
-        'ps\n', '\x01', 'kill 1\n', '\x01', key('ctrl-q'), WAIT,
+        'cat ne', key('tab'), '\n', seen('out spaced name'),
+        'absent.txt', key('ctrl-g'), seen('open refused'), key('ctrl-a'),
+        'notes.txt', key('shift-semicolon'), '2', key('ctrl-g'), seen('opened notes.txt:2'),
+        '\x05win 2 title /t/src/notes.txt - Edit\n', key('esc'), '\x05win focus 1\n',
+        key('ctrl-a'), 'echo control\n', seen('out control'),
+        'args dra', key('ctrl-f'), 'control', key('ret'), key('ctrl-t'), seen('focus tab 2 pane 1'),
+        'cd t\n', seen('status 0 duration'), 'cat\n', seen('out /t $ cat'),
+        key('ctrl-tab'), seen('focus tab 1 pane 1'), key('ctrl-c'), seen('copy 7: 0'),
+        'ft\n', seen('out [draft]'), key('ctrl-r'), 'control', key('up'), key('down'),
+        key('ret'), key('ret'), seen('out control'),
+        key('ctrl-j'), seen('focus tab 1 pane 2'), 'spin\n', seen('err spinning'),
+        # Two seconds of spinning give the cancelled command a duration of at least 1s.
+        key('ctrl-o'), key('ctrl-o'), seen('focus tab 1 pane 2'), dump(panes), '\x01',
+        key('ctrl-c'), seen('status 130 duration Some('),
+        key('ctrl-w'), key('ctrl-h'), seen('focus tab 1 pane 2'),
+        'spin\n', seen('err spinning'), key('ctrl-w'), key('ctrl-tab'),
+        'alive\n', seen('out alive'), key('ctrl-d'), seen('status 0 duration'), key('ctrl-w'),
+        key('ctrl-equal'), key('ctrl-minus'), 'args missing', key('tab'), dump(capture),
+        # Quit with a split whose second pane still runs spin: both shells must end.
+        '\n', seen('out [missing]'), key('ctrl-j'), seen('focus tab 1 pane 2'),
+        'spin\n', seen('err spinning'), key('ctrl-q'), '\x05proc 1: starting confined terminal\n',
+        '\x05win focus 3\n', key('up'), 'ar', key('tab'), 'gs local\n', key('up'), '\n',
+        'ps\n', 'kill 1\n', '\x01', key('ctrl-q'),
     ])
     log = run_kernel.run(timeout=100, keys=keys, ready=('termreboot', 1), image=img,
                          boot_profile=b'modern\n', boot_display=display)
@@ -515,7 +536,15 @@ def reboot(img, display, tag, size, scale):
         'term out /t/src $ args n', 'term out new file.txt', 'term out notes.txt',
         r'term out /t/src $ args new\ file.txt', 'term out [new file.txt]',
         r'term out /t/src $ cat new\ file.txt', 'term out spaced name',
-        'term out /t/src $ args missing', 'term out [missing]', 'starting confined terminal',
+        'term open refused', 'term opened notes.txt:2', 'term out control', 'term search accepted',
+        'term focus tab 2 pane 1', 'term out /t $ cat', 'term focus tab 1 pane 1', 'term copy 7: 0',
+        'term out [draft]', 'term search accepted', 'term out control', 'term focus tab 1 pane 2',
+        'term err spinning', 'term focus tab 1 pane 1', 'term focus tab 1 pane 2',
+        'term cancel', 'term focus tab 1 pane 1', 'term focus tab 1 pane 2',
+        'term err spinning', 'term focus tab 1 pane 1', 'term focus tab 2 pane 1',
+        'term out alive', 'term out alive', 'term focus tab 1 pane 1',
+        'term out /t/src $ args missing', 'term out [missing]', 'term focus tab 1 pane 2',
+        'term err spinning', 'term bye', 'quit ended every pane', 'starting confined terminal',
         'term catalogue denied', 'term history memory only', 'term out / $ args local', 'term out [local]',
         'term out / $ args local', 'term out [local]', 'term out / $ ps', 'term out PID NAME',
         'term out / $ kill 1', 'term err shell: kill: permission denied', 'history intact',
@@ -529,6 +558,8 @@ def reboot(img, display, tag, size, scale):
         if not any(re.fullmatch(r'proc \d+: ' + re.escape(step), line) for line in lines):
             return [f'reboot missing or out of order: {step}']
     normal, _, confined = log.partition('starting confined terminal')
+    if not re.search(r'^proc \d+: open /t/src/notes\.txt line 2 col 1\r?$', normal, re.M):
+        return ['Edit did not follow the selected diagnostic']
     if 'usage: kill' in normal.partition('term cleared')[2]:
         return ['old stderr survived clear']
 
@@ -543,12 +574,19 @@ def reboot(img, display, tag, size, scale):
         return ['ps did not show both Term and shell']
     if len(re.findall(r'^proc \d+: term out saved\r?$', normal, re.M)) != 1:
         return ['redirected echo leaked output']
-    if not all(map(os.path.exists, (capture, commands))) or re.search(r'^fault 0x|panic|halted|draw failed', log, re.M):
+    for code in (0, 1, 127, 130):
+        if not re.search(rf'term status {code} duration Some\(\d+\)', normal):
+            return [f'missing command result {code} with duration']
+    if not re.search(r'term status 130 duration Some\([1-9]\d*\)', normal):
+        return ['the cancelled spin did not report its elapsed seconds']
+    if not all(map(os.path.exists, (capture, commands, panes))) or re.search(r'^fault 0x|panic|halted|draw failed', log, re.M):
         return ['reboot failed or missing completion capture']
     # The three visible processes, prompts and replies fit in the first
     # thirteen rows after clear. Previously the window was full.
     screen = ppm(commands)
     x, y = content(size, scale)
+    if ERR not in colours(ppm(panes), (x + 327, y + 47, 70, ROW), scale):
+        return ['the second pane did not display the running command']
     if FG not in colours(screen, (x + 7, y + 7, 160, ROW), scale) or len(
             colours(screen, (x + 7, y + 7 + 14 * ROW, 400, 5 * ROW), scale)) != 1:
         return ['clear did not leave fresh output at the top and empty rows below']

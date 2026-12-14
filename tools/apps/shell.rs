@@ -41,6 +41,8 @@ const LINES_MAX: usize = 16;
 const REQ_MAX: usize = 4 + 4040;
 
 struct Sh {
+    reports: bool,
+    elapsed: Option<u64>,
     vars: Vars,
     cwd: Vec<u8>,
     status: u8,
@@ -77,6 +79,8 @@ enum End {
 
 fn main() -> u32 {
     let mut sh = Sh {
+        reports: args().eq([b"shell".as_slice(), shell_session::STATUS_ARG]),
+        elapsed: None,
         vars: Vars::new(),
         cwd: match cwd() {
             Some(d) if d.first() == Some(&b'/') => d.to_vec(),
@@ -94,7 +98,9 @@ fn main() -> u32 {
     }
     while let Some(line) = sh.line() {
         sh.consumed = 1;
+        let start = if sh.reports { clock_time() } else { None };
         sh.run(&line);
+        sh.elapsed = start.and_then(|s| clock_time()?.checked_sub(s));
     }
     sh.status as u32
 }
@@ -168,9 +174,15 @@ fn request(cmd: &Cmd, cwd: &[u8]) -> Option<Vec<u8>> {
 impl Sh {
     /// A failed announcement ends the session before even a queued line can run.
     fn line(&mut self) -> Option<Vec<u8>> {
-        let errors = (block().handles[2] != 0 && shell_session::wants_stderr_markers(args()))
-            .then_some(stderr);
-        if !shell_session::announce(self.consumed, &self.cwd, errors, stdout) {
+        let errors = (block().handles[2] != 0
+            && (self.reports || shell_session::wants_stderr_markers(args())))
+        .then_some(stderr);
+        let count = if self.reports {
+            shell_session::report(self.consumed, self.status, self.elapsed)
+        } else {
+            self.consumed
+        };
+        if !shell_session::announce(count, &self.cwd, errors, stdout) {
             return None;
         }
         loop {
