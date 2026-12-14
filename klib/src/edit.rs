@@ -365,9 +365,16 @@ impl TextArea {
         if !with.iter().all(kept) {
             return Err(b"invalid replacement");
         }
+        if with == pat {
+            return Err(b"no change");
+        }
         // The replaced text from the first match to the end of the last.
         let (mut out, mut n, mut first, mut end, mut i) = (Vec::new(), 0, None, 0, 0);
         while i < self.text.len() {
+            // The result holds at least `out`: refuse before it grows past the bound.
+            if out.len() > self.max {
+                return Err(b"no room");
+            }
             if self.matches(i, pat) {
                 first.get_or_insert(i);
                 out.extend_from_slice(with);
@@ -858,6 +865,7 @@ mod tests {
             (b"\r", b"z", b"invalid pattern"),
             (b"one", b"\x1B", b"invalid replacement"),
             (b"o", &[b'z'; 64][..], b"no room"),
+            (b"one", b"one", b"no change"),
         ] {
             assert_eq!(r.replace_all(pat, with), Err(why));
             assert_eq!(
@@ -865,6 +873,14 @@ mod tests {
                 before
             );
         }
+        // A full 64 KiB buffer of `a` with a 256-byte replacement is refused unchanged. The
+        // guard inside the loop stops it within the bound instead of building 16 MiB first.
+        let mut big = TextArea::new(Rect::new(0, 0, 200, 70), TEXT_LONG);
+        assert!(big.load(vec![b'a'; TEXT_LONG]));
+        let before = (big.cursor(), big.undo.len(), big.redo.len());
+        assert_eq!(big.replace_all(b"a", &[b'z'; 256]), Err(&b"no room"[..]));
+        assert_eq!(big.text(), &vec![b'a'; TEXT_LONG][..]);
+        assert_eq!((big.cursor(), big.undo.len(), big.redo.len()), before);
         // Exactly at the bound it fits; a successful replace ends redo.
         assert_eq!(r.replace_all(b"one", &[b'z'; 60]), Ok(1));
         assert_eq!(r.text().len(), 64);

@@ -159,9 +159,11 @@ impl App {
         let bar = if self.bar.is_some() { BAR_H } else { 0 };
         self.area.r = Rect::new(4, 24, w - 8, h - 48 - bar);
         if let Some(b) = &mut self.bar {
+            // A window may shrink to 16 pixels (klib::win::MIN_W): a field then has no width.
             let (y, half) = (h - 24 - BAR_H + 2, w / 2);
-            b.find.r = Rect::new(4 + LABEL_W, y, half - 6 - LABEL_W, 28);
-            b.with.r = Rect::new(half + 2 + LABEL_W, y, half - 6 - LABEL_W, 28);
+            let fw = (half - 6 - LABEL_W).max(0);
+            b.find.r = Rect::new(4 + LABEL_W, y, fw, 28);
+            b.with.r = Rect::new(half + 2 + LABEL_W, y, fw, 28);
         }
     }
 

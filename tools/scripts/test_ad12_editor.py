@@ -194,7 +194,8 @@ def finder(img, display, size):
         keys('tab', 'ctrl-a'), 'cow', key('ret'), PAUSE,
         mon('screendump ' + shot.replace(os.sep, '/')),
         keys('ctrl-z', 'ctrl-y', 'ctrl-z', 'esc'),           # back to the original, bar closed
-        keys('ctrl-left', 'tab', 'ctrl-y', 'ctrl-z', 'ctrl-y'),   # no stale redo after the tab
+        # No stale redo after the tab; Ctrl+Shift+Z redoes; Shift+Tab types nothing in the text.
+        keys('ctrl-left', 'tab', 'ctrl-y', 'ctrl-z', 'ctrl-shift-z', 'shift-tab'),
         save_as, 'g.txt\n', PAUSE, key('ret'), PAUSE,        # Replace refused: Cancel has focus
         save_as, 'g.txt\n', PAUSE, keys('tab', 'ret'), PAUSE,
         key('esc'), '\x05proc 1: find done\n', mon('quit'),
