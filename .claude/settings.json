@@ -2,22 +2,34 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash",
+        "matcher": "^(Bash|PowerShell|Read|Grep|Write|Edit|MultiEdit|NotebookEdit)$",
         "hooks": [
-          { "type": "command", "command": "py -I .claude/hooks/guard.py bash", "timeout": 60 }
+          {
+            "type": "command",
+            "command": "py -I -c \"import runpy,subprocess,sys; root=subprocess.check_output(['git','rev-parse','--show-toplevel'],text=True).strip(); runpy.run_path(root+'/'+sys.argv.pop(1),run_name='__main__')\" .claude/hooks/guard.py bash",
+            "timeout": 60
+          }
         ]
       },
       {
-        "matcher": "mcp__t3-code__pull_request_merge",
+        "matcher": "^mcp__t3[-_]code__pull_request_merge$",
         "hooks": [
-          { "type": "command", "command": "py -I .claude/hooks/guard.py merge", "timeout": 60 }
+          {
+            "type": "command",
+            "command": "py -I -c \"import runpy,subprocess,sys; root=subprocess.check_output(['git','rev-parse','--show-toplevel'],text=True).strip(); runpy.run_path(root+'/'+sys.argv.pop(1),run_name='__main__')\" .claude/hooks/guard.py merge",
+            "timeout": 60
+          }
         ]
       }
     ],
     "SessionStart": [
       {
         "hooks": [
-          { "type": "command", "command": "py -I .claude/hooks/guard.py env", "timeout": 30 }
+          {
+            "type": "command",
+            "command": "py -I -c \"import runpy,subprocess,sys; root=subprocess.check_output(['git','rev-parse','--show-toplevel'],text=True).strip(); runpy.run_path(root+'/'+sys.argv.pop(1),run_name='__main__')\" .claude/hooks/guard.py env",
+            "timeout": 30
+          }
         ]
       }
     ]

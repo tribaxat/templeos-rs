@@ -7,7 +7,7 @@ The [I122 decision](RustPort-Plan.md#10-decisions) keeps the base OS in one repo
 | Responsibility | Source | Contract |
 |---|---|---|
 | Kernel, selector and shared formats | `kernel/`, `select/`, `klib/` | [Process ABI](AD6-Process-Contract.md) and [system updates](AD19-Update.md) |
-| Compatibility compiler and bindings | `holyc/`, `hcbindgen/`, `patches/` | [Compatibility rules](../CLAUDE.md#the-holyc-boundary) |
+| Compatibility compiler and bindings | `holyc/`, `hcbindgen/`, `patches/` | [Compatibility rules](../AGENTS.md#the-holyc-boundary) |
 | Session and shell | `tools/apps/session.rs`, `tools/apps/shell.rs` | [Desktop launcher](AD12-Shell.md) and [shell](AD9-Shell-Contract.md) |
 | Desktop, commands and developer apps | `tools/apps/` | [Guest SDK entry points](../tools/sdk/tos.rs) |
 | Guest-only dependencies | `tls/`, `wasirt/` | Linked into clients. Keep both outside the kernel dependency graph |

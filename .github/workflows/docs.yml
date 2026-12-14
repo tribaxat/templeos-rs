@@ -17,3 +17,4 @@ jobs:
           python3 -I tools/scripts/check_docs.py --test
           python3 -I tools/scripts/check_docs.py
           python3 -I .codex/hooks/test_guard.py
+          python3 -I tools/scripts/agent_eval.py test

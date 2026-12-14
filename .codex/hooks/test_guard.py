@@ -2,6 +2,8 @@
 
 import json
 from pathlib import Path
+import shlex
+import shutil
 import re
 import subprocess
 import sys
@@ -19,6 +21,13 @@ cases = [
     ({"command": r"py -I -c 'print(\0)'"}, 2),
     ({"cmd": r"python -c 'print(\0)'"}, 2),
     ({"command": ["bash", "-lc", r"python -c 'print(\0)'"]}, 2),
+    ({"command": "git -C . push --force origin topic"}, 2),
+    ({"command": "git push origin HEAD:main"}, 2),
+    ({"command": "git clean -fd"}, 2),
+    ({"command": "git reset --hard"}, 2),
+    ({"command": "git push origin topic"}, 0),
+    ({"command": "Get-Content .ENV.local"}, 2),
+    ({"command": "cat .env.example"}, 0),
     ({}, 0),
 ]
 for args, expected in cases:
@@ -44,12 +53,27 @@ with tempfile.TemporaryDirectory() as repo:
         ).strip()
 
     git("init", "-q")
+    for folder in (".codex/hooks", ".claude/hooks", ".githooks"):
+        shutil.copytree(root / folder, Path(repo, folder))
     checker = Path(repo, "tools/scripts/check_docs.py")
     checker.parent.mkdir(parents=True)
     checker.write_bytes((root / "tools/scripts/check_docs.py").read_bytes())
     index = Path(repo, "docs/README.md")
     index.parent.mkdir()
     index.touch()
+    for config in (".claude/settings.json", ".codex/hooks.json"):
+        policy = json.loads((root / config).read_text())["hooks"]["PreToolUse"]
+        samples = [("PowerShell", {"command": "git clean -fd"}, 2), ("Bash", {"command": "git status"}, 0)]
+        if config.startswith(".claude"):
+            samples.extend([("Read", {"file_path": ".ENV"}, 2), ("Edit", {"file_path": "klib/src/hc.rs"}, 2),
+                            ("Write", {"file_path": "src/file.rs"}, 0)])
+        for tool, payload, status in samples:
+            route, = [r for r in policy if re.fullmatch(r["matcher"], tool)]
+            command = shlex.split(route["hooks"][0]["command"])
+            result = subprocess.run([sys.executable, *command[1:]], cwd=index.parent,
+                                    input=json.dumps({"tool_name": tool, "tool_input": payload}),
+                                    capture_output=True, text=True)
+            assert result.returncode == status, (tool, result.stderr)
     git("add", ".")
     git("commit", "-qm", "indexed")
     git("update-ref", "refs/remotes/origin/main", "HEAD")
@@ -62,13 +86,21 @@ with tempfile.TemporaryDirectory() as repo:
         sha = git("rev-parse", "HEAD")
         for tool in ("Bash", "mcp__t3_code__pull_request_merge", "mcp__t3-code__pull_request_merge"):
             rule, = [r for r in rules if re.fullmatch(r["matcher"], tool)]
-            cmd = rule["hooks"][0]["command"].removeprefix("py -I C:/Projects/TempleOS/").split()
+            cmd = shlex.split(rule["hooks"][0]["command"])
             args = ({"command": f"gh pr merge 1 --match-head-commit {sha}"} if tool == "Bash"
                     else {"expectedHeadSha": sha})
             result = subprocess.run(
-                [sys.executable, "-I", root / cmd[0], *cmd[1:]], cwd=repo,
+                [sys.executable, *cmd[1:]], cwd=repo,
                 input=json.dumps({"tool_name": tool, "tool_input": args}), capture_output=True, text=True,
             )
             assert result.returncode == expected, (tool, result.stderr)
             assert ("docs/Missing.md" in result.stderr) == bool(expected)
-print("Passed shell and T3 merge checks")
+    for name, status in ((".env.example", 0), (".ENV.local", 1), ("TempleOS_v5-03.ISO", 1)):
+        sample = Path(repo, name)
+        sample.touch()
+        git("add", "-f", name)
+        sample.unlink()  # Staged state must win over a clean-looking working tree.
+        result = subprocess.run([sys.executable, "-I", ".githooks/staged.py"], cwd=repo, capture_output=True)
+        assert result.returncode == status, (name, result.stderr)
+        git("restore", "--staged", name)
+print("Passed configured hooks, staged checks and T3 merge checks")

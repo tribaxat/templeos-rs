@@ -700,6 +700,8 @@ At coordinator rollover, run `py -I .claude/skills/guide-maintenance/sizes.py` f
 
 ### Local setup
 
+See [agent setup](AI-Setup.md) for staged checks, review criteria, `/agent-doctor --eval`, `--retro` and the measurement commands. In PowerShell use `$env:NAME = 'value'` and the installed Cargo under `$HOME/.cargo/bin` if PATH is overridden. T3 executes the documented procedure directly. Use available search, review and simplification equivalents for Claude-only commands. Review unsafe boundaries, untrusted disk and firmware inputs and JIT memory where applicable. Report unavailable checks.
+
 Run these in the working checkout. The Windows setup preserves an existing
 local config. The hook tests use a temporary repository and perform no merge.
 
@@ -711,8 +713,7 @@ codex debug prompt-input
 
 In the local prompt, look for the [project skills](../AGENTS.md) and the root
 instructions. Repeat from a crate or the probe directory to check its local
-instructions. Keep the prompt private. The Windows hooks use the main
-checkout's scripts. They check the proposed commit with the checker from
+instructions. Keep the prompt private. The Windows hooks resolve scripts from the current Git checkout. They check the proposed commit with the checker from
 `origin/main`. If the revision or checker cannot be read, the hook can pass
 without checking. Verify the revision directly before merging in that case.
 
