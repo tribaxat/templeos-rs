@@ -126,7 +126,7 @@ def judge(log, shot, size):
 def judge_reboot(log, shot, size):
     """The failures of the second boot."""
     fails = []
-    if not re.search(r'proc 1: test gui28\.reboot pass$', log, re.M):
+    if not re.search(r'proc 1: test gui28\.reboot pass\r?$', log, re.M):
         fails.append('reboot: the supervisor did not read 120')
     start = log.find(OFFSET.format(120))
     sup = re.search(r'^proc 1 start:', log, re.M)
@@ -157,7 +157,7 @@ def main():
             shot = os.path.join(OUT, f'{tag}.ppm')
             if os.path.exists(shot):
                 os.remove(shot)
-            log = run_kernel.run(timeout=120, shot=shot, keys='', ready=('modern', 1), image=img,
+            log = run_kernel.run(timeout=120, shot=shot, keys=None, ready=('modern', 1), image=img,
                                  boot_profile=b'modern\n', boot_display=display, finish_after='proc 1: screen')
             with open(os.path.join(OUT, f'serial-{tag}.log'), 'w', newline='\n') as f:
                 f.write(log)
