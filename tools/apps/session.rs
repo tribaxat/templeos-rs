@@ -462,7 +462,7 @@ fn installer(h: [u64; 4], panel: &mut Option<Panel>) {
     if sent {
         // Keep other launcher entries responsive while the user decides.
         while wait_any(&[h[2], u64::MAX]) == 1 {
-            let mut name = [0; 64];
+            let mut name = [0; ENTRY_MAX];
             if let Ok(n) = usize::try_from(shell_poll(&mut name))
                 && n > 0
                 && &name[..n] != b"Install"

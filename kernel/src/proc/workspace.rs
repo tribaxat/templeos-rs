@@ -398,12 +398,19 @@ fn product_session() -> bool {
 /// rereads or hashes application images. The launcher may shorten its own copy.
 static mut CATALOGUE: Result<Vec<u8>, i64> = Ok(Vec::new());
 
+/// The snapshot's names, each followed by NUL, or the error that kept it from being read.
+/// The caller drops the borrow before any process switch or `refresh_apps`.
+fn catalogue() -> Result<&'static [u8], i64> {
+    // SAFETY: As for proc::state, one core and no interrupt access; only `refresh_apps`
+    // writes it, which no caller holding the borrow reaches.
+    #[allow(clippy::deref_addrof)] // `&CATALOGUE` is a static_mut_refs error in edition 2024
+    let c = unsafe { &*(&raw const CATALOGUE) };
+    c.as_deref().map_err(|&e| e)
+}
+
 pub(super) fn app_list(buf: u64, cap: u64) -> Result<i64, i64> {
     unconfined()?;
-    // SAFETY: As for proc::state, one core, no interrupt access or switch during the copy.
-    let data = unsafe { &*(&raw const CATALOGUE) }
-        .as_ref()
-        .map_err(|&e| e)?;
+    let data = catalogue()?;
     let len = data.len() as u64;
     if cap < len {
         return Err(E_LIMIT);
@@ -941,8 +948,8 @@ pub(super) fn app_open(ptr: u64, len: u64) -> Result<i64, i64> {
     let p = &mut buf[..len as usize];
     copy_in(ptr, p)?;
     app::path(p)?;
-    // SAFETY: As for app_list; the snapshot is copied before any disk access.
-    let names = unsafe { &*(&raw const CATALOGUE) }.clone()?;
+    // Copied: the disk reads below must not hold the snapshot's borrow.
+    let names = catalogue()?.to_vec();
     let mut apps = Vec::new();
     for n in names.split(|&c| c == 0).filter(|n| !n.is_empty()) {
         // A manifest unreadable since the snapshot opens nothing.
