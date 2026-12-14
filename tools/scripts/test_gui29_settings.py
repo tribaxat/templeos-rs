@@ -1,6 +1,7 @@
 """GUI29 (#380). Change the time zone in installed Settings on a QEMU NVMe disk.
 
-Boot 1 (scale 1) launches Settings from the launcher, refuses +15:00, saves +5:30,
+Boot 1 (scale 1) launches Settings from the launcher, refuses +15:00 in the
+application (E_INVAL, no call made), saves +5:30,
 then starts the same package from Term, whose copy lacks the right and is refused.
 Boot 2 (scale 2) reboots the disk, reads +5:30 back, saves -3:30 and shows the
 other pages. Boot 3 (scale 1) reads -3:30 back. Exit 2 means not run.
@@ -65,6 +66,8 @@ def wait(pid, text):
 
 
 def scenario(boot, shots):
+    # -8 for +15:00 is the application's own refusal before any call;
+    # test_gui28_settings.py covers the kernel's validation of call 57.
     if boot == 1:
         return (launch('Settings') + wait(4, 'stored Some(0)') + offset('+15:00')
                 + wait(4, 'write -8 stored Some(0)')

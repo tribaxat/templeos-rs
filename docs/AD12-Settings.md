@@ -11,7 +11,7 @@ Status: issue #380, split by page. The date and time, network and about pages ar
 
 ## Who may write
 
-The settings store of [GUI28](AD12-Shell.md#settings-gui28) accepts call 57 only from a process the supervisor granted right 4 (`GRANT_SETTINGS`). The installed session loads `/Modern/Settings.ELF` as fixed image 5, after the four first-use images of I120 (I127). When the launcher asks for `Settings`, the session starts image 5 with `process_spawn`, grants right 4 and logs `launch Settings grant 0`. It never grants the right to an installed package, so an application someone installs or a product agent publishes under the name `Settings` cannot write settings: product sessions refuse such an install with `E_RIGHTS`, and a copy started any other way, for example `Settings` typed in Term, runs without the right. Its writes return `E_RIGHTS` and the page says to open Settings from the launcher. Try Eve has no fixed images, so its launcher starts the installed package without the right; its RAM drive C refuses writes anyway.
+The settings store of [GUI28](AD12-Shell.md#settings-gui28) accepts call 57 only from a process the supervisor granted right 4 (`GRANT_SETTINGS`). The installed session loads `/Modern/Settings.ELF` as fixed image 5, after the four first-use images of I120 (I127). When the launcher asks for `Settings`, the session starts image 5 with `process_spawn`, grants right 4 and logs `launch Settings grant 0`. It never grants the right to an installed package, so an application someone installs or a product agent publishes under the name `Settings` cannot write settings: product sessions refuse such an install with `E_RIGHTS`, and a copy started any other way, for example `Settings` typed in Term, runs without the right. Its writes return `E_RIGHTS` and the page says to open Settings from the launcher. A desktop session still lets the supervisor install a package named `Settings`; it gets no right. Try Eve has no fixed images, so its launcher starts the installed package without the right; its RAM drive C refuses writes anyway. Index 5 means Settings only in the fixed image list: a development build's `/Modern/Run.TXT` lists its own images, and its supervisor decides what index 5 is. If the grant fails, the session shows `Settings cannot save changes. Reopen it` in the panel.
 
 ## Pages
 
@@ -27,7 +27,7 @@ The window opens at 600 by 300 logical pixels with a minimum of 560 by 260. A li
 
 `test_gui29_settings.py` builds the desktop image, installs it on a QEMU NVMe disk and boots it three times with `-nic none`.
 
-1. Scale 1. Settings from the launcher reads `+00:00`. `+15:00` is refused with the store unchanged (`settings write -8 stored Some(0)`). `+5:30` is saved (`Some(330)`). `Settings` typed in Term reads `+05:30`; its `-3` returns `E_RIGHTS` and the store stays at 330.
+1. Scale 1. Settings from the launcher reads `+00:00`. The application itself refuses `+15:00` before any call, with the store unchanged (`settings write -8 stored Some(0)`); `test_gui28_settings.py` covers the kernel's own validation of call 57. `+5:30` is saved (`Some(330)`). `Settings` typed in Term reads `+05:30`; its `-3` returns `E_RIGHTS` and the store stays at 330.
 2. Scale 2, the same disk. Settings reads `+05:30` after the reboot, saves `-3:30`, and shows the network and about pages.
 3. Scale 1. Settings reads `-3:30`.
 

@@ -59,13 +59,14 @@ fn start(what: &[u8], name: &[u8], panel: &mut Option<Panel>) {
         for h in &out[..3] {
             close(*h);
         }
-        debug(
-            format!(
-                "{} Settings grant {granted}",
-                core::str::from_utf8(what).unwrap_or("?")
-            )
-            .as_bytes(),
+        let text = format!(
+            "{} Settings grant {granted}",
+            core::str::from_utf8(what).unwrap_or("?")
         );
+        debug(text.as_bytes());
+        if granted != 0 {
+            shell_notice(b"Settings cannot save changes. Reopen it");
+        }
         return;
     }
     let r = app_spawn(name, 0, &mut out);
