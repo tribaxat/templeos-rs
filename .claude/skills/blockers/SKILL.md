@@ -3,10 +3,4 @@ name: blockers
 description: Diagnose stalled TempleOS issues, gates or recurring review cycles.
 ---
 
-# Blockers
-
-Usage — `/blockers [issue, PR or phase]`.
-
-Trace the requested item or the active milestone from the last confirmed progress through dependencies, owner reports, reviews, checks and resource waits. Compare timestamps and the tested SHA with the current head. Use [fleet](../fleet/SKILL.md) for contention and phase-stall-triage when available. Consult [kernel-gates](../kernel-gates/SKILL.md) before interpreting failed or repeated boots.
-
-Rank blockers by what they hold up. Give evidence, elapsed time when known, responsible role, smallest next action and the event that would clear each. Distinguish an active long check from a stall. Do not restart runs, change ownership, send messages or alter checks.
+Follow the [shared procedure](../../../.agents/skills/templeos-blockers/SKILL.md) with the supplied arguments.

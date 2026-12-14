@@ -86,7 +86,13 @@ struct Shell {
 
 impl Shell {
     fn start() -> Result<Shell, i64> {
-        let req = [&1u32.to_le_bytes()[..], b"shell\0/\0"].concat();
+        let req = [
+            &2u32.to_le_bytes()[..],
+            b"shell\0",
+            shell_session::STDERR_ARG,
+            b"\0/\0",
+        ]
+        .concat();
         let mut h = [0u64; 4];
         let r = launch(&req, SPAWN_STDERR, &mut h);
         if r < 0 {
@@ -169,6 +175,7 @@ impl App {
     fn submit(&mut self) {
         let line = self.field.text().to_vec();
         let Some(sh) = &mut self.shell else {
+            self.history.reset_recall();
             self.field = TextField::new(field_rect(self.size), FIELD_MAX);
             return self.start_shell();
         };
@@ -200,6 +207,8 @@ impl App {
             if let Some(sh) = self.shell.take() {
                 sh.end();
             }
+            self.term.finish_stream(false);
+            self.term.finish_stream(true);
             self.term.push(b"^C\n", false);
             self.say(b"shell restarted");
             self.note(b"restart");
@@ -320,7 +329,7 @@ impl App {
             K_UP | K_DOWN if shift => self.term.scroll(1, code == K_UP),
             K_UP | K_DOWN if mods == 0 => {
                 let l = if code == K_UP {
-                    self.history.back()
+                    self.history.back(self.field.text())
                 } else {
                     self.history.forward()
                 };
@@ -381,6 +390,7 @@ impl App {
             let n = recv(h, &mut buf);
             changed = true;
             if n < 0 {
+                self.term.finish_stream(err);
                 sh.clear.closed();
                 if err {
                     sh.errs = None;
@@ -401,10 +411,15 @@ impl App {
                 }
                 continue;
             }
-            if !err && sh.pending.consume(m) {
+            if sh.pending.consume(m, err) {
+                self.term.finish_stream(err);
                 continue;
             }
-            self.term.push(m, err);
+            if sh.pending.styled(err) {
+                self.term.push_shell(m, err);
+            } else {
+                self.term.push(m, err);
+            }
         }
         while !sh.out.is_empty() && wait_poll(&[sh.to]) == 0 {
             if let Some(m) = sh.out.pop_front()

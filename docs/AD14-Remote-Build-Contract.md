@@ -4,7 +4,7 @@
 
 This is the preparation proposal of [issue #57](https://github.com/AMisljenovic/templeos-rs/issues/57): a provider-neutral contract and acceptance fixtures for a future production adapter. The implemented version 1 and its QEMU acceptance are in [AD14-Remote-Build.md](AD14-Remote-Build.md), which uses a simpler line-based wire format, the TLS crates of D17 for SHA-256 and ECDSA P-256, and a host fixture service; its last section lists the requirements below that it does not implement yet (client credentials, retries, idempotent resubmission, restart recovery, result time windows). The rows below remain the specification for that later work.
 
-The governing requirements are [CLAUDE.md, decision 10](../CLAUDE.md#decisions-already-made) and [AD14 in the desktop plan](Agent-Desktop-Plan.md#phase-11-connectivity-and-a-guest-native-agent): disclose remote compilation, declare sources, pin inputs, authenticate the service and treat returned executables as untrusted. Remote compilation does not satisfy [AD17 local application compilation](Agent-Desktop-Plan.md#phase-12-local-builds-and-recovery).
+The governing requirements are [AGENTS.md, decision 10](../AGENTS.md#decisions-already-made) and [AD14 in the desktop plan](Agent-Desktop-Plan.md#phase-11-connectivity-and-a-guest-native-agent): disclose remote compilation, declare sources, pin inputs, authenticate the service and treat returned executables as untrusted. Remote compilation does not satisfy [AD17 local application compilation](Agent-Desktop-Plan.md#phase-12-local-builds-and-recovery).
 
 ## User-visible identity and authority
 

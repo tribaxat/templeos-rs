@@ -1,6 +1,6 @@
 # AD17 route 4, step T2: the guest linker
 
-Status: measured on 2026-12-11 (issue #319, step T2 of [Hard-Work-Decomposition.md](Hard-Work-Decomposition.md), AD17 #61, decision D19). Decision: **Wild built for `wasm32-wasip1` without its default features**, approved by the user on 2026-12-11 as a guest dependency under CLAUDE.md decision 2 (D24; I88 accepted). The SDK volume ships it as `wild.wasm` ([AD17-SDK.md](AD17-SDK.md)). The in-house static-PIE linker estimated below was the alternative. Nothing in the kernel or in `klib` changed; the scripts are in `tools/prototypes/ad17/`.
+Status: measured on 2026-12-11 (issue #319, step T2 of [Hard-Work-Decomposition.md](Hard-Work-Decomposition.md), AD17 #61, decision D19). Decision: **Wild built for `wasm32-wasip1` without its default features**, approved by the user on 2026-12-11 as a guest dependency under AGENTS.md decision 2 (D24; I88 accepted). The SDK volume ships it as `wild.wasm` ([AD17-SDK.md](AD17-SDK.md)). The in-house static-PIE linker estimated below was the alternative. Nothing in the kernel or in `klib` changed; the scripts are in `tools/prototypes/ad17/`.
 
 ## Question and answer
 

@@ -70,13 +70,50 @@ def merge(data):
         sys.exit(2)
 
 
+PRIVATE = re.compile(r"(?<![\w.-])\.env(?:\.[\w.*?-]+)?(?![\w.-])", re.I)
+PROTECTED = re.compile(r"(?:^|/)(?:extracted/TempleOS(?:/|$)|TempleOS_v5-03\.ISO$|klib/src/hc\.rs$|kernel/src/exports\.rs$)", re.I)
+GIT = re.compile(r"(?:^|[;&|(\n])\s*git(?:\.exe)?\s+(?:(?:-C|-c)\s+\S+\s+)*(push|reset|clean|commit)\b([^;&|\n]*)", re.I)
+
+
+def private(value):
+    return any(m[0].lower() != ".env.example" for m in PRIVATE.finditer(value))
+
+
+def unsafe_git(command):
+    for action, tail in GIT.findall(command):
+        args = tail.lower().replace('"', '').replace("'", "").split()
+        action = action.lower()
+        options = args[:args.index("--")] if "--" in args else args
+        if action in ("push", "clean") and "--no-dry-run" not in options and any(
+                a == "--dry-run" or re.fullmatch(r"-[a-z]*n[a-z]*", a) for a in options):
+            continue
+        if action == "reset" and "--hard" in args:
+            return True
+        if action in ("push", "commit") and "--no-verify" in args:
+            return True
+        if action in ("push", "clean") and any(re.fullmatch(r"-[a-z]*f[a-z]*|--force", a) for a in args):
+            return True
+        if action == "push" and any(a.startswith("+") or a.split(":")[-1] in ("main", "refs/heads/main") for a in args):
+            return True
+    return False
+
+
 def bash(data):
-    cmd = data.get("tool_input", {}).get("command", "")
+    args = data.setdefault("tool_input", {})
+    cmd = args.get("command", args.get("cmd", ""))
+    if isinstance(cmd, list):
+        cmd = " ".join(cmd)
+    args["command"] = cmd
+    path = args.get("file_path", args.get("path", "")).replace("\\", "/")
+    if private(path) or private(cmd) or unsafe_git(cmd) or (
+            data.get("tool_name") in ("Write", "Edit", "MultiEdit", "NotebookEdit") and PROTECTED.search(path)):
+        sys.stderr.write("Blocked protected file or destructive Git operation. Report the conflict to the user.\n")
+        sys.exit(2)
     if "\\" in cmd and WRITES_TEXT.search(cmd):
         sys.stderr.write(
             "Blocked: this command writes text holding a backslash through a heredoc, "
             "`sed -i` or `-c` one-liner, and the Bash tool mangles backslashes here. "
-            "Write the file (or a script file) with the Write or Edit tool instead.\n"
+            "Write the file (or a script file) with Write, Edit or apply_patch instead.\n"
         )
         sys.exit(2)
     merge(data)

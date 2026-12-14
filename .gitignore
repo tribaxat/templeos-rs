@@ -5,3 +5,9 @@ tools/ree/
 __pycache__/
 vm/
 tools/ree-*.log
+
+.claude/settings.local.json
+CLAUDE.local.md
+.env
+.env.*
+!.env.example

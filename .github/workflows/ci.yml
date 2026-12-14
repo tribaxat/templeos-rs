@@ -1,6 +1,6 @@
 # The gates that need no VM, no Windows host and no extracted tree. The kernel gates and every test that
 # reads extracted/TempleOS stay local: those tests skip here, the JIT differential test among them.
-# Advisory: a pull request merges on its local gates (CLAUDE.md, "Git and shipping"). A failure here that
+# Advisory: a pull request merges on its local gates (AGENTS.md, "Git and shipping"). A failure here that
 # the pull request did not cause is filed as an issue.
 name: ci
 on:
