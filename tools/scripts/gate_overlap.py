@@ -603,14 +603,17 @@ def test():
                     raise AssertionError('replaced the image')
             assert Path(image).read_bytes() == built
             assert sorted(os.listdir(tmp)) == ['cache', 'sdk.img', 'sdk.img.manifest'], os.listdir(tmp)
-        # A failed stage.sh publishes no generation.
-        with patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], 1)):
-            try:
-                sdk_compiler(b'p 2\n')
-            except SystemExit as error:
-                assert 'stage.sh failed' in str(error)
-            else:
-                raise AssertionError('accepted a failed stage')
+        # A failed stage.sh, or a checkout WSL cannot reach, publishes no generation. Fixed roots keep the
+        # result the same on the Linux CI runner and on Windows.
+        for root, why in (('C:/x', 'stage.sh failed'), ('/home/x', 'not on a drive letter')):
+            with patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], 1)), \
+                    patch(__name__ + '.ROOT', root):
+                try:
+                    sdk_compiler(b'p 2\n')
+                except SystemExit as error:
+                    assert why in str(error), error
+                else:
+                    raise AssertionError('accepted a failed stage')
         assert os.listdir(Path(tmp, 'cache')) == [cached.parent.name]
 
     sched = 'tools/fixtures/ad6/sched.rs'
