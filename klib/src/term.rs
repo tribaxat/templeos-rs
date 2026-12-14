@@ -41,6 +41,31 @@ const LIMIT: i64 = 1 << 24;
 /// a byte in it.
 pub type Pos = (u64, usize);
 
+/// The field along the bottom of a pane content `(w, h)`, left of the status. Its width
+/// is never negative, however narrow the pane.
+pub fn field_rect((w, h): (usize, usize)) -> Rect {
+    let width = w as i64 - 8 - (w / 2).min(110) as i64;
+    Rect::new(4, h as i64 - 28, width.max(0), 24)
+}
+
+/// Pane `i` of `n` (one or two) below a tab strip `top` pixels high in a `(w, h)`
+/// window. Two panes split the rest side by side when `vertical`, else one above the
+/// other, and together cover it exactly.
+pub fn pane_area((w, h): (usize, usize), top: usize, n: usize, vertical: bool, i: usize) -> Rect {
+    let mut r = (0, top.min(h), w, h.saturating_sub(top));
+    if n == 2 {
+        if vertical {
+            r.0 = i * (w / 2);
+            r.2 = if i == 0 { w / 2 } else { w - w / 2 };
+        } else {
+            let half = r.3 / 2;
+            r.1 += i * half;
+            r.3 = if i == 0 { half } else { r.3 - half };
+        }
+    }
+    Rect::new(r.0 as i64, r.1 as i64, r.2 as i64, r.3 as i64)
+}
+
 /// Return the file to check and the single Edit argument. Keep spaces
 /// literal and strip a compiler's trailing ": message".
 pub fn location(input: &[u8]) -> Option<(&[u8], &[u8])> {
@@ -726,6 +751,45 @@ mod tests {
     /// A terminal of 10 columns (86 pixels wide) and 3 rows (54 pixels high).
     fn small() -> Term {
         Term::new(0, 0, 86, 54)
+    }
+
+    #[test]
+    fn pane_geometry_stays_inside_narrow_and_zoomed_panes() {
+        for w in 0..=260 {
+            let (x, _, fw, fh) = field_rect((w, 30)).parts();
+            assert!(fw >= 0 && fh == 24 && (w < 8 || x + fw <= w as i64), "{w}");
+        }
+        assert_eq!(field_rect((640, 400)).parts(), (4, 372, 522, 24));
+        // Window sizes from nothing through the 16-pixel minimum and a small window.
+        for (w, h) in [(0, 0), (1, 1), (16, 16), (17, 25), (160, 90)] {
+            for top in [0, 24] {
+                for vertical in [false, true] {
+                    let parts: Vec<_> = (0..2)
+                        .map(|i| pane_area((w, h), top, 2, vertical, i).parts())
+                        .collect();
+                    let (a, b) = (parts[0], parts[1]);
+                    assert!(a.2 >= 0 && a.3 >= 0 && b.2 >= 0 && b.3 >= 0);
+                    if vertical {
+                        assert_eq!((a.0 + a.2, a.2 + b.2, a.1, b.1), (b.0, w as i64, b.1, a.1));
+                    } else {
+                        assert_eq!(
+                            (a.1 + a.3, a.3 + b.3, a.0, b.0),
+                            (b.1, h.saturating_sub(top) as i64, 0, 0)
+                        );
+                    }
+                    // Zoom 2 halves the content; the field still has no negative width.
+                    for (_, _, pw, ph) in parts {
+                        let content = (pw as usize / 2, ph as usize / 2);
+                        assert!(field_rect(content).parts().2 >= 0);
+                    }
+                }
+                let (_, y, pw, ph) = pane_area((w, h), top, 1, false, 0).parts();
+                assert_eq!(
+                    (y, pw, ph),
+                    (top.min(h) as i64, w as i64, h.saturating_sub(top) as i64)
+                );
+            }
+        }
     }
 
     #[test]

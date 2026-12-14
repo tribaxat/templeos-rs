@@ -49,7 +49,7 @@ use alloc::format;
 use alloc::vec;
 use alloc::vec::Vec;
 use look::Look;
-use term::{FIELD_MAX, History, Term};
+use term::{FIELD_MAX, History, Term, field_rect};
 use tos::*;
 use ui::{Canvas, Edit, Rect, TextField};
 
@@ -136,11 +136,6 @@ struct Pane {
     size: (usize, usize),
     /// Which stream is read first next, so a flood on one cannot starve the other.
     errs_first: bool,
-}
-
-/// The field along the bottom of a content `h` pixels high.
-fn field_rect((w, h): (usize, usize)) -> Rect {
-    Rect::new(4, h as i64 - 28, w as i64 - 8 - (w / 2).min(110) as i64, 24)
 }
 
 impl Pane {
@@ -398,7 +393,7 @@ impl Pane {
     fn key(&mut self, code: u32, mods: u32) {
         let ctrl = mods & (MOD_CTRL | MOD_ALT) == MOD_CTRL;
         let shift = mods & MOD_SHIFT != 0;
-        if self.search.is_some() && !(ctrl && matches!(code | 32, 99 | 113)) {
+        if self.search.is_some() && !(ctrl && code | 32 == 99) {
             return self.search_key(code, mods);
         }
         match (if code < 128 { code | 0x20 } else { code }, ctrl) {
@@ -436,13 +431,6 @@ impl Pane {
                     sh.out.push_back(vec![EOF]);
                 }
                 return;
-            }
-            (0x71, true) => {
-                if let Some(sh) = self.shell.take() {
-                    sh.end();
-                }
-                self.note(b"bye");
-                exit(0);
             }
             _ => {}
         }
@@ -670,7 +658,7 @@ impl Pane {
         let mut c = canvas.styled(look, self.zoom);
         self.term.draw(&mut c, false);
         let (width, high) = (self.size.0 as i64, self.size.1 as i64);
-        let footer = Rect::new(4, high - 28, width - 8, 24);
+        let footer = Rect::new(4, high - 28, (width - 8).max(0), 24);
         c.chrome(footer, ui::FIELD, active);
         let base = field_rect(self.size);
         let (_, _, fw, _) = base.parts();
@@ -684,7 +672,7 @@ impl Pane {
             };
             c.mono(fw + 10, high - 24, label, 8, ui::FOCUS);
             let preview = self.preview();
-            c.fill(Rect::new(4, high - 50, width - 8, 20), ui::SEL);
+            c.fill(Rect::new(4, high - 50, (width - 8).max(0), 20), ui::SEL);
             c.mono(
                 8,
                 high - 48,
@@ -699,7 +687,8 @@ impl Pane {
                 .as_ref()
                 .and_then(|sh| sh.pending.idle_directory())
                 .unwrap_or_default();
-            let shown = cwd.len().min((fw.max(0) / 24) as usize);
+            // At most fw / 3 + 12 <= fw pixels, so the field width stays at least 0.
+            let shown = cwd.len().min((fw / 24) as usize);
             let inset = if shown == 0 { 0 } else { shown as i64 * 8 + 12 };
             c.mono(9, high - 24, &cwd[cwd.len() - shown..], shown, ui::FOCUS);
             self.field.r = Rect::new(4 + inset, high - 28, fw - inset, 24);
@@ -735,19 +724,8 @@ impl Tab {
         }
     }
 
-    fn area(&self, (w, h): (usize, usize), top: usize, i: usize) -> Rect {
-        let mut r = (0, top, w, h.saturating_sub(top));
-        if self.panes.len() == 2 {
-            if self.vertical {
-                r.0 = i * w / 2;
-                r.2 = if i == 0 { w / 2 } else { w - w / 2 };
-            } else {
-                let half = r.3 / 2;
-                r.1 += i * half;
-                r.3 = if i == 0 { half } else { r.3 - half };
-            }
-        }
-        Rect::new(r.0 as i64, r.1 as i64, r.2 as i64, r.3 as i64)
+    fn area(&self, size: (usize, usize), top: usize, i: usize) -> Rect {
+        term::pane_area(size, top, self.panes.len(), self.vertical, i)
     }
 }
 
@@ -779,6 +757,20 @@ impl Desktop {
         }
     }
 
+    /// Ctrl+Q and the window's close end every pane's shell and its stages, hidden tabs
+    /// included, before Term exits: a child process does not end with its owner.
+    fn quit(&mut self) -> ! {
+        for p in self.tabs.iter_mut().flat_map(|t| t.panes.iter_mut()) {
+            if let Some(sh) = p.shell.take() {
+                sh.end();
+            }
+        }
+        if let Some(p) = self.tabs.first_mut().and_then(|t| t.panes.first_mut()) {
+            p.note(b"bye");
+        }
+        exit(0);
+    }
+
     fn key(&mut self, code: u32, mods: u32) {
         let count: usize = self.tabs.iter().map(|t| t.panes.len()).sum();
         let n = self.tabs.len();
@@ -803,9 +795,10 @@ impl Desktop {
             }
             Some(b'h' | b'j' | b't') => return p.say(b"pane limit"),
             Some(b'o') => tab.focus = (tab.focus + 1) % tab.panes.len(),
+            Some(b'q') => return self.quit(),
             Some(b'w') => {
                 if count == 1 {
-                    return p.key(113, MOD_CTRL);
+                    return self.quit();
                 }
                 if let Some(sh) = p.shell.take() {
                     sh.end();
@@ -934,7 +927,7 @@ fn main() -> u32 {
                             app.size = (ev[1] as usize, ev[2] as usize);
                             app.layout();
                         }
-                        EV_CLOSE => app.key(113, MOD_CTRL),
+                        EV_CLOSE => app.quit(),
                         _ => {}
                     }
                     dirty = true;

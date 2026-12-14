@@ -177,6 +177,26 @@ fn process_checks() -> bool {
         && check_line(kill, true, 1, b"shell: kill: no such process\n")
 }
 
+/// After Term quits with a split whose second pane runs `spin`, no shell or stage of
+/// either pane may remain. Cancellation completes asynchronously, so poll a bounded number
+/// of turns.
+fn panes_ended() -> bool {
+    let mut buf = [0; procs::LIST_BYTES];
+    for _ in 0..1000 {
+        if process_list(&mut buf) < 0 {
+            return false;
+        }
+        let Some((rows, _)) = procs::parse_list(&buf) else {
+            return false;
+        };
+        if !rows.iter().any(|p| matches!(p.name(), b"shell" | b"spin")) {
+            return true;
+        }
+        yield_now();
+    }
+    false
+}
+
 /// Reuse the previous boot's installs and drive C. The second terminal must neither
 /// inherit nor modify the first one's disk history.
 fn reboot((size, crc): (&[u8], &[u8]), edit: (&[u8], &[u8])) -> u32 {
@@ -213,9 +233,14 @@ fn reboot((size, crc): (&[u8], &[u8]), edit: (&[u8], &[u8])) -> u32 {
         }
         close(out[0]);
         if flags == 0 {
-            if !history().is_ok_and(|data| data.ends_with(b"args missing\n")) {
+            if !history().is_ok_and(|data| data.ends_with(b"args missing\nspin\n")) {
                 return 1;
             }
+            if !panes_ended() {
+                debug(b"quit left a pane's shell running");
+                return 1;
+            }
+            debug(b"quit ended every pane");
             debug(b"starting confined terminal");
         } else if before != history() {
             return 1;

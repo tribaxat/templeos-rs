@@ -502,13 +502,16 @@ def reboot(img, display, tag, size, scale):
         'ft\n', seen('out [draft]'), key('ctrl-r'), 'control', key('up'), key('down'),
         key('ret'), key('ret'), seen('out control'),
         key('ctrl-j'), seen('focus tab 1 pane 2'), 'spin\n', seen('err spinning'),
-        key('ctrl-o'), key('ctrl-o'), seen('focus tab 1 pane 2'), dump(panes),
+        # Two seconds of spinning give the cancelled command a duration of at least 1s.
+        key('ctrl-o'), key('ctrl-o'), seen('focus tab 1 pane 2'), dump(panes), '\x01',
         key('ctrl-c'), seen('status 130 duration Some('),
         key('ctrl-w'), key('ctrl-h'), seen('focus tab 1 pane 2'),
         'spin\n', seen('err spinning'), key('ctrl-w'), key('ctrl-tab'),
         'alive\n', seen('out alive'), key('ctrl-d'), seen('status 0 duration'), key('ctrl-w'),
         key('ctrl-equal'), key('ctrl-minus'), 'args missing', key('tab'), dump(capture),
-        '\n', seen('out [missing]'), key('ctrl-q'), '\x05proc 1: starting confined terminal\n',
+        # Quit with a split whose second pane still runs spin: both shells must end.
+        '\n', seen('out [missing]'), key('ctrl-j'), seen('focus tab 1 pane 2'),
+        'spin\n', seen('err spinning'), key('ctrl-q'), '\x05proc 1: starting confined terminal\n',
         '\x05win focus 3\n', key('up'), 'ar', key('tab'), 'gs local\n', key('up'), '\n',
         'ps\n', 'kill 1\n', '\x01', key('ctrl-q'),
     ])
@@ -540,7 +543,8 @@ def reboot(img, display, tag, size, scale):
         'term cancel', 'term focus tab 1 pane 1', 'term focus tab 1 pane 2',
         'term err spinning', 'term focus tab 1 pane 1', 'term focus tab 2 pane 1',
         'term out alive', 'term out alive', 'term focus tab 1 pane 1',
-        'term out /t/src $ args missing', 'term out [missing]', 'starting confined terminal',
+        'term out /t/src $ args missing', 'term out [missing]', 'term focus tab 1 pane 2',
+        'term err spinning', 'term bye', 'quit ended every pane', 'starting confined terminal',
         'term catalogue denied', 'term history memory only', 'term out / $ args local', 'term out [local]',
         'term out / $ args local', 'term out [local]', 'term out / $ ps', 'term out PID NAME',
         'term out / $ kill 1', 'term err shell: kill: permission denied', 'history intact',
@@ -573,6 +577,8 @@ def reboot(img, display, tag, size, scale):
     for code in (0, 1, 127, 130):
         if not re.search(rf'term status {code} duration Some\(\d+\)', normal):
             return [f'missing command result {code} with duration']
+    if not re.search(r'term status 130 duration Some\([1-9]\d*\)', normal):
+        return ['the cancelled spin did not report its elapsed seconds']
     if not all(map(os.path.exists, (capture, commands, panes))) or re.search(r'^fault 0x|panic|halted|draw failed', log, re.M):
         return ['reboot failed or missing completion capture']
     # The three visible processes, prompts and replies fit in the first
