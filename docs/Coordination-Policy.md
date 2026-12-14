@@ -47,13 +47,13 @@ The user found that per-step slicing, per-command admissions, read receipts and 
 
 18. **New documentation is indexed before the merge (user decision 2026-12-12).** A document that no index names is not found by the next agent. Every new file of `docs/` gets a line in `docs/README.md`, every new skill a row in "Skills to use" of `AGENTS.md`. `py -I tools/scripts/check_docs.py` is the last line of `gate_overlap.py --gates` for every branch, and the merge hook of `.claude/hooks/guard.py` runs it on the head of the pull request and refuses the merge when it fails. An owner fixes the index in its branch; the coordinator does not merge around the check.
 
-19. **Codex role assignments (user decision 2026-12-14).** Use provider instance `codex` and `serviceTier: priority` for all three roles. Set the model and reasoning effort explicitly for dispatch, repairs, rechecks and rollovers. This table overrides older task cards, handoffs and profile defaults.
+19. **Claude role assignments (user decision 2026-12-14).** Use provider instance `claudeAgent` for all three roles, with fast mode off (`fastMode: false` where the model offers it). Set the model and effort explicitly for dispatch, repairs, rechecks and rollovers. This table overrides older task cards, handoffs, the Codex skill's model profiles and profile defaults.
 
-    | Role | Model ID | `reasoningEffort` |
+    | Role | Model ID | `effort` |
     | --- | --- | --- |
-    | Coordinator and discovery | `gpt-6.2-sol` | `high` |
-    | Implementer and repairs | `gpt-6.3-astra` | `medium` |
-    | Independent reviewer and rechecks | `gpt-6.2-sol` | `high` |
+    | Coordinator and discovery | `claude-sonnet-5-5` | `medium` |
+    | Implementer and repairs | `claude-opus-5-5` | `medium` |
+    | Independent reviewer and rechecks | `claude-sonnet-5-5` | model default (omit the option) |
 
     Preserve in-flight work and historical model evidence. An unavailable profile blocks its role. Follow “Codex quota and rate limits” below for quota stops. A provider content or safety block stops the affected task pending permitted resolution.
 

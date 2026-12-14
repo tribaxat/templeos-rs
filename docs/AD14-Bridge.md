@@ -1,12 +1,12 @@
 # AD14 subscription bridges
 
-## Switch the modern agent from Opus to Codex
+## Switch the modern agent from Codex to Opus
 
-Use the Codex bridge for new subscription runs (#540). It pins `gpt-6.3-astra` at medium reasoning effort. Both listeners speak the same streamed Messages protocol, so the modern agent, its work record and its tool loop stay unchanged. The TLS name `claude-bridge.internal` is the existing guest selector for the pinned bridge transport. The port, certificate root, token and model select the installation.
+Use the Claude bridge for new subscription runs (user decision 2026-12-14). It pins `claude-opus-5-5` at medium effort, with fast mode off, and refuses any other model with 400. The Codex bridge (#540) remains available. Both listeners speak the same streamed Messages protocol, so the modern agent, its work record and its tool loop stay unchanged. The TLS name `claude-bridge.internal` is the existing guest selector for the pinned bridge transport. The port, certificate root, token and model select the installation.
 
-1. Stop the old listener. Keep its directory if you want to switch back. Follow [Commands.md](Commands.md) to initialize a separate Codex directory, sign in there with ChatGPT on the host and start the listener. Use the native Codex 0.177.3 executable. The bridge never needs an API key.
-2. Replace both `C:/Modern/Files/Bridge.KEY` and `C:/Modern/Files/Bridge.CA` with the new directory's two `guest/` files. Never copy the host's `codex/` directory. The credential and disk limits below apply to both bridges.
-3. Replace just the model line of `C:/Modern/Files/Agent.CFG` with `model 10.0.2.2 47822 claude-bridge.internal gpt-6.3-astra`. Preserve the build and limits lines. Restart the agent. To select Claude explicitly, restore the Claude pair, run its listener and use `model 10.0.2.2 47821 claude-bridge.internal claude-opus-5-5`. Neither listener starts the other.
+1. Stop the Codex listener. Keep its directory if you want to switch back. Follow [Commands.md](Commands.md) to initialize the Claude directory, if it does not exist, and start its listener. The bridge never needs an API key.
+2. Replace both `C:/Modern/Files/Bridge.KEY` and `C:/Modern/Files/Bridge.CA` with the Claude directory's two `guest/` files. Never copy the host's `codex/` directory. The credential and disk limits below apply to both bridges.
+3. Replace just the model line of `C:/Modern/Files/Agent.CFG` with `model 10.0.2.2 47821 claude-bridge.internal claude-opus-5-5`. Preserve the build and limits lines. Restart the agent. To select Codex explicitly, restore the Codex pair, run its listener and use `model 10.0.2.2 47822 claude-bridge.internal gpt-6.3-astra`. Neither listener starts the other.
 
 ## Codex isolation and stream
 
