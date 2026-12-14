@@ -15,7 +15,7 @@ Use `py -I tools/scripts/gate_overlap.py --focus path` for the file being edited
 
 Under a coordinator, stop at the focused checkpoint of Fast path item 21 and start no long gate until the independent review is cleared.
 
-Read the area rules once. Reopen them when relevant instructions change. Inspect the first failure and fix it before repeating diagnostics. Review the combined diff while the final commands run and collect findings together. The coordinator's independent review and rebase rules still apply.
+Read the area rules once. Reopen them when relevant instructions change. Inspect the first failure and fix it before repeating diagnostics. During final commands follow [review ownership](../templeos-review-change/SKILL.md#independent-review) and gather evidence. The coordinator's independent review and rebase rules still apply.
 
 ## Before a final run
 
