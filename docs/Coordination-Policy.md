@@ -47,13 +47,13 @@ The user found that per-step slicing, per-command admissions, read receipts and 
 
 18. **New documentation is indexed before the merge (user decision 2026-12-12).** A document that no index names is not found by the next agent. Every new file of `docs/` gets a line in `docs/README.md`, every new skill a row in "Skills to use" of `AGENTS.md`. `py -I tools/scripts/check_docs.py` is the last line of `gate_overlap.py --gates` for every branch, and the merge hook of `.claude/hooks/guard.py` runs it on the head of the pull request and refuses the merge when it fails. An owner fixes the index in its branch; the coordinator does not merge around the check.
 
-19. **Codex role assignments (user decision 2026-12-14).** Use provider instance `codex` and `serviceTier: priority` for all three roles. Set the model and reasoning effort explicitly for dispatch, repairs, rechecks and rollovers. This table overrides older task cards, handoffs and profile defaults.
+19. **Claude role assignments (user decision 2026-12-14).** Use provider instance `claudeAgent` for all three roles, with fast mode off (`fastMode: false` where the model offers it). Set the model and effort explicitly for dispatch, repairs, rechecks and rollovers. This table overrides older task cards, handoffs, profile defaults and any model profile in the external `t3-task-coordinator` skill.
 
-    | Role | Model ID | `reasoningEffort` |
+    | Role | Model ID | `effort` |
     | --- | --- | --- |
-    | Coordinator and discovery | `gpt-6.2-sol` | `high` |
-    | Implementer and repairs | `gpt-6.3-astra` | `medium` |
-    | Independent reviewer and rechecks | `gpt-6.2-sol` | `high` |
+    | Coordinator and discovery | `claude-sonnet-5-5` | `medium` |
+    | Implementer and repairs | `claude-opus-5-5` | `medium` |
+    | Independent reviewer and rechecks | `claude-sonnet-5-5` | model default: omit the option, never pass `medium` |
 
     Preserve in-flight work and historical model evidence. An unavailable profile blocks its role. Follow “Codex quota and rate limits” below for quota stops. A provider content or safety block stops the affected task pending permitted resolution.
 
@@ -162,7 +162,7 @@ Routing/configuration notices are not recovery authorization: never send them wi
 
 ### Codex quota and rate limits
 
-On scheduled reconciliation, inspect owned top-level Codex worker runs, including an idle or completed run whose final output reports a usage limit. Distinguish account quota or rate-limit exhaustion from context length, per-request output limits, authentication failures and implementation errors. For active delegated tasks, follow the host's returned next instruction without polling. Each review or recheck attempt uses a new delegate_task.
+This procedure applies to the usage limits of every provider, including `claudeAgent` runs. On scheduled reconciliation, inspect owned top-level Codex worker runs, including an idle or completed run whose final output reports a usage limit. Distinguish account quota or rate-limit exhaustion from context length, per-request output limits, authentication failures and implementation errors. For active delegated tasks, follow the host's returned next instruction without polling. Each review or recheck attempt uses a new delegate_task.
 
 Keep a ledger record per affected thread and account: failure run ID, model, error evidence and timestamp, limit kind, resetAtUtc, reset-time source/timezone, nextEligibleAtUtc, last resume window/request ID and previous stage. Prefer explicit provider retry-after/reset metadata or timestamp in the failure. Calculate relative retry delays from the error timestamp. Account-wide exhaustion gates other workers using that account. When several quota windows apply, wait for the latest applicable reset.
 

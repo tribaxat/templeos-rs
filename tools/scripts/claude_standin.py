@@ -26,7 +26,7 @@ import sys
 import time
 
 ARGS = ['-p', '--output-format=stream-json', '--verbose', '--include-partial-messages',
-        '--tools=',
+        '--effort=medium', '--tools=',
         '--permission-mode=dontAsk', '--permission-prompts=none', '--restricted', '--safe-mode',
         '--strict-mcp-config', '--disable-slash-commands', '--no-session-persistence']
 FORBIDDEN = ('--dangerously-skip-permissions', '--allow-dangerously-skip-permissions', '--add-dir', '--mcp-config',

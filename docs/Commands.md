@@ -222,6 +222,7 @@ py -I tools/scripts/test_ad14_bridge.py
 py -I tools/scripts/test_ad14_bridge.py --live
 # Using the bridge by hand: make the bridge directory (default %LOCALAPPDATA%/TempleOS/claude-bridge; --dir to change),
 # copy its guest/Bridge.KEY and guest/Bridge.CA to C:/Modern/Files/ on drive C, then serve on 127.0.0.1:47821.
+# The bridge runs only claude-opus-5-5 at medium effort; the Agent.CFG model line must name that model.
 py -I tools/scripts/claude_bridge.py init
 py -I tools/scripts/claude_bridge.py serve
 # AD14 remote build in QEMU (WHPX, -cpu host, needs openssl; about 7 minutes): the fixture build service's own check,
