@@ -222,6 +222,7 @@ py -I tools/scripts/test_ad14_bridge.py
 py -I tools/scripts/test_ad14_bridge.py --live
 # Using the bridge by hand: make the bridge directory (default %LOCALAPPDATA%/TempleOS/claude-bridge; --dir to change),
 # copy its guest/Bridge.KEY and guest/Bridge.CA to C:/Modern/Files/ on drive C, then serve on 127.0.0.1:47821.
+# The bridge runs only claude-opus-5-5 at medium effort; the Agent.CFG model line must name that model.
 py -I tools/scripts/claude_bridge.py init
 py -I tools/scripts/claude_bridge.py serve
 # AD14 remote build in QEMU (WHPX, -cpu host, needs openssl; about 7 minutes): the fixture build service's own check,
@@ -445,11 +446,9 @@ py -I tools/scripts/test_ad12_shell.py
 # restarted 8 times and then refused (about 7 minutes).
 # Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host".
 py -I tools/scripts/test_gui24_session.py
-# AD12 editor and file browser (#52, docs/AD12-Editor.md): installs onto target/ad12edit/disk.img, then two
-# modern-profile boots of a KERNEL_NVME=qemu kernel on it, at 1280x800 and 1920x1080, without a network
-# device: the supervisor installs tools/apps/edit.rs as Edit and writes the project w, and the host, by
-# keyboard only, browses, opens, edits, copies, pastes, undoes and saves, opens a grep -n result and a rustc
-# diagnostic at their lines and drops unsaved changes after the warning; a second editor starts with
+# AD12 editor (#52, #366, docs/AD12-Editor.md). Install onto target/ad12edit/disk.img and boot twice
+# at 1280x800 and 1920x1080 without networking. Exercise Open, Save As, replacement and dirty prompts,
+# parent input blocking, saved bytes, source locations and stale handles. The second editor starts with
 # "hits.txt:2", is resized and stays open. Each boot ends at its 150 s timeout with a screen dump whose
 # hash must equal the logged one
 # (about 7 minutes). Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host".

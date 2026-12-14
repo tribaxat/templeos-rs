@@ -138,6 +138,12 @@ The scroll view needs at least 22 by 22 logical pixels and the slider needs 24 b
 
 Progress, labels and help are readouts and do not take focus. The installed-drive `--reading` scenario binds Space to help for the focused control. Tab and Shift+Tab switch controls and dismiss the hint. Losing window focus also dismisses help.
 
+### Common dialogs (GUI15)
+
+`ui::Dialog` draws a message, confirmation, unsaved choice, Open or Save As. Give it a prompt and file rows with a trailing slash for directories. Send it the child's keys, pointer transitions, wheel steps and layout changes. It returns a choice or path. The owner resolves names and performs any file operations. Confirmations start on Cancel.
+
+The [editor](AD12-Editor.md) opens one `WS_MODAL` child at a time. Close that handle before opening the next dialog. Treat a close request or unavailable child as cancellation. The window service blocks input to the parent while the child is open and restores focus on dismissal.
+
 ## Scenario
 
 `test_ad12_shell.py` installs onto a QEMU NVMe image and boots the modern profile of a `KERNEL_NVME=qemu` kernel twice on it, at 1280x800 (scale 1) and with `Display.TXT` asking for 1920x1080 (scale 2), with `-nic none`, so no network exists. `/Modern/Run.TXT` lists the supervisor `tools/fixtures/ad12/shell_sup.rs` and the application `notes.rs`, which includes `klib/src/ui.rs` and draws a text field, a `Clear` button and a disabled `Save` button. The supervisor installs it as `Notes`, `Pad` and `Gone`, checks that it cannot use the clipboard itself, reports `ready ad12`, then serves the launcher. The host types and moves the mouse through the QEMU monitor:

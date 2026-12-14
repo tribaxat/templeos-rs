@@ -184,9 +184,15 @@ def try_eve(boot):
     save = '\x02sendkey ctrl-s\n\x01'
     edit = 'Edit live.txt\n\x01'
     # Bytewise order puts Install and Logs between Edit and Term.
-    apps = (launcher + '\n\x05proc 1: launch Edit\n\x01' + close
+    # Term and its shell already run as 2 and 3. Dismiss Edit's Open child first.
+    apps = (launcher + '\n\x05proc 1: launch Edit\n\x01' + close + close + '\x05proc 4 exit 0\n'
             + launcher + '\x02sendkey down\n' * 3 + '\n\x05proc 1: launch Term\n\x01')
     log = boot(eve + apps + edit + 'hello' + save + close + edit + save, 'eve-file')
+    first = log.partition('shell launch Edit')[2].partition('shell launch Term')[0]
+    events = iter(first.splitlines())
+    for event in ('win 2 title Edit', 'win 3 title Open', 'win focus 3', 'win 3 closed',
+                  'win focus 2', 'proc 4: bye', 'proc 4 exit 0', 'win 2 closed'):
+        require(event in events, f'missing or out of order: {event}\n{first}')
     listings = [line for line in log.splitlines() if line.startswith('shell launcher:')]
     require(listings == ['shell launcher: Edit Install Logs Term cat cp grep ls mkdir pwd shell'] * 2, log[-3000:])
     for line in ('modern: live RAM drive C', 'modern: session supervisor /Modern/Live.ELF',
