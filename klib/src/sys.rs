@@ -137,6 +137,20 @@ pub const WAIT_MAX: usize = 8;
 /// when none is ready. Any other value waits, as before, since callers written before it may
 /// leave `rdx` unset.
 pub const WAIT_POLL: u64 = 1;
+/// `handle_wait`'s third argument (GUI27): wait as without it, but return the handle count
+/// once the fourth argument's milliseconds, 1 to `WAIT_MS_MAX`, have passed with none ready.
+pub const WAIT_TIMEOUT: u64 = 2;
+pub const WAIT_MS_MAX: u64 = 60_000;
+
+/// When a `handle_wait` with `flags` and `ms` that starts at `now` (in milliseconds) gives up:
+/// never (`None`) without `WAIT_TIMEOUT`, `E_INVAL` for a time outside 1 to `WAIT_MS_MAX`.
+pub fn wait_deadline(flags: u64, ms: u64, now: u64) -> Result<Option<u64>, i64> {
+    match flags {
+        WAIT_TIMEOUT if (1..=WAIT_MS_MAX).contains(&ms) => Ok(Some(now.saturating_add(ms))),
+        WAIT_TIMEOUT => Err(E_INVAL),
+        _ => Ok(None),
+    }
+}
 /// `file_open` modes: read a file that exists, or write a new content that replaces it at close.
 pub const OPEN_READ: u64 = 1;
 pub const OPEN_WRITE: u64 = 2;
@@ -304,6 +318,23 @@ mod tests {
     }
 
     /// Version 1 of the interface, as docs/AD6-Process-Contract.md numbers it.
+    #[test]
+    fn wait_deadlines() {
+        assert_eq!(WAIT_TIMEOUT, 2);
+        assert_eq!(wait_deadline(0, 0, 7), Ok(None));
+        assert_eq!(wait_deadline(WAIT_POLL, 0, 7), Ok(None));
+        assert_eq!(wait_deadline(3, u64::MAX, 7), Ok(None)); // any other value waits, as before
+        assert_eq!(wait_deadline(WAIT_TIMEOUT, 1, 7), Ok(Some(8)));
+        assert_eq!(
+            wait_deadline(WAIT_TIMEOUT, WAIT_MS_MAX, 0),
+            Ok(Some(60_000))
+        );
+        assert_eq!(wait_deadline(WAIT_TIMEOUT, 5, u64::MAX), Ok(Some(u64::MAX)));
+        for bad in [0, WAIT_MS_MAX + 1, u64::MAX] {
+            assert_eq!(wait_deadline(WAIT_TIMEOUT, bad, 7), Err(E_INVAL));
+        }
+    }
+
     #[test]
     fn abi_values() {
         let calls = [

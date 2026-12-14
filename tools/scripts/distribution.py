@@ -18,7 +18,7 @@ import xfile
 # Source name -> installed commands. Each alias gets its own AD18 manifest.
 MINIMAL = {'shell': 'shell', 'term': 'Term'}
 DESKTOP = {**MINIMAL, 'edit': 'Edit', 'files': 'pwd ls cp mkdir', 'text': 'cat grep',
-           'logview': 'Logs', 'settings': 'Settings'}
+           'logview': 'Logs', 'settings': 'Settings', 'tasks': 'Tasks'}
 # Leave room in the 16-entry launcher for user applications.
 OPTIONAL = {'files': 'find mv rm', 'text': 'head tail wc sort uniq diff'}
 DEVELOPER = {**DESKTOP, 'build': 'build', 'wasi': 'wasi', 'agent': 'Agent',

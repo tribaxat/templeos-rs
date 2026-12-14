@@ -276,7 +276,7 @@ def check():
                     assert bundled == {'Term', 'shell'}
                 else:
                     assert {'Term', 'shell', 'Edit', 'pwd', 'ls', 'cp', 'mkdir', 'cat', 'grep', 'Logs',
-                            'Settings'} <= bundled
+                            'Settings', 'Tasks'} <= bundled
                 assert b'setup interrupted before install' not in session
             for app in apps:
                 expected.update(dist.OPTIONAL.get(app, '').split())

@@ -25,6 +25,7 @@ The window service draws the shell over the windows, so no application can draw 
 | Alt+Tab | Preview the next window in [focus order](AD11-Windows.md), including minimised windows. Releasing Alt leaves the shell and focuses the choice. Esc cancels. |
 | Alt+Shift+Tab | Move backwards through the same list. |
 | Super+K | Opens the key list, or closes it when open; Enter and space close it too |
+| Ctrl+Shift+Esc | Queues a launch of the installed task manager `Tasks` (GUI27), whether or not the launcher lists it, and closes an open shell element. The session supervisor grants a copy it starts under that name `GRANT_END`, so only that copy may end other processes |
 | Print Screen | Save the composed desktop on installed drive C. |
 | Alt+Print Screen | Save the visible frame of the focused window. With no window focused, do nothing. |
 | Esc | Closes the launcher, overflow list, agent area or key list, or leaves the panel |

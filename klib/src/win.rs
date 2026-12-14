@@ -121,6 +121,8 @@ pub enum Act {
     Keys,
     Screenshot,
     WindowShot,
+    /// Queues a launch of the task manager `TASKS` (GUI27).
+    TaskManager,
 }
 
 impl Act {
@@ -145,6 +147,7 @@ impl Act {
             Act::Keys => b"Show or hide this list",
             Act::Screenshot => b"Save screen",
             Act::WindowShot => b"Save focused window",
+            Act::TaskManager => b"Open the task manager",
         }
     }
 }
@@ -207,6 +210,7 @@ pub const GLOBAL_KEYS: &[(u32, u32, Act)] = &[
     (SUPER, 0x6B, Act::Keys), // Super+K
     (0, K_PRINT, Act::Screenshot),
     (ALT, K_PRINT, Act::WindowShot),
+    (CTRL | SHIFT, 0x1B, Act::TaskManager),
 ];
 
 /// The panel's height at the bottom of the screen.
@@ -283,6 +287,9 @@ const HEADER: i64 = 22;
 const AGENT_BOX: (i64, i64) = (260, 92);
 /// The installed agent panel (AD15, docs/AD15-Agent.md): `Agent` queues its launch.
 pub const AGENT_PANEL: &[u8] = b"AgentPanel";
+/// The installed task manager (GUI27): Ctrl+Shift+Esc queues its launch whether or not the
+/// launcher lists it.
+pub const TASKS: &[u8] = b"Tasks";
 /// The agent area's text while the panel is not installed (docs/AD12-Shell.md).
 pub const AGENT_TEXT: [&[u8]; 3] = [
     b"Agent: not available",
@@ -766,6 +773,11 @@ impl Keys {
             (true, 0x4D) => K_RIGHT,
             (true, _) => return [None; 2],
             (false, 0x3E) => K_F4,
+            (false, 0x01) => {
+                // Escape cancels any pending accent, including under Shift (GUI27).
+                self.dead = None;
+                0x1B
+            }
             _ => return self.character(code, mods, other),
         };
         [None, Some((key, mods))]
@@ -2510,6 +2522,10 @@ impl Desk {
             Act::Launcher => self.set_chrome(Some(Chrome::Launcher)),
             Act::Keys if self.chrome == Some(Chrome::Keys) => self.set_chrome(None),
             Act::Keys => self.set_chrome(Some(Chrome::Keys)),
+            Act::TaskManager => {
+                self.queue_launch(TASKS.to_vec());
+                self.set_chrome(None);
+            }
             Act::Panel => self.set_chrome(Some(Chrome::Panel(0))),
             Act::NextWindow | Act::PrevWindow => {
                 let n = self.mru().count();
@@ -3566,6 +3582,11 @@ mod tests {
             [(K_RIGHT, 0)]
         );
         assert_eq!(keys(&[0x1D, 0x2E, 0x9D]), [(u32::from(b'c'), CTRL)]);
+        // GUI27: Esc stays Esc under Shift and Ctrl, unlike the original's Shift table.
+        assert_eq!(
+            keys(&[0x1D, 0x2A, 0x01, 0x81, 0xAA, 0x9D]),
+            [(0x1B, CTRL | SHIFT)]
+        );
         assert_eq!(keys(&[0x3B, 0xE0, 0x5B]), []); // F1 has no code; a Windows key is a modifier
         assert_eq!(keys(&[0x39, 0xE0, 0xDB, 0x39]), [(0x20, SUPER), (0x20, 0)]);
         // The right Windows key, with Shift; a bare 0x5B is no Windows key.
@@ -7122,6 +7143,43 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// GUI27: Ctrl+Shift+Esc queues the task manager even when the launcher does not list it,
+    /// closes the launcher and reaches no window; other modifiers on Esc stay the window's.
+    #[test]
+    fn task_manager_key() {
+        let (mut d, a, b) = shell_desk();
+        assert_eq!(key_name(CTRL | SHIFT, 0x1B), b"Ctrl+Shift+Esc");
+        d.key(u32::from(b' '), ALT);
+        d.key(0x1B, CTRL | SHIFT);
+        assert_eq!((d.chrome(), d.take_launch()), (None, Some(TASKS.to_vec())));
+        d.key(0x1B, CTRL);
+        d.key(0x1B, SHIFT | ALT);
+        assert_eq!(d.take_launch(), None);
+        assert!(events(&mut d, a).is_empty());
+        let keys: Vec<_> = events(&mut d, b)
+            .into_iter()
+            .filter(|e| matches!(e, Event::Key { .. }))
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                Event::Key {
+                    code: 0x1B,
+                    mods: CTRL
+                },
+                Event::Key {
+                    code: 0x1B,
+                    mods: SHIFT | ALT
+                }
+            ]
+        );
+        for _ in 0..=LAUNCH_MAX {
+            d.key(0x1B, CTRL | SHIFT);
+        }
+        assert_eq!(core::iter::from_fn(|| d.take_launch()).count(), LAUNCH_MAX);
+        assert_eq!(d.notice(), b"launches are waiting");
     }
 
     /// GUI23: Super+K shows the key list, which takes the keys and closes like the agent area.

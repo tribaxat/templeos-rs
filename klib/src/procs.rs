@@ -28,6 +28,9 @@ pub const ENDED: u32 = 2;
 /// when not confined (the supervisor, or a process it granted `GRANT_END`).
 pub const CONFINED: u32 = 1;
 pub const MAY_END: u32 = 2;
+/// A record's `flags`: a window it owns is marked not responding (GUI4); the task manager
+/// shows `(not responding)` for it (GUI27). A version 1 reader that predates it ignores it.
+pub const HUNG: u32 = 4;
 /// The totals' `flags`: drive C serves the file service, and a network device runs.
 pub const DRIVE_C: u32 = 1;
 pub const NET: u32 = 2;
@@ -223,6 +226,14 @@ pub fn parse_list(b: &[u8]) -> Option<(Vec<Entry>, u32)> {
     Some((entries, le32(b, 12)))
 }
 
+/// A record's `flags`. A confined process never uses a granted right, so its record does not
+/// show one.
+pub fn flags(confined: bool, may_end: bool, hung: bool) -> u32 {
+    ((confined as u32) * CONFINED)
+        | (((may_end && !confined) as u32) * MAY_END)
+        | ((hung as u32) * HUNG)
+}
+
 /// Whether the process `viewer` sees `target` in the list: a confined process sees only
 /// itself (AD16); any other sees every process.
 pub fn visible(viewer: u32, confined: bool, target: u32) -> bool {
@@ -339,6 +350,11 @@ mod tests {
 
     #[test]
     fn rules() {
+        assert_eq!(flags(false, false, false), 0);
+        assert_eq!(flags(true, true, false), CONFINED);
+        assert_eq!(flags(false, true, false), MAY_END);
+        assert_eq!(flags(false, false, true), HUNG);
+        assert_eq!(flags(true, true, true), CONFINED | HUNG);
         assert!(visible(5, false, 9));
         assert!(visible(5, true, 5));
         assert!(!visible(5, true, 9));

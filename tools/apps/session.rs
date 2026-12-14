@@ -74,6 +74,11 @@ fn start(what: &[u8], name: &[u8], panel: &mut Option<Panel>) {
     let name: alloc::vec::Vec<u8> = name.iter().map(|&c| if c == 0 { b' ' } else { c }).collect();
     let name = &name[..];
     if r == 0 {
+        // GUI27: the installed task manager may end other processes; nothing else started
+        // here gets the right. Its End task reports `not allowed` when the grant failed.
+        if name == b"Tasks" && process_grant(out[0], 1) != 0 {
+            debug(b"sup grant Tasks failed");
+        }
         for h in &out[..3] {
             close(*h);
         }
