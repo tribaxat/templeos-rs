@@ -65,8 +65,8 @@ Fetch and branch from origin/main. Never work on main. Rebase before PRs and lon
 Read red CI before merging. Fix regressions and file and link issues for unrelated failures. Local gates decide readiness. Ship only when asked, following ship for exact-head merge and cleanup. End reports with branch, commits, PR, merge state and remaining user actions.
 ### Definition of done
 1. Run focused checks. Coordinated work is reviewed here, before long gates ([item 21](docs/Coordination-Policy.md)). Then run applicable gates, including `cargo fmt` and both `cargo clippy` lines for Rust changes. For AI configuration alone validate configuration and hooks. Long gates run in the background while the next steps proceed.
-2. Require a fresh independent [review](.agents/skills/templeos-review-change/SKILL.md) for AI setup and high-impact solo changes. Report unavailable review as outstanding. Run `code-review` on the diff; fix findings after verifying HolyC claims on the reference machine.
-3. `security-review` when `unsafe` code, a parser of disk or firmware data, or the JIT changed.
+2. Follow [review ownership](.agents/skills/templeos-review-change/SKILL.md#independent-review). One independent review covers coordinated work, AI setup and high-impact solo changes. Report missing review. Self-review other solo diffs.
+3. Include `security-review` for unsafe code, disk or firmware parsers and JIT changes.
 4. `simplify`, then `ponytail:ponytail-audit` at the end of a phase or a large change.
 5. The "Documentation" check, with `py -I tools/scripts/check_docs.py`.
 

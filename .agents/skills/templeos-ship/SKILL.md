@@ -19,8 +19,8 @@ Recheck gates after any head change per kernel-gates. Never override a coordinat
 ## 1. Definition of done
 
 1. The gates. Follow the [kernel-gates](../templeos-kernel-gates/SKILL.md) skill; long gates run in the background while the next steps proceed. In coordinated work the focused checkpoint and its independent review come before long gates (Fast path item 21).
-2. `code-review` on the diff. Fix what it finds. A finding about HolyC behaviour is first checked on the reference machine ([ref-check](../templeos-ref-check/SKILL.md)); several past findings were the original's own behaviour.
-3. `security-review` when `unsafe` code, a parser of disk or firmware data, or the JIT changed.
+2. Apply [review ownership](../templeos-review-change/SKILL.md#independent-review). In coordinated work verify the focused verdict and check the subsequent delta. Fix findings. A finding about HolyC behaviour is first checked on the reference machine ([ref-check](../templeos-ref-check/SKILL.md)); several past findings were the original's own behaviour.
+3. Confirm the applicable safety checks are covered by that review. Obtain missing coverage before completion.
 4. `simplify`, then `ponytail:ponytail-audit` at the end of a phase or a large change.
 5. The documentation check below.
 
