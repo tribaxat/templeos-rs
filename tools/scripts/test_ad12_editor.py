@@ -111,7 +111,7 @@ def image(app, scenario=''):
         shutil.copyfile(os.path.join(OUT, elf), os.path.join(over, 'Modern', elf))
     with open(os.path.join(over, 'Modern', 'Run.TXT'), 'w', newline='\n') as f:
         f.write(f'/Modern/EditSup.ELF {len(app)} {zlib.crc32(app):08x}{scenario}\n/Modern/Edit.ELF\n')
-    path = os.path.join(OUT, 'Overwrite.IMG' if scenario else 'TempleOS.IMG')
+    path = os.path.join(OUT, f'{scenario.strip().capitalize()}.IMG' if scenario else 'TempleOS.IMG')
     with open(path, 'wb') as f:
         f.write(mkimage.build_image([tree, os.path.join(ROOT, 'patches'), over]))
     return path
@@ -165,6 +165,63 @@ def overwrite(img, display, size):
             raise SystemExit(f'missing live Replace refusal for {name}')
     if not re.search(r'proc 2: unsaved /w/ok.*?title Unsaved changes.*?proc 2: saved /w/ok 4 bytes', log, re.S):
         raise SystemExit('unsaved prompt did not save the preserved draft')
+
+
+# The find boot (GUI35), in order; the Open dialog closes while the bar is open after a resize.
+FIND_STEPS = [
+    'proc 2: open /w/f.txt line 1 col 1', 'proc 2: find: empty pattern', 'proc 2: find: no match zzz',
+    'proc 2: replace: no match zzz', 'size ', 'title Open', 'proc 2: found 1:1', 'proc 2: found 1:9',
+    'proc 2: replaced 3', 'proc 2: undo', 'proc 2: redo', 'proc 2: undo', 'proc 2: nothing to redo',
+    'proc 2: undo', 'proc 2: redo', 'title Replace file', 'title Replace file', 'proc 2: saved /w/g.txt 22 bytes',
+    'proc 2: bye', 'test\tedit.find.exit\tpass', 'test\tedit.find.source\tpass', 'test\tedit.find.saved\tpass',
+    'proc 1: find done',
+]
+
+
+def finder(img, display, size):
+    """Find, replace all, undo and redo, a typed tab and Save As over an existing file. Returns failures."""
+    save_as = key('ctrl-shift-s') + PAUSE
+    shot = os.path.join(OUT, f'{size[0]}x{size[1]}-find.ppm')
+    if os.path.exists(shot):
+        os.remove(shot)
+    actions = ''.join([
+        '\x05proc 2: open /w/f.txt\n',
+        keys('ctrl-f', 'ret'), 'zzz', key('ret'),            # empty pattern, then no match
+        key('tab'), 'x', key('ret'),                         # replace with no match changes nothing
+        key('alt-shift-left'), PAUSE,                        # resize while the bar is open
+        key('ctrl-o'), PAUSE, key('esc'), PAUSE,             # a modal closes during find
+        keys('shift-tab', 'ctrl-a'), 'cat', keys('ret', 'ret'),
+        keys('tab', 'ctrl-a'), 'cow', key('ret'), PAUSE,
+        mon('screendump ' + shot.replace(os.sep, '/')),
+        keys('ctrl-z', 'ctrl-y', 'ctrl-z', 'esc'),           # back to the original, bar closed
+        # No stale redo after the tab; Ctrl+Shift+Z redoes; Shift+Tab types nothing in the text.
+        keys('ctrl-left', 'tab', 'ctrl-y', 'ctrl-z', 'ctrl-shift-z', 'shift-tab'),
+        save_as, 'g.txt\n', PAUSE, key('ret'), PAUSE,        # Replace refused: Cancel has focus
+        save_as, 'g.txt\n', PAUSE, keys('tab', 'ret'), PAUSE,
+        key('esc'), '\x05proc 1: find done\n', mon('quit'),
+    ])
+    log = run_kernel.run(timeout=150, keys=actions, ready=('find', 1), image=img,
+                         boot_profile=b'modern\n', boot_display=display)
+    for line in log.splitlines():
+        if re.match(r'proc 2: (open|find|replace|found|undo|redo|nothing|saved|bye)', line):
+            print(f'  [find] {line}')
+    fails, pos = [], 0
+    for step in FIND_STEPS:
+        at = log.find(step, pos)
+        if at < 0:
+            fails.append(f'find: {step!r} missing or out of order')
+            break
+        pos = at + len(step)
+    if log.count(': saved /w/g.txt') != 1:
+        fails.append('find: g.txt saved without its Replace')
+    if not os.path.exists(shot) or ppm(shot)[:2] != size:
+        fails.append('find: missing find bar capture')
+    for bad in ('dialog unavailable', 'draw failed', 'panic', 'halted'):
+        if bad in log:
+            fails.append(f'find: the log has {bad!r}')
+    if fails:
+        sys.stdout.write(log[-4000:])
+    return fails
 
 
 def judge(log, shot, size):
@@ -247,6 +304,7 @@ def main():
     app = build()
     img = image(app)
     race = image(app, ' overwrite')
+    find = image(app, ' find')
     for k in ('KERNEL_AHCI', 'KERNEL_NVME_FAULT', 'KERNEL_INSTALL_FAULT', 'KERNEL_JOURNAL_FAULT', 'KERNEL_USB',
               'KERNEL_AD5'):
         os.environ.pop(k, None)
@@ -255,6 +313,12 @@ def main():
                                    '-device nvme,serial=tosdesk0,drive=nv0')
     failed = False
     for name, display, size, k in CASES:
+        found = finder(find, display, size)
+        if found:
+            failed = True
+            print(f'FAILED [{name} find]: ' + '; '.join(found))
+        else:
+            print(f'ok   {name} find')
         overwrite(race, display, size)
         shot, asked = (os.path.join(OUT, f'{size[0]}x{size[1]}{s}.ppm') for s in ('', '-asks'))
         opened = asked.replace('-asks', '-open')

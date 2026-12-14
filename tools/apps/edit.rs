@@ -1,4 +1,5 @@
-//! AD12 editor. Ctrl+O opens a file, Ctrl+Shift+S saves under another name.
+//! AD12 editor. Ctrl+O opens a file, Ctrl+Shift+S saves under another name, Ctrl+F finds and
+//! replaces (GUI35).
 //! File selection, messages and destructive choices use one WS_MODAL child at a time.
 #![no_std]
 #![no_main]
@@ -31,7 +32,7 @@ use edit::{TextArea, location};
 use look::Look;
 use shell::expand::join;
 use tos::*;
-use ui::{Canvas, Dialog, DialogKind, Edit, Rect, Reply};
+use ui::{Canvas, Dialog, DialogKind, Edit, Rect, Reply, TextField};
 
 /// The window's size at start.
 const W: usize = 640;
@@ -43,9 +44,21 @@ const ESC: u32 = 0x1B;
 /// file service's `FILE_MAX`.
 const TEXT_MAX: usize = 64 << 10;
 
-fn area_rect(w: usize, h: usize) -> Rect {
-    Rect::new(4, 24, w as i64 - 8, h as i64 - 48)
+/// Bytes of a find or replacement pattern.
+const PATTERN_MAX: usize = 256;
+/// The find bar's height below the text.
+const BAR_H: i64 = 32;
+/// The width of a field's label in the find bar.
+const LABEL_W: i64 = 64;
+
+/// The find bar of Ctrl+F: what Enter finds, what Enter in the second field replaces it with,
+/// and which of the two fields, or the text (2), has the keys.
+struct Bar {
+    find: TextField,
+    with: TextField,
+    focus: usize,
 }
+
 struct App {
     h: u64,
     /// The content's width and height, and its pixels.
@@ -58,6 +71,9 @@ struct App {
     area: TextArea,
     active: bool,
     status: Vec<u8>,
+    bar: Option<Bar>,
+    /// Whether the left button is held, so that only its press moves the focus.
+    pressed: bool,
 }
 /// The file service's name of an absolute path: without its leading `/`.
 fn service(p: &[u8]) -> &[u8] {
@@ -88,6 +104,26 @@ fn num(v: i64) -> Vec<u8> {
     alloc::format!("{v}").into_bytes()
 }
 
+/// The clipboard's actions of a find bar field, as `App::clipboard` does them for the text.
+fn field_clipboard(f: &mut TextField, e: Edit) {
+    match e {
+        Edit::Copy(b) => {
+            clip_set(&b);
+        }
+        Edit::Cut(b) if clip_set(&b) == 0 => {
+            f.delete_selection();
+        }
+        Edit::Paste => {
+            let mut buf = vec![0u8; CLIP_MAX];
+            let n = clip_get(&mut buf);
+            if n > 0 {
+                f.insert(&buf[..(n as usize).min(buf.len())]);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Read the current file without treating service errors as a missing target.
 fn snapshot(path: &[u8]) -> Result<Option<Vec<u8>>, i64> {
     match read_file(service(path), TEXT_MAX) {
@@ -114,12 +150,63 @@ impl App {
     fn resize(&mut self, w: usize, h: usize) {
         self.size = (w, h);
         self.px = vec![0; w * h];
-        self.area.r = area_rect(w, h);
+        self.layout();
+    }
+
+    /// The text area above the status line, and the find bar between them while it is open.
+    fn layout(&mut self) {
+        let (w, h) = (self.size.0 as i64, self.size.1 as i64);
+        let bar = if self.bar.is_some() { BAR_H } else { 0 };
+        self.area.r = Rect::new(4, 24, w - 8, h - 48 - bar);
+        if let Some(b) = &mut self.bar {
+            // A window may shrink to 16 pixels (klib::win::MIN_W): a field then has no width.
+            let (y, half) = (h - 24 - BAR_H + 2, w / 2);
+            let fw = (half - 6 - LABEL_W).max(0);
+            b.find.r = Rect::new(4 + LABEL_W, y, fw, 28);
+            b.with.r = Rect::new(half + 2 + LABEL_W, y, fw, 28);
+        }
+    }
+
+    /// Enter in the find bar: the next match from the find field, or from the replacement
+    /// field every match replaced as one change. A refusal changes nothing and says why.
+    fn find_or_replace(&mut self) {
+        let Some(b) = &self.bar else {
+            return;
+        };
+        let (pat, with, replace) = (b.find.text().to_vec(), b.with.text().to_vec(), b.focus == 1);
+        if replace {
+            match self.area.replace_all(&pat, &with) {
+                Ok(n) => self.say(&[b"replaced ", &num(n as i64)]),
+                Err(why) => self.say(&[b"replace: ", why, b" ", &pat]),
+            }
+        } else {
+            match self.area.find_next(&pat) {
+                Ok((l, c)) => self.say(&[b"found ", &num(l as i64), b":", &num(c as i64)]),
+                Err(why) => self.say(&[b"find: ", why, b" ", &pat]),
+            }
+        }
+    }
+
+    /// The pointer: the find bar's fields and the text, and a press focuses the one under it.
+    fn pointer(&mut self, x: i64, y: i64, buttons: u32) {
+        let first = buttons & 1 != 0 && !self.pressed;
+        self.pressed = buttons & 1 != 0;
+        self.area.pointer(x, y, buttons);
+        if let Some(b) = &mut self.bar {
+            b.find.pointer(x, y, buttons);
+            b.with.pointer(x, y, buttons);
+            if first {
+                let hit = [b.find.r, b.with.r, self.area.r];
+                if let Some(i) = hit.iter().position(|r| r.contains(x, y)) {
+                    b.focus = i;
+                }
+            }
+        }
     }
 
     /// A child is live only inside this call. Never act on a reply after a failed close.
     fn modal(&mut self, title: &[u8], mut d: Dialog) -> Reply {
-        self.area.pointer(0, 0, 0);
+        self.pointer(0, 0, 0);
         self.active = false;
         self.draw();
         let (w, h) = d.size();
@@ -421,6 +508,12 @@ impl App {
             return;
         }
         let ctrl = mods & MOD_CTRL != 0;
+        let shift = mods & MOD_SHIFT != 0;
+        let letter = |c: u8| ctrl && code | 0x20 == u32::from(c);
+        if code == ESC && self.bar.take().is_some() {
+            self.layout();
+            return;
+        }
         if code == ESC {
             if self.may_leave() {
                 debug(b"bye");
@@ -428,26 +521,56 @@ impl App {
             }
             return;
         }
-        if ctrl && code | 0x20 == u32::from(b'o') {
+        if letter(b'o') {
             return self.choose(false);
         }
         if self.path.is_empty() {
             return;
         }
-        if ctrl && code | 0x20 == u32::from(b's') {
-            if mods & MOD_SHIFT != 0 {
+        if letter(b'f') {
+            let field = || TextField::new(Rect::new(0, 0, 0, 0), PATTERN_MAX);
+            let b = self.bar.get_or_insert_with(|| Bar {
+                find: field(),
+                with: field(),
+                focus: 0,
+            });
+            b.focus = 0;
+            return self.layout();
+        }
+        // The bar's fields take the keys but for the editor's commands.
+        let command = b"zysg".iter().any(|&c| letter(c));
+        if let Some(b) = self.bar.as_mut().filter(|b| b.focus < 2 && !command) {
+            if code == 9 {
+                b.focus ^= 1;
+                return;
+            }
+            let field = if b.focus == 0 {
+                &mut b.find
+            } else {
+                &mut b.with
+            };
+            return match field.key(code, mods) {
+                Edit::Enter => self.find_or_replace(),
+                e => field_clipboard(field, e),
+            };
+        }
+        if letter(b's') {
+            if shift {
                 self.choose(true);
             } else {
                 self.save(self.path.clone(), false);
             }
             return;
         }
-        if ctrl && code | 0x20 == u32::from(b'g') {
+        if letter(b'g') {
             return self.follow();
         }
-        let undo = ctrl && code | 0x20 == u32::from(b'z');
+        let undo = letter(b'z') && !shift;
+        let redo = letter(b'y') || letter(b'z') && shift;
         match self.area.key(code, mods) {
             Edit::Changed if undo => self.say(&[b"undo"]),
+            Edit::Changed if redo => self.say(&[b"redo"]),
+            Edit::None if redo => self.say(&[b"nothing to redo"]),
             e => self.clipboard(e),
         }
     }
@@ -458,7 +581,16 @@ impl App {
             return;
         };
         let mut c = c.styled(&mut self.look, 1);
-        self.area.draw(&mut c, self.active && !self.path.is_empty());
+        let live = self.active && !self.path.is_empty();
+        let focus = self.bar.as_ref().map_or(2, |b| b.focus);
+        self.area.draw(&mut c, live && focus == 2);
+        if let Some(b) = &self.bar {
+            for (i, f, label) in [(0, &b.find, &b"Find"[..]), (1, &b.with, b"Replace")] {
+                let (x, y, _, _) = f.r.parts();
+                c.text(x - LABEL_W + 4, y + 6, label, 7, ui::FG);
+                f.draw(&mut c, live && focus == i);
+            }
+        }
         let cols = (w / 8).saturating_sub(1);
         let (l, col) = self.area.position();
         let title = if self.path.is_empty() {
@@ -500,10 +632,13 @@ fn main() -> u32 {
         cwd: cwd.clone(),
         path: Vec::new(),
         original: None,
-        area: TextArea::new(area_rect(W, H), TEXT_MAX),
+        area: TextArea::new(Rect::new(0, 0, 0, 0), TEXT_MAX),
         active: true,
         status: Vec::new(),
+        bar: None,
+        pressed: false,
     };
+    app.layout();
     match args().nth(1) {
         Some(a) => {
             if let Some((p, l, c)) = location(a) {
@@ -533,9 +668,7 @@ fn main() -> u32 {
         };
         match ev[0] {
             EV_KEY => app.key(ev[1], ev[2]),
-            EV_POINTER => app
-                .area
-                .pointer(i64::from(ev[1] as i32), i64::from(ev[2] as i32), ev[3]),
+            EV_POINTER => app.pointer(i64::from(ev[1] as i32), i64::from(ev[2] as i32), ev[3]),
             EV_WHEEL => {
                 let (x, y, dz) = (
                     i64::from(ev[1] as i32),

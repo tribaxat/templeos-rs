@@ -7,6 +7,8 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-14 23:15:21 | [2026-12-14-231521-ad12-editor-1920x1080-find.png](2026-12-14-231521-ad12-editor-1920x1080-find.png) | 188705aeea70 | `target/ad12edit/1920x1080-find.ppm` | #386 find bar after replacing cat with cow, scale 1 and 2 |
+| 2026-12-14 23:10:44 | [2026-12-14-231044-ad12-editor-1280x800-find.png](2026-12-14-231044-ad12-editor-1280x800-find.png) | 9e1a0a62cf78 | `target/ad12edit/1280x800-find.ppm` | #386 find bar after replacing cat with cow, scale 1 and 2 |
 | 2026-12-14 00:28:53 | [2026-12-14-002853-ad12-terminal-1920x1080-completion.png](2026-12-14-002853-ad12-terminal-1920x1080-completion.png) | 9e94456e6753 | `target/ad12term/1920x1080-completion.ppm` | #568 Installed terminal, both scales. Tabs and split jobs, completion, clear, reflow and window controls. |
 | 2026-12-14 00:28:48 | [2026-12-14-002848-ad12-terminal-1920x1080-panes.png](2026-12-14-002848-ad12-terminal-1920x1080-panes.png) | e8fff29eaa18 | `target/ad12term/1920x1080-panes.ppm` | #568 Installed terminal, both scales. Tabs and split jobs, completion, clear, reflow and window controls. |
 | 2026-12-14 00:28:31 | [2026-12-14-002831-ad12-terminal-1920x1080-commands.png](2026-12-14-002831-ad12-terminal-1920x1080-commands.png) | f7b460b1909d | `target/ad12term/1920x1080-commands.ppm` | #568 Installed terminal, both scales. Tabs and split jobs, completion, clear, reflow and window controls. |

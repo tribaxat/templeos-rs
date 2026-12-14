@@ -7,7 +7,8 @@
 //! <status>`, then checks that `a.txt` holds what the session saved (`edit.saved`) and `b.txt`
 //! is unchanged (`edit.discarded`). Then it launches `Edit hits.txt:2` with the current
 //! directory `/w` (call 22), logs `launched Edit hits.txt:2` and, with that editor left open
-//! for the screen dump, logs the screen's hash a while apart until the run ends.
+//! for the screen dump, logs the screen's hash a while apart until the run ends. A third
+//! argument `overwrite` or `find` selects the other boots of the scenario instead.
 #![no_std]
 #![no_main]
 extern crate alloc;
@@ -23,6 +24,8 @@ const A: &[u8] = b"alpha\nbeta\ngamma\n";
 const B: &[u8] = b"line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\n";
 const HITS: &[u8] = b"a.txt:1:alpha\nb.txt:3:line 3\n";
 const BUILD: &[u8] = b"error[E0425]: cannot find value `y` in this scope\n --> /w/b.txt:7:5\n";
+/// The find scenario's file; it stays unchanged, and `g.txt` gets it after a typed tab.
+const FIND: &[u8] = b"cat dog cat\nbird cat\n";
 /// `a.txt` after the session: `alpha` pasted at its end, a typed `!` undone.
 const SAVED: &[u8] = b"alpha\nbeta\ngamma\nalpha";
 
@@ -88,6 +91,32 @@ fn overwrite() -> u32 {
     }
 }
 
+/// In the find scenario (GUI35), Edit opens `f.txt`, finds, replaces all, undoes and redoes,
+/// types a tab and saves it as `g.txt`, which exists, after refusing once to replace it.
+fn find() -> u32 {
+    if !put(b"w/f.txt", FIND) || !put(b"w/g.txt", b"keep") {
+        return 1;
+    }
+    let req = [&2u32.to_le_bytes()[..], b"Edit\0f.txt\0/w\0"].concat();
+    let mut out = [0; 4];
+    if launch(&req, 0, &mut out) != 0 {
+        return 1;
+    }
+    close(out[1]);
+    close(out[2]);
+    debug(b"ready find");
+    verdict(b"edit.find.exit", wait(out[0]) == 0);
+    verdict(b"edit.find.source", get(b"w/f.txt") == FIND);
+    verdict(
+        b"edit.find.saved",
+        get(b"w/g.txt") == [b"\t", FIND].concat(),
+    );
+    debug(b"find done");
+    loop {
+        yield_now();
+    }
+}
+
 fn main() -> u32 {
     let mut a = args();
     let (Some(size), Some(crc)) = (a.next(), a.next()) else {
@@ -115,8 +144,10 @@ fn main() -> u32 {
         .all(|(n, d)| put(n, d));
     let clean = matches!(remove(b"w/copy.txt"), 0 | E_NOENT);
     verdict(b"edit.setup", installed && files && clean);
-    if a.next() == Some(b"overwrite") {
-        return overwrite();
+    match a.next() {
+        Some(b"overwrite") => return overwrite(),
+        Some(b"find") => return find(),
+        _ => {}
     }
     // A stage name no earlier line holds: before the first event the runner counts plain text.
     debug(b"ready editor");

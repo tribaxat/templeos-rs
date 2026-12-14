@@ -14,11 +14,14 @@ Launching Edit without a path opens the current directory in Open. A directory a
 | Printable keys, Enter, Backspace, arrows | Edit and move; Shift with an arrow selects; a left press and a drag select with the pointer |
 | Ctrl+Left, Ctrl+Right, Ctrl+Up, Ctrl+Down | The line's start and end, a page up and down (the keyboard decoder of AD11 has no Home, End or page keys) |
 | Ctrl+A, Ctrl+C, Ctrl+X, Ctrl+V | Select all, copy, cut and paste through the clipboard calls; a cut deletes only after its copy succeeded |
+| Tab | Types one tab byte over the selection, like a printable key. Shift+Tab does nothing in the text. |
 | Ctrl+Z | Undoes the last change; a run of typed bytes is one change, up to 256 changes are kept |
+| Ctrl+Y or Ctrl+Shift+Z | Redoes the last undone change. Any new change clears redo. |
+| Ctrl+F | Opens the find bar, or focuses its Find field. See [below](#find-replace-redo-and-tab-gui35). |
 | Ctrl+S | Save the current file. |
 | Ctrl+G | Follow the location at the start of the current line. |
 | Wheel | Scroll the list or text by three rows without moving the selection or cursor. |
-| Esc, Super+W, Alt+F4 or the parent close button | Request exit. |
+| Esc, Super+W, Alt+F4 or the parent close button | Request exit. Esc first closes an open find bar. |
 | Alt+Shift+arrow | Resize the focused window. |
 
 Open and Save As start in the current file's directory. The shell's AD9 join resolves absolute and relative paths, repeated separators, dot and parent components. Type a trailing slash to browse a directory. The service checks confinement, eight components, 37 bytes per component and 75 bytes for the whole service name. The dialog lists directories first, then files, in byte order within each group.
@@ -26,6 +29,19 @@ Open and Save As start in the current file's directory. The shell's AD9 join res
 Opening a file, following a location or quitting with dirty text offers Save, Discard and Cancel. Cancel has initial focus. Discard permits only that action. A failed open leaves the old buffer in place. Save continues only after success. Repeating a close request cancels the child. A message box reports service errors.
 
 Save compares the current disk bytes with the loaded or saved copy, including absence for a new path. Save As keeps a read handle across Replace and checks it again before writing. A stale read fails. An empty handle can report end of file before the service checks its identity, so Edit reopens the same path and requires an existing empty file. This cannot distinguish two empty files. Both operations submit one file to atomic call 40 and update the path and saved state only on success. The check and write are separate calls. The last writer wins if another write intervenes.
+
+## Find, replace, redo and tab (GUI35)
+
+Ctrl+F opens a bar between the text and the status line with a Find field and a Replace field, each up to 256 printable bytes. Tab and Shift+Tab switch between the fields. A press in a field or in the text gives it the keys, and the bar stays open. Ctrl+Z, Ctrl+Y, Ctrl+S, Ctrl+Shift+S, Ctrl+O and Ctrl+G act on the editor from the bar. Esc closes the bar. A resize lays out the text and the bar again. A dialog opened from the bar returns the keys to the same field.
+
+- Enter in Find selects the next match after the selection or the cursor, wrapping to the start. The status shows `found line:col` of the match.
+- Enter in Replace replaces every match, left to right without overlap, as one undo record. The status shows `replaced N`. Ctrl+Z restores the text and the selection, and Ctrl+Y replaces again.
+- An empty pattern, no match, a pattern of control bytes or partial UTF-8, a replacement equal to the pattern, or a result over 64 KiB changes nothing. The status shows `find:` or `replace:` with `empty pattern`, `no match`, `invalid pattern`, `no change` or `no room`, followed by the pattern. Replace stops building its result once it passes 64 KiB.
+- A match must start and end on character boundaries. A pattern never matches part of a UTF-8 character.
+
+Undo moves a change to the redo list, and redo moves it back with the cursor after it. Any new change, typed, cut, pasted or replaced, clears the redo list. Ctrl+Y then reports `nothing to redo`. The unsaved marker follows undo and redo exactly while the saved state can still be reached.
+
+Tab types one byte 0x09, replacing any selection, and joins the run of typed bytes for undo. At the 64 KiB bound it changes nothing.
 
 ## Source locations
 
@@ -41,11 +57,13 @@ The path ends at the first colon, as no name of the file service holds one; the 
 
 ## Scenario
 
-`test_ad12_editor.py` installs on a QEMU NVMe image and boots the modern profile without networking at 1280x800 and 1920x1080. At each scale the supervisor first launches Edit on a.txt. The host shrinks Open and Save As while idle, typing part of each filename before the resize and the rest afterward. It captures the resized Save As dialog and shrinks the confirmation with Replace focused. Enter must still replace the unchanged empty file named ok.
+`test_ad12_editor.py` installs on a QEMU NVMe image and boots the modern profile without networking at 1280x800 and 1920x1080. At each scale the first boot launches Edit on f.txt, `cat dog cat` and `bird cat`. The host opens the find bar and presses Enter with an empty pattern, then searches and replaces `zzz` without a match. It shrinks the window and cancels Open with the bar open. It finds `cat` at 1:1 and 1:9 and replaces all three with `cow`, capturing the bar. Undo, redo and undo restore the text. After Open is cancelled, the keys typed next go to the bar's field, not to the text. After Esc it types a tab at the line start, and Ctrl+Y reports nothing to redo. Undo and Ctrl+Shift+Z bring the tab back, and Shift+Tab types nothing. Save As to the existing g.txt is refused once with the default Cancel and then replaced. The supervisor checks that f.txt is unchanged and g.txt holds the tab and the original text.
+
+In a second boot at each scale the supervisor first launches Edit on a.txt. The host shrinks Open and Save As while idle, typing part of each filename before the resize and the rest afterward. It captures the resized Save As dialog and shrinks the confirmation with Replace focused. Enter must still replace the unchanged empty file named ok.
 
 While two subsequent Replace prompts are open, launcher requests tell the supervisor to write competing bytes to change and delete gone. Both confirmations must fail. Save in the unsaved prompt then writes the preserved draft to ok. The supervisor checks all four paths. The host checks focus, child closure and clean editor shutdown.
 
-In a separate boot at each scale the supervisor prepares project w and starts the selected launcher entry.
+In a third boot at each scale the supervisor prepares project w and starts the selected launcher entry.
 
 1. Refuse oversized Big.TXT, dismiss the error, reopen the picker and navigate into w. Capture Open.
 2. Open a.txt, copy alpha, paste, undo a typed exclamation mark and save 22 bytes. Follow hits.txt and build.txt to b.txt at 3:1 and 7:5 respectively.
@@ -56,14 +74,16 @@ In a separate boot at each scale the supervisor prepares project w and starts th
 
 ## Tests
 
-`cargo test -p klib --lib edit`: locations of `grep -n` results with spaces, compiler and rustc diagnostics, and lines that are none (a zero or too long line number, no path, a drive letter); typing, line feeds, Backspace across lines, the length bound, filtered pastes; Up and Down keeping the column, the line's ends and pages, `goto` cut to the text; selection with the keyboard, copy, cut deleted by the owner, paste, typing over a selection, arrows collapsing it; undo of typed runs, of cuts with the selection restored, the bound of 256 records and the modified state across saves and undos; pointer placement, dragging, a press that began outside, extreme positions, scrolling of lines and columns; the drawn selection, cursor, gutter numbers and focus outline, and extreme rectangles that draw nothing.
+`cargo test -p klib --lib edit`: locations of `grep -n` results with spaces, compiler and rustc diagnostics, and lines that are none (a zero or too long line number, no path, a drive letter); typing, line feeds, Backspace across lines, the length bound, filtered pastes; Up and Down keeping the column, the line's ends and pages, `goto` cut to the text; selection with the keyboard, copy, cut deleted by the owner, paste, typing over a selection, arrows collapsing it; undo of typed runs, of cuts with the selection restored, the bound of 256 records and the modified state across saves and undos; redo after undo, at the saved depth, cleared by a new change and across all 256 records; a typed tab in an empty buffer, at the end, over a selection and at the bound; find wrapping, on character boundaries and on a 64 KiB line; replace-all as one record, without overlap, and its refusals leaving text, cursor, undo and redo unchanged; pointer placement, dragging, a press that began outside, extreme positions, scrolling of lines and columns; the drawn selection, cursor, gutter numbers and focus outline, and extreme rectangles that draw nothing.
 
 ## Limitations
 
 - Files are at most 64 KiB (`TEXT_MAX`), below the file service's 4 MiB; a larger file is refused, never cut. That bound keeps a file within 65,537 lines, which the five-digit line-number gutter shows; `klib::edit` itself does not bound the line count.
 - Text is bytes: a byte shows as its 8x8 glyph, a tab as one cell, and columns count bytes, in the status line and in a location alike; rustc counts characters, so a location's column past a multi-byte character lands earlier on the line. The cursor never rests inside a UTF-8 sequence: moves, Backspace and columns step over a character whole, and a stray continuation byte joins the character before it. Typing and pasting keep printable ASCII, tab, line feed and bytes from 0x80; other control bytes are dropped, carriage returns included.
 - Up on the first line and Down on the last keep the cursor on that line. A failed allocation ends the application (the SDK's allocator returns null, which Rust's `alloc` treats as fatal), as for `ui::TextField`; the file on the disk is unchanged until a save completes.
-- A tab can be pasted. The editor has no redo, search, removal or renaming.
+- Find is case-sensitive and searches forward only. Patterns are literal bytes. The editor has no project search, removal or renaming.
 - Locations open as files: results are saved with the shell's redirection first. Compiler diagnostics come from text files: AD17's local `build` prints rustc's in this form relative to the project ([AD17-Build.md](AD17-Build.md)), so its output saved in the project (`build App 1 > build.txt`) opens at each location. A `grep -n` over one file prints no path and has no location.
-- Each directory entry takes a separate allocation. Undo keeps at most 256 changes. Large listings and whole-file pastes can exhaust application memory.
+- Each directory entry takes a separate allocation. Undo and redo keep at most 256 changes together, counted by change and not by bytes. A change keeps the bytes it removed and added, up to 64 KiB each, so 256 whole-file replacements can hold about 32 MiB. Large listings, whole-file pastes and many whole-file replacements can exhaust application memory.
+- The host tests alone cover find and replace in an empty buffer, on a 64 KiB line and at the 64 KiB bound. The QEMU boot covers the small file.
+- A window 140 pixels wide or narrower leaves the find bar's fields without width. They then take no pointer presses and keep their text. A focused field still draws its one-pixel cursor, which falls outside the window.
 - The keyboard decoder has no Delete key. Backspace deletes. Host tests cover drag selection.
