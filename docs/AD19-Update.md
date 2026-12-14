@@ -10,7 +10,7 @@ The user accepted three consequences of this design on 2026-12-11: the update si
 
 Every testing rule stands. All installs, updates, cuts and boots happen in QEMU against image files under `target/`; nothing writes a physical disk, a physical partition or the host's EFI partition. The installer admits only QEMU's NVMe model in a `KERNEL_NVME=qemu` build (I43, I52), and so do the kernel's slot and state writes, which go through the same drivers. Every test boot uses a copy of an image, so a broken candidate costs one file.
 
-The selector follows decision 16 of `CLAUDE.md` with the same variable. It writes only when it was built with `KERNEL_NVME=qemu`, and then only to a disk that passes two checks:
+The selector follows decision 16 of `AGENTS.md` with the same variable. It writes only when it was built with `KERNEL_NVME=qemu`, and then only to a disk that passes two checks:
 
 * The disk's GPT has exactly the layout below.
 * The disk's device path ends in a PCI node and an NVMe namespace node, and the PCI I/O protocol of that PCI device reads vendor 1b36, device 0010 (QEMU's NVMe model).

@@ -659,7 +659,7 @@ py -I tools/scripts/test_net_release.py
 
 ## Agent commands
 
-Claude Code exposes [project skills](../CLAUDE.md#skills-to-use) as slash commands. In Codex and T3 use the [paired skills](../AGENTS.md) with the same arguments or ask for the workflow in plain language. These are prompt instructions. Replace example IDs and counts with your own.
+Claude Code exposes [project skills](../CLAUDE.md#skills-to-use) as slash commands. In Codex and T3 use the [paired skills](../AGENTS.md) with the same arguments or ask for the workflow in plain language. In the [skill table](../AGENTS.md#skills-to-use), ↳ links the short Codex alias. For example, `$implement` follows `$templeos-implement` with exactly the same arguments and publication limits. Replace example IDs and counts with your own.
 
 | Claude Code | Codex | Result |
 |---|---|---|
@@ -682,8 +682,8 @@ Claude Code exposes [project skills](../CLAUDE.md#skills-to-use) as slash comman
 - Progress defaults to the whole project. Fleet includes owners and reviewers. Ask for --audit to check policy drift. Blockers defaults to the milestone. Next returns up to three recommendations. Screenshots shows the latest three archived images unless filtered by area or count.
 - Investigation reports in chat unless --md is requested. Review defaults to the local branch. Roadmap audit accepts a phase and optional --issues for drafts. These workflows never dispatch workers or publish reviews.
 - Implement accepts an issue, plan or agreed recommendations and stops at a local commit unless --ship is explicit. Agent doctor diagnoses by default. Use --fix for repository repairs and --fix --ship for repairs with full delivery.
-- [Ship](../.claude/skills/ship/SKILL.md) accepts one mode. Use --commit for a local commit, --pr through publication, --merge for an existing PR or --full for delivery through cleanup. Completion checks alone never authorize publication.
-- [Issues](../.claude/skills/issues/SKILL.md) accepts an issue number, a plan ID or a description and is a dry run by default. With --apply and authorization it creates or updates the issue, replacing only its own marked block. `py -I .claude/skills/issues/block.py --test` checks the merge tool.
+- [Ship](../.agents/skills/templeos-ship/SKILL.md) accepts one mode. Use --commit for a local commit, --pr through publication, --merge for an existing PR or --full for delivery through cleanup. Completion checks alone never authorize publication.
+- [Issues](../.agents/skills/templeos-issues/SKILL.md) accepts an issue number, a plan ID or a description and is a dry run by default. With --apply and authorization it creates or updates the issue, replacing only its own marked block. `py -I .claude/skills/issues/block.py --test` checks the merge tool.
 - Cleanup only handles finished worktrees. Explicit --worktrees --apply invokes the policy helper after ownership checks. Preview first to see exclusions. Unknown or conflicting options never authorize changes.
 
 ## Codex setup and verification
@@ -696,9 +696,11 @@ In [.claude/rules](../.claude/rules/) use a YAML header between two `---` lines,
 
 Run `py -I tools/scripts/check_docs.py --audit-rules` for committed coverage and overlap. Coverage above 5% prompts review. The guide size scan flags rules above 1,024 bytes. Neither threshold blocks a merge.
 
-At coordinator rollover, run `py -I .claude/skills/guide-maintenance/sizes.py` from the root to review committed guide sizes. Add `--worktree` to measure tracked edits and staged additions. Follow [guide maintenance](../.claude/skills/guide-maintenance/SKILL.md) for findings.
+At coordinator rollover, run `py -I .claude/skills/guide-maintenance/sizes.py` from the root to review committed guide sizes. Add `--worktree` to measure tracked edits and staged additions. Follow [guide maintenance](../.agents/skills/templeos-guide-maintenance/SKILL.md) for findings.
 
 ### Local setup
+
+See [agent setup](AI-Setup.md) for staged checks, review criteria, `/agent-doctor --eval`, `--retro` and the measurement commands. In PowerShell use `$env:NAME = 'value'` and the installed Cargo under `$HOME/.cargo/bin` if PATH is overridden. T3 executes the documented procedure directly. Use available search, review and simplification equivalents for Claude-only commands. Review unsafe boundaries, untrusted disk and firmware inputs and JIT memory where applicable. Report unavailable checks.
 
 Run these in the working checkout. The Windows setup preserves an existing
 local config. The hook tests use a temporary repository and perform no merge.
@@ -711,8 +713,7 @@ codex debug prompt-input
 
 In the local prompt, look for the [project skills](../AGENTS.md) and the root
 instructions. Repeat from a crate or the probe directory to check its local
-instructions. Keep the prompt private. The Windows hooks use the main
-checkout's scripts. They check the proposed commit with the checker from
+instructions. Keep the prompt private. The Windows hooks resolve scripts from the current Git checkout. They check the proposed commit with the checker from
 `origin/main`. If the revision or checker cannot be read, the hook can pass
 without checking. Verify the revision directly before merging in that case.
 
@@ -739,7 +740,7 @@ The preflight compares `tools/sdk/Manifest.TXT` with this checkout's `tools/sdk/
 
 `--plan` prints JSON. `inputs` lists the gated paths of the first group and the generated artifact they feed: `tools/sdk/Manifest.TXT` for `tools/sdk/` and the compiler pins, and both generated bindings for `hcbindgen/` and `kernel/exports.txt`. A path that ends in `/`, or names an existing directory, reserves that directory. Paths are resolved against the checkout first, so `./`, `..` and a different case on Windows still match, and a path outside the checkout is refused. Without a path the first group is this branch's edits, which shows whether an owner stayed inside its reservation. `conflicts` names each later group that shares an input, counted from 1, and the exit status is 1. Ungated paths never conflict. Two owners with a shared input run in sequence unless the coordinator records independent sections and an integration order.
 
-`--typing` isolates an intermittent failure of a typed step. It stops at the first failing boot and leaves that run's directory under `target/runs/`. It refuses `TOS_SMP`, because that changes every set-up. The [kernel-gates](../.claude/skills/kernel-gates/SKILL.md) skill gives the order of the comparison with `main`.
+`--typing` isolates an intermittent failure of a typed step. It stops at the first failing boot and leaves that run's directory under `target/runs/`. It refuses `TOS_SMP`, because that changes every set-up. The [kernel-gates](../.agents/skills/templeos-kernel-gates/SKILL.md) skill gives the order of the comparison with `main`.
 
 The final selector reads the literal AD6 and AD12 image lists for individual fixture entry points. Unknown or shared inputs keep directory coverage. A change confined to the AD11 window or AD12 shell driver's main body or module description runs the driver alone when its known importers use only helpers. Shared code edits and unfamiliar importers keep transitive coverage. Changes to the selector run its self-test.
 
