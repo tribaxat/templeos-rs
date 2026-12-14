@@ -40,6 +40,8 @@ pub struct TextArea {
     top: usize,
     left: usize,
     undo: Vec<Undo>,
+    /// Records undone since the last change, the next to redo last; a change clears them.
+    redo: Vec<Undo>,
     /// The undo depth at which the text is the saved one; `None` once that state is lost.
     clean: Option<usize>,
     /// Whether a typed byte may join the last undo record.
@@ -86,6 +88,7 @@ impl TextArea {
             top: 0,
             left: 0,
             undo: Vec::new(),
+            redo: Vec::new(),
             clean: Some(0),
             join: false,
             press: None,
@@ -257,7 +260,9 @@ impl TextArea {
     }
 
     /// Replaces `s` with `add`, recording the change for undo; typed bytes join one record.
+    /// Every change ends redo.
     fn replace(&mut self, s: Range<usize>, add: &[u8]) {
+        self.redo.clear();
         let saved_here = self.clean == Some(self.undo.len());
         let joins = self.join
             && s.is_empty()
@@ -267,7 +272,7 @@ impl TextArea {
         match self.undo.last_mut() {
             Some(u) if joins => u.added.push(add[0]),
             _ => {
-                // Without redo, the saved state above this depth can never come back.
+                // With redo cleared, the saved state above this depth can never come back.
                 if self.clean.is_some_and(|c| c > self.undo.len()) {
                     self.clean = None;
                 }
@@ -295,10 +300,94 @@ impl TextArea {
             return false;
         };
         let end = (u.at + u.added.len()).min(self.text.len());
-        self.text.splice(u.at.min(end)..end, u.gone);
+        self.text.splice(u.at.min(end)..end, u.gone.iter().copied());
         self.go(u.anchor, false);
         self.go(u.cur, true);
+        self.redo.push(u);
         true
+    }
+
+    /// Makes the last undone change again, with the cursor after it; whether there was one.
+    pub fn redo(&mut self) -> bool {
+        let Some(u) = self.redo.pop() else {
+            return false;
+        };
+        let end = (u.at + u.gone.len()).min(self.text.len());
+        self.text.splice(u.at.min(end)..end, u.added.iter().copied());
+        self.go(u.at + u.added.len(), false);
+        self.undo.push(u);
+        true
+    }
+
+    /// Whether `p` is the start of a character or the end of the text.
+    fn boundary(&self, p: usize) -> bool {
+        self.text.get(p).is_none_or(|&c| !cont(c))
+    }
+
+    /// A pattern find and replace accept: not empty, only bytes `insert` keeps, whole UTF-8.
+    fn pattern(pat: &[u8]) -> Result<(), &'static [u8]> {
+        let mut w = pat.to_vec();
+        whole(&mut w);
+        match pat {
+            [] => Err(b"empty pattern"),
+            [c, ..] if cont(*c) || w.len() != pat.len() || !pat.iter().all(kept) => {
+                Err(b"invalid pattern")
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether `pat` occurs at `p` on character boundaries.
+    fn matches(&self, p: usize, pat: &[u8]) -> bool {
+        self.text[p..].starts_with(pat) && self.boundary(p) && self.boundary(p + pat.len())
+    }
+
+    /// Selects the next occurrence of `pat` after the cursor or the selection, wrapping to
+    /// the start; its line and column from 1. A refused pattern or no match changes nothing.
+    pub fn find_next(&mut self, pat: &[u8]) -> Result<(usize, usize), &'static [u8]> {
+        Self::pattern(pat)?;
+        let from = self.selection().end;
+        let p = (from..self.text.len())
+            .chain(0..from)
+            .find(|&p| self.matches(p, pat))
+            .ok_or(&b"no match"[..])?;
+        self.go(p, false);
+        self.go(p + pat.len(), true);
+        Ok((self.line_of(p) + 1, p - self.line_start(p) + 1))
+    }
+
+    /// Replaces every occurrence of `pat`, left to right without overlap, with `with`, as one
+    /// change; the count. Nothing changes unless at least one is replaced and the result fits.
+    pub fn replace_all(&mut self, pat: &[u8], with: &[u8]) -> Result<usize, &'static [u8]> {
+        Self::pattern(pat)?;
+        if !with.iter().all(kept) {
+            return Err(b"invalid replacement");
+        }
+        // The replaced text from the first match to the end of the last.
+        let (mut out, mut n, mut first, mut end, mut i) = (Vec::new(), 0, None, 0, 0);
+        while i < self.text.len() {
+            if self.matches(i, pat) {
+                first.get_or_insert(i);
+                out.extend_from_slice(with);
+                i += pat.len();
+                end = i;
+                n += 1;
+                continue;
+            }
+            if first.is_some() {
+                out.push(self.text[i]);
+            }
+            i += 1;
+        }
+        let Some(first) = first else {
+            return Err(b"no match");
+        };
+        out.truncate(out.len() - (self.text.len() - end));
+        if self.text.len() - (end - first) + out.len() > self.max {
+            return Err(b"no room");
+        }
+        self.replace(first..end, &out);
+        Ok(n)
     }
 
     /// Removes the selection; whether there was one.
@@ -339,8 +428,9 @@ impl TextArea {
 
     /// Printable keys and Enter type; Backspace deletes; the arrows move, and with Shift
     /// select; Ctrl+Left and Ctrl+Right go to the line's start and end, Ctrl+Up and Ctrl+Down
-    /// a page; Ctrl+A selects all, Ctrl+Z undoes; Ctrl+C, Ctrl+X and Ctrl+V ask for the
-    /// clipboard as `ui::TextField` does. Tab and Esc are the owner's.
+    /// a page; Ctrl+A selects all, Ctrl+Z undoes, Ctrl+Y and Ctrl+Shift+Z redo; Ctrl+C, Ctrl+X
+    /// and Ctrl+V ask for the clipboard as `ui::TextField` does. Tab types a tab byte like any
+    /// printable key; Shift+Tab and Esc are the owner's.
     pub fn key(&mut self, code: u32, mods: u32) -> Edit {
         let changed = |b: bool| if b { Edit::Changed } else { Edit::None };
         let shift = mods & SHIFT != 0;
@@ -359,7 +449,9 @@ impl TextArea {
                 0x43 | 0x63 if some => return Edit::Copy(self.selected().to_vec()),
                 0x58 | 0x78 if some => return Edit::Cut(self.selected().to_vec()),
                 0x56 | 0x76 => return Edit::Paste,
+                0x5A | 0x7A if shift => return changed(self.redo()),
                 0x5A | 0x7A => return changed(self.undo()),
+                0x59 | 0x79 => return changed(self.redo()),
                 _ => {}
             }
             return Edit::None;
@@ -368,7 +460,9 @@ impl TextArea {
             return Edit::None;
         }
         match code {
-            0x20..=0x7E | 0x0A => return changed(self.insert(&[code as u8])),
+            0x20..=0x7E | 0x0A | 9 if !shift || code != 9 => {
+                return changed(self.insert(&[code as u8]));
+            }
             8 if self.delete_selection() => return Edit::Changed,
             8 if self.cur > 0 => {
                 self.replace(self.prev(self.cur)..self.cur, b"");
@@ -622,7 +716,151 @@ mod tests {
         assert_eq!(p.key(u32::from(b'q'), SUPER), Edit::None);
         assert_eq!(p.key(u32::from(b'v'), CTRL | SUPER), Edit::None);
         assert_eq!(p.key(8, SUPER), Edit::None);
-        assert_eq!(p.key(9, 0), Edit::None);
+        assert_eq!(p.key(9, SHIFT), Edit::None);
+        assert_eq!(p.key(9, CTRL), Edit::None);
+    }
+
+    #[test]
+    fn typed_tab() {
+        // An empty buffer, then the cursor at the end: one byte each, joined into one record.
+        let mut t = area(b"");
+        assert_eq!(t.key(9, 0), Edit::Changed);
+        typed(&mut t, b"a");
+        t.key(9, 0);
+        assert_eq!((t.text(), t.cursor()), (&b"\ta\t"[..], 3));
+        assert!(t.undo());
+        assert_eq!(t.text(), b"");
+        assert!(t.redo());
+        assert_eq!(t.text(), b"\ta\t");
+        // Over a selection it replaces it; at the bound it changes nothing.
+        t.key(u32::from(b'a'), CTRL);
+        t.key(9, 0);
+        assert_eq!(t.text(), b"\t");
+        let mut f = TextArea::new(Rect::new(0, 0, 200, 70), 2);
+        typed(&mut f, b"ab");
+        assert_eq!(f.key(9, 0), Edit::None);
+        assert_eq!(f.text(), b"ab");
+    }
+
+    #[test]
+    fn redo_follows_undo_and_ends_with_a_change() {
+        let mut t = area(b"base");
+        assert_eq!(t.key(u32::from(b'y'), CTRL), Edit::None);
+        t.key(K_RIGHT, CTRL);
+        typed(&mut t, b"!\n?");
+        t.mark_saved();
+        t.undo();
+        t.undo();
+        assert_eq!(t.text(), b"base");
+        assert!(t.modified());
+        assert_eq!(t.key(u32::from(b'y'), CTRL), Edit::Changed);
+        assert_eq!((t.text(), t.cursor()), (&b"base!\n"[..], 6));
+        assert_eq!(t.key(u32::from(b'Z'), CTRL | SHIFT), Edit::Changed);
+        assert_eq!(t.text(), b"base!\n?");
+        // Back at the saved depth through redo, the text is unmodified.
+        assert!(!t.modified());
+        assert!(!t.redo());
+        // A new change after undoing drops the redo records and the saved state above it.
+        t.undo();
+        typed(&mut t, b"x");
+        assert!(!t.redo());
+        assert_eq!(t.text(), b"base!\nx");
+        assert!(t.modified());
+        t.undo();
+        assert!(t.modified());
+        // A cut undone and redone; the selection goes, the cursor follows the change.
+        let mut c = area(b"abc");
+        c.key(K_RIGHT, SHIFT);
+        c.delete_selection();
+        c.undo();
+        assert!(c.redo());
+        assert_eq!((c.text(), c.cursor(), c.selection().is_empty()), (&b"bc"[..], 0, true));
+        // Undo then redo of all 256 records restores the text.
+        let mut b = TextArea::new(Rect::new(0, 0, 200, 70), 4096);
+        for _ in 0..UNDO_MAX + 2 {
+            typed(&mut b, b"x\n");
+        }
+        let full = b.text().to_vec();
+        while b.undo() {}
+        while b.redo() {}
+        assert_eq!(b.text(), &full[..]);
+        assert_eq!(b.undo.len(), UNDO_MAX);
+    }
+
+    #[test]
+    fn find_next_selects_and_wraps() {
+        let mut t = area(b"cat dog\ncat");
+        assert_eq!(t.find_next(b"cat"), Ok((1, 1)));
+        assert_eq!(t.selection(), 0..3);
+        assert_eq!(t.find_next(b"cat"), Ok((2, 1)));
+        assert_eq!(t.selection(), 8..11);
+        // Past the last match it wraps to the first.
+        assert_eq!(t.find_next(b"cat"), Ok((1, 1)));
+        // Refusals change nothing.
+        for (pat, why) in [
+            (&b""[..], &b"empty pattern"[..]),
+            (b"cow", b"no match"),
+            (b"\x01", b"invalid pattern"),
+            (b"\xA9", b"invalid pattern"),
+            (b"\xC3", b"invalid pattern"),
+        ] {
+            assert_eq!(t.find_next(pat), Err(why));
+            assert_eq!((t.text(), t.selection()), (&b"cat dog\ncat"[..], 0..3));
+        }
+        // A match never ends inside a character: the first é carries a stray continuation byte.
+        let mut u = area(b"\xC3\xA9\xA9 \xC3\xA9");
+        assert_eq!(u.find_next(b"\xC3\xA9"), Ok((1, 5)));
+        assert_eq!(u.find_next(b"\xC3\xA9"), Ok((1, 5)));
+        // An empty buffer and a very long line scrolled into view.
+        assert_eq!(area(b"").find_next(b"a"), Err(&b"no match"[..]));
+        let mut long = TextArea::new(Rect::new(0, 0, 200, 70), TEXT_LONG + 8);
+        let mut text = vec![b'a'; TEXT_LONG];
+        text.extend_from_slice(b"zz");
+        long.load(text);
+        assert_eq!(long.find_next(b"zz"), Ok((1, TEXT_LONG + 1)));
+        assert!(long.left > TEXT_LONG - long.cols());
+    }
+
+    const TEXT_LONG: usize = 64 << 10;
+
+    #[test]
+    fn replace_all_is_one_change_or_none() {
+        let mut t = area(b"cat dog cat\ncatcat");
+        t.key(u32::from(b'y'), CTRL);
+        assert_eq!(t.replace_all(b"cat", b"cow"), Ok(4));
+        assert_eq!(t.text(), b"cow dog cow\ncowcow");
+        assert!(t.modified());
+        // One record: one undo restores the text and its selection, redo makes it again.
+        assert!(t.undo());
+        assert_eq!(t.text(), b"cat dog cat\ncatcat");
+        assert!(!t.modified());
+        assert!(t.redo());
+        assert_eq!(t.text(), b"cow dog cow\ncowcow");
+        // Non-overlapping, left to right; to nothing; to a longer text.
+        let mut o = area(b"aaa");
+        assert_eq!(o.replace_all(b"aa", b"b"), Ok(1));
+        assert_eq!(o.text(), b"ba");
+        assert_eq!(o.replace_all(b"b", b""), Ok(1));
+        assert_eq!(o.text(), b"a");
+        // Refusals leave the text, the cursor, undo and redo as they were.
+        let mut r = area(b"one two");
+        typed(&mut r, b"x");
+        r.undo();
+        let before = (r.text().to_vec(), r.cursor(), r.undo.len(), r.redo.len());
+        for (pat, with, why) in [
+            (&b""[..], &b"z"[..], &b"empty pattern"[..]),
+            (b"three", b"z", b"no match"),
+            (b"\r", b"z", b"invalid pattern"),
+            (b"one", b"\x1B", b"invalid replacement"),
+            (b"o", &[b'z'; 64][..], b"no room"),
+        ] {
+            assert_eq!(r.replace_all(pat, with), Err(why));
+            assert_eq!((r.text().to_vec(), r.cursor(), r.undo.len(), r.redo.len()), before);
+        }
+        // Exactly at the bound it fits; a successful replace ends redo.
+        assert_eq!(r.replace_all(b"one", &[b'z'; 60]), Ok(1));
+        assert_eq!(r.text().len(), 64);
+        assert!(!r.redo());
     }
 
     #[test]
