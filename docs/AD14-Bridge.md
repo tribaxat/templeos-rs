@@ -2,7 +2,7 @@
 
 ## Switch the modern agent from Codex to Opus
 
-Use the Claude bridge for new subscription runs (user decision 2026-12-14). It pins `claude-opus-5-5` at medium effort, with fast mode off, and refuses any other model with 400. The Codex bridge (#540) remains available. Both listeners speak the same streamed Messages protocol, so the modern agent, its work record and its tool loop stay unchanged. The TLS name `claude-bridge.internal` is the existing guest selector for the pinned bridge transport. The port, certificate root, token and model select the installation.
+Use the Claude bridge for new subscription runs (user decision 2026-12-14). It pins `claude-opus-5-5` at medium effort and refuses any other model with 400. The Codex bridge (#540) remains available. Both listeners speak the same streamed Messages protocol, so the modern agent, its work record and its tool loop stay unchanged. The TLS name `claude-bridge.internal` is the existing guest selector for the pinned bridge transport. The port, certificate root, token and model select the installation.
 
 1. Stop the Codex listener. Keep its directory if you want to switch back. Follow [Commands.md](Commands.md) to initialize the Claude directory, if it does not exist, and start its listener. The bridge never needs an API key.
 2. Replace both `C:/Modern/Files/Bridge.KEY` and `C:/Modern/Files/Bridge.CA` with the Claude directory's two `guest/` files. Never copy the host's `codex/` directory. The credential and disk limits below apply to both bridges.

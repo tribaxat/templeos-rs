@@ -20,7 +20,8 @@ serve  listens on 127.0.0.1:PORT only, which QEMU's user network (restrict=off) 
        prompt and a conversation of text messages that alternate from user to assistant and end
        with the user's. It then runs the CLI (`claude`, or PATH; a .py PATH runs under this
        Python) in DIR/workspace with ARGV: print mode, stream-json output, medium effort,
-       no tools, the permission mode dontAsk, restricted and safe mode, no MCP servers, no session saved; the prompt (see prompt()) goes on standard input.
+       no tools, the permission mode dontAsk, restricted and safe mode, no MCP servers, no
+       session saved; the prompt (see prompt()) goes on standard input.
        The CLI's top-level text deltas go to the guest as
        content_block_delta events, its result as message_delta and message_stop, or as an error
        event. A guest that closes the connection cancels the request, and so does the deadline
@@ -67,7 +68,7 @@ DEADLINE = 600
 MESSAGES_MAX = 129      # the guest agent sends at most 2 * EXCHANGES_MAX + 1 (klib/src/agent.rs)
 MODEL = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,63}')
 WORD = re.compile(r'[a-z_]{1,40}')
-# The only model and effort this bridge runs (user decision 2026-12-14); fast mode stays off.
+# The only model and effort this bridge runs (user decision 2026-12-14). It sets no fast mode.
 PINNED = 'claude-opus-5-5'
 EFFORT = 'medium'
 
