@@ -53,9 +53,9 @@ pub fn read(key: u64, klen: u64, buf: u64, cap: u64) -> Result<i64, i64> {
 }
 
 /// `settings_write(key, klen, value, vlen)` (call 57): sets the known setting `key` to `value`
-/// and rewrites the file in one journal transaction, then applies the desk's own values and
-/// queues `Event::Settings` to every window; 0. A value equal to the one stored writes and
-/// announces nothing. `E_RIGHTS` unless the caller is the supervisor or was granted
+/// and rewrites the file, in one journal transaction where drive C has a journal, then applies
+/// the desk's own values and queues `Event::Settings` to every window; 0. The value the key
+/// already reads as, its default included, writes and announces nothing. `E_RIGHTS` unless the caller is the supervisor or was granted
 /// `GRANT_SETTINGS`, and always while confined, before any argument is read; `E_INVAL` for a
 /// length out of range, an unknown key or a value its rule refuses; `E_LIMIT` when the file
 /// would pass `FILE_MAX`; `E_FAULT` for unreadable memory; `E_IO` when drive C cannot be read
@@ -70,7 +70,7 @@ pub fn write(key: u64, klen: u64, value: u64, vlen: u64) -> Result<i64, i64> {
     let value = bytes_in(value, vlen, VALUE_MAX, 0)?;
     let old = file()?;
     let new = settings::set(&old, &key, &value).map_err(refused)?;
-    if new == old {
+    if settings::read(&old, &key) == Ok(&value[..]) {
         return Ok(0);
     }
     // SAFETY: `disk`'s context; `new` is kernel memory.
@@ -78,7 +78,8 @@ pub fn write(key: u64, klen: u64, value: u64, vlen: u64) -> Result<i64, i64> {
         let bd = dsk::drv_is_writable(cx, b'C')?;
         let blocks = workspace::blocks(new.len()) + 16; // the directory and the bitmap
         workspace::room(cx, blocks)?;
-        if !crate::journal::begin_install(bd, blocks as usize) {
+        // A disk without a journal writes through, as the file service does there.
+        if crate::journal::journaled(bd) && !crate::journal::begin_install(bd, blocks as usize) {
             return Err(dsk::Throw::Drv);
         }
         workspace::mkdirs(cx, b"C:/Modern/")?;

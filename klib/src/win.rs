@@ -586,10 +586,10 @@ impl Window {
     }
 
     /// Unread transitions plus one future release per owned button must fit
-    /// alongside focus, resize and close. A release alone spends at least one
+    /// alongside focus, resize, close and settings. A release alone spends at least one
     /// reservation, so only a report adding buttons can exceed this budget.
     fn transition_fits(&self, buttons: u32) -> bool {
-        let needed = 1 + buttons.count_ones() as usize + 3;
+        let needed = 1 + buttons.count_ones() as usize + 4;
         if self.queue.len() + needed <= QUEUE {
             return true;
         }
@@ -3732,13 +3732,13 @@ mod tests {
             d.pointer(1, 0, if i % 2 == 0 { 2 } else { 4 });
         }
         let got = events(&mut d, w);
-        // Sixty mixed transitions leave room for the last owed release
-        // and three window state events. Further presses are declined.
-        assert_eq!(got.len(), 61);
-        for (i, event) in got[..60].iter().enumerate() {
+        // Fifty-nine mixed transitions leave room for the last owed release
+        // and four window state events. Further presses are declined.
+        assert_eq!(got.len(), 60);
+        for (i, event) in got[..59].iter().enumerate() {
             assert_eq!(*event, p(8 + i as i32, if i % 2 == 0 { 2 } else { 4 }));
         }
-        assert_eq!(got[60], p(68, 0));
+        assert_eq!(got[59], p(67, 0));
         // Draining the queue cannot revive the last rejected press.
         d.pointer(1, 0, 2);
         d.pointer(1, 0, 0);
@@ -3760,15 +3760,17 @@ mod tests {
         // must still fit, even with competing state events and no polling.
         d.request_close(w);
         d.send(w, Event::Resize { w: 100, h: 50 });
+        d.settings_changed();
         d.create(2, 40, 40).unwrap();
         d.pointer(1, 0, 0);
         let got = events(&mut d, w);
         assert_eq!(&got[..2], &[p(7, 1), p(27, 3)]);
         assert_eq!(got.len(), QUEUE);
-        assert_eq!(got[59], p(27, 1));
+        assert_eq!(got[58], p(27, 1));
         assert!(got.ends_with(&[
             Event::Close,
             Event::Resize { w: 100, h: 50 },
+            Event::Settings,
             Event::Focus(false),
             p(28, 0)
         ]));

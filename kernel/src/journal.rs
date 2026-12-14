@@ -309,6 +309,11 @@ pub fn commit() -> Result<(), Throw> {
     res
 }
 
+/// Whether `bd` writes through a journal; a disk without a journal partition writes through.
+pub fn journaled(bd: *mut CBlkDev) -> bool {
+    devs().iter().flatten().any(|(d, _)| *d == bd)
+}
+
 /// A local install and its checkpoint must fit one journal transaction.
 pub fn begin_install(bd: *mut CBlkDev, required: usize) -> bool {
     devs()
