@@ -103,6 +103,10 @@ pub const NOTIFY: u64 = 53;
 pub const SYSTEM_INSTALL: u64 = 54;
 /// Installed application names, for unconfined callers (GUI49).
 pub const APP_LIST: u64 = 55;
+pub const SETTINGS_READ: u64 = 56;
+pub const SETTINGS_WRITE: u64 = 57;
+pub const SETTINGS_MAX: usize = 32;
+pub const GRANT_SETTINGS: u64 = 4;
 pub const INSTALL_PACKAGE: u64 = 1 << 62;
 /// DNS from applications (AD13, #54, docs/AD13-IP-Stack.md), appended to version 1:
 /// `dns_resolve(name, len, out)`.
@@ -381,6 +385,7 @@ mod tests {
         assert_eq!(NOTIFY, 53);
         assert_eq!(SYSTEM_INSTALL, 54);
         assert_eq!(APP_LIST, 55);
+        assert_eq!((SETTINGS_READ, SETTINGS_WRITE, GRANT_SETTINGS), (56, 57, 4));
     }
 
     #[test]

@@ -118,12 +118,15 @@ pub fn init(i8042: bool, live: bool) {
     };
 }
 
-/// Once drive C has mounted, before the first desktop frame.
-pub fn init_clock() {
-    let settings = super::read_file(b"C:/Modern/Settings.TXT", 4096).unwrap_or_default();
+/// At boot and after a committed change.
+pub fn apply_settings(offset: i16, changed: bool) {
     if let Some(s) = svc() {
-        s.utc_offset = klib::date::utc_offset(&settings);
+        s.utc_offset = offset;
         s.update_clock();
+        log!("desk utc_offset_minutes={offset}");
+        if changed {
+            s.desk.settings_changed();
+        }
     }
 }
 

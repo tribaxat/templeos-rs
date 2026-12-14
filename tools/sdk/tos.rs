@@ -448,7 +448,7 @@ pub fn process_end(pid: u64) -> i64 {
     sc(46, pid, 0, 0, 0)
 }
 
-/// `process_grant` (47), the supervisor only: `right` 1 lets the process `h` names end others.
+/// Call 47, supervisor only. Right 1 permits process_end, 4 permits settings_write.
 pub fn process_grant(h: u64, right: u64) -> i64 {
     sc(47, h, right, 0, 0)
 }
@@ -474,6 +474,21 @@ pub fn app_list(buf: &mut [u8]) -> i64 {
     sc(55, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0)
 }
 
+pub const GRANT_SETTINGS: u64 = 4;
+pub const SETTINGS_MAX: usize = 32;
+
+/// Canonical utc_offset_minutes=N line including LF. Returns bytes copied.
+pub fn settings_read(buf: &mut [u8]) -> i64 {
+    sc(56, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0)
+}
+
+/// Replace the settings with one line (minutes east of UTC, -720..=840).
+/// Requires writable journaled C. On E_RECOVERY reboot and reread after
+/// replay. Errors leave the current session and window events unchanged.
+pub fn settings_write(line: &[u8]) -> i64 {
+    sc(57, line.as_ptr() as u64, line.len() as u64, 0, 0)
+}
+
 /// Window event kinds, the first `u32` of a record.
 pub const EV_KEY: u32 = 1;
 pub const EV_POINTER: u32 = 2;
@@ -484,6 +499,8 @@ pub const EV_CLOSE: u32 = 5;
 /// Mouse wheel steps over the window: pointer x, y as `i32` in content coordinates, steps as
 /// `i32`, positive toward the user (GUI9).
 pub const EV_WHEEL: u32 = 6;
+/// Coalesced change. Read the latest settings with settings_read.
+pub const EV_SETTINGS: u32 = 7;
 /// Modifier bits of a key event, and the arrow codes: copies of `klib/src/ui.rs`'s, which
 /// `tools/fixtures/ad12/notes.rs` checks at build time.
 pub const MOD_SHIFT: u32 = 1;

@@ -1,5 +1,7 @@
 # ISO and file formats
 
+The modern profile defines its own [versioned settings file](../AD12-Shell.md#settings-gui28) on drive C. It is separate from the original ISO formats below.
+
 Everything here is implemented in `tools/scripts/redsea_extract.py` (reader) and `tools/scripts/redsea_mkiso.py` (writer) and was checked by extracting the whole image and rebuilding it, except where a section says otherwise. The original TempleOS in QEMU mounts the writer's output, and the reader extracts files that TempleOS wrote to a RedSea hard-disk partition.
 
 The Rust port's [raw GPT release image](../Commands.md#nvme-and-install) has its own format. Its EFI system partition holds the live selector at `EFI/BOOT/BOOTX64.EFI`, a separate `EFI/TOS/KERNEL.EFI` and the RedSea RAM disk `TEMPLEOS.IMG`. The [installed format](../AD19-Update.md#disk-layout) puts the kernel and RAM disk in slots.

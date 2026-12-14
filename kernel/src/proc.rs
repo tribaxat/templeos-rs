@@ -20,7 +20,7 @@ use klib::chan::Chans;
 use klib::handle::{self, Entry, Kind, Table};
 use klib::policy::Confine;
 use klib::sys::*;
-use klib::{app, dsk, elf, procs, syslog, uaccess};
+use klib::{app, dsk, elf, procs, settings, syslog, uaccess};
 use x86_64::instructions::interrupts;
 
 pub(crate) mod window;
@@ -211,6 +211,7 @@ struct Proc {
     /// It may end others with `process_end`: the supervisor, or a process it granted
     /// `procs::GRANT_END`.
     may_end: bool,
+    may_write_settings: bool,
 }
 
 impl Proc {
@@ -238,6 +239,7 @@ struct Img {
 }
 
 struct Kernel {
+    utc_offset: i16,
     procs: [Option<Box<Proc>>; MAX_PROCS],
     chans: Chans,
     files: [Option<File>; FILES],
@@ -520,6 +522,7 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
     // SAFETY: no process exists yet; this is the only write.
     unsafe {
         (&raw mut K).write(Some(Kernel {
+            utc_offset: 0,
             procs: Default::default(),
             chans: Chans::default(),
             files: Default::default(),
@@ -541,7 +544,9 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
     };
     log_counts("start");
     workspace::refresh_apps();
-    window::init_clock();
+    let offset = settings::load(&read_file(settings::PATH, settings::FILE_MAX).unwrap_or_default());
+    state().utc_offset = offset;
+    window::apply_settings(offset, false);
     let k = state();
     match load(k, 0, None, 0, [0; 4], vm::PROC_FRAMES) {
         Ok(p) => {
@@ -680,6 +685,7 @@ fn new_proc(
         parent: 0,
         ms: 0,
         may_end: slot == 0, // the supervisor's slot, also after a restart (GUI24)
+        may_write_settings: false,
     }))
 }
 
@@ -1174,6 +1180,8 @@ pub extern "sysv64" fn syscall(f: &mut SysFrame) {
         LOG_READ => log_read(a[0], a[1], a[2]),
         APP_SOURCE => workspace::app_source(a[0], a[1], a[2], a[3]),
         APP_LIST => workspace::app_list(a[0], a[1]),
+        SETTINGS_READ => settings_read(a[0], a[1]),
+        SETTINGS_WRITE => settings_write(a[0], a[1]),
         APP_PREVIOUS => workspace::app_previous(a[0], a[1]),
         APP_EXPORT => workspace::app_export(a[0], a[1], a[2], a[3]),
         UPDATE_STAGE => update_stage(a[0], a[1], a[2]),
@@ -1988,19 +1996,95 @@ fn process_end(pid: u64) -> Result<i64, i64> {
     Ok(0)
 }
 
-/// `process_grant(h, right)` (GUI26, call 47), the supervisor only: gives the process its
-/// handle `h` names the right `right`, which is `procs::GRANT_END` (`E_INVAL` otherwise).
+fn settings_read(ptr: u64, cap: u64) -> Result<i64, i64> {
+    let text = settings::text(state().utc_offset);
+    if cap < text.len() as u64 {
+        return Err(E_LIMIT);
+    }
+    writable(state(), ptr, text.len() as u64)?;
+    copy_out(ptr, text.as_bytes())?;
+    Ok(text.len() as i64)
+}
+
+fn settings_write(ptr: u64, len: u64) -> Result<i64, i64> {
+    let me = cur(state());
+    if !me.may_write_settings || me.confine.is_some() {
+        return Err(E_RIGHTS);
+    }
+    if len > SETTINGS_MAX as u64 {
+        return Err(E_LIMIT);
+    }
+    let mut buf = [0; SETTINGS_MAX];
+    let line = &mut buf[..len as usize];
+    copy_in(ptr, line)?;
+    let new = settings::parse(line)?;
+    let changed = new != state().utc_offset;
+    // SAFETY: disk supplies Adam's locked context. The device stays mounted
+    // throughout this call and both path and data are kernel-owned.
+    disk(|cx| unsafe {
+        use crate::journal::{self, Install};
+        let bd = dsk::drv_is_writable(cx, b'C')?;
+        // Even a no-op requires a persistent drive. The normal disk epilogue
+        // releases its empty reservation. RAM C has no journal.
+        let required = if changed {
+            // FileWrite implicitly creates Modern when missing. Allow for
+            // the growing directory, the new file and any new directory.
+            let missing = !dsk::is_dir(cx, b"C:/Modern")?;
+            let parent: &[u8] = if missing { b"C:/" } else { b"C:/Modern" };
+            let blocks = workspace::dir_blocks(cx, parent)?;
+            workspace::room(cx, blocks + 2 + i64::from(missing))?;
+            // Count even an oversized file without reading its contents.
+            let old = dsk::file_read_at(cx, settings::PATH, 0, &mut [])?
+                .map_or(0, |run| run.size as usize);
+            settings::journal_blocks(blocks as usize, old)
+        } else {
+            0
+        };
+        if !journal::begin_install(bd, required) {
+            return Err(dsk::Throw::Drv);
+        }
+        if !changed {
+            return Ok(Ok(()));
+        }
+        if dsk::is_dir(cx, settings::PATH)? {
+            return Err(dsk::Throw::File);
+        }
+        let bytes = settings::encode(new);
+        if dsk::file_write(cx, settings::PATH, &bytes, 0, 0)? <= 0 {
+            return Err(dsk::Throw::File);
+        }
+        match journal::commit_install(bd, || true)? {
+            Install::Published => Ok(Ok(())),
+            Install::RecoveryPending => Ok(Err(E_RECOVERY)),
+            Install::Expired => Err(dsk::Throw::Drv),
+        }
+    })??;
+    if changed {
+        state().utc_offset = new;
+        window::apply_settings(new, true);
+    }
+    Ok(0)
+}
+
+/// Call 47. Only the supervisor can grant a right to a live child.
 fn process_grant(h: u64, right: u64) -> Result<i64, i64> {
     supervisor()?;
-    if right != procs::GRANT_END {
+    if !matches!(right, procs::GRANT_END | GRANT_SETTINGS) {
         return Err(E_INVAL);
     }
     let k = state();
     let t = cur(k).handles.get(h, Kind::Process, handle::WAIT)?.obj as usize;
     match k.procs[t].as_deref_mut() {
         Some(p) if p.state != State::Ended => {
-            p.may_end = true;
-            log!("proc {} granted process_end", p.pid);
+            if right == GRANT_SETTINGS {
+                if p.confine.is_some() {
+                    return Err(E_RIGHTS);
+                }
+                p.may_write_settings = true;
+            } else {
+                p.may_end = true;
+                log!("proc {} granted process_end", p.pid);
+            }
             Ok(0)
         }
         _ => Err(E_INVAL),
