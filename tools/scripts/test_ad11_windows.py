@@ -310,7 +310,6 @@ def judge(log, shot, size, scale, fonts, *, usb=False):
     for line in FALLBACK if fonts is not None else []:
         if line not in log:
             fails.append(f'missing {line!r}')
-    pos = 0
     cursors = re.findall(r'^win cursor (\w+)\r?$', log, re.M)
     it = iter(cursors)
     if not all(c in it for c in CURSORS):
@@ -318,12 +317,7 @@ def judge(log, shot, size, scale, fonts, *, usb=False):
     fails += shapes(size, scale)
     if not os.path.exists(shot_path(size, 'hung')):
         fails.append('no dump of the spinner marked not responding')
-    for g in geometry(size, scale):
-        at = log.find(g, pos)
-        if at < 0:
-            fails.append(f'{g!r} missing or out of order')
-        else:
-            pos = at
+    fails += check_geometry(log, geometry(size, scale))
     for bad in ('halted', 'panic'):
         if bad in log:
             fails.append(f'the log has {bad!r}')
@@ -339,8 +333,18 @@ def judge(log, shot, size, scale, fonts, *, usb=False):
     return fails, None
 
 
+def check_geometry(log, expected):
+    pos = 0
+    for result in expected:
+        at = log.find(result, pos)
+        if at < 0:
+            return [f'{result!r} missing or out of order']
+        pos = at + len(result)
+    return []
+
+
 def check_mouse_reset(trace):
-    """Check the last identification through report enable, excluding firmware setup."""
+    """Check from mouse defaults through report enable, excluding firmware setup."""
     exchange = []
     mouse = pending = None
     with open(trace, encoding='ascii') as events:
@@ -348,7 +352,7 @@ def check_mouse_reset(trace):
             fields = line.split()
             if fields[0] == 'ps2_write_mouse':
                 command = int(fields[3])
-                if command == 0xF2:
+                if command == 0xF6:
                     mouse = fields[1]
                     exchange.clear()
                 if mouse == fields[1]:
@@ -359,8 +363,11 @@ def check_mouse_reset(trace):
                 if mouse and pending == mouse:
                     exchange.append(('read', int(fields[1], 16)))
                 pending = None
-    expected = [
-        ('write', 0xF2), ('read', 0xFA), ('read', 3),
+    expected = []
+    for command in (0xF6, 0xF3, 200, 0xF3, 100, 0xF3, 80, 0xF2):
+        expected.extend([('write', command), ('read', 0xFA)])
+    expected += [
+        ('read', 3),
         ('write', 0xFF), ('read', 0xFA), ('read', 0xAA), ('read', 0),
         ('write', 0xF3), ('read', 0xFA), ('write', 100), ('read', 0xFA),
         ('write', 0xF4), ('read', 0xFA),
@@ -405,12 +412,14 @@ def main():
     os.environ['TOS_QEMU_ARGS'] = base + f' -trace enable=ps2_* -trace enable=pckbd_kbd_read_data,file={trace}'
     os.environ['KERNEL_FAULT'] = 'mouse_id'
     ax, ay = placed((1280, 800), 1, 160, 100)
+    dragged = f'win 2 at {ax + 124},{ay + 74} size 160x100'
+    moved = f'win 2 at {ax + 132},{ay + 74} size 160x100'
     keys = ''.join([
         '\x05proc 1: ready windows\n', mon('sendkey meta_l-down'), '\x05win focus 2\n',
         move(-4000, -4000), move(ax + 84, ay + 41),
         mon('mouse_button 1'), move(100, 50), mon('mouse_button 0'),
-        f'\x05win 2 at {ax + 124},{ay + 74} size 160x100\n',
-        mon('sendkey alt-right'), f'\x05win 2 at {ax + 132},{ay + 74} size 160x100\n',
+        f'\x05{dragged}\n',
+        mon('sendkey alt-right'), f'\x05{moved}\n',
         mon('quit'),
     ])
     log = run_kernel.run(timeout=130, keys=keys, ready=('windows', 1), image=img, boot_profile=b'modern\n')
@@ -418,6 +427,9 @@ def main():
             or 'modern input: PS/2 keyboard and mouse on interrupts, no wheel' not in log):
         sys.exit('FAILED: expected reset to three-byte reports after lost wheel id')
     check_mouse_reset(trace)
+    failures = check_geometry(log, [dragged, moved])
+    if failures:
+        sys.exit('FAILED: ' + '; '.join(failures))
     print('ok   reset trace, three-byte mouse drag and keyboard move after lost wheel id')
     sys.exit(1 if failed else 0)
 

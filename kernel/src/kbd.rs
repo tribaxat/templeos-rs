@@ -176,6 +176,7 @@ pub fn modern_init(ps2: bool) -> Option<bool> {
     };
     // A controller that failed its set-up is left alone: nothing polls it.
     let wheel = if ps2 { set_up().ok() } else { None };
+    input(|ring| ring.finish_setup(wheel));
     PS2.store(wheel.is_some(), Ordering::Relaxed);
     wheel
 }

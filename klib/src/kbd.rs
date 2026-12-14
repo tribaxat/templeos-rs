@@ -259,6 +259,15 @@ impl InputRing {
         None
     }
 
+    /// Failed setup disables further reads, so a buffered modifier may never be released.
+    pub fn finish_setup(&mut self, wheel: Option<bool>) {
+        if wheel.is_none() {
+            self.len = 0;
+            self.key_gap = false;
+            self.mouse_gap = false;
+        }
+    }
+
     pub fn push(&mut self, mouse: bool, b: u8) {
         if self.len == INPUT_RING {
             self.dropped += 1;
@@ -559,6 +568,18 @@ mod tests {
         for reply in [0xFA, 0xFE] {
             let mut bytes = [(0x21, reply)].into_iter();
             assert_eq!(ring.mouse_reply(|| bytes.next()), Some(reply));
+            assert!(ring.is_empty());
+        }
+    }
+
+    #[test]
+    fn startup_modifier_requires_working_controller() {
+        for wheel in [None, Some(false), Some(true)] {
+            let mut ring = InputRing::new();
+            let mut bytes = [(1, 0x2A), (0x21, 0xFA)].into_iter();
+            assert_eq!(ring.mouse_reply(|| bytes.next()), ACK);
+            ring.finish_setup(wheel);
+            assert_eq!(ring.pop(), wheel.map(|_| (Src::Kbd, 0x2A)));
             assert!(ring.is_empty());
         }
     }
