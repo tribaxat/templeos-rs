@@ -216,7 +216,7 @@ fn main() -> u32 {
         && results(c[2], &BEFORE);
     let mut end = process_grant(0x1234, procs::GRANT_END) == E_BADHANDLE
         && process_grant(c[1], procs::GRANT_END) == E_BADHANDLE
-        && process_grant(c[0], 2) == E_INVAL
+        && process_grant(c[0], 3) == E_INVAL
         && process_grant(c[0], procs::GRANT_END) == 0
         && granted();
     end &= send(c[1], b"granted") == 0;

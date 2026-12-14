@@ -32,11 +32,14 @@ pub enum Error {
 /// A key the store knows and the rule its value meets. A later row adds its settings here.
 struct Known {
     key: &'static [u8],
+    /// What a read returns when the file has no valid value; its own rule accepts it.
+    default: &'static [u8],
     valid: fn(&[u8]) -> bool,
 }
 
 const KNOWN: &[Known] = &[Known {
     key: UTC_OFFSET,
+    default: b"0",
     valid: |v| int(v, -720, 840).is_some(),
 }];
 
@@ -87,6 +90,13 @@ pub fn get<'a>(file: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
         Some(k) if !(k.valid)(value) => None,
         _ => Some(value),
     }
+}
+
+/// What an application reads for `key` (`settings_read`): its value, or its default.
+/// `Error::Key` for a key the store does not know.
+pub fn read<'a>(file: &'a [u8], key: &[u8]) -> Result<&'a [u8], Error> {
+    let k = known(key).ok_or(Error::Key)?;
+    Ok(get(file, key).unwrap_or(k.default))
 }
 
 /// The file with `key` set to `value`. The first line of `key` takes the new value and its
@@ -225,6 +235,17 @@ mod tests {
         }
         assert!(get(&full, b"k00000").is_some());
         assert_eq!(set(&full, UTC_OFFSET, b"5"), Err(Error::Limit));
+    }
+
+    #[test]
+    fn read_gives_the_value_or_the_default_and_refuses_unknown_keys() {
+        assert_eq!(read(b"utc_offset_minutes=60", UTC_OFFSET), Ok(&b"60"[..]));
+        assert_eq!(read(b"utc_offset_minutes=9999", UTC_OFFSET), Ok(&b"0"[..]));
+        assert_eq!(read(b"", UTC_OFFSET), Ok(&b"0"[..]));
+        assert_eq!(read(b"theme=dark", b"theme"), Err(Error::Key));
+        for k in KNOWN {
+            assert!((k.valid)(k.default) && value_ok(k.default) && key_ok(k.key));
+        }
     }
 
     #[test]

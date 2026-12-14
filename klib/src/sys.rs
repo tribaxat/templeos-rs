@@ -103,6 +103,11 @@ pub const NOTIFY: u64 = 53;
 pub const SYSTEM_INSTALL: u64 = 54;
 /// Installed application names, for unconfined callers (GUI49).
 pub const APP_LIST: u64 = 55;
+/// The settings store of GUI28 (#379, docs/AD12-Shell.md#settings-store-gui28), appended to
+/// version 1: `settings_read(key, klen, buf, cap)` for every process, and `settings_write(key,
+/// klen, value, vlen)` for the supervisor or a process it granted `procs::GRANT_SETTINGS`.
+pub const SETTINGS_READ: u64 = 56;
+pub const SETTINGS_WRITE: u64 = 57;
 pub const INSTALL_PACKAGE: u64 = 1 << 62;
 /// DNS from applications (AD13, #54, docs/AD13-IP-Stack.md), appended to version 1:
 /// `dns_resolve(name, len, out)`.
@@ -381,6 +386,7 @@ mod tests {
         assert_eq!(NOTIFY, 53);
         assert_eq!(SYSTEM_INSTALL, 54);
         assert_eq!(APP_LIST, 55);
+        assert_eq!((SETTINGS_READ, SETTINGS_WRITE), (56, 57));
     }
 
     #[test]

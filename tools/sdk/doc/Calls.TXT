@@ -69,6 +69,10 @@ granted the right), 47 process_grant. 41 is not assigned.
 55   app_list(buf)          sorted installed names, each NUL-terminated, up to 2432 bytes.
                             Returns bytes copied. E_LIMIT past 64 directories or short buffer,
                             E_RIGHTS when confined. No partial results.
+56   settings_read(key, buf) a known setting's value or its default, up to 128 bytes;
+                            every process. E_INVAL for an unknown key, E_LIMIT for a short buf.
+57   settings_write(key, value)  the supervisor or a process granted right 2 by call 47,
+                            never confined (E_RIGHTS). Every window then gets event 7.
 
 Bounds of the agent's tools
 - read and doc: a window of at most 15 KiB, 4096 bytes by default.

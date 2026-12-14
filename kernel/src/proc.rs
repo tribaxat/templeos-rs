@@ -23,6 +23,7 @@ use klib::sys::*;
 use klib::{app, dsk, elf, procs, syslog, uaccess};
 use x86_64::instructions::interrupts;
 
+mod settings;
 pub(crate) mod window;
 mod workspace;
 
@@ -211,6 +212,9 @@ struct Proc {
     /// It may end others with `process_end`: the supervisor, or a process it granted
     /// `procs::GRANT_END`.
     may_end: bool,
+    /// It may write the settings store with `settings_write` (GUI28): the supervisor, or a
+    /// process it granted `procs::GRANT_SETTINGS`.
+    may_settings: bool,
 }
 
 impl Proc {
@@ -680,6 +684,7 @@ fn new_proc(
         parent: 0,
         ms: 0,
         may_end: slot == 0, // the supervisor's slot, also after a restart (GUI24)
+        may_settings: slot == 0,
     }))
 }
 
@@ -1174,6 +1179,8 @@ pub extern "sysv64" fn syscall(f: &mut SysFrame) {
         LOG_READ => log_read(a[0], a[1], a[2]),
         APP_SOURCE => workspace::app_source(a[0], a[1], a[2], a[3]),
         APP_LIST => workspace::app_list(a[0], a[1]),
+        SETTINGS_READ => settings::read(a[0], a[1], a[2], a[3]),
+        SETTINGS_WRITE => settings::write(a[0], a[1], a[2], a[3]),
         APP_PREVIOUS => workspace::app_previous(a[0], a[1]),
         APP_EXPORT => workspace::app_export(a[0], a[1], a[2], a[3]),
         UPDATE_STAGE => update_stage(a[0], a[1], a[2]),
@@ -1989,18 +1996,25 @@ fn process_end(pid: u64) -> Result<i64, i64> {
 }
 
 /// `process_grant(h, right)` (GUI26, call 47), the supervisor only: gives the process its
-/// handle `h` names the right `right`, which is `procs::GRANT_END` (`E_INVAL` otherwise).
+/// handle `h` names the right `right`, which is `procs::GRANT_END` or, since GUI28,
+/// `procs::GRANT_SETTINGS` (`E_INVAL` otherwise).
 fn process_grant(h: u64, right: u64) -> Result<i64, i64> {
     supervisor()?;
-    if right != procs::GRANT_END {
+    if right != procs::GRANT_END && right != procs::GRANT_SETTINGS {
         return Err(E_INVAL);
     }
     let k = state();
     let t = cur(k).handles.get(h, Kind::Process, handle::WAIT)?.obj as usize;
     match k.procs[t].as_deref_mut() {
         Some(p) if p.state != State::Ended => {
-            p.may_end = true;
-            log!("proc {} granted process_end", p.pid);
+            let call = if right == procs::GRANT_END {
+                p.may_end = true;
+                "process_end"
+            } else {
+                p.may_settings = true;
+                "settings_write"
+            };
+            log!("proc {} granted {call}", p.pid);
             Ok(0)
         }
         _ => Err(E_INVAL),

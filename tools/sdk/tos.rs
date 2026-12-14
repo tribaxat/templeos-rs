@@ -474,6 +474,26 @@ pub fn app_list(buf: &mut [u8]) -> i64 {
     sc(55, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0)
 }
 
+/// The settings store (GUI28, docs/AD12-Shell.md#settings-store-gui28). A value is at most
+/// this many bytes of printable ASCII.
+pub const SETTING_MAX: usize = 128;
+
+/// `settings_read` (56): the value of the known setting `key`, or its default, into `buf`; its
+/// length. Every process may read. `E_INVAL` for an unknown key, `E_LIMIT` when `buf` is
+/// shorter than the value (nothing copied).
+pub fn settings_read(key: &[u8], buf: &mut [u8]) -> i64 {
+    sc(56, key.as_ptr() as u64, key.len() as u64, buf.as_mut_ptr() as u64, buf.len() as u64)
+}
+
+/// `settings_write` (57): sets the known setting `key` to `value` on drive C, applies it and
+/// sends [`EV_SETTINGS`] to every window; 0. `E_RIGHTS` unless the caller is the supervisor or
+/// was granted the right 2 (`GRANT_SETTINGS`) with [`process_grant`], and while confined;
+/// `E_INVAL` for an unknown key or a value its rule refuses; `E_IO` when drive C cannot be
+/// written.
+pub fn settings_write(key: &[u8], value: &[u8]) -> i64 {
+    sc(57, key.as_ptr() as u64, key.len() as u64, value.as_ptr() as u64, value.len() as u64)
+}
+
 /// Window event kinds, the first `u32` of a record.
 pub const EV_KEY: u32 = 1;
 pub const EV_POINTER: u32 = 2;
@@ -484,6 +504,9 @@ pub const EV_CLOSE: u32 = 5;
 /// Mouse wheel steps over the window: pointer x, y as `i32` in content coordinates, steps as
 /// `i32`, positive toward the user (GUI9).
 pub const EV_WHEEL: u32 = 6;
+/// A setting changed (GUI28): read the values the application uses again with
+/// [`settings_read`]. A second change before the read replaces the first.
+pub const EV_SETTINGS: u32 = 7;
 /// Modifier bits of a key event, and the arrow codes: copies of `klib/src/ui.rs`'s, which
 /// `tools/fixtures/ad12/notes.rs` checks at build time.
 pub const MOD_SHIFT: u32 = 1;

@@ -491,6 +491,14 @@ py -I tools/scripts/test_ad16_policy.py
 # boot ends at its 150 s timeout with a screen dump whose hash must equal the logged one (about 8 minutes). Exit 2 means
 # not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host". The rules alone: cargo test -p klib --lib procs
 py -I tools/scripts/test_gui26_procs.py
+# GUI28 settings store (#379, docs/AD12-Shell.md#settings-store-gui28, I126): installs onto target/gui28settings/disk.img,
+# then at 1280x800 and 1920x1080 boots the modern profile twice on a copy of it: the first boot checks the default,
+# refused arguments of a culprit, the write right granted, a confined probe that reads but cannot write or open the
+# file, and one settings event per window for two writes; the second boot must read the value kept, logged by the
+# kernel at start-up. Each boot ends at its 120 s timeout with a screen dump whose hash must equal the logged one.
+# Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host". The rules alone:
+# cargo test -p klib --lib settings
+py -I tools/scripts/test_gui28_settings.py
 # GUI36 (#387). Use --host for the viewer and controlled window event tests alone.
 # The full run also installs a disposable desktop with a synthetic fault fixture,
 # launches Logs from Eve and the shell, and checks its initial filter and minimum

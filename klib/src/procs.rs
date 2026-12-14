@@ -33,6 +33,9 @@ pub const DRIVE_C: u32 = 1;
 pub const NET: u32 = 2;
 /// `process_grant`'s right: the process may end others with `process_end`.
 pub const GRANT_END: u64 = 1;
+/// `process_grant`'s right of GUI28: the process may write the settings store with
+/// `settings_write` while not confined.
+pub const GRANT_SETTINGS: u64 = 2;
 /// `sys`'s errors as literals, since applications include this file without `sys` (asserted
 /// in the tests).
 const E_RIGHTS: i64 = -4;

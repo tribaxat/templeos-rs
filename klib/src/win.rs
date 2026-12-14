@@ -349,11 +349,14 @@ pub enum Event {
         y: i32,
         dz: i32,
     },
+    /// A setting of the settings store changed (GUI28); the owner reads the values it uses
+    /// again with `settings_read`.
+    Settings,
 }
 
 impl Event {
     /// The record the kernel copies out: four little-endian `u32`, the kind (1 key, 2 pointer,
-    /// 3 focus, 4 resize, 5 close, 6 wheel) and its fields in the order above.
+    /// 3 focus, 4 resize, 5 close, 6 wheel, 7 settings) and its fields in the order above.
     pub fn record(self) -> [u8; EVENT_SIZE] {
         let f = match self {
             Event::Key { code, mods } => [1, code, mods, 0],
@@ -362,6 +365,7 @@ impl Event {
             Event::Resize { w, h } => [4, w, h, 0],
             Event::Close => [5, 0, 0, 0],
             Event::Wheel { x, y, dz } => [6, x as u32, y as u32, dz as u32],
+            Event::Settings => [7, 0, 0, 0],
         };
         let mut r = [0; EVENT_SIZE];
         for (d, v) in r.as_chunks_mut::<4>().0.iter_mut().zip(f) {
@@ -599,7 +603,7 @@ impl Window {
 
     /// Queues `e`. A press keeps its own slot. Subsequent motion with the same buttons
     /// costs one more slot. A wheel event adds its steps to a queued last one.
-    /// A resize replaces any queued resize, and a close request replaces any queued one.
+    /// A resize, a close request or a settings change replaces any queued one of its kind.
     /// Returns whether the event was admitted. Only polling removes a transition.
     fn push(&mut self, e: Event, kind: QueueKind) -> bool {
         if let Event::Pointer { buttons, .. } = e
@@ -630,7 +634,7 @@ impl Window {
             (*lx, *ly, *ld) = (x, y, ld.saturating_add(dz));
             return true;
         }
-        if matches!(e, Event::Resize { .. } | Event::Close) {
+        if matches!(e, Event::Resize { .. } | Event::Close | Event::Settings) {
             let kind = core::mem::discriminant(&e);
             self.queue
                 .retain(|(q, _)| core::mem::discriminant(q) != kind);
@@ -638,7 +642,10 @@ impl Window {
         if self.queue.len() == QUEUE {
             self.dropped = self.dropped.saturating_add(1);
             if kind != QueueKind::Release
-                && !matches!(e, Event::Focus(_) | Event::Resize { .. } | Event::Close)
+                && !matches!(
+                    e,
+                    Event::Focus(_) | Event::Resize { .. } | Event::Close | Event::Settings
+                )
             {
                 return false;
             }
@@ -2002,6 +2009,14 @@ impl Desk {
             .is_none_or(|w| !w.queue.is_empty())
     }
 
+    /// Tells every window that a setting changed (GUI28): one `Event::Settings` each, which
+    /// replaces one still queued.
+    pub fn settings_changed(&mut self) {
+        for slot in 0..self.wins.len() {
+            self.send(slot, Event::Settings);
+        }
+    }
+
     fn send(&mut self, slot: usize, e: Event) {
         self.enqueue(slot, e, QueueKind::Other);
     }
@@ -3137,6 +3152,24 @@ mod tests {
 
     fn events(d: &mut Desk, slot: usize) -> Vec<Event> {
         core::iter::from_fn(|| d.event(slot)).collect()
+    }
+
+    #[test]
+    fn a_settings_change_reaches_every_window_once() {
+        let mut d = desk();
+        let a = d.create(1, 100, 50).unwrap();
+        let b = d.create(2, 100, 50).unwrap();
+        events(&mut d, a);
+        events(&mut d, b);
+        d.settings_changed();
+        d.settings_changed(); // a second change before a read replaces the first
+        assert!(d.pending(a) && d.pending(b));
+        assert_eq!(events(&mut d, a), [Event::Settings]);
+        assert_eq!(events(&mut d, b), [Event::Settings]);
+        assert_eq!(
+            Event::Settings.record(),
+            [7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        );
     }
 
     #[test]

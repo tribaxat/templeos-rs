@@ -224,7 +224,7 @@ unsafe fn write_all(
 ///
 /// # Safety
 /// `cx` is `disk`'s context.
-unsafe fn mkdirs(cx: &dsk::Ctx, dir: &[u8]) -> Result<(), dsk::Throw> {
+pub(super) unsafe fn mkdirs(cx: &dsk::Ctx, dir: &[u8]) -> Result<(), dsk::Throw> {
     // SAFETY: the caller's; a context made is deleted.
     unsafe {
         let dirc = dsk::dir_context_new(cx, dir, false, true, false)?;

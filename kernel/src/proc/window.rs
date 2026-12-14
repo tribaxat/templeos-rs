@@ -120,10 +120,23 @@ pub fn init(i8042: bool, live: bool) {
 
 /// Once drive C has mounted, before the first desktop frame.
 pub fn init_clock() {
-    let settings = super::read_file(b"C:/Modern/Settings.TXT", 4096).unwrap_or_default();
+    let settings =
+        super::read_file(klib::settings::PATH, klib::settings::FILE_MAX).unwrap_or_default();
     if let Some(s) = svc() {
         s.utc_offset = klib::date::utc_offset(&settings);
+        log!("settings: utc offset {} minutes", s.utc_offset);
         s.update_clock();
+    }
+}
+
+/// A settings change written to drive C (GUI28): the desk's own values follow the new file,
+/// and every window is told.
+pub(super) fn settings_changed(settings: &[u8]) {
+    if let Some(s) = svc() {
+        s.utc_offset = klib::date::utc_offset(settings);
+        log!("settings: utc offset {} minutes", s.utc_offset);
+        s.update_clock();
+        s.desk.settings_changed();
     }
 }
 
