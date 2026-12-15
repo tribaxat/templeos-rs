@@ -1,7 +1,7 @@
 //! GUI27 (#378). The task manager: a sortable table of `process_list` (GUI26), the totals of
 //! `system_totals` as numbers with short histories, and `End task` behind a confirmation. A
 //! process with a window marked not responding (GUI4) shows `(not responding)`. Only a copy
-//! the session started (Ctrl+Shift+Esc or the launcher) holds the right to end others.
+//! the session started with Ctrl+Shift+Esc holds the right to end others.
 #![cfg_attr(not(test), no_std, no_main)]
 #![allow(dead_code)]
 extern crate alloc;
@@ -115,11 +115,21 @@ fn choose(sorted: (usize, bool), col: usize) -> (usize, bool) {
     }
 }
 
-/// The cell text of `r` in column `col`.
+/// Keep the full hung mark even when the name needs clipping in the proportional face.
+fn hung_name(name: &[u8], room: i64, width: impl Fn(&[u8]) -> i64) -> Vec<u8> {
+    let mark = b" (not responding)";
+    let available = room - width(mark);
+    let mut n = name.len();
+    while n > 0 && width(&name[..n]) > available {
+        n -= 1;
+    }
+    [&name[..n], mark].concat()
+}
+
+/// The cell text before marking a hung process.
 fn cell(r: &Row, col: usize) -> Vec<u8> {
     let e = &r.e;
     match col {
-        0 if e.flags & procs::HUNG != 0 => [e.name(), b" (not responding)"].concat(),
         0 => e.name().to_vec(),
         1 => format!("{}", e.pid).into_bytes(),
         2 => match e.state {
@@ -491,8 +501,12 @@ mod app {
                 }
                 let hung = r.e.flags & procs::HUNG != 0;
                 for &(i, x, cw) in &columns {
-                    let colour = if hung && i == 0 { 0xFF9988 } else { ui::FG };
-                    put(&mut c, x, y + 2, cw, &cell(r, i), COLUMNS[i].2, colour);
+                    if hung && i == 0 {
+                        let name = hung_name(r.e.name(), (cw - 8) / 8 * 8, |s| c.width(s));
+                        put(&mut c, x, y + 2, cw, &name, false, 0xFF9988);
+                    } else {
+                        put(&mut c, x, y + 2, cw, &cell(r, i), COLUMNS[i].2, ui::FG);
+                    }
                 }
             }
             c.text(
@@ -859,7 +873,12 @@ mod tests {
         );
         r.e.flags = procs::HUNG;
         r.e.state = procs::BLOCKED;
-        assert_eq!(cell(&r, 0), b"Spin (not responding)");
+        let width = |s: &[u8]| s.len() as i64 * 8;
+        assert_eq!(hung_name(r.e.name(), 176, width), b"Spin (not responding)");
+        assert_eq!(
+            hung_name(&[b'W'; 37], 176, width),
+            b"WWWWW (not responding)"
+        );
         assert_eq!(cell(&r, 2), b"Waiting");
         assert_eq!(bytes(0), b"0 KiB");
         assert_eq!(bytes(1), b"1 KiB");

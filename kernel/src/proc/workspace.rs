@@ -447,17 +447,8 @@ pub(super) fn refresh_apps() {
     // SAFETY: As for proc::state, no interrupt handler or other core accesses this
     // snapshot, and app_list never holds a reference across a process switch.
     unsafe { CATALOGUE = snapshot };
-    // Keep the Agent button reachable even before provisioning or with a full launcher.
-    if product_session()
-        && !ok
-            .iter()
-            .take(klib::win::APPS_MAX)
-            .any(|n| n == klib::win::AGENT_PANEL)
-    {
-        ok.truncate(klib::win::APPS_MAX - 1);
-        ok.push(klib::win::AGENT_PANEL.to_vec());
-    }
-    super::window::set_apps(ok);
+    // Only the display list is filtered. The snapshot above still includes Tasks.
+    super::window::set_apps(ok, product_session());
 }
 
 /// `app_install(project, len, index)`, the supervisor only: installs image `index` of

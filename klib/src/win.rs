@@ -1117,15 +1117,21 @@ impl Desk {
         self.history.front().map_or(&[], |n| n.body.as_slice())
     }
 
-    /// The installed applications the launcher lists, at most `APPS_MAX`.
-    pub fn set_apps(&mut self, mut apps: Vec<Vec<u8>>) {
+    /// Build the launcher rows. Report whether any visible application did not fit.
+    pub fn set_apps(&mut self, mut apps: Vec<Vec<u8>>, product: bool) -> bool {
         apps.retain(|a| a != TASKS); // Ctrl+Shift+Esc opens it; it takes no launcher row
+        // Keep the product's Agent button reachable even before provisioning.
+        if product && !apps.iter().take(APPS_MAX).any(|n| n == AGENT_PANEL) {
+            apps.insert(apps.len().min(APPS_MAX - 1), AGENT_PANEL.to_vec());
+        }
+        let more = apps.len() > APPS_MAX;
         apps.truncate(APPS_MAX);
         self.damage_shell();
         self.apps = apps;
         self.launcher.r = launcher_list(self.apps.len());
         self.launcher.set_items(self.apps.clone());
         self.damage_shell();
+        more
     }
 
     pub fn set_notice(&mut self, text: &[u8]) {
@@ -1907,14 +1913,20 @@ impl Desk {
         // Centred above the panel, each next window 24 pixels lower right, eight in a cycle.
         let at = i64::from((self.next_id - 1) % 8) * 24;
         let (ow, oh) = (w as i64 + 2 * BORDER, h as i64 + TITLE + BORDER);
+        let (dx, dy) = (self.w - ow, self.h - PANEL - oh);
+        let (mut x, mut y) = ((dx / 2 + at).max(8), (dy / 2 + at).max(8));
+        if dx >= 0 && dy >= 0 {
+            x = x.min(dx);
+            y = y.min(dy);
+        }
         self.wins[slot] = Some(Window {
             id: self.next_id,
             owner,
             parent: child.map(|c| c.0),
             offset: child.map_or((0, 0), |c| c.2),
             kind: child.map_or(0, |c| c.1),
-            x: ((self.w - ow) / 2 + at).max(8),
-            y: ((self.h - PANEL - oh) / 2 + at).max(8),
+            x,
+            y,
             w,
             h,
             px,
@@ -3294,6 +3306,24 @@ mod tests {
         assert_eq!((d.window(c).unwrap().x, d.window(c).unwrap().y), (8, 8));
     }
 
+    #[test]
+    fn cascade_respects_the_work_area_only_when_the_frame_fits() {
+        let mut d = Desk::new(1920, 1080, 2);
+        for _ in 0..7 {
+            let slot = d.create(1, 20, 20).unwrap();
+            d.close(slot);
+        }
+        let slot = d.create(1, 760, 420).unwrap();
+        assert_eq!(d.window(slot).unwrap().outer(), (194, 65, 766, 447));
+        d.close(slot);
+        for (w, h, x, y) in [(954, 485, 0, 0), (953, 484, 1, 1), (955, 485, 48, 48)] {
+            let slot = d.create(1, w, h).unwrap();
+            let win = d.window(slot).unwrap();
+            assert_eq!((win.x, win.y), (x, y));
+            d.close(slot);
+        }
+    }
+
     fn events(d: &mut Desk, slot: usize) -> Vec<Event> {
         core::iter::from_fn(|| d.event(slot)).collect()
     }
@@ -4355,7 +4385,7 @@ mod tests {
         assert!(events(&mut d, a).is_empty() && events(&mut d, b).is_empty());
         // Twelve applications in a launcher of eight rows: the wheel over it scrolls the list.
         let apps: Vec<Vec<u8>> = (0..12u8).map(|i| vec![b'A' + i]).collect();
-        d.set_apps(apps);
+        d.set_apps(apps, false);
         d.key(u32::from(b' '), ALT);
         d.pointer(-1000, -1000, 0);
         d.pointer(10, 400, 0);
@@ -4498,7 +4528,7 @@ mod tests {
     /// A desk with the launcher's three applications and windows a (owner 1) and b (owner 2).
     fn shell_desk() -> (Desk, usize, usize) {
         let mut d = desk();
-        d.set_apps(names(&[b"Gone", b"Notes", b"Pad"]));
+        d.set_apps(names(&[b"Gone", b"Notes", b"Pad"]), false);
         let a = d.create(1, 40, 20).unwrap();
         let b = d.create(2, 40, 20).unwrap();
         events(&mut d, a);
@@ -4630,13 +4660,13 @@ mod tests {
         assert_eq!(core::iter::from_fn(|| d.take_launch()).count(), LAUNCH_MAX);
         assert_eq!(d.notice(), b"launches are waiting");
         // No applications: Enter launches nothing.
-        d.set_apps(Vec::new());
+        d.set_apps(Vec::new(), false);
         d.key(u32::from(b' '), ALT);
         d.key(u32::from(b'\n'), 0);
         assert_eq!(d.take_launch(), None);
         d.set_notice(&[b'x'; 100]);
         assert_eq!(d.notice().len(), NOTICE_MAX);
-        d.set_apps(vec![b"x".to_vec(); 40]);
+        assert!(d.set_apps(vec![b"x".to_vec(); 40], false));
         assert_eq!(d.apps().len(), APPS_MAX);
     }
 
@@ -4709,7 +4739,7 @@ mod tests {
     #[test]
     fn agent_opens_the_installed_panel() {
         let (mut d, a, _) = shell_desk();
-        d.set_apps(names(&[b"AgentPanel", b"Notes"]));
+        d.set_apps(names(&[b"AgentPanel", b"Notes"]), false);
         d.set_focus(Some(a));
         // By keyboard: Left from Apps wraps to `Agent`; its launch is queued, no area opens.
         d.key(u32::from(b'p'), ALT);
@@ -4727,7 +4757,7 @@ mod tests {
             (None, Some(AGENT_PANEL))
         );
         // Removed again: the placeholder.
-        d.set_apps(names(&[b"Notes"]));
+        d.set_apps(names(&[b"Notes"]), false);
         d.key(u32::from(b'p'), ALT);
         d.key(K_LEFT, 0);
         d.key(u32::from(b'\n'), 0);
@@ -7149,6 +7179,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn product_launcher_reserves_agent_after_hiding_tasks() {
+        let mut d = desk();
+        let mut apps = vec![TASKS.to_vec()];
+        apps.extend((0..14).map(|i| vec![b'A' + i]));
+        apps.push(b"Settings".to_vec());
+        assert!(!d.set_apps(apps.clone(), true));
+        assert_eq!(d.apps().len(), APPS_MAX);
+        assert_eq!(&d.apps()[14..], names(&[b"Settings", AGENT_PANEL]));
+        d.launch(14);
+        assert_eq!(d.take_launch().as_deref(), Some(&b"Settings"[..]));
+        apps.insert(1, AGENT_PANEL.to_vec());
+        assert!(!d.set_apps(apps, true));
+        assert_eq!(d.apps()[0], AGENT_PANEL);
+        assert_eq!(d.apps()[15], b"Settings");
+    }
+
     /// GUI27: Ctrl+Shift+Esc queues the task manager even when the launcher does not list it,
     /// closes the launcher and reaches no window; other modifiers on Esc stay the window's.
     #[test]
@@ -7158,11 +7205,11 @@ mod tests {
         // The launcher never lists it, so sixteen others still fit.
         let mut many: Vec<Vec<u8>> = (0..APPS_MAX).map(|i| alloc::vec![b'a' + i as u8]).collect();
         many.insert(0, TASKS.to_vec());
-        d.set_apps(many);
+        assert!(!d.set_apps(many, false));
         assert!(d.apps().len() == APPS_MAX && !d.apps().iter().any(|a| a == TASKS));
         d.key(0x1B, CTRL | SHIFT);
         assert_eq!(d.take_launch(), Some(TASKS.to_vec()));
-        d.set_apps(names(&[b"Gone", b"Notes", b"Pad"]));
+        d.set_apps(names(&[b"Gone", b"Notes", b"Pad"]), false);
         d.key(u32::from(b' '), ALT);
         d.key(0x1B, CTRL | SHIFT);
         assert_eq!((d.chrome(), d.take_launch()), (None, Some(TASKS.to_vec())));

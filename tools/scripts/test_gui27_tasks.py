@@ -18,7 +18,8 @@ import distribution as dist
 import mkimage
 import run_kernel
 import test_install as install
-from test_display import ppm
+from test_ad11_windows import mon, move
+from test_display import BORDER, PANEL, TITLE, placed, ppm
 
 ROOT = dist.ROOT
 OUT = ROOT / 'target/gui27'
@@ -62,10 +63,17 @@ def capture(shot):
     return f'\x01\x02screendump {shot.as_posix()}\n'
 
 
-def scenario(shots):
+def scenario(shots, size, scale):
     # Session 1, Term 2 and its shell 3 precede Spin 4 and Tasks 5. Sorted by name the rows
     # read session, shell, spin, tasks, term; Tasks starts on the session's row.
     hung = '\x05proc 5: tasks sort 0+ sel 4 rows 5 end 1 hung 4\n'
+    # After the three confirmations and Logs, Tasks reopens as window 8.
+    x, y = placed(size, scale, 760, 420, 8)
+
+    def click(dx, dy):
+        return (move(-4000, -4000) + move(x + dx, y + dy) + '\x01'
+                + mon('mouse_button 1') + mon('mouse_button 0'))
+
     return ('\x01' + launch('Spin') + '\x05proc 4: spin spinning\n'
             + key('meta_l-w') + '\x05win not responding \n'
             + key('ctrl-shift-esc') + '\x05proc 1: launch Tasks\n'
@@ -78,11 +86,16 @@ def scenario(shots):
             + '\x05proc 5: tasks sort 0+ sel 5 rows 4 end 0 hung none\n' + capture(shots['ended'])
             + key('esc') + '\x05proc 5 exit 0\n'
             + launch('Logs') + '\x05proc 6: logs page 1 matches \n'
-            + key('ctrl-shift-esc') + '\x05proc 7: tasks sort \n' + capture(shots['again'])
-            + key('esc') + '\x05proc 7 exit 0\n\x01\x02quit\n')
+            + key('ctrl-shift-esc') + '\x05proc 7: tasks sort \n'
+            + '1' + key('up') + '\x05proc 7: tasks sort 0+ sel 6 rows 5 end 1 hung none\n'
+            + capture(shots['again'])
+            # Click End task for Logs, cancel it, then click the title bar's close button.
+            + click(BORDER + 760 - 74, TITLE + 420 - 26) + '\x05win 9 title End task\n'
+            + key('esc') + '\x05proc 7: tasks end 6 cancelled\n'
+            + click(BORDER + 760 - 12, TITLE // 2) + '\x05proc 7 exit 0\n\x01\x02quit\n')
 
 
-def check(log, shots, size):
+def check(log, shots, size, scale):
     assert 'proc 4: spin culprit ok' in log, 'culprit'
     assert not any(s in log for s in ('panic', 'halted', 'proc.deadlock', 'grant Tasks failed',
                                       'spin culprit fail'))
@@ -97,6 +110,14 @@ def check(log, shots, size):
     assert set(marks.findall(log)) == {'4', 'none'}, marks.findall(log)
     after = marks.findall(log[log.index('proc 4 ended by proc 5'):])
     assert after and set(after) == {'none'}, after
+    assert 'proc 7: tasks end 6 cancelled' in log and 'proc 6 exit' not in log
+    [(x, y)] = re.findall(r'^win 8 at (\d+),(\d+) size 760x420', log, re.M)
+    x, y = int(x), int(y)
+    assert (x, y) == placed(size, scale, 760, 420, 8)
+    right = x + 760 + 2 * BORDER
+    bottom = y + TITLE + 420 + BORDER
+    assert x >= 0 and right * scale <= size[0], (x, right)
+    assert y >= 0 and (bottom + PANEL) * scale <= size[1], (y, bottom)
     for name, path in shots.items():
         w, h, px = ppm(path)
         assert (w, h) == size, (name, w, h)
@@ -104,7 +125,15 @@ def check(log, shots, size):
             assert px.count(HUNG) > 10, f'{name}: no (not responding) row'
         else:
             assert px.count(HUNG) == 0, f'{name}: a row is still marked'
-    print(f'ok {size[0]}x{size[1]}: culprit, hung spinner, two refusals, end, Logs and reopen')
+        if name == 'again':
+            # All three title glyphs must be visible on the focused frame.
+            for button in range(3):
+                left = (right - BORDER - 3 - 18 * (button + 1)) * scale
+                top = (y + 3) * scale
+                assert any(b'\xe8\xea\xee' in px[i:i + 54 * scale] for i in
+                           (3 * (row * w + left) for row in range(top, top + 18 * scale))), button
+    print(f'ok {size[0]}x{size[1]}: culprit, spinner, two refusals, end, Logs, '
+          f'reopen frame ({x},{y}) to ({right},{bottom}), End task cancelled and title close')
 
 
 def main():
@@ -127,12 +156,12 @@ def main():
         shots = {name: OUT / f'{name}{scale}.ppm' for name in ('table', 'confirm', 'ended', 'again')}
         for path in shots.values():
             path.unlink(missing_ok=True)
-        log = run_kernel.run(timeout=120, keys=scenario(shots), ready=('session', 1),
+        log = run_kernel.run(timeout=120, keys=scenario(shots, size, scale), ready=('session', 1),
                              image=image, boot_profile=b'modern\n', boot_display=display)
         (OUT / f'scale{scale}.log').write_text(log, encoding='utf-8', newline='\n')
         if 'refused: CPU lacks' in log:
             raise SystemExit(2)
-        check(log, shots, size)
+        check(log, shots, size, scale)
 
 
 if __name__ == '__main__':

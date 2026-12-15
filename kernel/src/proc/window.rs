@@ -558,12 +558,10 @@ fn names(apps: &[Vec<u8>]) -> String {
 }
 
 /// The launcher's installed applications, from `workspace::refresh_apps`.
-pub fn set_apps(apps: Vec<Vec<u8>>) {
+pub fn set_apps(apps: Vec<Vec<u8>>, product: bool) {
     if let Some(s) = svc() {
-        log!("shell apps: {}", names(&apps));
-        let listed = apps.iter().filter(|a| *a != klib::win::TASKS).count();
-        let more = listed > klib::win::APPS_MAX;
-        s.desk.set_apps(apps);
+        let more = s.desk.set_apps(apps, product);
+        log!("shell apps: {}", names(s.desk.apps()));
         if more {
             s.desk.set_notice(b"more apps than the launcher lists");
             log!("shell notice more apps than the launcher lists");
