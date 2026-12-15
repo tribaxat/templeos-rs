@@ -207,24 +207,80 @@ pub fn unique_disk<T>(mut candidates: impl Iterator<Item = T>) -> Result<T, &'st
     Ok(disk)
 }
 
+/// The runtime PCI driver addresses segment zero only.
+#[cfg(any(test, target_os = "uefi"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Namespace {
+    pub controller: crate::pci::Bdf,
+    pub nsid: u32,
+}
+
+#[cfg(any(test, target_os = "uefi"))]
+impl Namespace {
+    pub fn firmware(
+        segment: usize,
+        bus: usize,
+        device: usize,
+        function: usize,
+        nsid: u32,
+    ) -> Option<Self> {
+        if segment != 0 || matches!(nsid, 0 | u32::MAX) {
+            return None;
+        }
+        let controller = crate::pci::Bdf::new(
+            bus.try_into().ok()?,
+            device.try_into().ok()?,
+            function.try_into().ok()?,
+        )
+        .ok()?;
+        Some(Self { controller, nsid })
+    }
+}
+
+#[cfg(any(test, target_os = "uefi"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DisplayDisk {
+    pub guid: [u8; 16],
+    pub namespace: Namespace,
+}
+
+/// Return the GUID for the AD19 recheck only if C is the driver's mounted
+/// namespace on the controller selected by firmware. Check before deciding
+/// whether the requested setting changes any bytes.
+#[cfg(any(test, target_os = "uefi"))]
+pub fn save_guid<T: Eq>(
+    admitted: Option<DisplayDisk>,
+    mounted: Option<(Namespace, T)>,
+    drive_c: T,
+) -> Option<[u8; 16]> {
+    let disk = admitted?;
+    let (namespace, device) = mounted?;
+    (disk.namespace == namespace && device == drive_c).then_some(disk.guid)
+}
+
 /// Only a unique firmware match can supply the identity used by call 57.
 /// The ESP override and the availability of the file affect this boot's
 /// mode, independently of whether a subsequent save can target the disk.
+#[cfg(any(test, target_os = "uefi"))]
 pub struct BootChoice {
     pub request: Result<Option<Request>, &'static str>,
-    pub save_disk: Option<[u8; 16]>,
+    pub save_disk: Option<DisplayDisk>,
 }
 
+#[cfg(any(test, target_os = "uefi"))]
 pub fn boot_choice<T>(
     disk: [u8; 16],
-    selected: Result<T, &'static str>,
+    selected: Result<(Namespace, T), &'static str>,
     esp: Result<Option<Request>, &'static str>,
     read: impl FnOnce(T) -> Result<Option<Request>, &'static str>,
 ) -> BootChoice {
     BootChoice {
-        save_disk: selected.is_ok().then_some(disk),
+        save_disk: selected.as_ref().ok().map(|&(namespace, _)| DisplayDisk {
+            guid: disk,
+            namespace,
+        }),
         request: match esp {
-            Ok(None) => selected.and_then(read),
+            Ok(None) => selected.and_then(|(_, target)| read(target)),
             other => other,
         },
     }
@@ -823,26 +879,59 @@ mod tests {
 
     #[test]
     fn display_save_requires_admission_even_with_an_override() {
-        let disk = [7; 16];
+        let namespace = Namespace::firmware(0, 0, 2, 0, 1).unwrap();
+        let disk = DisplayDisk {
+            guid: [7; 16],
+            namespace,
+        };
         let esp = parse_display(b"1024x768").map(Some);
         let saved = parse_display(b"1920x1080@2").map(Some);
         for count in 0..=2 {
             let expected = (count == 1).then_some(disk);
-            let selected = unique_disk(0..count);
-            let choice = boot_choice(disk, selected, esp, |_| panic!("override must skip C"));
+            let selected = unique_disk((0..count).map(|n| (namespace, n)));
+            let choice = boot_choice(disk.guid, selected, esp, |_| panic!("override must skip C"));
             assert_eq!(choice.request, esp);
             assert_eq!(choice.save_disk, expected);
 
-            let choice = boot_choice(disk, selected, Ok(None), |_| saved);
+            let choice = boot_choice(disk.guid, selected, Ok(None), |_| saved);
             assert_eq!(choice.save_disk, expected);
             assert_eq!(choice.request, selected.and(saved));
         }
-        let deferred = boot_choice(disk, unique_disk(0..1), Ok(None), |_| Err("needs replay"));
+        let selected = Ok((namespace, ()));
+        let deferred = boot_choice(disk.guid, selected, Ok(None), |_| Err("needs replay"));
         assert_eq!(deferred.request, Err("needs replay"));
         assert_eq!(deferred.save_disk, Some(disk));
-        let missing = boot_choice(disk, unique_disk(0..1), Ok(None), |_| Ok(None));
+        let missing = boot_choice(disk.guid, selected, Ok(None), |_| Ok(None));
         assert_eq!(missing.request, Ok(None));
         assert_eq!(missing.save_disk, Some(disk));
+    }
+
+    #[test]
+    fn display_save_binds_controller_namespace_and_drive() {
+        let ns = Namespace::firmware(0, 1, 2, 3, 1).unwrap();
+        let disk = DisplayDisk {
+            guid: [7; 16],
+            namespace: ns,
+        };
+        let mounted = Some((ns, 42));
+        assert_eq!(save_guid(Some(disk), mounted, 42), Some(disk.guid));
+        assert_eq!(save_guid(None, mounted, 42), None);
+        assert_eq!(save_guid(Some(disk), None, 42), None);
+        assert_eq!(save_guid(Some(disk), mounted, 43), None);
+        for (bus, dev, fun, id) in [(0, 2, 3, 1), (1, 3, 3, 1), (1, 2, 4, 1), (1, 2, 3, 2)] {
+            let other = Namespace::firmware(0, bus, dev, fun, id).unwrap();
+            assert_eq!(save_guid(Some(disk), Some((other, 42)), 42), None);
+        }
+        for (seg, bus, dev, fun, id) in [
+            (1, 1, 2, 3, 1),
+            (0, 65537, 2, 3, 1),
+            (0, 1, 32, 3, 1),
+            (0, 1, 2, 8, 1),
+            (0, 1, 2, 3, 0),
+            (0, 1, 2, 3, u32::MAX),
+        ] {
+            assert_eq!(Namespace::firmware(seg, bus, dev, fun, id), None);
+        }
     }
 
     #[test]

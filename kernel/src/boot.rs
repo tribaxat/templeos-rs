@@ -6,7 +6,7 @@ use klib::update::{self, HANDOVER_LEN, Handover};
 use uefi::boot::{self, AllocateType, MemoryType};
 use uefi::mem::memory_map::{MemoryMap, MemoryMapOwned};
 use uefi::proto::console::gop::{GraphicsOutput, ModeInfo, PixelFormat};
-use uefi::proto::device_path::{DevicePath, DeviceSubType, DeviceType};
+use uefi::proto::device_path::{DevicePath, messaging::NvmeNamespace};
 use uefi::proto::loaded_image::LoadedImage;
 use uefi::proto::media::file::{File, FileAttribute, FileMode, RegularFile};
 use uefi::proto::{ProtocolPointer, unsafe_protocol};
@@ -52,7 +52,7 @@ pub struct BootInfo {
     /// Set in the modern profile only; the compatibility profile keeps the firmware's mode.
     pub display: Option<Display>,
     /// Display-specific admission. An AD19 handover alone cannot grant it.
-    pub display_disk: Option<[u8; 16]>,
+    pub display_disk: Option<display::DisplayDisk>,
     /// The final firmware memory map. Every descriptor is page aligned and does not wrap.
     pub map: MemoryMapOwned,
     /// End of the highest RAM descriptor.
@@ -213,36 +213,55 @@ fn protocol<P: ProtocolPointer + ?Sized>(handle: uefi::Handle) -> Option<boot::S
     unsafe { boot::open_protocol::<P>(params, boot::OpenProtocolAttributes::GetProtocol) }.ok()
 }
 
-// UEFI 2.10 section 14.4, PCI I/O prefix through Pci.Read, as in select.
+// UEFI 2.10 section 14.4, EFI_PCI_IO_PROTOCOL through GetLocation.
 #[repr(C)]
 #[unsafe_protocol("4cf5b200-68b8-4ca5-9eec-b23e3f50029a")]
 struct PciIo {
     prefix: [usize; 6],
     read: unsafe extern "efiapi" fn(*mut PciIo, u32, u32, usize, *mut u32) -> uefi::Status,
+    // Pci.Write, CopyMem, Map, Unmap, AllocateBuffer, FreeBuffer, Flush.
+    before_location: [usize; 7],
+    get_location: unsafe extern "efiapi" fn(
+        *mut PciIo,
+        *mut usize,
+        *mut usize,
+        *mut usize,
+        *mut usize,
+    ) -> uefi::Status,
 }
 
-fn qemu_namespace(mut path: &DevicePath) -> bool {
-    let Ok(handle) = boot::locate_device_path::<PciIo>(&mut path) else {
-        return false;
-    };
+fn qemu_namespace(mut path: &DevicePath) -> Option<display::Namespace> {
+    let handle = boot::locate_device_path::<PciIo>(&mut path).ok()?;
     let mut nodes = path.node_iter();
-    if nodes.next().map(|n| n.full_type())
-        != Some((
-            DeviceType::MESSAGING,
-            DeviceSubType::MESSAGING_NVME_NAMESPACE,
-        ))
-        || nodes.next().is_some()
-    {
-        return false;
+    let ns: &NvmeNamespace = nodes.next()?.try_into().ok()?;
+    if nodes.next().is_some() {
+        return None;
     }
-    let Some(mut pci) = protocol::<PciIo>(handle) else {
-        return false;
-    };
+    let mut pci = protocol::<PciIo>(handle)?;
     let mut id = 0;
     // SAFETY: the protocol's Pci.Read reads one Uint32 at PCI offset zero
     // into the aligned local, with the protocol itself as This.
     let status = unsafe { (pci.read)(&mut *pci, 2, 0, 1, &mut id) };
-    status.is_success() && id == 0x0010_1b36
+    if !status.is_success() || id != 0x0010_1b36 {
+        return None;
+    }
+    let (mut segment, mut bus, mut device, mut function) =
+        (usize::MAX, usize::MAX, usize::MAX, usize::MAX);
+    // SAFETY: this is the same open PCI I/O protocol as Pci.Read. GetLocation
+    // takes This and four distinct, writable UINTN outputs, valid for this call.
+    let status = unsafe {
+        (pci.get_location)(
+            &mut *pci,
+            &mut segment,
+            &mut bus,
+            &mut device,
+            &mut function,
+        )
+    };
+    if !status.is_success() {
+        return None;
+    }
+    display::Namespace::firmware(segment, bus, device, function, ns.namespace_identifier())
 }
 
 /// Match the selector's GUID and independently validate each whole QEMU
@@ -271,9 +290,7 @@ fn installed_display(
         .unwrap_or_default();
     let candidates = all.iter().filter_map(|&handle| {
         let path = protocol::<DevicePath>(handle)?;
-        if !qemu_namespace(&path) {
-            return None;
-        }
+        let namespace = qemu_namespace(&path)?;
         let mut blk = protocol::<BlockIO>(handle)?;
         let media = blk.media();
         if media.is_logical_partition()
@@ -286,7 +303,7 @@ fn installed_display(
         let last = media.last_block();
         let id = media.media_id();
         let layout = display::display_disk(disk, last, |at, out| read(&mut blk, id, at, out))?;
-        Some((layout, blk, id))
+        Some((namespace, (layout, blk, id)))
     });
     let selected = display::unique_disk(candidates);
     display::boot_choice(*disk, selected, esp, |(layout, mut blk, id)| {

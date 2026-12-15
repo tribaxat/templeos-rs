@@ -246,7 +246,7 @@ struct Img {
 
 struct Kernel {
     settings: settings::Settings,
-    display_disk: Option<[u8; 16]>,
+    display_disk: Option<klib::display::DisplayDisk>,
     next_display: Option<klib::display::Request>,
     procs: [Option<Box<Proc>>; MAX_PROCS],
     chans: Chans,
@@ -2116,10 +2116,6 @@ fn settings_write(ptr: u64, len: u64) -> Result<i64, i64> {
         if !value.contains(&b'@') || !crate::display::supported(r) {
             return Err(E_INVAL);
         }
-        // Require the unique Display probe match even for a no-op, then
-        // recheck the mounted disk against that identity using AD19.
-        let guid = state().display_disk.ok_or(E_IO)?;
-        on_load_stack(|| crate::nvme::update_io(&guid, None, |_| ()).map_err(|_| E_IO))?;
         (DISPLAY_PATH, state().next_display != Some(r), Some(r))
     } else {
         let change = settings::change(line)?;
@@ -2130,12 +2126,16 @@ fn settings_write(ptr: u64, len: u64) -> Result<i64, i64> {
         };
         (path, new.apply(change)?, None)
     };
+    let admitted = state().display_disk;
     // SAFETY: disk supplies Adam's locked context. The device stays mounted
     // throughout this call and both path and data are kernel-owned.
     disk(|cx| unsafe {
         use crate::journal::{self, Install};
         let bd = dsk::drv_is_writable(cx, b'C')?;
         if request.is_some() {
+            // No controller borrow is live. Check C, BDF, namespace and GPT
+            // under this same lock before accepting either a no-op or a write.
+            crate::nvme::display_target(admitted, bd)?;
             let saved = mounted_display(cx, changed)?;
             if !changed && saved != request {
                 return Ok(Err(E_IO));

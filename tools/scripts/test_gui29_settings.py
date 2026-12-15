@@ -383,13 +383,16 @@ def display_scenario(base, esp, image):
     verify(log, 'scale', small, small)
 
     # A mounted, writable installation alone is insufficient. Boot its
-    # desktop directly without the selector and preserve the old Saved row.
+    # desktop directly without the selector. Refuse both an unchanged
+    # request and a change under the same lock, preserving the Saved row.
     direct = run_kernel.run(timeout=120, image=image, boot_profile=b'modern\n',
                             qemu_args=args.replace(',bootindex=0', '').replace('-machine q35 ', ''),
-                            keys=start + save(4, high, -10, low, small) + shot + quit_vm,
+                            keys=start + save(4, small, -10, low, small)
+                            + again + save(4, high, -10, low, small) + shot + quit_vm,
                             ready=('proc 1: ready session', 1))
     (OUT / 'display-direct.log').write_text(direct, encoding='utf-8', newline='\n')
     assert 'select: starting' not in direct and 'launch Settings grant 0' in direct
+    assert 'settings set display=' not in direct
     verify(direct, 'direct', low, small)
 
     # Override the active mode without losing admission. The saved change
