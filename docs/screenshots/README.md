@@ -7,6 +7,10 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-15 18:10:38 | [2026-12-15-181038-gui29-display-direct.png](2026-12-15-181038-gui29-display-direct.png) | 6816f06075ce | `target/gui29/display-direct.ppm` | #380 GUI29-D2/D4 installed display saves at scales 1 and 2, and direct boot E_IO with the previous Saved value preserved. |
+| 2026-12-15 18:10:06 | [2026-12-15-181006-gui29-display-scale.png](2026-12-15-181006-gui29-display-scale.png) | b4a41f0c2582 | `target/gui29/display-scale.ppm` | #380 GUI29-D2/D4 installed display saves at scales 1 and 2, and direct boot E_IO with the previous Saved value preserved. |
+| 2026-12-15 18:09:41 | [2026-12-15-180941-gui29-display-reboot.png](2026-12-15-180941-gui29-display-reboot.png) | b9598975a40b | `target/gui29/display-reboot.ppm` | #380 GUI29-D2/D4 installed display saves at scales 1 and 2, and direct boot E_IO with the previous Saved value preserved. |
+| 2026-12-15 18:09:14 | [2026-12-15-180914-gui29-display-save.png](2026-12-15-180914-gui29-display-save.png) | d2d6766a2b6a | `target/gui29/display-save.ppm` | #380 GUI29-D2/D4 installed display saves at scales 1 and 2, and direct boot E_IO with the previous Saved value preserved. |
 | 2026-12-15 17:55:09 | [2026-12-15-175509-gui29-display-scale.png](2026-12-15-175509-gui29-display-scale.png) | e753ec3dbd94 | `target/gui29/display-scale.ppm` | #380 GUI29-D1–D3 installed Display after bounded admission and firmware validation, active and saved choices at both scales. |
 | 2026-12-15 17:54:44 | [2026-12-15-175444-gui29-display-reboot.png](2026-12-15-175444-gui29-display-reboot.png) | 40f62f5a677b | `target/gui29/display-reboot.ppm` | #380 GUI29-D1–D3 installed Display after bounded admission and firmware validation, active and saved choices at both scales. |
 | 2026-12-15 17:54:17 | [2026-12-15-175417-gui29-display-save.png](2026-12-15-175417-gui29-display-save.png) | da292aab68b9 | `target/gui29/display-save.ppm` | #380 GUI29-D1–D3 installed Display after bounded admission and firmware validation, active and saved choices at both scales. |

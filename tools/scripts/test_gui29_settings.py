@@ -182,6 +182,7 @@ DISPLAY_FRAMES = {
     'save': ('8a12982f607bd16d', '8a5b3f86e984989e', 'add5c832338e6f7d'),
     'reboot': ('60edb7a120288e3f', 'e26f7b772049aa06', 'e235cce184222135'),
     'scale': ('c8fe16eac0259cbe', '89c0ef808470de16', '1c60493ad5467486'),
+    'direct': ('41846462c81a3613', '8a5b3f86e984989e', '6adb7217fffef147'),
 }
 
 
@@ -380,10 +381,26 @@ def display_scenario(base, esp, image):
     verify(log, 'reboot', high, small)
     log = boot('scale', start + shot + quit_vm, small)
     verify(log, 'scale', small, small)
+
+    # A mounted, writable installation alone is insufficient. Boot its
+    # desktop directly without the selector and preserve the old Saved row.
+    direct = run_kernel.run(timeout=120, image=image, boot_profile=b'modern\n',
+                            qemu_args=args.replace(',bootindex=0', '').replace('-machine q35 ', ''),
+                            keys=start + save(4, high, -10, low, small) + shot + quit_vm,
+                            ready=('proc 1: ready session', 1))
+    (OUT / 'display-direct.log').write_text(direct, encoding='utf-8', newline='\n')
+    assert 'select: starting' not in direct and 'launch Settings grant 0' in direct
+    verify(direct, 'direct', low, small)
+
+    # Override the active mode without losing admission. The saved change
+    # must take effect when the temporary ESP goes away.
+    override = '1024x768@1'
     with patch.dict(os.environ, TOS_RELEASE='0'):
-        boot('override', '\x02quit\n', '1024x768@1', b'1024x768\n')
+        boot('override', start + save(4, high, 0, override, high) + quit_vm,
+             override, b'1024x768\n')
+    storage(high)
+    boot('restored', start + save(4, small, 0, high, small) + quit_vm, high)
     storage(small)
-    boot('restored', '\x02quit\n', small)
 
     # Use AD8's debug power cut on a normal guest FileWrite. The old home
     # value, new transaction and default are three distinct supported modes.
@@ -396,7 +413,9 @@ def display_scenario(base, esp, image):
     with disk.open('rb') as f:
         journal = check_install.parts_ok(f, disk.stat().st_size // 512)[-1]
         assert check_install.journal_header(f, journal[1]).startswith(b'TOSJRNL1')
-    log = boot('pending', '\x02quit\n', low)
+    # Replay defers the mode but an admitted disk still permits a checked
+    # no-op save of the recovered preference after mount.
+    log = boot('pending', start + save(4, high, 0, low, high) + quit_vm, low)
     assert 'needs replay' in log and re.search(r'journal: .*replayed [1-9]\d* blocks', log)
     storage(high)
     boot('recovered', '\x02quit\n', high)

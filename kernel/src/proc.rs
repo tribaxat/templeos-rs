@@ -532,7 +532,7 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
     unsafe {
         (&raw mut K).write(Some(Kernel {
             settings: settings::Settings::default(),
-            display_disk: boot.handover.map(|h| h.disk),
+            display_disk: boot.display_disk,
             next_display: None,
             procs: Default::default(),
             chans: Chans::default(),
@@ -2116,8 +2116,8 @@ fn settings_write(ptr: u64, len: u64) -> Result<i64, i64> {
         if !value.contains(&b'@') || !crate::display::supported(r) {
             return Err(E_INVAL);
         }
-        // Bind drive C to the selector's validated QEMU namespace. This
-        // performs the same read-only identity check as AD19 status.
+        // Require the unique Display probe match even for a no-op, then
+        // recheck the mounted disk against that identity using AD19.
         let guid = state().display_disk.ok_or(E_IO)?;
         on_load_stack(|| crate::nvme::update_io(&guid, None, |_| ()).map_err(|_| E_IO))?;
         (DISPLAY_PATH, state().next_display != Some(r), Some(r))

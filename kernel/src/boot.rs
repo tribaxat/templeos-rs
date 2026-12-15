@@ -51,6 +51,8 @@ pub struct BootInfo {
     pub fb: FrameBuffer,
     /// Set in the modern profile only; the compatibility profile keeps the firmware's mode.
     pub display: Option<Display>,
+    /// Display-specific admission. An AD19 handover alone cannot grant it.
+    pub display_disk: Option<[u8; 16]>,
     /// The final firmware memory map. Every descriptor is page aligned and does not wrap.
     pub map: MemoryMapOwned,
     /// End of the highest RAM descriptor.
@@ -246,11 +248,13 @@ fn qemu_namespace(mut path: &DevicePath) -> bool {
 /// Match the selector's GUID and independently validate each whole QEMU
 /// namespace before deciding uniqueness and reading C. No allocation through the
 /// kernel heap, no journal replay and no firmware writes here.
-fn installed_display(disk: &[u8; 16]) -> Result<Option<display::Request>, &'static str> {
+fn installed_display(
+    disk: &[u8; 16],
+    esp: Result<Option<display::Request>, &'static str>,
+) -> display::BootChoice {
     use uefi::Identify;
     use uefi::boot::SearchType;
     use uefi::proto::media::block::BlockIO;
-    const BAD: &str = "installed disk unavailable";
     #[repr(align(4096))]
     struct Sector([u8; 512]);
     let mut buf = Sector([0; 512]);
@@ -262,8 +266,9 @@ fn installed_display(disk: &[u8; 16]) -> Result<Option<display::Request>, &'stat
         true
     };
     let mut handles = [core::mem::MaybeUninit::uninit(); 128];
+    // Failure (including more handles than the bound) admits no disk.
     let all = boot::locate_handle(SearchType::ByProtocol(&BlockIO::GUID), &mut handles)
-        .map_err(|_| BAD)?;
+        .unwrap_or_default();
     let candidates = all.iter().filter_map(|&handle| {
         let path = protocol::<DevicePath>(handle)?;
         if !qemu_namespace(&path) {
@@ -283,12 +288,14 @@ fn installed_display(disk: &[u8; 16]) -> Result<Option<display::Request>, &'stat
         let layout = display::display_disk(disk, last, |at, out| read(&mut blk, id, at, out))?;
         Some((layout, blk, id))
     });
-    let (layout, mut blk, id) = display::unique_disk(candidates)?;
-    display::installed_request(
-        klib::install::DATA_START,
-        layout.journal_start(),
-        |at, out| read(&mut blk, id, at, out),
-    )
+    let selected = display::unique_disk(candidates);
+    display::boot_choice(*disk, selected, esp, |(layout, mut blk, id)| {
+        display::installed_request(
+            klib::install::DATA_START,
+            layout.journal_start(),
+            |at, out| read(&mut blk, id, at, out),
+        )
+    })
 }
 
 /// Chooses and sets the modern profile's GOP mode, then allocates its back buffer.
@@ -492,12 +499,17 @@ pub fn collect_and_exit() -> Result<BootInfo, &'static str> {
         None => load(uefi::cstr16!("Profile.TXT"), 64).map(|f| f.map(|b| &*b)),
     };
     // Only the modern profile changes the firmware's mode; `main` reports the profile.
+    let mut display_disk = None;
     let display = if profile.and_then(klib::profile::select) == Ok(klib::profile::Profile::Modern) {
-        let request = match (load(uefi::cstr16!("Display.TXT"), 64), handover) {
-            (Ok(None), Some((h, _))) if crate::nvme::INSTALL && h.slot != update::NONE => {
-                installed_display(&h.disk)
+        let esp = load(uefi::cstr16!("Display.TXT"), 64)
+            .and_then(|file| file.map(|t| display::parse_display(t)).transpose());
+        let request = match handover {
+            Some((h, _)) if crate::nvme::INSTALL && h.slot != update::NONE => {
+                let choice = installed_display(&h.disk, esp);
+                display_disk = choice.save_disk;
+                choice.request
             }
-            (file, _) => file.and_then(|f| f.map(|t| display::parse_display(t)).transpose()),
+            _ => esp,
         };
         // A display failure costs the status screen, never the profile's own diagnostic.
         modern_display(request)
@@ -633,6 +645,7 @@ pub fn collect_and_exit() -> Result<BootInfo, &'static str> {
     Ok(BootInfo {
         fb,
         display,
+        display_disk,
         map,
         ram_top,
         acpi_rsdp,

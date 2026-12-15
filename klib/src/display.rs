@@ -207,6 +207,29 @@ pub fn unique_disk<T>(mut candidates: impl Iterator<Item = T>) -> Result<T, &'st
     Ok(disk)
 }
 
+/// Only a unique firmware match can supply the identity used by call 57.
+/// The ESP override and the availability of the file affect this boot's
+/// mode, independently of whether a subsequent save can target the disk.
+pub struct BootChoice {
+    pub request: Result<Option<Request>, &'static str>,
+    pub save_disk: Option<[u8; 16]>,
+}
+
+pub fn boot_choice<T>(
+    disk: [u8; 16],
+    selected: Result<T, &'static str>,
+    esp: Result<Option<Request>, &'static str>,
+    read: impl FnOnce(T) -> Result<Option<Request>, &'static str>,
+) -> BootChoice {
+    BootChoice {
+        save_disk: selected.is_ok().then_some(disk),
+        request: match esp {
+            Ok(None) => selected.and_then(read),
+            other => other,
+        },
+    }
+}
+
 /// Read only the two named entries of a clean installed RedSea volume before
 /// the heap and journal exist. CRedSeaBoot and CDirEntry use absolute LBAs
 /// (Kernel/KernelA.HH:2335). A dirty journal belongs to normal mount/replay.
@@ -796,6 +819,30 @@ mod tests {
             assert!(!disjoint(&(run.start - 1..run.end + 1), &run));
             assert!(disjoint(&(run.start - 1..run.start), &run));
         }
+    }
+
+    #[test]
+    fn display_save_requires_admission_even_with_an_override() {
+        let disk = [7; 16];
+        let esp = parse_display(b"1024x768").map(Some);
+        let saved = parse_display(b"1920x1080@2").map(Some);
+        for count in 0..=2 {
+            let expected = (count == 1).then_some(disk);
+            let selected = unique_disk(0..count);
+            let choice = boot_choice(disk, selected, esp, |_| panic!("override must skip C"));
+            assert_eq!(choice.request, esp);
+            assert_eq!(choice.save_disk, expected);
+
+            let choice = boot_choice(disk, selected, Ok(None), |_| saved);
+            assert_eq!(choice.save_disk, expected);
+            assert_eq!(choice.request, selected.and(saved));
+        }
+        let deferred = boot_choice(disk, unique_disk(0..1), Ok(None), |_| Err("needs replay"));
+        assert_eq!(deferred.request, Err("needs replay"));
+        assert_eq!(deferred.save_disk, Some(disk));
+        let missing = boot_choice(disk, unique_disk(0..1), Ok(None), |_| Ok(None));
+        assert_eq!(missing.request, Ok(None));
+        assert_eq!(missing.save_disk, Some(disk));
     }
 
     #[test]

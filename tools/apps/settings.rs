@@ -232,7 +232,7 @@ impl DisplayPage {
             E_RIGHTS => "Not allowed. Open from the launcher.",
             E_INVAL => "Unsupported resolution or scale.",
             E_RECOVERY => "Interrupted. Restart and check.",
-            _ => "Cannot save. Use installed Eve.",
+            _ => "Display setting not saved.",
         };
         debug(
             format!(
