@@ -123,10 +123,10 @@ pub struct WorkspaceEntry {
 }
 
 /// Half-open block range, validated by workspace_slots. Empty files own no blocks.
-pub type WorkspaceRun = core::ops::Range<i64>;
+type WorkspaceRun = core::ops::Range<i64>;
 
 impl WorkspaceEntry {
-    pub fn run(&self) -> WorkspaceRun {
+    fn run(&self) -> WorkspaceRun {
         self.cluster..self.cluster + (self.size as usize).div_ceil(BLK) as i64
     }
 }
@@ -138,9 +138,40 @@ fn disjoint(run: &WorkspaceRun, others: &[WorkspaceRun]) -> bool {
             .all(|other| other.is_empty() || run.end <= other.start || other.end <= run.start)
 }
 
+/// One locked preflight. Claim a whole directory's outgoing extents before
+/// following any of them, including headers a relocation would rewrite.
+/// A parent is itself claimed before descent, so its cluster and the unique
+/// name's sorted position identify the same entry on every unchanged rescan.
+#[derive(Default)]
+pub struct WorkspaceRanges {
+    // Start -> (exclusive end, owning directory, sorted entry index).
+    runs: alloc::collections::BTreeMap<i64, (i64, i64, usize)>,
+}
+
+impl WorkspaceRanges {
+    fn claim(&mut self, run: WorkspaceRun, parent: i64, index: usize) -> bool {
+        if run.is_empty() {
+            return true;
+        }
+        if let Some((&start, &owner)) = self.runs.range(..run.end).next_back()
+            && owner.0 > run.start
+        {
+            return start == run.start && owner == (run.end, parent, index);
+        }
+        self.runs.insert(run.start, (run.end, parent, index));
+        true
+    }
+
+    fn directory(&mut self, cluster: i64, entries: &[WorkspaceEntry]) -> bool {
+        entries
+            .iter()
+            .enumerate()
+            .all(|(i, entry)| self.claim(entry.run(), cluster, i))
+    }
+}
+
 pub struct WorkspaceDir {
     pub entries: Vec<WorkspaceEntry>,
-    ancestors: Vec<WorkspaceRun>,
     grow: Option<(i64, Vec<u8>, Vec<i64>)>,
 }
 
@@ -151,28 +182,6 @@ impl WorkspaceDir {
 
     pub fn contains_dir(&self, name: &[u8]) -> bool {
         self.find(name).is_some_and(|entry| entry.dir)
-    }
-
-    /// Both scans start at the drive root. Only the common path prefix
-    /// may refer to the same directory blocks on both sides of a transfer.
-    pub fn separate_branches(&self, other: &Self, common: usize) -> bool {
-        self.ancestors.get(..common) == other.ancestors.get(..common)
-            && self
-                .ancestors
-                .get(common..)
-                .is_some_and(|branch| branch.iter().all(|run| disjoint(run, &other.ancestors)))
-    }
-
-    /// A transfer never inserts below its own source. A same-parent copy
-    /// has exactly one shared entry, the source itself.
-    pub fn accepts_tree(&self, runs: &[WorkspaceRun], shared: Option<&[u8]>) -> bool {
-        runs.iter()
-            .enumerate()
-            .all(|(i, run)| disjoint(run, &runs[..i]) && disjoint(run, &self.ancestors))
-            && self
-                .entries
-                .iter()
-                .all(|entry| Some(entry.name.as_slice()) == shared || disjoint(&entry.run(), runs))
     }
 
     /// Replacement run, up to two parent blocks (reuse a deleted slot and
@@ -258,13 +267,7 @@ fn workspace_slots(
             // DirNew reaches the terminator even after reusing a deleted slot.
             let full = i + 1 == buf.len() / CDIR;
             let grow = full.then(|| (root, buf.to_vec(), children));
-            let mut lineage = ancestors.to_vec();
-            lineage.push(root..root + (buf.len() / BLK) as i64);
-            return Some(WorkspaceDir {
-                entries,
-                grow,
-                ancestors: lineage,
-            });
+            return Some(WorkspaceDir { entries, grow });
         }
         let attr = ent_attr(e);
         if attr & RS_ATTR_DELETED != 0 {
@@ -354,6 +357,7 @@ fn workspace_walk(
     data: i64,
     end: i64,
     limit: usize,
+    ranges: &mut WorkspaceRanges,
     mut read: impl FnMut(i64, &mut [u8]) -> Result<(), Throw>,
 ) -> Result<Result<WorkspaceDir, i64>, Throw> {
     use crate::sys::{E_LIMIT, E_NOENT};
@@ -374,6 +378,9 @@ fn workspace_walk(
         if expected.is_some_and(|n| n != size as i64) || (size / BLK) as i64 > end - clus {
             return Ok(Err(E_LIMIT));
         }
+        if depth == 0 && !ranges.claim(clus..clus + (size / BLK) as i64, 0, 0) {
+            return Ok(Err(E_LIMIT));
+        }
         let mut buf = zeroed(size)?;
         buf[..BLK].copy_from_slice(&first);
         if size > BLK {
@@ -390,13 +397,16 @@ fn workspace_walk(
         let Some(scan) = workspace_slots(&buf, cap, data, end, component, &ancestors) else {
             return Ok(Err(E_LIMIT));
         };
+        if !ranges.directory(clus, &scan.entries) {
+            return Ok(Err(E_LIMIT));
+        }
         if let Some(name) = part {
             let Some(entry) = scan.find(name).filter(|e| e.dir) else {
                 return Ok(Err(E_NOENT));
             };
+            ancestors.push(clus..clus + (size / BLK) as i64);
             clus = entry.cluster;
             expected = Some(entry.size);
-            ancestors = scan.ancestors;
             continue;
         }
         // A mutation can free a child or rewrite its parent link even if it
@@ -421,6 +431,7 @@ pub unsafe fn workspace_dir(
     dv: *mut CDrv,
     path: &[u8],
     limit: usize,
+    ranges: &mut WorkspaceRanges,
 ) -> Result<Result<WorkspaceDir, i64>, Throw> {
     // SAFETY: the drive is checked and workspace_walk supplies whole blocks
     // within its extent. No raw directory name is interpreted as a path.
@@ -433,6 +444,7 @@ pub unsafe fn workspace_dir(
             (*dv).data_area,
             end,
             limit,
+            ranges,
             |clus, buf| {
                 blk_read(cx, dv, buf.as_mut_ptr(), clus, (buf.len() / BLK) as i64).map(|_| ())
             },
@@ -451,21 +463,90 @@ fn workspace_ancestor_and_transfer_ranges() {
         assert!(scan(&buf).is_none());
     }
     buf[2 * CDIR..3 * CDIR].copy_from_slice(&file(33));
-    let plan = scan(&buf).unwrap();
-    assert!(plan.separate_branches(&plan, 3));
-    assert!(!plan.separate_branches(&plan, 2));
-    assert!(plan.accepts_tree(&[28..30, 35..40, 42..50], None));
-    assert!(plan.accepts_tree(&[33..35], Some(b"note")));
-    for runs in [
-        [27..30, 29..31],
-        [36..41, 45..48],
-        [51..52, 32..34],
-        [49..51, 55..56],
-        [33..35, 55..56],
-        [55..57, 56..58],
-    ] {
-        assert!(!plan.accepts_tree(&runs, None));
+    assert!(scan(&buf).is_some());
+}
+
+#[test]
+fn workspace_ranges_cover_relocation_and_both_branches() {
+    let dir = |name: &[u8], cluster| WorkspaceEntry {
+        name: name.to_vec(),
+        dir: true,
+        cluster,
+        size: 2 * BLK as i64,
+        date: 0,
+    };
+    let mut ranges = WorkspaceRanges::default();
+    assert!(ranges.claim(20..21, 0, 0));
+    let common = [dir(b"Files", 30)];
+    let branches = [dir(b"source", 40), dir(b"target", 50)];
+    assert!(ranges.directory(20, &common));
+    assert!(ranges.directory(30, &branches));
+    // Shared parent, then two distinct branches. Revisiting the same
+    // entries is valid. A different parent cannot claim even one block.
+    assert!(ranges.directory(40, &[dir(b"notes", 60)]));
+    assert!(ranges.directory(20, &common));
+    assert!(ranges.directory(30, &branches));
+    assert!(ranges.directory(40, &[dir(b"notes", 60)]));
+    for start in [20, 29, 30, 39, 40, 41, 49, 50, 59, 60, 61] {
+        assert!(!ranges.directory(50, &[dir(b"existing", start)]));
     }
+    assert!(ranges.directory(50, &[dir(b"existing", 62)]));
+    assert!(!ranges.directory(60, &[dir(b"nested", 63)]));
+    assert!(ranges.directory(60, &[dir(b"nested", 64)]));
+}
+
+#[test]
+fn workspace_walk_checks_relocation_headers_before_reading_them() {
+    use crate::sys::E_LIMIT;
+    let attr = RS_ATTR_DIR | RS_ATTR_CONTIGUOUS;
+    // Independent, well-formed directories. Target has five children, so
+    // insertion would relocate it and rewrite each child's first block.
+    let directory = |cluster, parent, children: &[i64]| {
+        let mut buf = [0; BLK];
+        buf[..CDIR].copy_from_slice(&ent(attr, b".", cluster, BLK as i64, 0));
+        buf[CDIR..2 * CDIR].copy_from_slice(&ent(attr, b"..", parent, 0, 0));
+        for (i, &child) in children.iter().enumerate() {
+            let start = (i + 2) * CDIR;
+            buf[start..start + CDIR].copy_from_slice(&ent(
+                attr,
+                &[b'a' + i as u8],
+                child,
+                BLK as i64,
+                0,
+            ));
+        }
+        buf
+    };
+    let walk = |path: &[u8], ranges: &mut WorkspaceRanges, reads: &mut Vec<i64>| {
+        workspace_walk(path, 20, 10, 100, 8, ranges, |at, out| {
+            reads.push(at);
+            out.copy_from_slice(&match at {
+                20 => directory(20, 20, &[30, 40]),
+                30 => directory(30, 20, &[50]),
+                40 => directory(40, 20, &[60, 61, 62, 63, 64]),
+                50 => directory(50, 30, &[]),
+                60..=64 => directory(at, 40, &[]),
+                _ => panic!("unexpected read"),
+            });
+            Ok(())
+        })
+        .unwrap()
+        .map(|plan| plan.growth())
+    };
+    let mut reads = Vec::new();
+    let mut ranges = WorkspaceRanges::default();
+    assert_eq!(walk(b"/a", &mut ranges, &mut reads), Ok(Some(0)));
+    assert_eq!(walk(b"/a/a", &mut ranges, &mut reads), Ok(Some(0)));
+    assert_eq!(walk(b"/b", &mut ranges, &mut reads), Ok(Some(9)));
+    assert_eq!(walk(b"/b/a", &mut ranges, &mut reads), Ok(Some(0)));
+
+    // Simulate an existing reservation, without altering the directory
+    // input. Even a conflict at the last link must stop before the first.
+    let mut ranges = WorkspaceRanges::default();
+    assert!(ranges.claim(64..66, 50, 0));
+    reads.clear();
+    assert_eq!(walk(b"/b", &mut ranges, &mut reads), Err(E_LIMIT));
+    assert_eq!(reads, [20, 40]);
 }
 
 #[test]
@@ -508,15 +589,23 @@ fn workspace_walk_checks_each_extent_before_descent() {
     let mut root = header(40);
     let child = header(41);
     let walk = |root: &[u8], child: &[u8], path: &[u8]| {
-        workspace_walk(path, 40, 20, 100, 8, |at, buf| {
-            assert_eq!(buf.len(), BLK);
-            buf.copy_from_slice(match at {
-                40 => root,
-                41 => child,
-                _ => panic!("unexpected block"),
-            });
-            Ok(())
-        })
+        workspace_walk(
+            path,
+            40,
+            20,
+            100,
+            8,
+            &mut WorkspaceRanges::default(),
+            |at, buf| {
+                assert_eq!(buf.len(), BLK);
+                buf.copy_from_slice(match at {
+                    40 => root,
+                    41 => child,
+                    _ => panic!("unexpected block"),
+                });
+                Ok(())
+            },
+        )
         .unwrap()
         .map(|d| d.entries.len())
     };
