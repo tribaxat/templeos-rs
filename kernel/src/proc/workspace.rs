@@ -1149,8 +1149,15 @@ pub(super) fn file_remove(ptr: u64, len: u64) -> Result<i64, i64> {
     })?
 }
 
-/// Snapshot the same identity AD7 compares between reads, plus the entry kind.
-fn info(cx: &dsk::Ctx, path: &[u8]) -> Result<Result<FileInfo, i64>, dsk::Throw> {
+/// Only the record leaves the kernel. Keep the validated source and parent
+/// extents under the disk lock until both paths have been checked.
+struct Selection {
+    record: FileInfo,
+    source: dsk::WorkspaceRun,
+    parent: dsk::WorkspaceDir,
+}
+
+fn info(cx: &dsk::Ctx, path: &[u8]) -> Result<Result<Selection, i64>, dsk::Throw> {
     let scan = match children(cx, parent(path), DIR_ENTRIES)? {
         Ok(scan) => scan,
         Err(e) => return Ok(Err(e)),
@@ -1171,7 +1178,11 @@ fn info(cx: &dsk::Ctx, path: &[u8]) -> Result<Result<FileInfo, i64>, dsk::Throw>
     {
         field.copy_from_slice(&word.to_le_bytes());
     }
-    Ok(Ok(record))
+    Ok(Ok(Selection {
+        record,
+        source: entry.run(),
+        parent: scan,
+    }))
 }
 
 fn parent(path: &[u8]) -> &[u8] {
@@ -1207,7 +1218,10 @@ fn prepare_insert(
     // share the same lock, with no writes between them.
     unsafe {
         let dv = dsk::let2drv(cx, b'C')?;
-        let needed = payload + plan.growth();
+        let Some(growth) = plan.growth() else {
+            return Ok(false);
+        };
+        let needed = payload + growth;
         room(cx, needed as i64)?;
         if !reserve_change(cx, needed + 2 * entries)? {
             return Ok(false);
@@ -1296,7 +1310,9 @@ fn transfer_tree(
     folder: bool,
     moving: bool,
     plan: dsk::WorkspaceDir,
+    source: dsk::WorkspaceRun,
 ) -> Result<Result<i64, i64>, dsk::Throw> {
+    let mut runs = alloc::vec![source];
     let mut tree = alloc::vec![(from, to, folder, Vec::new())];
     let mut counts = [0; PROJECT_FILES];
     let mut payload = 0;
@@ -1306,7 +1322,7 @@ fn transfer_tree(
     // After staging starts every failure must reach disk as Throw.
     unsafe {
         while i < tree.len() {
-            let (a, b, dir, bytes) = &mut tree[i];
+            let (a, b, dir, _) = &tree[i];
             if *dir {
                 let src = [&a[..], b"/"].concat();
                 let dst = [&b[..], b"/"].concat();
@@ -1321,6 +1337,7 @@ fn transfer_tree(
                 // RedSea reserves the two dot slots and an end marker.
                 payload += (counts[i] + 3).div_ceil(8);
                 for entry in scan.entries {
+                    runs.push(entry.run());
                     let (name, sub) = (entry.name, entry.dir);
                     let old = [&src[..], &name].concat();
                     let new = [&dst[..], &name].concat();
@@ -1330,7 +1347,18 @@ fn transfer_tree(
                     }
                     tree.push((old, new, sub, Vec::new()));
                 }
-            } else {
+            }
+            i += 1;
+        }
+        // Validate the complete tree against the destination before the
+        // first payload read. In particular, cousins need not share a scan.
+        let (from, to, _, _) = &tree[0];
+        let shared = (parent(from) == parent(to)).then(|| &from[parent(from).len() + 1..]);
+        if !plan.accepts_tree(&runs, shared) || plan.growth().is_none() {
+            return Ok(Err(E_LIMIT));
+        }
+        for (a, _, dir, bytes) in &mut tree {
+            if !*dir {
                 *bytes = match read_exact(cx, a, left)? {
                     Ok(data) => data,
                     Err(e) => return Ok(Err(e)),
@@ -1338,7 +1366,6 @@ fn transfer_tree(
                 left -= bytes.len();
                 payload += blocks(bytes.len()) as usize;
             }
-            i += 1;
         }
         if !prepare_insert(cx, &tree[0].1, plan, payload, tree.len())? {
             return Ok(Err(E_LIMIT));
@@ -1379,7 +1406,7 @@ pub(super) fn workspace(ptr: u64, len: u64, buf: u64, request: u64) -> Result<i6
     }
     if op == WS_STAT {
         writable(state(), buf, 40)?;
-        let record = disk(|cx| info(cx, &a))??;
+        let record = disk(|cx| info(cx, &a))??.record;
         copy_out(buf, &record)?;
         return Ok(0);
     }
@@ -1416,8 +1443,12 @@ pub(super) fn workspace(ptr: u64, len: u64, buf: u64, request: u64) -> Result<i6
     // SAFETY: disk serializes validation and publication. Paths were copied
     // once and checked; only a fresh lookup selects the entry to change.
     disk(|cx| unsafe {
-        let current = match info(cx, &a)? {
-            Ok(record) => record,
+        let Selection {
+            record: current,
+            source,
+            parent: source_parent,
+        } = match info(cx, &a)? {
+            Ok(selection) => selection,
             Err(e) => return Ok(Err(e)),
         };
         if current != expected {
@@ -1427,7 +1458,7 @@ pub(super) fn workspace(ptr: u64, len: u64, buf: u64, request: u64) -> Result<i6
         let rel = &a[FILES_DIR.len()..];
         if dir && op != WS_COPY && !rel.contains(&b'/') {
             match children(cx, HISTORY, DIR_ENTRIES)? {
-                Ok(scan) if scan.find(rel).is_some() => return Ok(Err(E_RIGHTS)),
+                Ok(scan) if scan.contains_dir(rel) => return Ok(Err(E_RIGHTS)),
                 Ok(_) | Err(E_NOENT) => {}
                 Err(e) => return Ok(Err(e)),
             }
@@ -1456,6 +1487,16 @@ pub(super) fn workspace(ptr: u64, len: u64, buf: u64, request: u64) -> Result<i6
         if plan.find(&b[parent(&b).len() + 1..]).is_some() {
             return Ok(Err(E_EXIST));
         }
+        // The first component (C:) stands for the root in each scan.
+        let common = parent(&a)
+            .split(|&c| c == b'/')
+            .zip(parent(&b).split(|&c| c == b'/'))
+            .take_while(|(a, b)| a == b)
+            .count();
+        if !source_parent.separate_branches(&plan, common) {
+            return Ok(Err(E_LIMIT));
+        }
+        drop(source_parent);
         if op == WS_MOVE && parent(&a) == parent(&b) {
             if dir && b.len() > a.len() && !rename_fits(cx, &a, b.len())? {
                 return Ok(Err(E_LIMIT));
@@ -1469,7 +1510,7 @@ pub(super) fn workspace(ptr: u64, len: u64, buf: u64, request: u64) -> Result<i6
                 Err(E_EXIST)
             });
         }
-        transfer_tree(cx, a, b, dir, op == WS_MOVE, plan)
+        transfer_tree(cx, a, b, dir, op == WS_MOVE, plan, source)
     })?
 }
 
