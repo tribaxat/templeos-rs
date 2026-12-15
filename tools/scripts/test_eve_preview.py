@@ -425,7 +425,9 @@ def desktop(record):
         try:
             log = ad.run_kernel.run(timeout=150, esp=False, ready=('proc 1: ready session', 1),
                                     qemu_args=BASE + NVME + ',bootindex=0', keys=keys)
-            require('shell apps: ' + ' '.join(apps) in log.splitlines(), 'unexpected launcher')
+            # klib::win::APPS_MAX caps the list when AD20 apps are already installed.
+            require('shell apps: ' + ' '.join(apps[:17]) in log.splitlines()
+                    and 'shell notice more apps than the launcher lists' in log, 'unexpected launcher')
             inspect_bytes(stage)
             w, h, px = ppm(OUT / (stage + '.ppm'))
             require((w, h) == (1280, 800), 'wrong desktop size')
