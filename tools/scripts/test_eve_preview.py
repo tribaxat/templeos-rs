@@ -1,6 +1,7 @@
 """#641. Follow one disposable NVMe from the live selector through installed Eve."""
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 from unittest.mock import patch
@@ -9,9 +10,11 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_ad20_release as x
-from test_ad20_release import (BROKEN, CHECK, DENY, P, REFUSE, W, close, confirm, done,
+from test_ad20_release import (BROKEN, CHECK, P, REFUSE, W, close, confirm, done,
                                key, launch_yes, launcher, new, panel)
 from test_release import media, require
+import distribution as dist
+from test_display import ppm
 
 ad = x.ad
 ROOT = x.ROOT
@@ -38,12 +41,81 @@ def save(record):
     (OUT / 'chain.json').write_text(json.dumps(record, indent=2) + '\n', newline='\n')
 
 
+STOCK = ['stock-' + s for s in ('live-adam', 'live-eve', 'install', 'default', 'alternate')]
+AD20 = ['refusal', 'create', 'reboot', 'update-1', 'update-2', 'fault', 'offline']
+SLOT = 'session_test_ca-session_trace'
+GUI = ['terminal', 'history', 'edit', 'settings', 'logs', 'tasks', 'reopen', 'read-settings']
+ORDER = STOCK + ['seed', SLOT] + AD20 + ['colour', 'desktop'] + GUI
+
+
+def check_order(record):
+    steps = record['steps']
+    require([s['stage'] for s in steps] == ORDER[:len(steps)], 'missing or reordered stage')
+    digest = record['blank']
+    for step in steps:
+        require(step['before'] == digest and step['files'], 'unlinked disk or missing evidence')
+        name = step['stage']
+        if name in AD20 and not name.startswith('update-'):
+            events = record.get('exchanges', {}).get(name)
+            require(events and all(mode == 'agent' for mode, _ in events), 'missing model exchanges')
+            if name == 'offline':
+                require(any(n.startswith('dropped offline 0') for _, n in events), 'missing disconnect')
+        digest = step['after']
+    require(digest == record['digest'], 'unexpected final digest')
+    if len(steps) > len(STOCK):
+        require(record.get('model') == f'model 10.0.2.2 {record["port"]} tls.test {ad.ad15.MODEL}\n',
+                'expected model-only profile')
+
+
+def check_boot(stage, data, serial):
+    extra = data['qemu']['extra']
+    if stage in STOCK:
+        drives = [SOURCE, SOURCE, SOURCE + NVME, NVME + ',bootindex=0', NVME + ',bootindex=0']
+        expected = BASE + drives[STOCK.index(stage)]
+    elif stage in AD20:
+        expected = ad.QEMU + ad.DRIVE.format(sdk=x.SDK).replace('drive=nv0', 'drive=nv0,bootindex=0')
+    elif stage in GUI:
+        expected = BASE + NVME + ',bootindex=0'
+    else:
+        expected = BASE + NVME
+    result = data['result']
+    require(extra == expected.split() and result['serial_sha256'] == ad.sha(serial)
+            and not result['timed_out'] and data['build']['profile'] == 'release', f'{stage} manifest mismatch')
+
+
+def check_files(row):
+    stage = row['stage']
+    files = {Path(p): digest for p, digest in row['files'].items()}
+    if stage in (SLOT, 'desktop'):
+        image = 'Slot.IMG' if stage == SLOT else 'Desktop.IMG'
+        require(OUT / image in files and OUT / 'K.efi' in files, 'missing slot proof')
+    else:
+        run = ROOT / ad.run_kernel.RUNS / row['run']
+        manifest, serial = run / 'run.json', OUT / (stage + '.log')
+        require(manifest in files and serial in files, 'missing run proof')
+        data = json.loads(manifest.read_bytes())
+        require(data['id'] == run.name and data['source']['head'], 'wrong run')
+        check_boot(stage, data, serial)
+        if stage in STOCK + GUI:
+            require(OUT / (stage + '.ppm') in files, 'missing screen')
+        if stage in AD20:
+            log = serial.read_text(encoding='latin-1')
+            require('nvme: sdk: 1 of 1 partitions mounted read-only' in log
+                    and 'location remote' not in log and 'RBuild' not in log, 'local build proof missing')
+    for path, digest in files.items():
+        require(path.is_file() and ad.sha(path) == digest, f'missing or changed evidence {path}')
+
+
+def check_disk(record):
+    require(identity() == record['disk'] and ad.run_kernel.sha256(DISK) == record['digest'], 'NVMe continuity lost')
+
+
 def verify(record):
-    require(identity() == record['disk'] and ad.sha(DISK) == record['digest'], 'NVMe continuity lost')
+    check_order(record)
+    check_disk(record)
     require(ad.sha(media.OUTPUT) == record['medium'] and ad.sha(SDK) == record['sdk'], 'input changed')
     for row in record['steps']:
-        for path, digest in row['files'].items():
-            require(ad.sha(Path(path)) == digest, f'missing or changed evidence {path}')
+        check_files(row)
 
 
 def record_boot(record, stage, before, log, *checks):
@@ -58,9 +130,11 @@ def record_boot(record, stage, before, log, *checks):
             and not result['timed_out'] and data['build']['profile'] == 'release'
             and all(s in log for s in checks) and 'panic' not in log, log[-2400:])
     paths = [manifest, serial]
-    if stage.startswith('stock-'):
+    if stage in STOCK + GUI:
         require(result['keys_typed'] and result['qemu_exit'] == 0, 'input failed')
         paths.append(OUT / (stage + '.ppm'))
+    for shot in {'edit': ['edit-files'], 'reopen': ['reopen-files'], 'tasks': ['hung']}.get(stage, []):
+        paths.append(OUT / (shot + '.ppm'))
     record['steps'].append(dict(stage=stage, run=run.name, before=record['digest'],
                                 after=ad.sha(DISK), files={str(p): ad.sha(p) for p in paths}))
     record['digest'] = record['steps'][-1]['after']
@@ -161,7 +235,9 @@ def product(record):
     if not port:
         record['port'] = srv.ports['agent']
         record['model'] = f'model 10.0.2.2 {record["port"]} tls.test {ad.ad15.MODEL}\n'
+    if record['steps'][-1]['stage'] == STOCK[-1]:
         fixture(record)
+    require(record['steps'][-1]['stage'] != 'seed', 'incomplete slot preparation')
     stages = {
         'refusal': panel + '\x01' + key('ctrl-i') + W('panel session state') + '\x01'
                    + key('ctrl-i') + W('panel session state') + 'previous Missing\n' + W('panel previous failed')
@@ -196,7 +272,7 @@ def product(record):
             continue
         verify(record)
         check_model(record)
-        if name == 'fault':
+        if name == 'fault' and record['steps'][-1]['stage'] == 'reboot':
             with patch.object(x, 'boot', trial_boot):
                 x.trial()
         before = ad.smoke_runs()
@@ -214,8 +290,162 @@ def product(record):
         record_boot(record, name, before, log)
 
 
+def desktop_image(record):
+    with tempfile.TemporaryDirectory(dir=OUT) as tmp:
+        stage = Path(tmp)
+        kit = stage / 'kit'
+        dist.export(kit, dist.DESKTOP)
+        for name, src in [('probe', 'gui36/fault.rs'), ('spin', 'gui27/spin.rs')]:
+            shutil.copyfile(ROOT / 'tools/fixtures' / src, kit / 'apps' / (name + '.rs'))
+        over = dist.overlay(kit, dict(dist.DESKTOP, probe='Probe', spin='Spin'), stage)
+        image = OUT / 'Desktop.IMG'
+        image.write_bytes(ad.mkimage.build_image([os.environ['TOS_TREE'], str(ROOT / 'patches'), str(over)]))
+    stage_slot(record, OUT / 'K.efi', image, 'desktop')
+
+
+def stored(source, setting):
+    require(source == b'//fn main() {}\n', 'wrong source bytes')
+    require(setting == b'settings=1\nutc_offset_minutes=330\n', 'wrong persisted offset')
+
+
+def inspect_bytes(stage):
+    with tempfile.TemporaryDirectory() as tmp:
+        ad.app_export.extract(DISK, tmp)
+        modern = Path(tmp) / 'Modern'
+        source = (modern / 'Files/A/src/main.rs').read_bytes()
+        if stage in ('terminal', 'history'):
+            require(source == b'fn main() {}\n', 'wrong initial source')
+        elif stage == 'edit':
+            require(source == b'//fn main() {}\n', 'save failed')
+        else:
+            stored(source, (modern / 'Settings.TXT').read_bytes())
+
+
+def gui_keys(stage, apps):
+    def launch(name):
+        return key('meta_l-spc') + '\x01' + key('down') * apps.index(name) + key('ret') + W('launch ' + name)
+
+    def term(line):
+        return WAIT('proc 4: term ' + line)
+
+    if stage in ('terminal', 'history'):
+        start = 'Term log\n' + term('shell started')
+        if stage == 'history':
+            return start + key('up') * 2 + '\n' + term('out persisted')
+        return (start + 'echo prompt\n' + term('out / $ echo prompt')
+                + 'mkdir A\n\x01mkdir A/src\n\x01cd A/src\n' + "echo 'fn main() {}' >main.rs\n"
+                + term('out /A/src $ echo') + 'cat ma' + key('tab') + '\n' + term('out fn main() {}')
+                + 'ec' + key('tab') + ' completed\n' + term('out completed')
+                + 'clear\n' + term('cleared') + 'ps\n' + term('out PID NAME')
+                + 'kill 1\n' + term('err shell: kill: permission denied')
+                + 'cat /colour' + key('up') + key('down') + '\n' + term('out GREENREADY plain')
+                + 'echo persisted\n' + term('out persisted'))
+    if stage in ('edit', 'reopen'):
+        browse = (launch('Files') + '\x01' + key('ret') + WAIT('proc 4: files list /A ')
+                  + key('ret') + WAIT('proc 4: files list /A/src ') + capture(stage + '-files')
+                  + key('ret') + WAIT('proc 5: open /A/src/main.rs line 1 col 1'))
+        return browse if stage == 'reopen' else browse + '\x01//' + key('ctrl-s') + WAIT('proc 5: saved /A/src/main.rs 15 bytes')
+    if stage in ('settings', 'read-settings'):
+        start = launch('Settings')
+        if stage == 'read-settings':
+            return start + WAIT('proc 4: settings stored Some(330)')
+        return (start + WAIT('proc 4: settings stored Some(0)') + key('tab') + '\x01+15:00\n'
+                + WAIT('proc 4: settings write -8 stored Some(0)') + key('ctrl-a') + '+5:30\n'
+                + WAIT('proc 4: settings write 0 stored Some(330)'))
+    if stage == 'logs':
+        return (launch('Probe') + WAIT('proc 5: logs page 1 matches 1') + key('esc')
+                + WAIT('proc 4 fault 6 ') + launch('Logs') + WAIT('proc 6: logs page 1 matches ')
+                + 'fault' + WAIT('proc 6: logs page 1 matches 1'))
+    require(stage == 'tasks', 'unknown GUI step')
+    return (launch('Spin') + WAIT('proc 4: spin spinning') + key('meta_l-w') + WAIT('win not responding ')
+            + key('ctrl-shift-esc') + WAIT('proc 5: tasks sort ') + '\x01' + '1' + key('down') * 2
+            + WAIT('proc 5: tasks sort 0+ sel 4 rows 5 end 1 hung 4') + capture('hung')
+            + key('ret') + '\x01' + key('ret') + WAIT('proc 5: tasks end 4 cancelled')
+            + key('ret') + '\x01' + key('shift-tab') + key('ret') + WAIT('proc 5: tasks end 4 0')
+            + WAIT('proc 5: tasks sort 0+ sel 5 rows 4 end 0 hung none'))
+
+
+def desktop(record):
+    if record['steps'][-1]['stage'] == 'offline':
+        verify(record)
+        # The terminal's colour input is data, not an alternate terminal binary.
+        test = OUT / 'Colour.HC'
+        test.write_text('U8 *t=StrNew("![32mGREENREADY![0m plain\\n");\n'
+                        't[0]=27;t[15]=27;\n'
+                        '"colour=%d\\n",FileWrite("C:/Modern/Files/colour",t,StrLen(t))>0;\n', newline='\n')
+        before = ad.smoke_runs()
+        log = ad.ad15.ad14m.boot({'KERNEL_NVME': 'qemu'}, BASE + NVME, timeout=180, test=str(test))
+        record_boot(record, 'colour', before, log, 'colour=1')
+    if record['steps'][-1]['stage'] == 'colour':
+        desktop_image(record)
+    apps = sorted(set('Agent AgentPanel App Find build wasi Probe Spin'.split() +
+                      ' '.join(dist.DESKTOP.values()).split()) - {'Tasks'})
+    for stage in GUI:
+        if stage in [row['stage'] for row in record['steps']]:
+            continue
+        verify(record)
+        check_model(record)
+        before = ad.smoke_runs()
+        os.environ.update(x.NET)
+        keys = '\x01' + gui_keys(stage, apps) + capture(stage) + x.quit_vm
+        log = ad.run_kernel.run(timeout=150, esp=False, ready=('proc 1: ready session', 1),
+                                qemu_args=BASE + NVME + ',bootindex=0', keys=keys)
+        require('shell apps: ' + ' '.join(apps) in log.splitlines(), 'unexpected launcher')
+        inspect_bytes(stage)
+        w, h, px = ppm(OUT / (stage + '.ppm'))
+        require((w, h) == (1280, 800), 'wrong desktop size')
+        if stage == 'terminal':
+            require(b'\x70\xdb\xa0' in px, 'missing green SGR output')
+        if stage == 'tasks':
+            require(log.index('tasks end 4 cancelled') < log.index('proc 4 ended by proc 5'), 'premature kill')
+        record_boot(record, stage, before, log, 'select: starting slot A', 'proc 1: ready session')
+
+
+def controls():
+    def reject(fn, *args):
+        try:
+            fn(*args)
+        except SystemExit:
+            return
+        raise AssertionError(f'{fn.__name__} accepted a negative control')
+
+    with tempfile.TemporaryDirectory() as tmp:
+        disk = Path(tmp) / 'first.img'
+        other = disk.with_name('second.img')
+        disk.write_bytes(b'blank')
+        other.write_bytes(b'blank')
+        with patch.dict(globals(), DISK=disk):
+            record = dict(disk=identity(), digest=ad.sha(disk))
+            check_disk(record)
+            with patch.dict(globals(), DISK=other):
+                reject(check_disk, record)
+            disk.write_bytes(b'other')
+            reject(check_disk, record)
+    steps = [dict(stage=name, files={'manifest': 'sha'}, before=i, after=i+1)
+             for i, name in enumerate(ORDER)]
+    record = dict(steps=steps, blank=0, digest=len(steps), port=1234,
+                  model=f'model 10.0.2.2 1234 tls.test {ad.ad15.MODEL}\n',
+                  exchanges={name: [('agent', 'dropped offline 0' if name == 'offline' else 'served')]
+                             for name in AD20})
+    check_order(record)
+    reject(check_order, dict(record, steps=steps[1:]))
+    reject(check_order, dict(record, steps=[dict(steps[0], files={}), *steps[1:]]))
+    reject(check_order, dict(record, steps=[dict(steps[0], after=-1), *steps[1:]]))
+    reject(check_order, dict(record, model=''))
+    reject(check_order, dict(record, model=record['model'] + 'build remote\n'))
+    reject(check_order, dict(record, exchanges={}))
+    src, cfg = b'//fn main() {}\n', b'settings=1\nutc_offset_minutes=330\n'
+    stored(src, cfg)
+    reject(stored, src[2:], cfg)
+    reject(stored, src, cfg[:-1])
+    print('preview controls passed')
+
+
 def main():
     os.chdir(ROOT)
+    controls()
+    if sys.argv[1:] == ['--check']:
+        return
     x.OUT = OUT
     ad.OUT = ad.ad15.OUT = str(OUT)
     ad.ad19.DISK = ad.ad15.DISK = ad.DISK = x.DISK = DISK.as_posix()
@@ -236,11 +466,14 @@ def main():
         record = dict(revision=ad.git('rev-parse', 'HEAD'), disk=identity(), blank=blank, digest=blank,
                       medium=ad.sha(media.OUTPUT), sdk=ad.sha(SDK), steps=[])
         save(record)
-    if len(record['steps']) < 5:
+    if len(record['steps']) < len(STOCK):
         stock(record)
-    require([s['stage'] for s in record['steps'][:5]] ==
-            ['stock-' + s for s in ('live-adam', 'live-eve', 'install', 'default', 'alternate')], 'stock gap')
-    product(record)
+    verify(record)
+    if len(record['steps']) < ORDER.index('colour'):
+        product(record)
+    desktop(record)
+    verify(record)
+    print('test_eve_preview: ok')
 
 
 if __name__ == '__main__':
