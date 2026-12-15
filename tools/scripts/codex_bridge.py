@@ -16,6 +16,8 @@ import claude_bridge as wire  # noqa: E402
 
 MODEL = 'gpt-6.3-astra'
 EFFORT = 'medium'
+# Codex's Fast speed: 2x speed at increased subscription usage.
+TIER = 'priority'
 VERSION = '0.177.3'
 PORT = 47822
 # Allow a delta per byte of AD15's 32 KiB reply plus RPCs and other notifications.
@@ -26,6 +28,7 @@ DEFAULT = Path(wire.DEFAULT_DIR).with_name('codex-bridge')
 CATALOG = dict(models=[dict(
     slug=MODEL, display_name=MODEL, default_reasoning_level=EFFORT,
     supported_reasoning_levels=[dict(effort=EFFORT, description='Medium')],
+    service_tiers=[dict(id=TIER, name='Fast', description='2x speed, increased usage')],
     shell_type='disabled', visibility='list', supported_in_api=True, priority=1,
     support_verbosity=False, truncation_policy=dict(mode='tokens', limit=10000),
     experimental_supported_tools=[], input_modalities=['text'], node_repl_disabled=True,
@@ -80,7 +83,7 @@ class Failure(Exception):
 
 
 ISOLATION = 'Codex inference isolation unavailable'
-UNAVAILABLE = 'Codex gpt-6.3-astra medium unavailable or failed'
+UNAVAILABLE = 'Codex gpt-6.3-astra medium fast unavailable or failed'
 
 
 def require(ok, why=ISOLATION):
@@ -147,20 +150,21 @@ def exchange(proc, ws, system, prompt, emit, offline=False):
     require(len(models['data']) == 1 and not models.get('nextCursor'), UNAVAILABLE)
     only = models['data'][0]
     require(only['model'] == MODEL and only['inputModalities'] == ['text'] and
-            [r['reasoningEffort'] for r in only['supportedReasoningEfforts']] == [EFFORT], UNAVAILABLE)
+            [r['reasoningEffort'] for r in only['supportedReasoningEfforts']] == [EFFORT] and
+            [t['id'] for t in only['serviceTiers']] == [TIER], UNAVAILABLE)
     start = rpc(8, 'thread/start', dict(
         model=MODEL, modelProvider=provider, allowProviderModelFallback=False, cwd=ws,
         config=dict(model_reasoning_effort=EFFORT), ephemeral=True, environments=[],
-        sandbox='read-only', approvalPolicy='never'), UNAVAILABLE)
+        serviceTier=TIER, sandbox='read-only', approvalPolicy='never'), UNAVAILABLE)
     thread = start['thread']
     require(thread['environments'] == [] and thread['ephemeral'] is True and start['instructionSources'] == []
             and start['approvalPolicy'] == 'never' and start['sandbox']['type'] == 'readOnly')
     require(start['model'] == MODEL and start['reasoningEffort'] == EFFORT and
-            start['modelProvider'] == provider, UNAVAILABLE)
+            start['serviceTier'] == TIER and start['modelProvider'] == provider, UNAVAILABLE)
     tid = thread['id']
     text = (system + '\n\n' if system else '') + prompt
-    turn = rpc(9, 'turn/start', dict(threadId=tid, model=MODEL, effort=EFFORT, environments=[],
-                                     input=[dict(type='text', text=text)]), UNAVAILABLE)['turn']['id']
+    turn = rpc(9, 'turn/start', dict(threadId=tid, model=MODEL, effort=EFFORT, serviceTier=TIER,
+                                     environments=[], input=[dict(type='text', text=text)]), UNAVAILABLE)['turn']['id']
     message = None
     chunks = []
     size = 0

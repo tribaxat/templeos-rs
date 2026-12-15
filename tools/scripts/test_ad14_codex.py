@@ -50,7 +50,7 @@ def host(root, other, token, ca):
         check(not ask('bad', cert=bytes.fromhex((other / 'guest/Bridge.CA').read_text())) and
               b.log[-1] == 'handshake failed', 'pin')
         check(ask('bad', model='claude-opus-5-5').startswith(b'HTTP/1.1 400'), 'model')
-        for mode in ('version', 'api', 'mcp', 'hooks', 'skills', 'instructions', 'env', 'model', 'effort'):
+        for mode in ('version', 'api', 'mcp', 'hooks', 'skills', 'instructions', 'env', 'model', 'effort', 'tier', 'speed'):
             (root / 'mode').write_text(mode, newline='\n')
             check(b'api_error' in ask('private-prompt') and not (root / 'sent').exists(), mode)
         (root / 'mode').unlink()
@@ -131,7 +131,7 @@ def probe(root, cli):
         def do_POST(self):
             body = self.rfile.read(int(self.headers['Content-Length']))
             data = json.loads(body)
-            calls.append((data.get('model'), data.get('reasoning', {}).get('effort'),
+            calls.append((data.get('model'), data.get('reasoning', {}).get('effort'), data.get('service_tier'),
                           data.get('tools'), any(i['type'] == 'additional_tools' for i in data['input']),
                           b'PLANTED' in body, b'unsupported call' in body))
             self.send_response(200)
@@ -176,7 +176,7 @@ def probe(root, cli):
                 proc.kill()
                 server.shutdown()
                 (ws / 'AGENTS.md').unlink()
-    check(calls == [(cb.MODEL, cb.EFFORT, [], False, False, rejected) for rejected in (False, True)]
+    check(calls == [(cb.MODEL, cb.EFFORT, cb.TIER, [], False, False, rejected) for rejected in (False, True)]
           and wire.said(b''.join(chunks)) == 'pong', 'native tool isolation')
     check(not any(b'private-probe-540' in p.read_bytes() for p in (root / 'codex').rglob('*') if p.is_file()),
           'prompt persisted')
