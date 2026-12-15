@@ -1,7 +1,7 @@
 //! GUI29 (#380, docs/AD12-Settings.md). Settings: date and time zone, network
 //! and about pages. Only the copy the session supervisor starts from its fixed
 //! image holds the write right of call 57. Appearance controls (GUI33,
-//! #384) and input controls (GUI37, #388) are separate follow-ups.
+//! #384) remain a separate follow-up. GUI37 adds input controls.
 #![no_std]
 #![no_main]
 extern crate alloc;
@@ -27,7 +27,12 @@ mod tos;
 #[allow(dead_code)]
 mod ui;
 
-use alloc::{format, string::String, vec, vec::Vec};
+use alloc::{
+    format,
+    string::{String, ToString},
+    vec,
+    vec::Vec,
+};
 use tos::*;
 use ui::{Canvas, Edit, List, Rect, TextField};
 
@@ -38,13 +43,39 @@ const PAGES: [&str; 5] = [
     "Appearance",
     "Keyboard and pointer",
 ];
+const INPUT: usize = 4;
+const INPUT_KEYS: [&str; 4] = [
+    "keyboard_layout",
+    "key_repeat_delay_ms",
+    "key_repeat_rate",
+    "pointer_speed_percent",
+];
+const LAYOUTS: [&str; 4] = ["us", "uk", "de", "us-intl"];
+
+fn input_value(row: usize) -> Option<String> {
+    let mut buf = [0; SETTINGS_MAX];
+    let key = INPUT_KEYS[row];
+    let n = usize::try_from(settings_get(key.as_bytes(), &mut buf)).ok()?;
+    let line = core::str::from_utf8(buf.get(..n)?).ok()?;
+    Some(line.strip_prefix(key)?.strip_prefix('=')?.trim_end().into())
+}
+
+fn step_button(row: usize, plus: bool) -> Rect {
+    Rect::new(
+        X + if plus { 294 } else { 140 },
+        52 + row as i64 * 38,
+        34,
+        28,
+    )
+}
+
 const DATE: usize = 0;
 const NETWORK: usize = 1;
 const ABOUT: usize = 2;
 const LIST_W: i64 = 184;
 const X: i64 = LIST_W + 28;
 
-/// Focus order: the page list, then the date page's field and Apply.
+/// Focus order: the page list, then the active page’s controls.
 const F_LIST: usize = 0;
 const F_FIELD: usize = 1;
 const F_APPLY: usize = 2;
@@ -113,9 +144,7 @@ fn lines(page: usize) -> Vec<(&'static str, String)> {
             v
         }
         (NETWORK | ABOUT, None) => say("System totals are unavailable."),
-        // Hooks for GUI33 (#384) and GUI37 (#388).
-        (3, _) => say("Theme controls are not available here yet."),
-        _ => say("Keyboard and pointer settings are not available yet."),
+        _ => say("Theme controls are not available here yet."),
     }
 }
 
@@ -136,9 +165,91 @@ struct App {
     field: TextField,
     dirty: bool,
     status: String,
+    input_status: &'static str,
 }
 
 impl App {
+    fn adjust(&mut self, row: usize, plus: bool, fast: bool) {
+        let Some(value) = input_value(row) else {
+            self.input_status = "Cannot read this setting.";
+            return;
+        };
+        let direction = if plus { 1 } else { -1 };
+        let next = if row == 0 {
+            let Some(i) = LAYOUTS.iter().position(|&l| l == value) else {
+                return;
+            };
+            LAYOUTS[(i as i32 + direction).rem_euclid(4) as usize].into()
+        } else {
+            let Ok(n) = value.parse::<i32>() else { return };
+            let (step, min, max) = match row {
+                1 => (250, 250, 1000),
+                2 => (1, 2, 30),
+                _ => (5, 25, 400),
+            };
+            let amount = if fast && row == 3 {
+                50
+            } else if fast {
+                max - min
+            } else {
+                step
+            };
+            (n + direction * amount).clamp(min, max).to_string()
+        };
+        let key = INPUT_KEYS[row];
+        let r = settings_write(format!("{key}={next}").as_bytes());
+        self.input_status = match r {
+            0 => "Saved. It stays after a restart.",
+            E_RIGHTS => "Not allowed. Use the launcher.",
+            E_RECOVERY => "Interrupted. Restart and check.",
+            _ => "Not saved. Nothing changed.",
+        };
+        debug(format!("settings input {key}={next} result {r}").as_bytes());
+    }
+
+    fn draw_input(&self, c: &mut Canvas) {
+        for (row, label) in ["Layout", "Repeat delay", "Repeat rate", "Pointer speed"]
+            .iter()
+            .enumerate()
+        {
+            let y = 58 + row as i64 * 38;
+            let value = match input_value(row) {
+                None => "Unavailable".into(),
+                Some(v) => match row {
+                    0 => match v.as_str() {
+                        "us" => "US",
+                        "uk" => "UK",
+                        "de" => "German",
+                        _ => "US Intl",
+                    }
+                    .into(),
+                    1 => format!("{v} ms"),
+                    2 => format!("{v} / sec"),
+                    _ => format!("{v}%"),
+                },
+            };
+            c.text(X, y, label.as_bytes(), 16, ui::pal().fg);
+            c.text(X + 188, y, value.as_bytes(), 12, ui::pal().fg);
+            for plus in [false, true] {
+                ui::button(
+                    c,
+                    step_button(row, plus),
+                    if plus { b"+" } else { b"-" },
+                    self.focus == row + 1,
+                    true,
+                );
+            }
+        }
+        c.text(X, 204, self.input_status.as_bytes(), 40, ui::pal().fg);
+        c.text(
+            X,
+            230,
+            b"Tab to select. Left / Right to change.",
+            44,
+            ui::pal().dim,
+        );
+    }
+
     fn apply(&mut self) {
         let r = match prefs::parse_zone(self.field.text()) {
             Ok(v) => {
@@ -167,6 +278,9 @@ impl App {
         list.draw(c, self.focus == F_LIST);
         c.text(X, 16, PAGES[self.page].as_bytes(), 60, ui::pal().fg);
         c.fill(Rect::new(X, 38, 360, 1), ui::pal().edge);
+        if self.page == INPUT {
+            return self.draw_input(c);
+        }
         if self.page != DATE {
             rows(c, &lines(self.page));
             return;
@@ -227,6 +341,7 @@ fn main() -> u32 {
         field: new_field(saved),
         dirty: false,
         status: String::new(),
+        input_status: "",
     };
     let mut pressed = false;
     loop {
@@ -270,6 +385,7 @@ fn main() -> u32 {
             }
         };
         let date = app.page == DATE;
+        let input = app.page == INPUT;
         match ev[0] {
             EV_CLOSE => return 0,
             EV_SETTINGS => {
@@ -277,7 +393,7 @@ fn main() -> u32 {
                 let current = stored();
                 if prefs::refresh_field(app.dirty, app.saved, current) {
                     app.field = new_field(current);
-                    if app.focus == F_FIELD {
+                    if date && app.focus == F_FIELD {
                         app.field.key(u32::from(b'a'), ui::CTRL);
                     }
                 }
@@ -299,9 +415,12 @@ fn main() -> u32 {
             EV_KEY => {
                 let (code, mods) = (ev[1], ev[2]);
                 if code == u32::from(b'\t') {
-                    app.focus =
-                        ui::next_focus(app.focus, &[true, date, date], mods & ui::SHIFT != 0);
-                    if app.focus == F_FIELD {
+                    app.focus = ui::next_focus(
+                        app.focus,
+                        &[true, date || input, date || input, input, input],
+                        mods & ui::SHIFT != 0,
+                    );
+                    if date && app.focus == F_FIELD {
                         // Typing replaces the whole offset.
                         app.field.key(u32::from(b'a'), ui::CTRL);
                     }
@@ -312,6 +431,11 @@ fn main() -> u32 {
                         F_LIST => {
                             list.key(code);
                             app.page = list.selected().unwrap_or(0);
+                        }
+                        focus if input => {
+                            if matches!(code, K_LEFT | K_RIGHT) {
+                                app.adjust(focus - 1, code == K_RIGHT, mods & ui::SHIFT != 0);
+                            }
                         }
                         F_FIELD => match app.field.key(code, mods) {
                             Edit::Changed => app.dirty = true,
@@ -335,6 +459,15 @@ fn main() -> u32 {
                     if let Some(i) = list.click(x, y) {
                         app.page = i;
                         app.focus = F_LIST;
+                    } else if input {
+                        for row in 0..4 {
+                            for plus in [false, true] {
+                                if step_button(row, plus).contains(x, y) {
+                                    app.focus = row + 1;
+                                    app.adjust(row, plus, false);
+                                }
+                            }
+                        }
                     } else if date && field_rect().contains(x, y) {
                         app.focus = F_FIELD;
                     } else if date && apply_rect().contains(x, y) {

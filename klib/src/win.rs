@@ -692,7 +692,7 @@ impl Keys {
     /// The key presses of byte `b`: none for a release, a modifier, a key without a code or
     /// a dead key; two when a dead key's accent comes out before the key.
     pub fn scan(&mut self, b: u8) -> impl Iterator<Item = (u32, u32)> + use<> {
-        self.scan_with(b, 0, None).into_iter().flatten()
+        self.scan_with(b, [0; 2], None).into_iter().flatten()
     }
 
     /// A new layout drops a waiting accent, which the old layout gave.
@@ -706,7 +706,7 @@ impl Keys {
         self.held[0] | self.held[1]
     }
 
-    fn scan_with(&mut self, b: u8, other: u32, owners: Option<&mut [[u8; 4]; 2]>) -> Presses {
+    fn scan_with(&mut self, b: u8, other: [u32; 2], owners: Option<&mut [[u8; 4]; 2]>) -> Presses {
         if b == 0xFF {
             // The keyboard's overrun code: a release may be lost, so no modifier stays held.
             *self = Keys::new(self.layout);
@@ -749,7 +749,7 @@ impl Keys {
             *h = if up { *h & !m } else { *h | m };
             return [None; 2];
         }
-        let mods = self.mods() | other;
+        let mods = self.mods() | other[0] | other[1];
         // Extended Print Screen, or SysRq with Alt. Leave keypad * alone.
         if (e0 && code == 0x37) || (!e0 && code == 0x54) {
             // USB Typists supply independent edges. Only PS/2 repeats makes.
@@ -771,19 +771,19 @@ impl Keys {
         [None, Some((key, mods))]
     }
 
-    /// A character key of the layout (GUI37). AltGr is this decoder's right Alt in a layout
+    /// A character key of the layout (GUI37). AltGr is either source’s right Alt in a layout
     /// that has it; on a key with no AltGr character it stays Alt. A dead key waits for the
     /// next character: Space gives the accent alone, Escape drops it, any other character
     /// follows it, and a key without a character (an arrow, an ASCII-less letter) keeps it
     /// waiting. Composed letters outside ASCII need GUI38 (#389). With Ctrl, Alt or the
     /// Windows key held a dead key is its plain accent, so shortcuts work.
-    fn character(&mut self, code: u8, mut mods: u32, other: u32) -> Presses {
+    fn character(&mut self, code: u8, mut mods: u32, other: [u32; 2]) -> Presses {
         let shift = mods & SHIFT != 0;
         let mut glyph = self.layout.glyph(code, shift, false);
-        if self.layout.alt_gr() && self.held[1] & ALT != 0 {
+        if self.layout.alt_gr() && (self.held[1] | other[1]) & ALT != 0 {
             let third = self.layout.glyph(code, shift, true);
             if third != Glyph::None {
-                (glyph, mods) = (third, self.held[0] | self.held[1] & !ALT | other);
+                (glyph, mods) = (third, mods & !ALT | (self.held[0] | other[0]) & ALT);
             }
         }
         let shortcut = mods & (CTRL | ALT | SUPER) != 0;
@@ -862,6 +862,8 @@ pub struct Desk {
     ps2: Keys,
     capture: Option<Capture>,
     usb: Keys,
+    // Transfer ring base, unique among live keyboard pipes.
+    usb_accent_source: u64,
     usb_owners: [[u8; 4]; 2],
     /// See `engaged`.
     engaged: bool,
@@ -955,6 +957,7 @@ impl Desk {
             capture: None,
             usb: Keys::default(),
             speed: Speed::new(100),
+            usb_accent_source: 0,
             usb_owners: Default::default(),
             engaged: false,
             chrome: None,
@@ -2412,22 +2415,34 @@ impl Desk {
 
     /// A key byte from the controller.
     pub fn scan(&mut self, b: u8) {
-        let press = self.ps2.scan_with(b, self.usb.mods(), None);
+        let press = self.ps2.scan_with(b, self.usb.held, None);
         self.scanned(b, press);
     }
 
     /// USB owns its prefix and both sides of each modifier, even with an i8042 present.
-    pub fn usb_scan(&mut self, b: u8) {
+    #[cfg(test)]
+    fn usb_scan(&mut self, b: u8) {
+        self.usb_scan_from(0, b);
+    }
+
+    pub fn usb_scan_from(&mut self, source: u64, b: u8) {
+        let pending = self.usb.dead.is_some();
         let press = self
             .usb
-            .scan_with(b, self.ps2.mods(), Some(&mut self.usb_owners));
+            .scan_with(b, self.ps2.held, Some(&mut self.usb_owners));
+        if !pending && self.usb.dead.is_some() {
+            self.usb_accent_source = source;
+        }
         self.scanned(b, press);
     }
 
     /// Cancel before any synthetic Alt release. An idle pipe emits no bytes.
-    pub fn usb_detach(&mut self, keyboard: &mut crate::hid::Typist) {
+    pub fn usb_detach(&mut self, source: u64, keyboard: &mut crate::hid::Typist) {
         self.dismiss_switcher();
-        keyboard.release_all(&mut |b| self.usb_scan(b));
+        if self.usb_accent_source == source {
+            self.usb.dead = None;
+        }
+        keyboard.release_all(&mut |b| self.usb_scan_from(source, b));
     }
 
     fn scanned(&mut self, b: u8, presses: Presses) {
@@ -3461,6 +3476,55 @@ mod tests {
     }
 
     #[test]
+    fn gui37_usb_accent_detach_and_altgr() {
+        let mut d = desk();
+        let a = d.create(1, 10, 10).unwrap();
+        events(&mut d, a);
+        d.set_input(Layout::De, 100);
+        let mut keyboard = crate::hid::Typist::new(0x2b);
+        for departing in [2, 1] {
+            d.usb_scan_from(1, 0x29);
+            d.usb_scan_from(1, 0xa9);
+            d.usb_detach(departing, &mut keyboard);
+            d.usb_scan_from(1, 0x1e);
+            d.usb_scan_from(1, 0x9e);
+        }
+        for (modifier, letter) in SOURCES {
+            for right in [true, false] {
+                if right {
+                    modifier(&mut d, 0xe0);
+                }
+                modifier(&mut d, 0x38);
+                letter(&mut d, 0x10);
+                letter(&mut d, 0x90);
+                if right {
+                    modifier(&mut d, 0xe0);
+                }
+                modifier(&mut d, 0xb8);
+            }
+        }
+        let keys: Vec<_> = events(&mut d, a)
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::Key { code, mods } => Some((code as u8, mods)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                (b'^', 0),
+                (b'a', 0),
+                (b'a', 0),
+                (b'@', 0),
+                (b'q', ALT),
+                (b'@', 0),
+                (b'q', ALT)
+            ]
+        );
+    }
+
+    #[test]
     fn gui37_pointer_speed() {
         let mut s = Speed::new(50);
         // Odd steps carry their half; a move and its reverse come home.
@@ -3581,7 +3645,7 @@ mod tests {
             .unwrap();
         assert!(matches!(d.capture.take(), Some(Capture::Window(_))));
         usb.poll(1000, &mut |b| d.usb_scan(b));
-        d.usb_detach(&mut usb);
+        d.usb_detach(0, &mut usb);
         d.scan(0xb8);
         assert!(d.capture.is_none());
         assert_eq!(d.usb.mods() | d.ps2.mods(), 0);
@@ -3628,7 +3692,7 @@ mod tests {
         b.report(&[0; 8], 1, &mut |byte| d.usb_scan(byte)).unwrap();
         a.poll(1000, &mut |byte| d.usb_scan(byte));
         a.report(&down, 1001, &mut |byte| d.usb_scan(byte)).unwrap();
-        d.usb_detach(&mut a);
+        d.usb_detach(0, &mut a);
         assert!(d.capture.is_none());
         a.report(&down, 1002, &mut |byte| d.usb_scan(byte)).unwrap();
         assert!(matches!(d.capture, Some(Capture::Screen)));
@@ -5889,7 +5953,7 @@ mod tests {
         let mut idle = Typist::new(0x2B);
         report(&mut d, &mut first, 4, 43);
         assert_eq!(d.switching, Some(b));
-        d.usb_detach(&mut idle);
+        d.usb_detach(0, &mut idle);
         assert_eq!((d.switching, d.focus()), (None, Some(a)));
         assert!(d.window(b).unwrap().minimised());
         report(&mut d, &mut first, 4, 0);
@@ -5905,7 +5969,7 @@ mod tests {
         let mut first = Typist::new(0x2B);
         let mut second = Typist::new(0x2B);
         report(&mut d, &mut first, 2, 0); // left Shift
-        d.usb_detach(&mut second); // idle
+        d.usb_detach(0, &mut second); // idle
         report(&mut d, &mut first, 2, 4);
         report(&mut d, &mut first, 0, 0);
         report(&mut d, &mut first, 0, 4);
@@ -5923,11 +5987,11 @@ mod tests {
         for alt in [4, 64] {
             // both keyboards use the same left or right Alt
             report(&mut d, &mut first, alt, 0);
-            d.usb_detach(&mut second);
+            d.usb_detach(0, &mut second);
             report(&mut d, &mut second, alt, 43); // Tab
             report(&mut d, &mut second, alt, 43); // duplicate report
             assert_eq!(d.switching, Some(b));
-            d.usb_detach(&mut second);
+            d.usb_detach(0, &mut second);
             assert_eq!((d.switching, d.focus()), (None, Some(a)));
             assert!(d.window(b).unwrap().minimised());
             report(&mut d, &mut second, 0, 43); // first Alt survived the detach

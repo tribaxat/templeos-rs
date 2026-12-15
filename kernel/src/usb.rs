@@ -178,7 +178,7 @@ impl Pipe {
         if modern() {
             let held = self.buttons;
             return match self.kind {
-                hid::Kind::Keyboard => window::usb_detach(&mut self.typist),
+                hid::Kind::Keyboard => window::usb_detach(self.base, &mut self.typist),
                 hid::Kind::Mouse if held => window::usb_pointer(0, 0, 0, 0),
                 hid::Kind::Mouse => {}
             };
@@ -195,7 +195,11 @@ impl Pipe {
         match self.kind {
             // A short report is refused and emits nothing.
             hid::Kind::Keyboard => {
-                let _ = self.typist.report(report, now_ms(), &mut window::usb_key);
+                let _ =
+                    self.typist
+                        .report_with_timing(report, now_ms(), kbd::typematic(), &mut |b| {
+                            window::usb_key(self.base, b)
+                        });
             }
             hid::Kind::Mouse => {
                 if let Ok(p) = hid::mouse(report) {
@@ -290,7 +294,7 @@ pub fn step() {
     let typematic = crate::kbd::typematic(); // the settings' repeat (GUI37)
     for p in pipes.filter(|p| p.live && p.kind == hid::Kind::Keyboard) {
         p.typist.set_typematic(typematic);
-        p.typist.poll(now, &mut window::usb_key);
+        p.typist.poll(now, &mut |b| window::usb_key(p.base, b));
     }
 }
 

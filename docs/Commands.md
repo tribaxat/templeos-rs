@@ -526,9 +526,9 @@ py -I tools/scripts/test_gui32_open.py
 # cargo build -p kernel --target x86_64-unknown-uefi --features dev-guest-events).
 # Without this variable the current kernel handles all five boots.
 py -I tools/scripts/test_gui33_themes.py
-# GUI37 (#388). Keyboard layouts, dead keys, key repeat and pointer speed from a version 1 input
-# settings file on journal-free NVMe C. Scale 1 types de on PS/2 at 200 % pointer speed;
-# scale 2 types us-intl on USB at 50 % and holds X for five repeats at 1000 ms and 2 a second.
+# GUI37 (#388). Choose layout, repeat delay and rate, and pointer speed through Settings
+# on a blank journaled NVMe C. Scale 1 types de on PS/2 at 200 % pointer speed;
+# scale 2 types us-intl on USB at 50 % and holds X for five characters at 1000 ms and 2 a second.
 # A granted culprit passes bad arguments to calls 56 and 57 in both boots (about 2 minutes).
 # Use --host for the klib rules alone. Screen dumps and logs go to target/gui37/.
 py -I tools/scripts/test_gui37_input.py

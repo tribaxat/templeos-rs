@@ -281,6 +281,18 @@ impl Typist {
         self.rate = typematic(byte);
     }
 
+    /// Reports can arrive during port service, before this tick's repeat poll.
+    pub fn report_with_timing(
+        &mut self,
+        r: &[u8],
+        now: i64,
+        byte: u8,
+        emit: &mut impl FnMut(u8),
+    ) -> Result<(), Error> {
+        self.set_typematic(byte);
+        self.report(r, now, emit)
+    }
+
     /// One report at `now`, as `Keyboard::report`; a newly held key repeats after the delay.
     pub fn report(&mut self, r: &[u8], now: i64, emit: &mut impl FnMut(u8)) -> Result<(), Error> {
         self.kbd
@@ -608,6 +620,26 @@ mod tests {
 
     /// The modern profile's repeat (GUI41): after the delay, then each period; a late poll
     /// gives one repeat; a release, a new modifier and a detach stop it.
+    #[test]
+    fn gui37_first_report_uses_current_delay() {
+        let mut t = Typist::new(0x2b);
+        let mut out = Vec::new();
+        for (key, now, byte, delay) in [(4, 0, 0x7f, 1000), (5, 2000, 0x2b, 500)] {
+            let report = [0, 0, key, 0, 0, 0, 0, 0];
+            t.report_with_timing(&report, now, byte, &mut |_| {})
+                .unwrap();
+            t.report_with_timing(&report, now + 1, 0, &mut |_| {})
+                .unwrap();
+            out.clear();
+            t.poll(now + delay - 1, &mut |b| out.push(b));
+            assert!(out.is_empty());
+            t.poll(now + delay, &mut |b| out.push(b));
+            assert_eq!(out.len(), 1);
+            t.poll(now + delay + 33, &mut |b| out.push(b));
+            assert_eq!(out.len(), 2);
+        }
+    }
+
     #[test]
     fn typist_repeats() {
         let mut t = Typist::new(0x2B); // 500 ms, then 11 * 2 * 1000 / 240 = 91 ms

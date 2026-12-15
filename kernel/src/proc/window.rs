@@ -336,16 +336,16 @@ pub fn tick() {
 
 /// A USB keyboard's PS/2 set 1 byte (GUI41), from `usb::step` in the scheduler, which no tick
 /// interrupts with this service.
-pub fn usb_key(b: u8) {
+pub fn usb_key(source: u64, b: u8) {
     if let Some(s) = svc() {
-        s.desk.usb_scan(b);
+        s.desk.usb_scan_from(source, b);
     }
 }
 
 /// Release just the departing pipe's keys (GUI10).
-pub fn usb_detach(keyboard: &mut klib::hid::Typist) {
+pub fn usb_detach(source: u64, keyboard: &mut klib::hid::Typist) {
     if let Some(s) = svc() {
-        s.desk.usb_detach(keyboard);
+        s.desk.usb_detach(source, keyboard);
     }
 }
 

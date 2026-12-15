@@ -98,10 +98,10 @@ def scenario(base, mode, shot):
     # Only the recovery boot uses X4's existing failure on the first home
     # write after the header flush. Reboot with the normal kernel for replay.
     flags = {}
-    if mode == 'recover':
+    if mode.endswith('recover'):
         flags['CARGO_TARGET_X86_64_UNKNOWN_UEFI_RUSTFLAGS'] = '--cfg x4_publication_test'
     with patch.dict(os.environ, flags):
-        return ad7.boot(base, fault='io' if mode == 'fail' else None, timeout=150, image=image(mode), shot=shot,
+        return ad7.boot(base, fault='io' if mode.endswith('fail') else None, timeout=150, image=image(mode), shot=shot,
                         boot_profile=b'modern\n', boot_display=b'1920x1080\n' if mode in ('reboot', 'recover') else None,
                         ready=('modern', 1), finish_after='proc 1: gui28 done')
 
@@ -109,7 +109,7 @@ def scenario(base, mode, shot):
 def check_storage(mode, installed, offset):
     """Verify the stopped disk independently of the session's cached readback."""
     disk = OUT / 'disk.img'
-    if mode == 'recover':
+    if mode.endswith('recover'):
         with disk.open('rb') as f:
             journal = check_install.parts_ok(f, disk.stat().st_size // 512)[-1]
             if not check_install.journal_header(f, journal[1]).startswith(b'TOSJRNL1'):
@@ -124,6 +124,8 @@ def check_storage(mode, installed, offset):
             sys.exit(f'wrong settings on disk after {mode}')
         inputs = (b'input=1\nkeyboard_layout=uk\nkey_repeat_delay_ms=500\n'
                   b'key_repeat_rate=11\npointer_speed_percent=100\n')
+        if mode == 'input-replay':
+            inputs = inputs.replace(b'layout=uk', b'layout=de')
         if Path(extracted, 'Modern/Input.TXT').read_bytes() != inputs:
             sys.exit(f'wrong input settings on disk after {mode}')
 
@@ -199,7 +201,10 @@ def main():
                                 ('fail', ['780'], (1280, 800)),
                                 ('reboot', ['780', '0'], (1920, 1080)),
                                 ('recover', ['0'], (1920, 1080)),
-                                ('replay', ['780'], (1280, 800))]:
+                                ('replay', ['780'], (1280, 800)),
+                                ('input-fail', ['780'], (1280, 800)),
+                                ('input-recover', ['780'], (1280, 800)),
+                                ('input-replay', ['780'], (1280, 800))]:
         shot = str(OUT / f'{mode}.ppm')
         Path(shot).unlink(missing_ok=True)
         log = scenario(base, mode, shot)
@@ -207,11 +212,14 @@ def main():
         if (re.findall(r'^desk utc_offset_minutes=(-?\d+)', log, re.M) != offsets
                 or 'proc 1: gui28 pass' not in log
                 or (mode == 'initial' and 'proc 1: confined pass' not in log)
-                or (mode == 'fail' and 'journal: fault io fails a write' not in log)
-                or (mode == 'recover' and ('test: install home write failed after header flush' not in log
+                or (mode.endswith('fail') and 'journal: fault io fails a write' not in log)
+                or (mode.endswith('recover') and ('test: install home write failed after header flush' not in log
                                            or 'write -12 read true changes Some(0)' not in log))
-                or (mode == 'replay' and not re.search(r'replayed [1-9]\d* blocks', log))
-                or 'desk input keyboard_layout=uk ' not in log
+                or (mode.endswith('replay') and not re.search(r'replayed [1-9]\d* blocks', log))
+                or (mode == 'input-fail' and 'input write -10 read true changes Some(0)' not in log)
+                or (mode == 'input-recover' and 'input write -12 read true changes Some(0)' not in log)
+                or ('desk input keyboard_layout=de ' if mode == 'input-replay'
+                    else 'desk input keyboard_layout=uk ') not in log
                 or 'nvme: 1 of 6 partitions mounted' not in log
                 or (w, h) != size or f'win screen hash {fnv(pixels):016x}' not in log
                 or re.search(r'^halted|^fault 0x|panic|gui28 fail|^proc \d+ fault', log, re.M)):

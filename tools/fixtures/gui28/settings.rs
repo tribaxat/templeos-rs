@@ -43,6 +43,21 @@ fn changes(w: u64) -> Option<usize> {
     Some(count)
 }
 
+fn input_reads(layout: &[u8]) -> bool {
+    [
+        layout,
+        b"key_repeat_delay_ms=500\n",
+        b"key_repeat_rate=11\n",
+        b"pointer_speed_percent=100\n",
+    ]
+    .iter()
+    .all(|line| {
+        let mut buf = [0; SETTINGS_MAX];
+        let key = line.split(|&b| b == b'=').next().unwrap_or_default();
+        settings_get(key, &mut buf) == line.len() as i64 && &buf[..line.len()] == *line
+    })
+}
+
 fn writer() -> bool {
     let mut m = [0; CHUNK];
     if !denied() || stdout(b"ready") != 0 {
@@ -55,6 +70,7 @@ fn writer() -> bool {
     let (before, after) = match mode {
         b"initial" | b"recover" | b"live" | b"small" | b"large" => (ZERO, EAST),
         b"reboot" | b"fail" | b"plain" => (EAST, ZERO),
+        b"input-fail" | b"input-recover" => (EAST, EAST),
         _ => return false,
     };
     let Ok(w) = window_create(200, 60) else {
@@ -73,6 +89,25 @@ fn writer() -> bool {
     if matches!(mode, b"plain" | b"live") && settings_write(before) != E_IO {
         return false;
     }
+    if matches!(mode, b"plain" | b"live")
+        && (settings_write(b"keyboard_layout=de") != E_IO
+            || !input_reads(b"keyboard_layout=us\n")
+            || changes(w) != Some(0))
+    {
+        return false;
+    }
+    if matches!(mode, b"input-fail" | b"input-recover") {
+        let expected = if mode == b"input-fail" {
+            E_IO
+        } else {
+            E_RECOVERY
+        };
+        let result = settings_write(b"keyboard_layout=de");
+        let events = changes(w);
+        let read = reads(EAST) && input_reads(b"keyboard_layout=uk\n");
+        debug(alloc::format!("input write {result} read {read} changes {events:?}").as_bytes());
+        return result == expected && read && events == Some(0);
+    }
     let result = settings_write(after);
     let expected = match mode {
         b"plain" | b"fail" | b"live" | b"small" => E_IO,
@@ -83,9 +118,7 @@ fn writer() -> bool {
     let events = changes(w);
     debug(alloc::format!("write {result} read {read} changes {events:?}").as_bytes());
     if mode == b"initial"
-        && (settings_write(b"keyboard_layout=uk") != 0
-            || changes(w) != Some(1)
-            || !reads(EAST))
+        && (settings_write(b"keyboard_layout=uk") != 0 || changes(w) != Some(1) || !reads(EAST))
     {
         return false;
     }
@@ -99,21 +132,24 @@ fn supervisor(mode: &[u8]) -> bool {
     let (before, after) = match mode {
         b"initial" | b"large" => (ZERO, EAST),
         b"reboot" => (EAST, ZERO),
-        b"plain" | b"fail" | b"replay" => (EAST, EAST),
+        b"plain" | b"fail" | b"replay" | b"input-fail" | b"input-recover" | b"input-replay" => {
+            (EAST, EAST)
+        }
         b"recover" | b"live" | b"small" => (ZERO, ZERO),
         _ => return false,
     };
     if !reads(before) || settings_write(EAST) != E_RIGHTS {
         return false;
     }
-    if matches!(mode, b"fail" | b"reboot" | b"recover") {
-        let mut buf = [0; SETTINGS_MAX];
-        let expected = b"keyboard_layout=uk\n";
-        if settings_get(b"keyboard_layout", &mut buf) != expected.len() as i64
-            || &buf[..expected.len()] != expected
-        {
-            return false;
-        }
+    if matches!(
+        mode,
+        b"fail" | b"reboot" | b"recover" | b"input-fail" | b"input-recover"
+    ) && !input_reads(b"keyboard_layout=uk\n")
+    {
+        return false;
+    }
+    if mode == b"input-replay" && !input_reads(b"keyboard_layout=de\n") {
+        return false;
     }
     let mut h = [0; 4];
     if mode == b"initial" {
@@ -139,7 +175,7 @@ fn supervisor(mode: &[u8]) -> bool {
     let Ok(w) = window_create(300, 60) else {
         return false;
     };
-    if mode == b"replay" {
+    if matches!(mode, b"replay" | b"input-replay") {
         return changes(w) == Some(0) && window_title(w, before.trim_ascii()) == 0;
     }
     let mut m = [0; CHUNK];

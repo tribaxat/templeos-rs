@@ -2,8 +2,7 @@
 
 Usage: py -I tools/scripts/test_gui37_input.py [--host]
 
-Two boots of the modern profile, each with a version 1 C:/Modern/Input.TXT on a journal-free RedSea
-partition of a QEMU NVMe disk, as test_gui28_settings.py's plain disk (D16, QEMU only):
+Two boots start with a blank journaled NVMe drive. Change all four controls in Settings.
 
 - scale 1, 1280x800, PS/2: layout de, repeat 250 ms at 30 a second (typematic byte 0x00), pointer 200 %.
   QEMU's PS/2 keyboard does not repeat by itself, so only the
@@ -13,7 +12,7 @@ partition of a QEMU NVMe disk, as test_gui28_settings.py's plain disk (D16, QEMU
   software, so X held for 2.8 s types the press and repeats at 1.0, 1.5, 2.0 and 2.5 s: five X.
 
 In each boot a granted culprit passes bad lines, bad pointers and a short buffer to calls 56 and 57,
-which refuse them without changing the session, and a valid change fails with E_IO on journal-free C.
+which refuse them without changing the session, and the supervisor checks the four effective values.
 The runner then types physical keys whose characters differ from US, including dead keys, presses
 Enter, moves the pointer from the top left corner by the logical distance divided by the speed, and
 clicks. The window must log the layout's characters and the content position as if moved at 100 %.
@@ -21,6 +20,9 @@ The screen is saved as target/gui37/scale<n>.ppm with the typed line in the wind
 Exit 2 when the CPU check refuses, 1 on failure.
 """
 import os
+import tempfile
+import uuid
+from pathlib import Path
 import re
 import shutil
 import subprocess
@@ -28,6 +30,9 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)  # -I drops the script directory from sys.path
+import distribution as dist  # noqa: E402
+import check_install  # noqa: E402
+import mksdk  # noqa: E402
 import mkimage  # noqa: E402
 import mknvme_fixture as nvme  # noqa: E402
 import redsea_mkiso  # noqa: E402
@@ -67,17 +72,20 @@ def host_tests():
 
 
 def disk(mode):
-    """Drive C: a writable RedSea partition holding the settings, without a journal."""
-    lines = CASES[mode][0]
-    settings = ('input=1\n' + ''.join(line + '\n' for line in lines[1:])).encode()
-    data = bytearray(nvme.BLOCKS * 512)
-    nvme.gpt(data)
-    vol, _ = redsea_mkiso.build_volume([('Modern', [('Input.TXT', settings)])], nvme.P2[0], 8192)
-    start = nvme.P2[0] * 512
-    data[start:start + len(vol)] = vol
-    path = os.path.join(OUT, f'{mode}-c.img')  # never the RAM image's name on a case-blind disk
+    """A blank journaled C. Only Settings can supply the selected values."""
+    start = mksdk.START
+    volume, _ = redsea_mkiso.build_volume([], start, 8192)
+    journal = start + len(volume) // 512
+    parts = [(start, journal - 1), (journal, journal + 63)]
+    entries = bytearray(mksdk.gpt(nvme.BLOCKS, parts)[2])
+    entries[128:144] = uuid.UUID(check_install.JOURNAL_TYPE).bytes_le
+    path = os.path.join(OUT, f'{mode}-c.img')
     with open(nvme.image_path(path), 'wb') as f:
-        f.write(data)
+        for block, data in mksdk.gpt_tables(nvme.BLOCKS, mksdk.DISK_GUID, entries).items():
+            f.seek(block * 512)
+            f.write(data)
+        f.seek(start * 512)
+        f.write(volume)
     return (f' -drive file={os.path.relpath(path, ROOT).replace(os.sep, "/")},format=raw,if=none,id=nv0,'
             'snapshot=on -device nvme,serial=gui37,drive=nv0')
 
@@ -88,8 +96,9 @@ def image(mode):
     modern = os.path.join(over, 'Modern')
     os.makedirs(modern)
     shutil.copyfile(os.path.join(OUT, ELF), os.path.join(modern, ELF))
+    shutil.copyfile(os.path.join(OUT, "Settings.ELF"), os.path.join(modern, "Settings.ELF"))
     with open(os.path.join(modern, 'Run.TXT'), 'w', newline='\n') as f:
-        f.write(f'/Modern/{ELF} {mode}\n/Modern/{ELF} culprit\n')
+        f.write(f'/Modern/{ELF} {mode}\n/Modern/{ELF} culprit\n/Modern/Settings.ELF\n')
     tree = os.environ.get('TOS_TREE') or os.path.join(ROOT, 'extracted', 'TempleOS')
     path = os.path.join(OUT, f'{mode}.IMG')
     with open(path, 'wb') as f:
@@ -98,8 +107,8 @@ def image(mode):
 
 
 def target(size, scale, percent):
-    """A content point of window 1 and the motion from (0, 0) that reaches it at `percent`."""
-    fx, fy = placed(size, scale, 240, 80)
+    """A content point of window 2 and the motion from (0, 0) that reaches it at `percent`."""
+    fx, fy = placed(size, scale, 240, 80, 2)
     x, y = fx + BORDER + 40, fy + TITLE + 30
     # Whole motion at 200 %; at 50 % every distance doubles.
     x, y = x - x % 2, y - y % 2
@@ -110,7 +119,21 @@ def inputs(size, scale, mode):
     _, _, keys, _ = CASES[mode]
     percent = int(CASES[mode][0][4].split('=')[1])
     _, (dx, dy) = target(size, scale, percent)
-    return ''.join(['\x05proc 1: gui37 ready\n', *(mon(f'sendkey {k}') for k in keys), mon('sendkey ret'),
+    def key(k):
+        return mon(f'sendkey {k}')
+
+    choose = ('\x05proc 2: settings page 0 focus 0\n' + key('down') * 4
+              + '\x05proc 2: settings page 4 focus 0\n' + key('tab'))
+    actions = (['right', 'right'], ['left'], ['shift-right'], ['shift-right'] * 2) if mode == 'de' else (
+        ['left'], ['shift-right'], ['shift-left'], ['shift-left'])
+    for row, steps in enumerate(actions):
+        if row:
+            choose += key('tab')
+        choose += ''.join(key(k) for k in steps)
+        choose += f'\x05proc 2: settings input {CASES[mode][0][row + 1]} result 0\n'
+    ui = os.path.relpath(os.path.join(OUT, f'controls{scale}.ppm'), ROOT).replace(os.sep, '/')
+    choose += f'\x01\x02stop\n\x02screendump {ui}\n\x02cont\n' + key('esc')
+    return choose + ''.join(['\x05proc 1: gui37 ready\n', *(mon(f'sendkey {k}') for k in keys), mon('sendkey ret'),
                     '\x05proc 1: gui37 typed \n', move(-4000, -4000), move(dx, dy), '\x01',
                     mon('mouse_button 1'), mon('mouse_button 0')])
 
@@ -120,14 +143,20 @@ def judge(log, mode, size, scale, shot):
     fails = []
     want = (f'desk input keyboard_layout={lines[1].split("=")[1]} typematic={typematic} '
             f'pointer_speed_percent={lines[4].split("=")[1]}')
-    expect = [want, 'proc 2: culprit refused', f'proc 1: gui37 typed {typed}', 'proc 1: gui37 pass']
+    expect = [want, 'proc 3: culprit refused', f'proc 1: gui37 typed {typed}', 'proc 1: gui37 pass']
     (cx, cy), _ = target(size, scale, int(lines[4].split('=')[1]))
     expect.append(f'proc 1: gui37 click {cx},{cy}')
     fails += [f'missing {line!r}' for line in expect if not re.search(rf'^{re.escape(line)}\r?$', log, re.M)]
+    for line in lines[1:]:
+        if f'proc 2: settings input {line} result 0' not in log:
+            fails.append(f'missing UI save {line}')
     if 'nvme: 1 of 2 partitions mounted' not in log:
         fails.append('drive C was not mounted')
     if re.search(r'^halted|^fault 0x|panic|gui37 fail|culprit accepted|^proc \d+ fault', log, re.M):
         fails.append('a fault or failure line')
+    controls = Path(OUT) / f'controls{scale}.ppm'
+    if not controls.is_file() or ppm(controls)[:2] != size:
+        fails.append('missing Settings controls screen')
     if not os.path.exists(shot) or ppm(shot)[:2] != size:
         fails.append('no screen of the right size')
     return fails
@@ -140,6 +169,10 @@ def main():
         return
     ad6.OUT = OUT
     ad6.build_fixtures({}, [(ELF, os.path.join(ROOT, 'tools', 'fixtures', 'gui37', 'input.rs'))])
+    with tempfile.TemporaryDirectory(dir=OUT) as tmp:
+        kit = Path(tmp) / 'kit'
+        dist.export(kit, dist.DESKTOP)
+        dist.guest_sdk.build(kit, kit / 'apps/settings.rs', Path(OUT) / 'Settings.ELF')
     base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
     for k in ('KERNEL_NVME', 'KERNEL_AHCI', 'KERNEL_USB_FAULT', 'KERNEL_AD5'):
         os.environ.pop(k, None)
@@ -150,6 +183,7 @@ def main():
             ('de', 1, None, (1280, 800), f'{base} -smp 1 -nic none'),
             ('intl', 2, b'1920x1080\n', (1920, 1080), f'-machine q35,usb=off,i8042=off {base} -smp 1 -nic none {USB}')]:
         os.environ['TOS_QEMU_ARGS'] = machine + disk(mode)
+        (Path(OUT) / f'controls{scale}.ppm').unlink(missing_ok=True)
         shot = os.path.join(OUT, f'scale{scale}.ppm')
         if os.path.exists(shot):
             os.remove(shot)

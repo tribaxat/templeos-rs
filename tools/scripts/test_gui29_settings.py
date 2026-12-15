@@ -185,6 +185,13 @@ def check_client(log, win, page, w, h, px, *, apply=False):
         data = b''.join(px[at:at + width * scale * 3] for at in rows)
         return hashlib.sha256(data).hexdigest()[:16]
 
+    if page == 'input':
+        # These four value columns exclude focus, the pointer and status text.
+        values = tuple(hashlib.sha256(b''.join(pixel(i, j) for j in range(y, y + 26)
+                                              for i in range(400, 501))).digest()
+                       for y in range(52, 204, 38))
+        assert len(set(values)) == 4
+        return values
     title = 'date' if page == 'denied' else page
     assert digest(12, 36, 359) == TITLES[title], (page, 'wrong title')
     if title == 'date':
@@ -235,14 +242,22 @@ def scenario(boot):
                 + wait(4, 'page 0 focus 1') + shot + key('esc') + '\x01'
                 + 'Settings\n' + wait(5, 'stored Some(330)') + offset('-3')
                 + wait(5, 'write -4 stored Some(330)') + wait(5, 'page 0 focus 1') + shot
+                + key('shift-tab') + key('down') * 4 + wait(5, 'page 4 focus 0')
+                + key('tab') + key('right') + wait(5, 'input keyboard_layout=uk result -4')
                 + key('esc') + '\x01\x02quit\n')
     if boot == 2:
         return (launch('Settings') + wait(4, 'stored Some(330)') + offset('-3:30')
                 + wait(4, 'write 0 stored Some(-210)') + wait(4, 'page 0 focus 1') + shot
                 + key('shift-tab') + '\x01' + key('down') + wait(4, 'page 1 focus 0')
                 + shot + key('down') + wait(4, 'page 2 focus 0')
-                + shot + key('esc') + '\x01\x02quit\n')
-    return launch('Settings') + wait(4, 'stored Some(-210)') + key('esc') + '\x01\x02quit\n'
+                + shot + key('down') * 2 + wait(4, 'page 4 focus 0')
+                + key('tab') + key('right') + wait(4, 'input keyboard_layout=uk result 0')
+                + key('tab') + key('right') + wait(4, 'input key_repeat_delay_ms=750 result 0')
+                + key('tab') + key('right') + wait(4, 'input key_repeat_rate=12 result 0')
+                + key('tab') + key('right') + wait(4, 'input pointer_speed_percent=105 result 0')
+                + wait(4, 'page 4 focus 4') + shot + key('esc') + '\x01\x02quit\n')
+    return (launch('Settings') + wait(4, 'stored Some(-210)') + key('down') * 4
+            + wait(4, 'page 4 focus 0') + shot + key('esc') + '\x01\x02quit\n')
 
 
 def check(log, boot, shots, size):
@@ -258,10 +273,19 @@ def check(log, boot, shots, size):
     assert themes and set(themes) == {('light', 'green')}, themes
     if boot == 2:
         assert 'settings page 2 focus 0' in log
+    results = re.findall(r'^proc \d+: settings input (\S+) result (-?\d+)', log, re.M)
+    assert results == {1: [('keyboard_layout=uk', '-4')],
+                       2: [(line, '0') for line in ('keyboard_layout=uk', 'key_repeat_delay_ms=750',
+                                                    'key_repeat_rate=12', 'pointer_speed_percent=105')],
+                       3: []}[boot], results
+    if boot == 3:
+        assert 'desk input keyboard_layout=uk ' in log and 'pointer_speed_percent=105' in log
     for name, path in shots.items():
         w, h, pixels = ppm(path)
         assert (w, h) == size, path
-        check_client(log, 3 if name == 'denied' else 2, name, w, h, pixels)
+        values = check_client(log, 3 if name == 'denied' else 2, name, w, h, pixels)
+        if name == 'input':
+            return values
 
 
 def main():
@@ -282,7 +306,7 @@ def main():
     os.environ.pop('TOS_RELEASE')
     live_change()
     os.environ['TOS_RELEASE'] = '1'
-    names = {1: ('date', 'denied'), 2: ('date', 'network', 'about'), 3: ()}
+    names = {1: ('date', 'denied'), 2: ('date', 'network', 'about', 'input'), 3: ('input',)}
     for boot, scale, display, size in [(1, 1, None, (1280, 800)), (2, 2, b'1920x1080\n', (1920, 1080)),
                                        (3, 1, None, (1280, 800))]:
         shots = {n: OUT / f'{n}{scale}.ppm' for n in names[boot]}
@@ -302,7 +326,11 @@ def main():
                 for path, file in zip(shots.values(), saved, strict=True):
                     assert re.fullmatch(r'Shot\d{4}\.PPM', file), file
                     path.write_bytes((Path(tmp) / 'Modern/Files' / file).read_bytes())
-        check(log, boot, shots, size)
+        values = check(log, boot, shots, size)
+        if boot == 2:
+            saved_values = values
+        if boot == 3:
+            assert values == saved_values, 'input controls changed across reboot'
         print(f'ok boot {boot} scale {scale}')
 
 

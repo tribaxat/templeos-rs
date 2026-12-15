@@ -1,4 +1,4 @@
-//! GUI37 (#388) scenario. The supervisor's argument names the settings file the image holds.
+//! GUI37 (#388) scenario. The supervisor grants Settings and checks the resulting input.
 //! A granted culprit passes bad arguments to calls 56 and 57. Then the window logs the typed
 //! line at Enter and the content position of the first left press.
 #![no_std]
@@ -13,10 +13,14 @@ const BAD: u64 = 0x0000_0090_0000_0000;
 
 fn expected(mode: &[u8]) -> &'static [u8] {
     match mode {
-        b"de" => b"utc_offset_minutes=0\nkeyboard_layout=de\nkey_repeat_delay_ms=250\n\
-                   key_repeat_rate=30\npointer_speed_percent=200\n",
-        b"intl" => b"utc_offset_minutes=0\nkeyboard_layout=us-intl\nkey_repeat_delay_ms=1000\n\
-                     key_repeat_rate=2\npointer_speed_percent=50\n",
+        b"de" => {
+            b"utc_offset_minutes=0\nkeyboard_layout=de\nkey_repeat_delay_ms=250\n\
+                   key_repeat_rate=30\npointer_speed_percent=200\n"
+        }
+        b"intl" => {
+            b"utc_offset_minutes=0\nkeyboard_layout=us-intl\nkey_repeat_delay_ms=1000\n\
+                     key_repeat_rate=2\npointer_speed_percent=50\n"
+        }
         _ => b"",
     }
 }
@@ -26,14 +30,18 @@ fn reads(text: &[u8]) -> bool {
     !text.is_empty()
         && text.split_inclusive(|&b| b == b'\n').all(|line| {
             let key = line.split(|&b| b == b'=').next().unwrap_or_default();
-            let key = if key == b"utc_offset_minutes" { &[][..] } else { key };
+            let key = if key == b"utc_offset_minutes" {
+                &[][..]
+            } else {
+                key
+            };
             settings_get(key, &mut buf[..line.len() - 1]) == E_LIMIT
                 && settings_get(key, &mut buf) == line.len() as i64
                 && &buf[..line.len()] == line
         })
 }
 
-/// Every bad argument is refused before the disk, and a valid change cannot reach journal-free C.
+/// Every bad argument is refused before the disk.
 fn culprit(text: &[u8]) -> bool {
     let long = [b'x'; SETTINGS_MAX + 1];
     let refused = [
@@ -50,22 +58,28 @@ fn culprit(text: &[u8]) -> bool {
         b"keyboard_layout",
         b"",
     ];
-    let mut ok = reads(text)
+    let ok = reads(text)
         && refused.iter().all(|l| settings_write(l) == E_INVAL)
         && settings_write(&long) == E_LIMIT
         && sc(57, BAD, 1, 0, 0) == E_FAULT
         && sc(57, BAD, u64::MAX, 0, 0) == E_LIMIT
         && sc(56, BAD, SETTINGS_MAX as u64, 0, 0) == E_FAULT
         && sc(56, 0, 0, 0, 0) == E_LIMIT;
-    ok &= settings_write(b"keyboard_layout=us\n") == E_IO && reads(text);
-    debug(if ok { b"culprit refused" } else { b"culprit accepted" });
+    debug(if ok {
+        b"culprit refused"
+    } else {
+        b"culprit accepted"
+    });
     ok
 }
 
 fn supervisor(mode: &[u8]) -> bool {
     let text = expected(mode);
     let mut h = [0; 4];
-    if !reads(text)
+    if spawn(2, 0, &mut h) != 0
+        || process_grant(h[0], GRANT_SETTINGS) != 0
+        || wait(h[0]) != 0
+        || !reads(text)
         || settings_write(b"keyboard_layout=us") != E_RIGHTS
         || spawn(1, 0, &mut h) != 0
         || process_grant(h[0], GRANT_SETTINGS) != 0
@@ -85,7 +99,9 @@ fn supervisor(mode: &[u8]) -> bool {
         wait_any(&[w]);
         while let Ok(Some(e)) = window_event(w) {
             match e[0] {
-                EV_KEY if e[2] & (MOD_CTRL | MOD_ALT | MOD_SUPER) == 0 && e[1] == u32::from(b'\n') => {
+                EV_KEY
+                    if e[2] & (MOD_CTRL | MOD_ALT | MOD_SUPER) == 0 && e[1] == u32::from(b'\n') =>
+                {
                     debug(&[b"gui37 typed ", &line[..]].concat());
                     if !line.is_empty() && line.len() <= TITLE_MAX {
                         window_title(w, &line);
