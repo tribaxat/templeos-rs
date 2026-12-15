@@ -288,7 +288,11 @@ SCRIPTS['Build for a deaf service.'] = ['@tool build App 1\n@end', 'Deaf done.']
 # F16: a reply that arrives a line every 0.25 s, its tool call after the user's cancel at 2 s.
 SCRIPTS['Reply late.'] = [('late', 'Plan: list late.\n' + ''.join(f'tick {i}\n' for i in range(16)) + '@tool list\n@end\n')]
 SCRIPTS['Outlast the session.'] = ['@tool run App sleep 7\n@end', 'Session renewed.']
-SCRIPTS['Decline install.'] = ['@tool install\n@end'] * 3
+SCRIPTS['Decline install.'] = ['@tool install\n@end'] * 2 + ['Which app?', '@tool install\n@end']
+SCRIPTS['Recover store.'] = ['@tool list\n@end'] * 3 + ['@done recovered']
+SCRIPTS['Cancel edit.'] = ['@tool list\n@end', ('late', 'Waiting for cancellation.')]
+SCRIPTS['Drop edit.'] = ['@tool list\n@end', None]
+SCRIPTS['Read edit.'] = ['@tool list\n@end', '@tool read stall.flag 0 4\n@end']
 SCRIPTS['Check drift.'] = ['@tool list\n@end', '@done listed', '@done stale']
 # F21: a patch cut after its write; on resume, an inspection and the same patch again.
 ONE = fnv(b'one' + bytes([10]))
@@ -355,6 +359,8 @@ def script(req):
     if any('[output omitted from the retained record]' in m['content'] for m in msgs):
         note += ' omitted'
     replies = SCRIPTS.get(task, [])
+    if task in ('Cancel edit.', 'Drop edit.', 'Read edit.') and msgs[-1]['content'].endswith('prove'):
+        return '@done stale', note
     if step >= len(replies):
         return 'Nothing more is scripted.', note
     return replies[step], note
@@ -830,7 +836,8 @@ def judge_followups(lines, served, built):
         bad.append(f'late: the model server did not serve the late reply: {served}')
     if (p := session('Session', ['success'])) is not None:
         need(bad, p, 'agent work limited the session deadline passed')
-        if any(l.startswith('agent exchange 2') for l in p):
+        need(bad, p, 'agent actions quit and reopen to renew session')
+        if any(l.startswith(('agent exchange 2', 'agent request resume', 'agent request retry')) for l in p):
             bad.append('session: an exchange started after the session deadline')
     if (p := session('Renew', [])) is not None:
         need(bad, p, 'agent work waiting session renewed', 'agent request resume', 'agent say Session renewed.')
@@ -840,6 +847,14 @@ def judge_followups(lines, served, built):
         need(bad, p, 'agent work waiting request refused')
         if sum(l.startswith('agent request refused') for l in p) != 2 or any(l.startswith('agent exchange ') for l in p):
             bad.append('refusal did not survive restart, resume or ordinary input')
+    if (p := session('NoRetry', [])) is not None:
+        need(bad, p, 'agent work waiting request refused; retry not saved', 'agent request refused')
+        if any(l.startswith(('agent request retry', 'agent exchange ')) for l in p):
+            bad.append('retry ran without a durable transition')
+    if (p := session('Clarify', [])) is not None:
+        need(bad, p, 'agent request retry', 'agent say Which app?', 'agent actions retry  resume')
+    if (p := session('Answer', ['refused'], first=3)) is not None:
+        need(bad, p, 'agent exchange 4', 'agent install? Decline', 'agent work waiting request refused')
     if (p := session('Queue', ['refused'], first=2)) is not None:
         need(bad, p, 'agent request retry', 'agent work waiting request refused')
         if sum(l.startswith('agent exchange ') for l in p) != 1:
@@ -848,6 +863,16 @@ def judge_followups(lines, served, built):
         need(bad, p, 'agent state not saved', 'agent work incomplete result not saved')
         if any(l.startswith('agent install?') for l in p):
             bad.append('unsaved invocation reached approval')
+    if (p := session('Recover', ['unavailable', 'unavailable', 'success'])) is not None:
+        need(bad, p, 'agent work done complete')
+    for name, status in [('CancelEdit', 'cancelled'), ('DropEdit', 'incomplete model error Disconnected'),
+                         ('ReadEdit', 'cancelled')]:
+        if (p := session(name, ['success'] + (['cancelled'] if name == 'ReadEdit' else []))) is not None:
+            need(bad, p, 'sup manual edit committed', 'agent work ' + status)
+        if (p := session(name + 'Again', [])) is not None:
+            need(bad, p, 'agent say @done stale', 'agent work unverified')
+            if any(l.startswith('agent resume the workspace') for l in p):
+                bad.append(f'{name}: the edit was only observed after reopening')
     if (p := session('BeforeEdit', ['success'])) is not None:
         need(bad, p, 'agent work done')
     if (p := session('AfterEdit', [])) is not None:

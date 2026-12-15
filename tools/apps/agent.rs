@@ -757,10 +757,15 @@ impl Rt {
 
     /// Stores the work record; whether it was stored. A failure is shown, never hidden.
     fn save(&mut self) -> bool {
+        self.store(false)
+    }
+
+    fn store(&mut self, result: bool) -> bool {
         let name = self.state_name();
-        // The workspace's digest is of now or not known, never an earlier save's: the tool
-        // that ran since may have written, and the record already counts its effects (#415).
-        self.work.snap = Some((self.workspace(), self.profiles));
+        let ws = self.workspace();
+        if self.work.checkpoint(ws, self.profiles, result) {
+            self.drift = "since the last save: workspace or profiles changed; verify again".into();
+        }
         match self.work.save() {
             Some(bytes) => {
                 let r = if save_fails(&name) { tos::E_IO } else { put(&name, &bytes) };
@@ -784,6 +789,12 @@ impl Rt {
     fn progress(&self) {
         say(&format!("progress {} / {} exchanges   {} / {} tools",
             self.work.exchanges, agent::EXCHANGES_MAX, self.work.records.len(), agent::INVOCATIONS_MAX));
+    }
+
+    fn publish(&self) {
+        let admission = self.work.admission(now() >= self.session_end);
+        say(&format!("actions {}", admission.hint()));
+        say(&format!("work {} {}", self.work.status.label(), self.work.reason));
     }
 
     /// The first of a `cancel` and the deadline, checked once, or for as long as the test hook
@@ -1009,11 +1020,11 @@ impl Rt {
             stop = true;
         }
         // A restart sees either Started or the result AND its stop state.
-        if !self.save() {
+        if !self.store(true) {
             self.set(WorkStatus::Incomplete, "result not saved; inspect workspace before retrying");
             stop = true;
         }
-        if self.work.needs_retry() {
+        if self.work.retry_required {
             // Drop even a queued retry or partial command. Closing still works.
             self.input.pump();
             self.input.lines.retain(|l| matches!(l.as_str(), "quit" | "stop"));
@@ -1214,13 +1225,36 @@ impl Rt {
 
     /// Exchanges and tools until the model waits for the user, claims completion, or a bound,
     /// a failure or a cancel stops the work.
-    fn turns(&mut self) {
+    fn turns(&mut self, line: &str) {
+        let admission = self.work.admission(now() >= self.session_end);
+        if !admission.accepts(line) {
+            say(admission.hint());
+            self.publish();
+            return;
+        }
+        let instruction = match line {
+            "retry" => "Retry the last request. Check its effects first and ask again for any approval.",
+            "resume" => "Resume from the retained results. Inspect any changed files or uncertain effects first.",
+            _ => line,
+        };
         if let (Some(c), drift) = agent::drift(self.work.snap, || self.workspace(), self.profiles) {
             self.work.invalidate(format!("{c} changed since the record was stored"));
             self.drift = drift;
         }
+        let consume = self.work.retry_required;
+        self.work.retry_required = false;
+        self.work.msgs.push(Msg::User(instruction.into()));
         self.set(WorkStatus::Active, "running");
-        self.save();
+        if !self.save() && consume {
+            self.work.msgs.pop();
+            self.work.retry_required = true;
+            self.set(WorkStatus::Waiting, "request refused; retry not saved");
+            self.publish();
+            return;
+        }
+        if matches!(line, "retry" | "resume") {
+            say(&format!("request {line}"));
+        }
         loop {
             if now() >= self.session_end {
                 self.set(WorkStatus::Limited, "the session deadline passed");
@@ -1275,15 +1309,11 @@ impl Rt {
                     let m = format!("@error the reply broke the tool protocol: {e:?}; nothing ran");
                     say(&m);
                     self.work.msgs.push(Msg::User(m));
-                    if self.work.needs_retry() {
-                        self.set(WorkStatus::Waiting, "request refused; type retry or new twice");
-                        break;
-                    }
                 }
                 Ok(r) => {
                     if let Some(call) = r.call {
                         if self.dispatch(call) {
-                            say(&format!("work {} {}", self.work.status.label(), self.work.reason));
+                            self.publish();
                             return;
                         }
                         // dispatch already committed the result.
@@ -1303,7 +1333,7 @@ impl Rt {
             self.save();
         }
         self.save();
-        say(&format!("work {} {}", self.work.status.label(), self.work.reason));
+        self.publish();
     }
 
     fn stop_launched(&mut self) {
@@ -1374,11 +1404,15 @@ fn runtime(project: &[u8]) -> u32 {
                 if let Some(c) = changed {
                     say(&format!("resume {c} changed since the record was stored; inspect before trying again"));
                     rt.work.invalidate(format!("{c} changed since the record was stored"));
-                } else if rt.work.status == WorkStatus::Limited && rt.work.can_resume() {
-                    rt.set(WorkStatus::Waiting, "session renewed; type resume to continue");
+                } else if rt.work.status == WorkStatus::Limited {
+                    match rt.work.admission(false) {
+                        agent::Admission::Continue => rt.set(WorkStatus::Waiting, "session renewed; type resume to continue"),
+                        agent::Admission::RetryOnly => rt.set(WorkStatus::Waiting, agent::Admission::RetryOnly.hint()),
+                        _ => {}
+                    }
                 }
-                rt.drift = drift;
                 rt.save();
+                rt.drift = drift;
                 let entries = rt.work.msgs.len();
                 let history = rt.work.history();
                 for (i, line) in history.iter().enumerate() {
@@ -1401,7 +1435,7 @@ fn runtime(project: &[u8]) -> u32 {
         }
     }
     rt.progress();
-    say(&format!("work {} {}", rt.work.status.label(), rt.work.reason));
+    rt.publish();
     if let Err(e) = &rt.model {
         say(&format!("model unavailable: {e}; manual use is unaffected"));
     }
@@ -1447,29 +1481,10 @@ fn runtime(project: &[u8]) -> u32 {
                     rt.work = old;
                     say("new refused: the new record was not stored; the old record stays");
                 }
-                say(&format!("work {} {}", rt.work.status.label(), rt.work.reason));
+                rt.publish();
             }
             l if l.starts_with("install ") => say("no install was requested"),
-            _ if rt.work.needs_retry() && l != "retry" => {
-                say("request refused; type retry or new twice");
-            }
-            "retry" | "resume" if !rt.work.can_resume() => {
-                say("no resumable task; give instructions or type new twice to reset");
-            }
-            "retry" | "resume" => {
-                say(&format!("request {l}"));
-                let instruction = if l == "retry" {
-                    "Retry the last request. Check its effects first and ask again for any approval."
-                } else {
-                    "Resume from the retained results. Inspect any changed files or uncertain effects first."
-                };
-                rt.work.msgs.push(Msg::User(instruction.into()));
-                rt.turns();
-            }
-            l => {
-                rt.work.msgs.push(Msg::User(l.into()));
-                rt.turns();
-            }
+            l => rt.turns(l),
         }
     }
     rt.stop_launched();

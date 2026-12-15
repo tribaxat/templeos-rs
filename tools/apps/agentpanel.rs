@@ -128,6 +128,8 @@ struct App {
     term: Term,
     history: Term,
     raw: bool,
+    actions: Vec<u8>,
+    open_error: Option<Vec<u8>>,
     field: TextField,
     agent: Option<Agent>,
     project: Vec<u8>,
@@ -192,6 +194,8 @@ impl App {
         self.term.clear();
         self.history.clear();
         self.raw = false;
+        self.actions.clear();
+        self.open_error = None;
         self.view = Default::default();
         self.building = false;
         self.plan_next = false;
@@ -435,7 +439,9 @@ impl App {
         };
         self.term.push(&[l, b"\n"].concat(), l.starts_with(b"@error"));
         let field = |p: &[u8]| l.strip_prefix(p);
-        if let Some(r) = field(b"history ") {
+        if let Some(r) = field(b"actions ") {
+            self.actions = clean(r);
+        } else if let Some(r) = field(b"history ") {
             self.history.push(&[&clean(r)[..], b"\n"].concat(), false);
         } else if let Some(r) = field(b"detail ") {
             self.history.push(&[b"Detail ", &clean(r)[..], b"\n"].concat(), false);
@@ -448,6 +454,7 @@ impl App {
                 self.history.push(&[b"Agent: ", &clean(r)[..], b"\n"].concat(), false);
             }
         } else if let Some(r) = field(b"exchange ") {
+            self.actions.clear();
             self.plan_next = true;
             self.set(0, b"active");
             self.set(2, &[b"exchange ", r].concat());
@@ -538,8 +545,7 @@ impl App {
                 self.note(b"Offline: use Editor or Terminal for tests and local builds.");
             }
         } else if l.starts_with(b"retained state") {
-            self.set(0, b"cannot restore task");
-            self.note(&clean(l));
+            self.open_error = Some(clean(&l[..l.len().min(160)]));
         } else {
             self.history.push(&[&clean(l)[..], b"\n"].concat(), true);
         }
@@ -624,13 +630,17 @@ impl App {
             self.agent = None;
             self.install_tool = None;
             control(b"end", &self.project);
+            let error = self.open_error.take();
             self.project.clear();
             self.reset_view();
             self.launch_tool = None;
             self.launch = None;
             self.confirm = false;
             self.asked = false;
-            if code == 0 {
+            if let Some(reason) = error {
+                self.set(0, b"cannot restore task; enter another project");
+                self.note(&reason);
+            } else if code == 0 {
                 self.set(0, b"project closed - enter a project name");
             } else {
                 self.set(0, b"agent stopped; reopen project or use Editor / Terminal");
@@ -667,12 +677,13 @@ impl App {
         if self.confirm {
             c.outline(Rect::new(2, 2, W as i64 - 4, ui::ROW + 2), 2, ui::pal().focus);
         }
+        let controls = [b"Ctrl+R raw  detail N [page] ", self.actions.as_slice()].concat();
         let hint: &[u8] = if self.agent.is_none() {
             b"NAME to open   new NAME   previous APP   restore APP   Ctrl+Q close"
         } else if self.raw {
             b"RAW   Ctrl+H history   Up/Down scroll   quit returns to projects"
         } else {
-            b"Ctrl+R raw  detail N [page]  retry  resume  new twice resets  quit"
+            &controls
         };
         c.text(4, TOP - ui::ROW - 2, hint, (W - 8) / 8, ui::pal().focus);
         if self.raw { self.term.draw(&mut c, false); } else { self.history.draw(&mut c, false); }
@@ -695,6 +706,8 @@ fn main() -> u32 {
         term: Term::new(4, TOP, W as i64 - 8, H as i64 - TOP - 32),
         history: Term::new(4, TOP, W as i64 - 8, H as i64 - TOP - 32),
         raw: false,
+        actions: Vec::new(),
+        open_error: None,
         field: TextField::new(field_rect(H), 240),
         agent: None,
         project: Vec::new(),

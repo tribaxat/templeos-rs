@@ -158,7 +158,8 @@ def script(req):
     prompt = msgs[0]['content'].split('\n')[0]
     name, steps = {PROMPT: ('ui', SCRIPT), PROMPT_LOCAL: ('local', LOCAL_SCRIPT),
                    PROMPT_REAL: ('real', REAL_SCRIPT),
-                   'Check refusal': ('check', ['@tool install\n@end'] * 3 + [None]),
+                   'Check refusal': ('check', ['@tool install\n@end', 'Which application?',
+                                               '@tool install\n@end', '@tool install\n@end', None]),
                    }.get(prompt, ('?', []))
     note = name + f' {step}' + ''.join(f' r{i} {t} {s}' for i, t, s in seen)
     if step >= len(steps):
@@ -193,9 +194,11 @@ def keys_first(dump):
         'Check refusal\n', wait('panel confirm? Check'), '\x01n',
         wait('panel agent agent work waiting request refused'), '\x01', shot('panel-refused'),
         'resume\n', wait('panel agent agent request refused'), 'ordinary\n', wait('panel agent agent request refused'),
-        'retry\n', wait('panel confirm? Check'), '\x01n', wait('panel agent agent work waiting request refused'),
+        'retry\n', wait('panel agent agent work waiting the model waits'), 'App\n',
+        wait('panel confirm? Check'), '\x01n', wait('panel agent agent work waiting request refused'),
         'retry\n', wait('panel confirm? Check'), '\x01y', wait('panel agent agent work incomplete model error Disconnected'),
         'quit\n', wait('panel agent ended with 0'), '.bad\n', wait('panel a project name'), '\x01', shot('panel-chooser'),
+        'Torn\n', wait('panel agent ended with 4'), '\x01', shot('panel-torn'),
         'Demo\n', wait('panel agent agent work waiting no task yet'),
         PROMPT + '\n', wait('panel view Running 3 build App 1'), shot('panel-build-running'),
         wait('panel confirm? Demo'),
@@ -526,13 +529,17 @@ def judge_first(log, served, dump):
     ordered(bad, lines, [
         'sup setup ready', 'sup unsigned install -1', 'shell launch AgentPanel', 'sup started AgentPanel', 'panel open',
         'panel start Check', 'panel confirm? Check', 'panel refused Check', 'panel agent agent result 1 refused',
-        'panel view Status waiting request refused', 'panel agent agent request refused', 'panel agent agent request refused',
-        'panel agent agent request retry', 'panel agent agent exchange 2', 'panel confirm? Check',
+        'panel agent agent actions request refused', 'panel view Status waiting request refused',
+        'panel agent agent request refused', 'panel agent agent request refused',
+        'panel agent agent request retry', 'panel agent agent exchange 2', 'panel agent agent say Which application?',
+        'panel agent agent actions retry  resume', 'panel agent agent exchange 3', 'panel confirm? Check',
         'panel agent agent result 2 refused', 'panel view Status waiting request refused',
-        'panel agent agent request retry', 'panel agent agent exchange 3', 'panel confirm? Check',
+        'panel agent agent request retry', 'panel agent agent exchange 4', 'panel confirm? Check',
         'panel confirmed Check', 'panel agent agent result 3 failed',
         'panel view Status incomplete model error Disconnected', 'panel chooser cleared', 'panel agent ended',
         'panel chooser cleared', 'panel a project name',
+        'panel start Torn', 'panel agent agent retained state unusable: cut', 'panel chooser cleared',
+        'panel view Status cannot restore task', 'panel retained state unusable: cut', 'panel agent ended with 4',
         'panel start Demo',
         'panel agent agent work new Demo',
         'panel view Running exchange 1 inference remote model fixture-model at tls.test:',

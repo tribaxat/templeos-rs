@@ -39,6 +39,8 @@ const LAB: &str = "Exercise the bounds of the tools.";
 /// What the supervisor does when a session reaches a step's line.
 enum Act {
     Send(&'static str),
+    Edit(bool),
+    RestoreStore,
     /// Ends the agent process, as a crash or power cut would.
     Kill,
     /// Sends the text after this many seconds of the clock, so a remote job has started.
@@ -156,6 +158,16 @@ fn session(name: &str, project: &[u8], key: &[u8], steps: &[(&str, Act)]) {
             next += 1;
             match act {
                 Act::Send(t) => _ = send(h[1], format!("{t}\n").as_bytes()),
+                Act::Edit(cancel) => {
+                    if put(&[project, b"/manual.txt"].concat(), b"edited") {
+                        debug(b"sup manual edit committed");
+                    }
+                    if *cancel { send(h[1], b"cancel\n"); }
+                }
+                Act::RestoreStore => {
+                    remove(b"Save.FAIL");
+                    send(h[1], b"retry\n");
+                }
                 Act::Kill => _ = cancel(h[0]),
                 Act::Later(secs, t) => {
                     pause(*secs);
@@ -275,7 +287,10 @@ fn followups(key: &'static [u8], deaf: &'static [u8], silent: &'static [u8]) {
     }
     if workspace("Session", &[]) {
         with_cfg(&cfg, &rewrite(&cfg, |_| true, b"limits 120 5\n"), || {
-            session("Session", b"Session", key, &task("Outlast the session."));
+            session("Session", b"Session", key, &[
+                ("work waiting", Act::Send("Outlast the session.")),
+                ("work limited", Act::Send("resume\nretry\nquit")),
+            ]);
             session("Renew", b"Session", key, &[("work ", Act::Send("resume")), ("work ", Act::Send("quit"))]);
         });
     }
@@ -316,11 +331,42 @@ fn followups(key: &'static [u8], deaf: &'static [u8], silent: &'static [u8]) {
     if workspace("Decline", &[]) {
         session("Decline", b"Decline", key, &[("work ", Act::Send("Decline install.")), ("result 1", Act::Kill)]);
         session("Decline2", b"Decline", key, &[("work ", Act::Send("resume\nordinary\nquit"))]);
+        if put(b"Save.FAIL", b"Decline.WRK\n") {
+            session("NoRetry", b"Decline", key, &[("work ", Act::Send("retry\nordinary\nquit"))]);
+            remove(b"Save.FAIL");
+        }
         session("Queue", b"Decline", key, &[("work ", Act::Send("retry")), ("work ", Act::Send("quit"))]);
+        session("Clarify", b"Decline", key, &[("work ", Act::Send("retry")), ("work ", Act::Send("quit"))]);
+        session("Answer", b"Decline", key, &[("work ", Act::Send("App")), ("work ", Act::Send("quit"))]);
     }
     if workspace("Unsaved", &[]) && put(b"Save.FAIL", b"Unsaved.WRK\n") {
         session("Unsaved", b"Unsaved", key, &task("Decline install."));
         remove(b"Save.FAIL");
+    }
+    if workspace("Recover", &[]) && put(b"Save.FAIL", b"Recover.WRK\n") {
+        session("Recover", b"Recover", key, &[
+            ("work waiting", Act::Send("Recover store.")),
+            ("work incomplete", Act::Send("retry")),
+            ("work incomplete", Act::RestoreStore),
+            ("work ", Act::Send("quit")),
+        ]);
+    }
+    for (p, prompt, event, cancel) in [
+        ("CancelEdit", "Cancel edit.", "exchange 2 ", true),
+        ("DropEdit", "Drop edit.", "exchange 2 ", false),
+        ("ReadEdit", "Read edit.", "tool 2 read ", true),
+    ] {
+        if workspace(p, &[("stall.flag", b"work read\n")]) {
+            session(p, p.as_bytes(), key, &[
+                ("work waiting", Act::Send(prompt)),
+                (event, Act::Edit(cancel)),
+                ("work ", Act::Send("quit")),
+            ]);
+            session(&format!("{p}Again"), p.as_bytes(), key, &[
+                ("work ", Act::Send("prove")),
+                ("work ", Act::Send("quit")),
+            ]);
+        }
     }
     if workspace("Drift", &[]) {
         session("BeforeEdit", b"Drift", key, &task("Check drift."));

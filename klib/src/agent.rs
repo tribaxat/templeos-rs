@@ -955,6 +955,38 @@ pub struct Work {
     pub snap: Option<(Option<u64>, u64)>,
     /// Invocations through this id predate a workspace or profile change.
     evidence_after: u32,
+    /// A decline survives restarts until an admitted retry consumes it.
+    pub retry_required: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Admission {
+    Expired,
+    Exhausted,
+    RetryOnly,
+    Prompt,
+    Continue,
+}
+
+impl Admission {
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::Expired => "quit and reopen to renew session",
+            Self::Exhausted => "budget exhausted; new twice resets",
+            Self::RetryOnly => "request refused; type retry or new twice",
+            Self::Prompt => "give instructions or type new twice",
+            Self::Continue => "retry  resume  new twice resets  quit",
+        }
+    }
+
+    pub fn accepts(self, line: &str) -> bool {
+        match self {
+            Self::Expired | Self::Exhausted => false,
+            Self::RetryOnly => line == "retry",
+            Self::Prompt => !matches!(line, "retry" | "resume"),
+            Self::Continue => true,
+        }
+    }
 }
 
 /// A retained record that cannot be used: unknown version, broken framing, bad values.
@@ -975,6 +1007,7 @@ impl Work {
             records: Vec::new(),
             snap: None,
             evidence_after: 0,
+            retry_required: false,
         }
     }
 
@@ -993,15 +1026,35 @@ impl Work {
             )
     }
 
-    pub fn needs_retry(&self) -> bool {
-        self.records.last().is_some_and(Self::declined)
+    pub fn admission(&self, expired: bool) -> Admission {
+        if self.exchanges >= EXCHANGES_MAX || self.next_id().is_none() {
+            Admission::Exhausted
+        } else if expired {
+            Admission::Expired
+        } else if self.retry_required {
+            Admission::RetryOnly
+        } else if self.msgs.is_empty() || self.status == WorkStatus::Done {
+            Admission::Prompt
+        } else {
+            Admission::Continue
+        }
     }
 
-    pub fn can_resume(&self) -> bool {
-        !self.msgs.is_empty()
-            && self.status != WorkStatus::Done
-            && self.exchanges < EXCHANGES_MAX
-            && self.next_id().is_some()
+    /// Compare before replacing the digest on *every* store. Only a result
+    /// whose own mutation is accounted for by verify can explain a change.
+    pub fn checkpoint(&mut self, ws: Option<u64>, profile: u64, result: bool) -> bool {
+        let accounted = result && self.records.last().is_some_and(Self::changed);
+        let stale = self
+            .snap
+            .is_some_and(|(old, p)| p != profile || (!accounted && (old != ws || ws.is_none())));
+        if stale {
+            self.evidence_after = self.records.len() as u32;
+            if self.status == WorkStatus::Done {
+                self.invalidate("workspace changed; completion requires new evidence".into());
+            }
+        }
+        self.snap = Some((ws, profile));
+        stale
     }
 
     pub fn invalidate(&mut self, reason: String) {
@@ -1017,10 +1070,10 @@ impl Work {
         };
         let (state, reason) = match r.status {
             Status::Cancelled => (WorkStatus::Cancelled, "the user cancelled a tool"),
-            Status::Refused if Self::declined(r) => (
-                WorkStatus::Waiting,
-                "request refused; type retry or new twice",
-            ),
+            Status::Refused if Self::declined(r) => {
+                self.retry_required = true;
+                (WorkStatus::Waiting, "request refused")
+            }
             Status::Unavailable
                 if r.tool == Tool::Install && r.detail.starts_with("install recovery pending") =>
             {
@@ -1124,11 +1177,12 @@ impl Work {
     /// Whether the call failed the last two times it ran on the same workspace revision:
     /// automatic work then stops instead of trying it again.
     pub fn repeated_failure(&self, call: &str) -> bool {
-        let mut same = self
-            .records
-            .iter()
-            .rev()
-            .filter(|r| r.call == call && !Self::declined(r));
+        let mut same = self.records.iter().rev().filter(|r| {
+            r.call == call
+                && !Self::declined(r)
+                && !(matches!(r.status, Status::Unavailable | Status::Refused)
+                    && r.detail == "the work record could not be stored; nothing ran")
+        });
         let failed = |r: Option<&Record>| {
             r.is_some_and(|r| r.status != Status::Success && r.rev == self.rev)
         };
@@ -1350,6 +1404,10 @@ impl Work {
     }
 
     fn encode(&self) -> Vec<u8> {
+        self.encode_record(false)
+    }
+
+    fn encode_record(&self, legacy: bool) -> Vec<u8> {
         let mut s = String::from(MAGIC);
         let field = |s: &mut String, t: &str| s.push_str(&format!("{}:{t}\n", t.len()));
         s.push_str(&format!(
@@ -1360,7 +1418,13 @@ impl Work {
             self.exchanges
         ));
         field(&mut s, &self.reason);
-        if self.evidence_after != 0 {
+        if !legacy {
+            s.push_str(&format!(
+                "provenance {} {}\n",
+                self.evidence_after,
+                u8::from(self.retry_required)
+            ));
+        } else if self.evidence_after != 0 {
             s.push_str(&format!("evidence-after {}\n", self.evidence_after));
         }
         for r in &self.records {
@@ -1438,18 +1502,25 @@ impl Work {
             records: Vec::new(),
             snap: None,
             evidence_after: 0,
+            retry_required: false,
         };
         if !name_ok(&w.project) {
             return Err(Corrupt("bad project"));
         }
         let mut fields = Fields(rest);
         w.reason = fields.next()?;
+        let mut legacy = true;
         loop {
             let l = fields.line()?;
             let w2: Vec<&str> = l.split(' ').collect();
             match w2.as_slice() {
                 ["end"] => break,
                 ["evidence-after", id] => w.evidence_after = num(id)?,
+                ["provenance", id, pending] => {
+                    legacy = false;
+                    w.evidence_after = num(id)?;
+                    w.retry_required = *pending == "1";
+                }
                 ["user"] => w.msgs.push(Msg::User(fields.next()?)),
                 ["assistant"] => w.msgs.push(Msg::Assistant(fields.next()?)),
                 ["result", id] => w.msgs.push(Msg::Result(num(id)?)),
@@ -1544,14 +1615,19 @@ impl Work {
             return Err(Corrupt("done without evidence"));
         }
         // One encoding per record, so `+1`, `01` or `-0` cannot pass for a number.
-        if w.encode() != data {
+        if w.encode_record(legacy) != data {
             return Err(Corrupt("not canonical"));
         }
-        // Older writers replaced the snapshot after recording drift in the reason.
-        if w.status == WorkStatus::Incomplete
-            && w.reason.ends_with(" changed since the record was stored")
-        {
+        // An old writer could overwrite both the digest and reason after drift.
+        // Its history is useful but cannot attest to the current workspace.
+        if legacy {
             w.evidence_after = w.records.len() as u32;
+            w.retry_required = w.records.last().is_some_and(Self::declined);
+            if w.status == WorkStatus::Done {
+                w.invalidate("legacy history; completion requires new evidence".into());
+            }
+        } else if w.retry_required && !w.records.last().is_some_and(Self::declined) {
+            return Err(Corrupt("invalid pending refusal"));
         }
         Ok(w)
     }
@@ -2151,20 +2227,41 @@ mod tests {
         for r in &mut w.records {
             r.detail = "the user refused the install".into();
         }
-        assert!(w.needs_retry());
+        assert!(w.stop_after());
+        assert!(w.retry_required);
+        assert_eq!(w.admission(false), Admission::RetryOnly);
+        assert!(w.admission(false).accepts("retry"));
+        assert!(!w.admission(false).accepts("resume"));
+        assert!(!w.admission(true).accepts("retry"));
+        assert_eq!(w.admission(true), Admission::Expired);
+        w.exchanges = EXCHANGES_MAX;
+        assert_eq!(w.admission(false), Admission::Exhausted);
+        w.exchanges = 2;
+        w.retry_required = false;
+        let reopened = Work::load(&w.encode()).unwrap();
+        assert!(reopened.admission(false).accepts("clarification"));
+        assert!(Work::load(&w.encode_record(true)).unwrap().retry_required);
         assert!(!w.repeated_failure("install"));
         for r in &mut w.records {
             r.detail = "the work record could not be stored; nothing ran".into();
         }
-        assert!(!w.needs_retry());
+        assert!(!w.retry_required);
+        assert!(!w.repeated_failure("install"));
+        for r in &mut w.records {
+            r.status = Status::Unavailable;
+        }
+        assert!(!w.repeated_failure("install"));
+        for r in &mut w.records {
+            r.detail = "service unavailable".into();
+        }
         assert!(w.repeated_failure("install"));
         w.status = WorkStatus::Limited;
-        assert!(w.can_resume());
+        assert!(w.admission(false).accepts("resume"));
         w.exchanges = EXCHANGES_MAX;
-        assert!(!w.can_resume());
+        assert!(!w.admission(false).accepts("resume"));
         w.exchanges = 1;
         w.records = chain(&[(Tool::List, Status::Success); INVOCATIONS_MAX as usize]);
-        assert!(!w.can_resume());
+        assert!(!w.admission(false).accepts("retry"));
     }
 
     #[test]
@@ -2181,15 +2278,54 @@ mod tests {
         let bytes = w.save().unwrap();
         let mut reopened = Work::load(&bytes).unwrap();
         assert!(reopened.verify().is_err());
-        assert!(Work::load(&edit(&w, "evidence-after 3", "evidence-after 4")).is_err());
+        assert!(Work::load(&edit(&w, "provenance 3", "provenance 4")).is_err());
         reopened.status = WorkStatus::Done;
         assert!(Work::load(&reopened.encode()).is_err());
         w.evidence_after = 0;
-        w.reason = "the workspace's files changed since the record was stored".into();
-        assert!(Work::load(&w.encode()).unwrap().verify().is_err());
-        let mut fresh = task(chain(&proof.repeat(2)), WorkStatus::Done);
-        fresh.evidence_after = 3;
-        assert!(Work::load(&fresh.encode()).unwrap().verify().is_ok());
+        for status in [WorkStatus::Waiting, WorkStatus::Done, WorkStatus::Cancelled] {
+            w.status = status;
+            w.reason = "old reason overwritten".into();
+            let mut legacy = Work::load(&w.encode_record(true)).unwrap();
+            assert_eq!(legacy.history(), w.history());
+            assert_ne!(legacy.status, WorkStatus::Done);
+            assert!(
+                Work::load(&legacy.save().unwrap())
+                    .unwrap()
+                    .verify()
+                    .is_err()
+            );
+            let fresh = task(chain(&proof.repeat(2)), WorkStatus::Done);
+            legacy.records = fresh.records;
+            legacy.msgs = fresh.msgs;
+            legacy.exchanges = fresh.exchanges;
+            legacy.rev = fresh.rev;
+            legacy.status = WorkStatus::Done;
+            assert!(Work::load(&legacy.encode()).unwrap().verify().is_ok());
+        }
+    }
+
+    #[test]
+    fn every_store_preserves_drift() {
+        for (state, result) in [
+            (WorkStatus::Incomplete, false),
+            (WorkStatus::Cancelled, false),
+            (WorkStatus::Active, true),
+            (WorkStatus::Done, false),
+        ] {
+            let mut w = task(chain(&[(Tool::List, Status::Success)]), state);
+            w.snap = Some((Some(1), 5));
+            assert!(w.checkpoint(Some(2), 5, result));
+            assert!(!w.checkpoint(Some(2), 5, false));
+            let saved = Work::load(&w.encode()).unwrap();
+            assert!(saved.verify().is_err());
+            assert_ne!(saved.status, WorkStatus::Done);
+        }
+        let mut w = task(chain(&[(Tool::Build, Status::Success)]), WorkStatus::Active);
+        w.snap = Some((Some(1), 5));
+        assert!(!w.checkpoint(Some(2), 5, true));
+        assert!(w.verify().is_ok());
+        assert!(w.checkpoint(None, 5, false));
+        assert!(w.verify().is_err());
     }
 
     #[test]
@@ -2228,7 +2364,7 @@ mod tests {
             restored.records[0].location = "\nagent install? Demo".repeat(100);
             let result = &restored.history()[2];
             assert!(!result.contains('\n') && result.len() < 100);
-            assert_eq!(restored.needs_retry(), status == Status::Refused);
+            assert_eq!(restored.retry_required, status == Status::Refused);
             restored.records[0].status = Status::Success;
             assert!(!restored.stop_after());
             assert!(Work::load(&bytes[..bytes.len() - 1]).is_err());
@@ -2437,7 +2573,10 @@ mod tests {
                    snapshot 0123456789abcdef fedcba9876543210\nend\n";
         let mut w = Work::load(old.as_bytes()).unwrap();
         assert_eq!((w.exchanges, w.records.len()), (2, 1));
-        assert_eq!(w.save().unwrap(), old.as_bytes());
+        assert_eq!(w.evidence_after, 1);
+        assert_eq!(w.records[0].payload, "version - -> abc");
+        assert_eq!(w.verify(), Err("no tool succeeded"));
+        assert_eq!(Work::load(&w.save().unwrap()).unwrap(), w);
         // The largest records the earlier bounds admitted: 16 exchanges, 64 KiB.
         let mut w = task(
             (1..=16).map(|i| rec(i, Tool::List, Success)).collect(),
