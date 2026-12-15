@@ -4,7 +4,7 @@
 Usage: py -I tools/scripts/test_ad20_product.py [--from STAGE] [SDK image]
        py -I tools/scripts/test_ad20_product.py --bridge [model name]
 
---bridge runs only the stage `create`, with the real model (default gpt-6.3-astra) through an AD14
+--bridge runs only the stage `create`, with the real model (default: bridge_profile.py's active profile) through an AD14
 bridge on the user's subscription, as test_ad15_ui.py --bridge does: it starts the bridge that
 codex_bridge.pick chooses for the model (Codex for gpt-6.3-astra, otherwise the Claude Code bridge)
 from that bridge's default directory, and stores a per-run Bridge.KEY and Bridge.CA.
@@ -64,6 +64,7 @@ import zlib
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
 import app_export  # noqa: E402
+import bridge_profile  # noqa: E402
 import check_install as ci  # noqa: E402
 import claude_bridge  # noqa: E402
 import codex_bridge  # noqa: E402
@@ -596,7 +597,7 @@ def main():
         if not os.path.isfile(os.path.join(ROOT, sdk)):
             raise SystemExit(f'--bridge needs {sdk}')
         os.makedirs(OUT, exist_ok=True)
-        return real(a[1] if len(a) > 1 else codex_bridge.MODEL, sdk)
+        return real(a[1] if len(a) > 1 else bridge_profile.model(), sdk)
     start = 'create'
     if a[:1] == ['--from']:
         if len(a) < 2 or a[1] not in STAGES:
