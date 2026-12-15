@@ -1,5 +1,9 @@
 """#641. Follow one disposable NVMe from the live selector through installed Eve."""
+import hashlib
 import json
+import re
+import stat
+from contextlib import contextmanager
 import os
 import shutil
 import subprocess
@@ -28,251 +32,182 @@ NVME = f' -drive file={DISK.as_posix()},format=raw,if=none,id=nv0 -device nvme,s
 WAIT = lambda line: '\x05' + line + '\n'
 
 
-def identity():
-    require(DISK.is_file() and not DISK.is_symlink() and DISK.resolve() == ROOT / DISK,
-            'expected a local disposable NVMe file')
-    st = DISK.stat()
-    return [st.st_dev, st.st_ino, st.st_size]
-
-
 def capture(name):
     return f'\x01\x02screendump {OUT.as_posix()}/{name}.ppm\n'
-
-
-def save(record):
-    tmp = OUT / 'chain.tmp'
-    tmp.write_text(json.dumps(record, indent=2) + '\n', newline='\n')
-    tmp.replace(OUT / 'chain.json')
 
 
 STOCK = ['stock-' + s for s in ('live-adam', 'live-eve', 'install', 'default', 'alternate')]
 AD20 = ['refusal', 'create', 'reboot', 'update-1', 'update-2', 'fault', 'offline']
 SLOT = 'session_test_ca-session_trace'
 GUI = ['terminal', 'history', 'edit', 'settings', 'logs', 'tasks', 'reopen', 'read-settings']
-ORDER = STOCK + ['seed', SLOT] + AD20 + ['colour', 'desktop'] + GUI
+TRIAL = ['update-1', 'update-2']
+SEEDS = ['seed', 'colour']
+WRITES = [SLOT, 'arm-b', 'desktop']
+ORDER = STOCK + ['seed', SLOT] + AD20[:3] + ['arm-b'] + AD20[3:] + ['colour', 'desktop'] + GUI
+APPS = sorted(set('Agent AgentPanel App Find build wasi Probe Spin'.split() +
+                  ' '.join(dist.DESKTOP.values()).split()) - {'Tasks'})
+CHAIN = OUT / 'chain.json'
+RUNS = Path(ad.run_kernel.RUNS)
+SIZE = 512 << 20
+BLANK = '9acca8e8c22201155389f65abbf6bc9723edc7384ead80503839f49dcc56d767'
+STOCK_FILES = ('EFI/BOOT/BOOTX64.EFI', 'EFI/TOS/KERNEL.EFI', 'EFI/TOS/PROFILE.TXT',
+               'Fonts/Sans.TTF', 'Fonts/Mono.TTF', 'TempleOS.IMG')
+HASH = ad.run_kernel.sha256
 
 
-def check_order(record):
+def local(path, directory=False):
+    # No manifest-supplied path is used as a filename. Check existing parents
+    # too, including dangling links, junctions and hard-linked output files.
+    path = Path(path)
+    require(not path.is_absolute() and '..' not in path.parts and path.parts[0] == 'target', 'outside target')
+    for item in [*reversed(path.parents), path]:
+        if item == Path('.'):
+            continue
+        if os.path.lexists(item):
+            st = item.lstat()
+            require(not getattr(st, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                    and item.resolve() == ROOT / item and not item.is_symlink(), f'redirected {item}')
+            if item != path or directory:
+                require(stat.S_ISDIR(st.st_mode), f'not a directory {item}')
+            else:
+                require(stat.S_ISREG(st.st_mode) and st.st_nlink == 1, f'not a private file {item}')
+    return path
+
+
+def safe_tree():
+    local(RUNS, True)
+    if not local(OUT, True).exists():
+        return
+    for base, dirs, files in os.walk(local(OUT, True), onerror=lambda e: sys.exit(str(e))):
+        for name in dirs:
+            local(Path(base) / name, True)
+        for name in files:
+            local(Path(base) / name)
+
+
+@contextmanager
+def writer(path=Path('target/preview.lock')):
+    with local(path).open('a+b') as lock:
+        try:
+            if os.name == 'nt':
+                import msvcrt
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise SystemExit('preview already running') from exc
+        yield
+
+
+def snapshot(disk=DISK):
+    with local(disk).open('rb') as f:
+        st = os.fstat(f.fileno())
+        digest = hashlib.file_digest(f, 'sha256').hexdigest()
+        end = os.fstat(f.fileno())
+        require(os.path.samestat(end, disk.stat()) and st.st_size == end.st_size
+                and st.st_mtime_ns == end.st_mtime_ns, 'disk changed during hash')
+        return [st.st_dev, st.st_ino, st.st_size], digest
+
+
+def check_disk(record, expected):
+    require(snapshot() == (record['disk'], expected), 'NVMe continuity lost')
+
+
+def save(record):
+    with tempfile.NamedTemporaryFile('w', dir=local(OUT, True), delete=False, newline='\n') as f:
+        json.dump(record, f, indent=2)
+        f.write('\n')
+        f.flush()
+        os.fsync(f.fileno())
+    Path(f.name).replace(local(CHAIN))
+
+
+def run_dir(name):
+    require(re.fullmatch(r'[0-9]{8}-[0-9]{6}-[0-9]+-[0-9]+', name), 'invalid run id')
+    return local(RUNS / name, True)
+
+
+def profile(port):
+    require(type(port) is int and 0 < port < 65536, 'invalid port')
+    return f'model 10.0.2.2 {port} tls.test {ad.ad15.MODEL}\n'
+
+
+def hashes(paths):
+    return {p.as_posix(): HASH(local(p)) for p in paths}
+
+
+def checkpoint(record):
+    require(set(record) == {'revision', 'disk', 'inputs', 'port', 'steps'}, 'unfinished or invalid checkpoint')
+    require(len(record['disk']) == 3 and record['disk'][2] == SIZE and record['disk'][1], 'bad disk identity')
+    profile(record['port'])
     steps = record['steps']
     require([s['stage'] for s in steps] == ORDER[:len(steps)], 'missing or reordered stage')
-    digest = record['blank']
-    for i, stage in enumerate(ORDER):
-        for attempt in record.get('diagnostics', {}).get(stage, []):
-            require(attempt['before'] == digest, 'lost disk before diagnostic')
-            digest = attempt['after']
-            for path, sha in attempt['files'].items():
-                require(ad.sha(path) == sha, 'missing diagnostic')
-        if i == len(steps):
-            break
-        step = steps[i]
-        require(step['before'] == digest and step['files'], 'unlinked disk or missing evidence')
-        name = step['stage']
-        if name in AD20 and not name.startswith('update-'):
-            events = record.get('exchanges', {}).get(name)
-            require(events and all(mode == 'agent' for mode, _ in events), 'missing model exchanges')
-            if name == 'offline':
-                require(any(n.startswith('dropped offline 0') for _, n in events), 'missing disconnect')
-        digest = step['after']
-    require(digest == record['digest'], 'unexpected final digest')
-    if len(steps) > len(STOCK):
-        require(record.get('model') == f'model 10.0.2.2 {record["port"]} tls.test {ad.ad15.MODEL}\n',
-                'expected model-only profile')
+    digest = BLANK
+    for row in steps:
+        require(row['before'] == digest and re.fullmatch('[0-9a-f]{64}', row['after']), 'broken disk chain')
+        digest = row['after']
+        if row['stage'] in STOCK[:2]:
+            require(digest == BLANK, 'live boot wrote target')
+    return digest
 
 
-def check_boot(stage, data, serial):
-    extra = data['qemu']['extra']
-    if stage in STOCK:
-        drives = [SOURCE, SOURCE, SOURCE + NVME, NVME + ',bootindex=0', NVME + ',bootindex=0']
-        expected = BASE + drives[STOCK.index(stage)]
-    elif stage in AD20:
-        expected = ad.QEMU + ad.DRIVE.format(sdk=x.SDK).replace('drive=nv0', 'drive=nv0,bootindex=0')
-    elif stage in GUI:
-        expected = BASE + NVME + ',bootindex=0'
-    else:
-        expected = BASE + NVME
-    result = data['result']
-    drives = [s for s in data['qemu']['args'] if s.startswith('file=') and 'id=' in s]
-    require(extra == expected.split() and drives == [s for s in extra if s.startswith('file=')]
-            and result['serial_sha256'] == ad.sha(serial)
-            and not result['timed_out'] and data['build']['profile'] == 'release', f'{stage} manifest mismatch')
+def source(revision):
+    require(re.fullmatch('[0-9a-f]{40}', revision) and not ad.git('status', '--porcelain'), 'dirty checkout')
+    if revision != ad.git('rev-parse', 'HEAD'):
+        subprocess.run(['git', 'merge-base', '--is-ancestor', revision, 'HEAD'], check=True)
+        subprocess.run(['git', 'diff', '--quiet', revision, 'HEAD', '--', '.', ':!docs/', ':!README.md'], check=True)
 
 
-def check_files(row):
-    stage = row['stage']
-    files = {Path(p): digest for p, digest in row['files'].items()}
-    if stage in (SLOT, 'desktop'):
-        image = 'Slot.IMG' if stage == SLOT else 'Desktop.IMG'
-        require(OUT / image in files and OUT / 'K.efi' in files, 'missing slot proof')
-    else:
-        run = ROOT / ad.run_kernel.RUNS / row['run']
-        manifest, serial = run / 'run.json', OUT / (stage + '.log')
-        require(manifest in files and serial in files, 'missing run proof')
-        data = json.loads(manifest.read_bytes())
-        require(data['id'] == run.name and data['source']['head']
-                and ad.sha(run / 'serial.log') == files[serial], 'wrong run')
-        check_boot(stage, data, serial)
-        if stage in STOCK + GUI:
-            require(OUT / (stage + '.ppm') in files, 'missing screen')
-        if stage in AD20:
-            log = serial.read_text(encoding='latin-1')
-            require('nvme: sdk: 1 of 1 partitions mounted read-only' in log
-                    and 'location remote' not in log and 'RBuild' not in log, 'local build proof missing')
-            if stage in ('create', 'fault'):
-                screen = OUT / ('created.ppm' if stage == 'create' else 'repaired.ppm')
-                require(ppm(screen)[:2] == (1280, 800), 'missing scripted screen')
-                require('Build location: Local - rustc.wasm and wild.wasm' in log, 'missing toolchain proof')
-    for path, digest in files.items():
-        require(path.is_file() and ad.sha(path) == digest, f'missing or changed evidence {path}')
+def inputs():
+    return hashes([media.OUTPUT.relative_to(ROOT), SDK, *(OUT / p for p in STOCK_FILES)])
 
 
-def check_disk(record):
-    require(identity() == record['disk'] and ad.run_kernel.sha256(DISK) == record['digest'], 'NVMe continuity lost')
-
-
-def verify(record):
-    check_disk(record)
-    require(ad.run_kernel.sha256(media.OUTPUT) == record['medium']
-            and ad.run_kernel.sha256(SDK) == record['sdk'], 'input changed')
-    check_evidence(record)
-
-
-def check_evidence(record):
-    check_order(record)
-    for row in record['steps']:
-        check_files(row)
-    for name, digest in record.get('payloads', {}).items():
-        require(ad.sha(OUT / name) == digest, f'changed payload {name}')
-
-
-def healthy(log):
-    return all('panic' not in line.lower() for line in log.splitlines()
-               if not line.startswith('proc 1: panel agent agent | '))
-
-
-def record_boot(record, stage, before, log, *checks):
-    run, = ad.smoke_runs() - before
-    manifest = run / 'run.json'
-    serial = OUT / (stage + '.log')
-    serial.write_bytes(log.encode('latin-1'))
-    data = json.loads(manifest.read_bytes())
-    result = data['result']
-    print(stage, run.name, result, flush=True)
-    require(identity() == record['disk'] and result['serial_sha256'] == ad.sha(serial)
-            and not result['timed_out'] and data['build']['profile'] == 'release'
-            and all(s in log for s in checks) and healthy(log), log[-2400:])
-    paths = [manifest, serial]
+def screens(stage):
     if stage in STOCK + GUI:
-        require(result['keys_typed'] and result['qemu_exit'] == 0, 'input failed')
-        paths.append(OUT / (stage + '.ppm'))
-    for shot in {'edit': ['edit-files'], 'reopen': ['reopen-files'], 'tasks': ['hung']}.get(stage, []):
-        paths.append(OUT / (shot + '.ppm'))
-    record['steps'].append(dict(stage=stage, run=run.name, before=record['digest'],
-                                after=ad.sha(DISK), files={str(p): ad.sha(p) for p in paths}))
-    record['digest'] = record['steps'][-1]['after']
-    save(record)
+        names = [stage] + {'edit': ['edit-files'], 'reopen': ['reopen-files'], 'tasks': ['hung']}.get(stage, [])
+    else:
+        names = {'create': ['created'], 'fault': ['repaired']}.get(stage, [])
+    return [OUT / (name + '.ppm') for name in names]
 
 
-def stock(record):
-    with media.OUTPUT.open('rb') as f:
-        find = ad.ci.fat_read(f, 2048)
-        for path in ('EFI/BOOT/BOOTX64.EFI', 'EFI/TOS/KERNEL.EFI', 'EFI/TOS/PROFILE.TXT',
-                     'Fonts/Sans.TTF', 'Fonts/Mono.TTF', 'TempleOS.IMG'):
-            dest = OUT / path
-            dest.parent.mkdir(exist_ok=True, parents=True)
-            dest.write_bytes(find([f'{p.stem:8}{p.suffix[1:]:3}'.encode()
-                                   for p in map(Path, path.upper().split('/'))]))
-    os.environ.update(TOS_RELEASE='1', KERNEL_NVME='qemu', KERNEL_USB='qemu')
-
-    def boot(name, drives, keys, *checks):
-        verify(record)
-        stage = 'stock-' + name
-        if stage in [s['stage'] for s in record['steps']]:
-            return
-        os.environ['TOS_QEMU_ARGS'] = BASE + drives
-        before = ad.smoke_runs()
-        log = ad.run_kernel.run(timeout=180, esp=False, image=str(RAM), ready=('select', 0),
-                                keys=keys + capture(stage) + '\x02quit\n')
-        record_boot(record, stage, before, log, *checks)
-
-    menu = WAIT('select: waiting for A, E or I')
-    adam = WAIT('Adam serves')
-    eve = WAIT('proc 1: ready session')
-    boot('live-adam', SOURCE, menu + 'a' + adam, 'boot profile: compatibility', 'hand-over: live')
-    boot('live-eve', SOURCE, menu + 'e' + eve + '\x01Edit live.txt\n\x01hello' + x.key('ctrl-s'),
-         'boot profile: modern', 'hand-over: live', 'saved /live.txt 5 bytes')
-    if len(record['steps']) == 2:
-        require(record['digest'] == record['blank'], 'live boot wrote target')
-    boot('install', SOURCE + NVME, menu + 'e' + eve + '\x01' + x.key('meta_l-spc') + x.key('down') * 2
-         + '\n' + WAIT('proc 4: Select a blank NVMe disk by number.') + '1e'
-         + WAIT('proc 4: Install on disk 1 with Eve as default?') + 'y'
-         + WAIT('proc 4: Installed. Remove live media and reboot.'),
-         'install: done')
-    ad.ci.check(DISK, OUT / 'EFI/TOS/KERNEL.EFI', RAM)
-    installed = NVME + ',bootindex=0'
-    own = ("the selector's own disk has the layout", 'hand-over: slot A,')
-    boot('default', installed, eve, *own, 'boot profile: modern', 'modern: session supervisor /Modern/Session.ELF')
-    boot('alternate', installed, WAIT('select: any key opens the menu') + ' '
-         + WAIT('select: menu: [r] Restart') + 'c' + adam,
-         *own, 'boot profile: compatibility')
+def boot_args(stage):
+    if stage in STOCK:
+        return BASE + [SOURCE, SOURCE, SOURCE + NVME, NVME + ',bootindex=0',
+                       NVME + ',bootindex=0'][STOCK.index(stage)]
+    if stage in AD20:
+        return ad.QEMU + ad.DRIVE.format(sdk=x.SDK).replace('drive=nv0', 'drive=nv0,bootindex=0')
+    return BASE + NVME + ('' if stage in SEEDS else ',bootindex=0')
 
 
-def stage_slot(record, kernel, image, label):
-    verify(record)
-    manifest = OUT / (label + '.MAN')
-    signature = OUT / (label + '.SIG')
-    manifest.write_bytes(ad.ci.manifest(kernel.read_bytes(), image.read_bytes()))
-    signature.write_bytes(b'')
-    ad.ad19.write_slot('a', kernel, image, manifest, signature)
-    require(identity() == record['disk'], 'slot write replaced disk')
-    record['steps'].append(dict(stage=label, before=record['digest'], after=ad.sha(DISK),
-                                files={str(p): ad.sha(p) for p in (kernel, image, manifest)}))
-    record['digest'] = record['steps'][-1]['after']
-    save(record)
+def qemu(stage, run):
+    rk = ad.run_kernel
+    directory = run.as_posix()
+    args = [os.path.join(rk.QEMU_DIR, 'qemu-system-x86_64'), '-m', '2048', *boot_args(stage).split(),
+            '-drive', f'if=pflash,format=raw,readonly=on,file={rk.CODE}',
+            '-drive', f'if=pflash,format=raw,file={directory}/ovmf-vars.fd']
+    if stage in SEEDS:
+        args += ['-drive', f'format=raw,file=fat:rw:{directory}/esp']
+    return args + ['-serial', f'file:{directory}/serial.log', '-display', 'none', '-monitor', 'stdio',
+                   '-no-reboot', '-device', 'isa-debug-exit,iobase=0xf4,iosize=0x04']
 
 
-def seed_model(record):
-    verify(record)
-    cfg = record['model']
-    token = ad.model_server.KEY + '\n'
-    seed = OUT / 'Seed.HC'
-    seed.write_text(''.join(f'"{name}=%d\\n",FileWrite("C:/Modern/Files/{name}",'
-                            f'"{text.strip()}\\n",{len(text)})>0;\n'
-                            for name, text in [('Model.KEY', token), ('Agent.CFG', cfg)]), newline='\n')
-    before = ad.smoke_runs()
-    log = ad.ad15.ad14m.boot({'KERNEL_NVME': 'qemu'}, BASE + NVME, timeout=180, test=str(seed))
-    record_boot(record, 'seed', before, log, 'Model.KEY=1', 'Agent.CFG=1')
-
-
-def fixture(record):
-    with tempfile.TemporaryDirectory() as tmp:
-        overlay = ad.mkimage.session_overlay(tmp, test_root=True)
-        image = ad.mkimage.build_image([os.environ['TOS_TREE'], str(ROOT / 'patches'), overlay])
-        (OUT / 'Slot.IMG').write_bytes(image)
-    subprocess.run([ad.run_kernel.cargo(), 'build', '-p', 'kernel', '--release', '--target', 'x86_64-unknown-uefi'],
-                   env=dict(os.environ, **x.NET), check=True)
-    kernel = OUT / 'K.efi'
-    kernel.write_bytes(Path('target/x86_64-unknown-uefi/release/kernel.efi').read_bytes())
-    stage_slot(record, kernel, OUT / 'Slot.IMG', SLOT)
-
-
-def check_model(record):
-    with tempfile.TemporaryDirectory() as tmp:
-        ad.app_export.extract(DISK, tmp)
-        modern = Path(tmp) / 'Modern'
-        require((modern / 'Files/Agent.CFG').read_bytes() == record['model'].encode()
-                and not (modern / 'Apps/RBuild').exists(), 'unexpected build service')
-
-
-def product(record):
-    port = record.get('port', 0)
-    srv = ad.model_server.Server(script=x.script, agent_port=port)
-    if not port:
-        record['port'] = srv.ports['agent']
-        record['model'] = f'model 10.0.2.2 {record["port"]} tls.test {ad.ad15.MODEL}\n'
-    if record['steps'][-1]['stage'] == STOCK[-1]:
-        seed_model(record)
-    if record['steps'][-1]['stage'] == 'seed':
-        fixture(record)
+def keys_for(stage):
+    if stage in SEEDS + TRIAL:
+        return None
+    if stage in GUI:
+        return '\x01' + gui_keys(stage, APPS) + capture(stage) + x.quit_vm
+    if stage in STOCK:
+        menu = WAIT('select: waiting for A, E or I')
+        eve, adam = WAIT('proc 1: ready session'), WAIT('Adam serves')
+        return [menu + 'a' + adam, menu + 'e' + eve + '\x01Edit live.txt\n\x01hello' + key('ctrl-s'),
+                menu + 'e' + eve + '\x01' + key('meta_l-spc') + key('down') * 2 + '\n'
+                + WAIT('proc 4: Select a blank NVMe disk by number.') + '1e'
+                + WAIT('proc 4: Install on disk 1 with Eve as default?') + 'y'
+                + WAIT('proc 4: Installed. Remove live media and reboot.'), eve,
+                WAIT('select: any key opens the menu') + ' ' + WAIT('select: menu: [r] Restart') + 'c' + adam
+                ][STOCK.index(stage)] + capture(stage) + '\x02quit\n'
     stages = {
         'refusal': panel + '\x01' + key('ctrl-i') + W('panel session state') + '\x01'
                    + key('ctrl-i') + W('panel session state') + 'previous Missing\n' + W('panel previous failed')
@@ -294,68 +229,7 @@ def product(record):
         'offline': ad.RESUME + ad.OFFLINE + '\n' + W(P + 'work incomplete model error') + close
                    + launcher(3, 'Find') + ad.RESUME + 'continue\n' + confirm('Find') + launch_yes('Find') + done + close,
     }
-    original = x.boot
-
-    def trial_boot(stage, keys, timeout):
-        before = ad.smoke_runs()
-        log = original(stage, keys, timeout)
-        record_boot(record, stage, before, log, 'select: starting slot B as a trial', 'Session.ELF is missing')
-        return log
-
-    for name, keys in stages.items():
-        if name in [s['stage'] for s in record['steps']]:
-            continue
-        verify(record)
-        check_model(record)
-        if name == 'fault' and record['steps'][-1]['stage'] == 'reboot':
-            with patch.object(x, 'boot', trial_boot):
-                x.trial()
-        elif name == 'fault' and record['steps'][-1]['stage'] == 'update-1':
-            trial_boot('update-2', None, 120)
-        before = ad.smoke_runs()
-        start = len(srv.log)
-        log = original(name, keys + x.quit_vm)
-        x.judge(name, log)
-        events = srv.log[start:]
-        require(events and all(mode == 'agent' for mode, _ in events), 'missing scripted exchanges')
-        if name == 'offline':
-            require(any(n.startswith('dropped offline 0') for _, n in events), 'missing disconnect')
-        if name == 'create':
-            require(not ad.check_package(x.DISK), 'export mismatch')
-        check_model(record)
-        record.setdefault('exchanges', {})[name] = events
-        record_boot(record, name, before, log)
-
-
-def desktop_image(record):
-    with tempfile.TemporaryDirectory(dir=OUT) as tmp:
-        stage = Path(tmp)
-        kit = stage / 'kit'
-        dist.export(kit, dist.DESKTOP)
-        for name, src in [('probe', 'gui36/fault.rs'), ('spin', 'gui27/spin.rs')]:
-            shutil.copyfile(ROOT / 'tools/fixtures' / src, kit / 'apps' / (name + '.rs'))
-        over = dist.overlay(kit, dict(dist.DESKTOP, probe='Probe', spin='Spin'), stage)
-        image = OUT / 'Desktop.IMG'
-        image.write_bytes(ad.mkimage.build_image([os.environ['TOS_TREE'], str(ROOT / 'patches'), str(over)]))
-    stage_slot(record, OUT / 'K.efi', image, 'desktop')
-
-
-def stored(source, setting):
-    require(source == b'//fn main() {}\n', 'wrong source bytes')
-    require(setting == b'settings=1\nutc_offset_minutes=330\n', 'wrong persisted offset')
-
-
-def inspect_bytes(stage):
-    with tempfile.TemporaryDirectory() as tmp:
-        ad.app_export.extract(DISK, tmp)
-        modern = Path(tmp) / 'Modern'
-        source = (modern / 'Files/A/src/main.rs').read_bytes()
-        if stage in ('terminal', 'history'):
-            require(source == b'fn main() {}\n', 'wrong initial source')
-        elif stage == 'edit':
-            require(source == b'//fn main() {}\n', 'save failed')
-        else:
-            stored(source, (modern / 'Settings.TXT').read_bytes())
+    return stages[stage] + x.quit_vm
 
 
 def gui_keys(stage, apps):
@@ -402,150 +276,531 @@ def gui_keys(stage, apps):
             + WAIT('proc 5: tasks sort 0+ sel 5 rows 4 end 0 hung none'))
 
 
-def desktop(record):
-    if record['steps'][-1]['stage'] == 'offline':
-        verify(record)
-        record['payloads'] = {name: ad.sha(OUT / name) for name in (
-            'EFI/TOS/KERNEL.EFI', 'EFI/BOOT/BOOTX64.EFI', 'TempleOS.IMG', 'Bad.IMG',
-            'created.ppm', 'repaired.ppm', 'Find.XFILE')}
-        # The terminal's colour input is data, not an alternate terminal binary.
+def healthy(log):
+    return all('panic' not in line.lower() for line in log.splitlines()
+               if not line.startswith('proc 1: panel agent agent | '))
+
+
+def setup_env(stage):
+    env = dict(KERNEL_NVME='qemu', TOS_RELEASE='1')
+    if stage in STOCK:
+        env['KERNEL_USB'] = 'qemu'
+    elif stage not in SEEDS:
+        env.update(x.NET)
+    return env
+
+
+def check_manifest(record, stage, run, data):
+    rk = ad.run_kernel
+    src, build, result = data['source'], data['build'], data['result']
+    diff = local(run / 'source.diff')
+    require(src['head'] == record['revision'] and src['dirty'] is False and src['status'] == []
+            and diff.stat().st_size == 0 and src['diff_sha256'] == HASH(diff), 'unapproved source')
+    require(data['id'] == run.name and data['dir'] == run.as_posix()
+            and data['qemu'] == dict(args=qemu(stage, run), extra=boot_args(stage).split(), debug_exit=True)
+            and 'profile' not in data and 'selector' not in data, 'contradictory boot')
+    require(data['firmware'] == dict(code=rk.CODE, code_sha256=HASH(rk.CODE),
+                                    vars_template=rk.VARS_TEMPLATE, vars_sha256=HASH(rk.VARS_TEMPLATE)),
+            'wrong firmware')
+    env = {k: v for k, v in build['env'].items() if v is not None}
+    require(build['profile'] == 'release' and env == setup_env(stage)
+            and build['kernel_sha256'] == HASH(local(run / 'esp/EFI/BOOT/BOOTX64.EFI'))
+            and data['image']['sha256'] == HASH(local(run / 'esp/TempleOS.IMG')), 'wrong release build')
+    if stage in STOCK:
+        require(data['image']['sha256'] == record['inputs'][RAM.as_posix()], 'wrong release RAM disk')
+    if stage in SEEDS:
+        test = OUT / (stage.title() + '.HC')
+        script = local(run / 'esp/Test.HC')
+        require(data['test'] == dict(source=str(test), sha256=HASH(script))
+                and script.read_bytes() == b'\x01Test\n' + local(test).read_bytes(), 'wrong seed')
+    else:
+        require('test' not in data, 'unexpected test program')
+    keys = keys_for(stage)
+    serial = local(run / 'serial.log')
+    require(data['keys'] == keys and result['keys_typed'] is (keys is not None)
+            and type(result['qemu_exit']) is int and result['qemu_exit'] == int(keys is None)
+            and result['timed_out'] is False and 'failed_stage' not in result and 'error' not in result
+            and result['serial_sha256'] == HASH(serial) and result['serial_bytes'] == serial.stat().st_size,
+            f'{stage} failed or incomplete')
+
+
+def outcome(record, row, log):
+    stage = row['stage']
+    lines = log.splitlines()
+    compat = stage in SEEDS + ['stock-live-adam', 'stock-alternate']
+    want = 'compatibility (default)' if stage in SEEDS else 'compatibility (Profile.TXT)' if compat else 'modern'
+    require(healthy(log) and [s for s in lines if s.startswith('boot profile:')] == ['boot profile: ' + want],
+            'unexpected boot profile or panic')
+    if stage in SEEDS + TRIAL:
+        require(log.rstrip().endswith('halted'), 'expected halt')
+    else:
+        require('halted' not in lines, 'unexpected halt')
+    if stage in STOCK[:3]:
+        require('select: waiting for A, E or I' in lines and 'hand-over: live,' in log
+                and 'hand-over: slot' not in log, 'expected live profile')
+        if not compat:
+            require('modern: live RAM drive C' in lines and 'modern: session supervisor /Modern/Live.ELF' in lines,
+                    'wrong live supervisor')
+    elif stage not in SEEDS:
+        slot = 'B as a trial' if stage in TRIAL else 'A'
+        state = row['state']
+        stamp = state['stamp_b' if stage in TRIAL else 'stamp_a']
+        prefix = f"hand-over: slot {slot}, stamp {stamp:#018x}, record sequence {state['seq']},"
+        require("select: the selector's own disk has the layout" in lines
+                and 'select: starting slot ' + slot in lines and prefix in log and 'hand-over: live' not in log
+                and 'live RAM drive' not in log, 'wrong installed boot')
+        if not compat and stage not in TRIAL:
+            require('modern: session supervisor /Modern/Session.ELF' in lines and 'proc 1: ready session' in lines,
+                    'missing installed desktop')
+    if stage in AD20:
+        require('nvme: sdk: 1 of 1 partitions mounted read-only' in lines
+                and 'location remote' not in log and 'RBuild' not in log and ad.model_server.KEY not in log
+                and '@TOS-EVENT' not in log, 'missing local-only release proof')
+        if stage in TRIAL:
+            require('Session.ELF is missing' in log and 'proc 1: ready session' not in log, 'wrong trial failure')
+            return
+        first, count = {'refusal': (1, 2), 'create': (1, 10), 'reboot': (11, 9),
+                        'fault': (1, 16), 'offline': (20, 8)}[stage]
+        guest = [s for s in lines if s.startswith('proc 1: panel agent agent exchange ')]
+        require(guest == [f'proc 1: panel agent agent exchange {n} inference remote model {ad.ad15.MODEL} '
+                          f'at tls.test:{record["port"]}' for n in range(first, first + count)], 'guest exchanges')
+        host = row['host']
+        require(len(host) == count and all(mode == 'agent' and note.startswith(
+            'dropped offline 0' if stage == 'offline' and i == 0 else 'served ')
+            for i, (mode, note) in enumerate(host)), 'missing host exchanges')
+        # The release judge reads the rollback record. Replay the verified record
+        # from this boot even after the desktop payload replaces slot A.
+        with patch.object(ad.ad19, 'state', return_value=(state, None, [True, True])):
+            x.judge(stage, log)
+        if stage != 'refusal':
+            require('Build location: Local - rustc.wasm and wild.wasm' in log, 'missing compiler')
+        return
+    checks = {
+        'stock-live-adam': ['Adam serves'],
+        'stock-live-eve': ['saved /live.txt 5 bytes'],
+        'stock-install': ['512 MiB  blank', 'Install on disk 1 with Eve as default?', 'install: done',
+                          'Installed. Remove live media and reboot.'],
+        'stock-default': ['shell apps: AgentPanel'],
+        'stock-alternate': ['slot A with Adam, this boot only', 'Adam serves'],
+        'seed': ['Model.KEY=1', 'Agent.CFG=1'],
+        'colour': ['colour=1'],
+        'terminal': ['term out / $ echo prompt', 'term out /A/src $ cat main.rs', 'term out fn main() {}',
+                     'term out completed', 'term cleared', 'term out PID NAME', 'kill: permission denied',
+                     'term out GREENREADY plain', 'term out persisted'],
+        'history': ['term out / $ echo persisted', 'term out persisted'],
+        'edit': ['files list /A/src ', 'open /A/src/main.rs line 1 col 1', 'saved /A/src/main.rs 15 bytes'],
+        'settings': ['launch Settings grant 0', 'write -8 stored Some(0)', 'write 0 stored Some(330)'],
+        'logs': ['proc 4 fault 6 ', 'launch Logs', 'proc 6: logs page 1 matches 1\n'],
+        'tasks': ['end 1 hung 4', 'tasks end 4 cancelled', 'proc 4 ended by proc 5', 'tasks end 4 0',
+                  'rows 4 end 0 hung none'],
+        'reopen': ['files list /A/src ', 'open /A/src/main.rs line 1 col 1'],
+        'read-settings': ['launch Settings grant 0', 'settings stored Some(330)'],
+    }
+    if stage in GUI:
+        require('shell apps: ' + ' '.join(APPS[:17]) in lines
+                and 'shell notice more apps than the launcher lists' in lines, 'unexpected launcher')
+    if stage == 'stock-default':
+        require('this boot only' not in log, 'not the default choice')
+    if stage in ('reopen', 'read-settings'):
+        require('settings write ' not in log and 'saved /A/src/' not in log, 'reboot modified state')
+    for token in checks[stage]:
+        require(token in log, f'{stage}: missing {token}')
+        log = log.partition(token)[2]
+
+
+def slot_files(stage):
+    base, image = {SLOT: (SLOT, 'Slot'), 'arm-b': ('Bad', 'Bad'), 'desktop': ('desktop', 'Desktop')}[stage]
+    return [OUT / 'K.efi', OUT / (image + '.IMG'), OUT / (base + '.MAN'), OUT / (base + '.SIG')]
+
+
+def artifacts(stage, run):
+    if stage in WRITES:
+        return slot_files(stage)
+    paths = [run / 'run.json', run / 'serial.log', run / 'source.diff', *screens(stage)]
+    if stage in SEEDS:
+        paths += [OUT / (stage.title() + '.HC'), run / 'esp/Test.HC']
+    if stage == 'create':
+        paths.append(OUT / 'Find.XFILE')
+    if stage == 'stock-install':
+        paths.append(OUT / 'install-check.txt')
+    return paths
+
+
+def readback():
+    ci = ad.ci
+    with DISK.open('rb') as f:
+        state = ci.winner([ci.read_blocks(f, ci.STATE_START + i, 1) for i in ci.COPY_AT])[1]
+        slots = {}
+        for letter, start in [('a', ci.SLOT_A), ('b', ci.SLOT_B)]:
+            header, _ = ci.verify_slot(f, start)
+            if header:
+                require(state['stamp_' + letter] == header['stamp'], 'unvouched slot')
+                sig = ci.slot_part(f, start, ci.SIG_AT, header['sig_len'])
+                slots[letter] = [header['kernel_sha'], header['image_sha'], header['manifest_sha'],
+                                 hashlib.sha256(sig).hexdigest()]
+        return state, slots
+
+
+def check_state(row, previous):
+    stage, state, slots = row['stage'], row['state'], row['slots']
+    if stage == 'stock-install':
+        expected = ad.ci.installed_record(state['stamp_a'])
+        kernel, image = OUT / 'EFI/TOS/KERNEL.EFI', RAM
+        manifest = ad.ci.manifest(kernel.read_bytes(), image.read_bytes())
+        expected_slots = {'a': [HASH(kernel), HASH(image), hashlib.sha256(manifest).hexdigest(),
+                                hashlib.sha256(b'').hexdigest()]}
+        require('install check ok' in local(OUT / 'install-check.txt').read_text(), 'missing installer check')
+    else:
+        expected, expected_slots = previous['state'].copy(), previous['slots'].copy()
+        if stage in WRITES:
+            require(re.fullmatch('[0-9a-f]{64}', row['written']) and len({
+                row['before'], row['written'], row['after']}) == 3, 'missing write boundary')
+            letter = 'b' if stage == 'arm-b' else 'a'
+            expected_slots[letter] = [row['files'][p.as_posix()] for p in slot_files(stage)]
+            expected['stamp_' + letter] = state['stamp_' + letter]
+            expected['seq'] += 1
+            if stage == 'arm-b':
+                expected.update(trial=1, tries=2)
+        if stage in TRIAL:
+            expected.update(seq=expected['seq'] + 1, tries=expected['tries'] - 1)
+        if stage == 'fault':
+            expected.update(seq=expected['seq'] + 1, failed=1, reason=2, trial=255, failed_stamp=state['stamp_b'])
+    require(state == expected and slots == expected_slots, f'{stage}: incorrect slot or boot state')
+
+
+def check_row(record, row, previous):
+    stage = row['stage']
+    run = None if stage in WRITES else run_dir(row['run'])
+    require(row['files'] == hashes(artifacts(stage, run)), f'{stage}: incomplete or changed evidence')
+    if stage not in STOCK[:2]:
+        check_state(row, previous)
+    if run:
+        data = json.loads((run / 'run.json').read_bytes())
+        check_manifest(record, stage, run, data)
+        log = (run / 'serial.log').read_text(encoding='latin-1')
+        outcome(record, row, log)
+        for path in screens(stage):
+            w, h, px = ppm(path)
+            require((w, h) == (1280, 800) and 'screendump ' + path.as_posix() + '\n' in data['keys'],
+                    'unbound capture')
+            if stage == 'terminal':
+                require(b'\x70\xdb\xa0' in px, 'missing green SGR output')
+    if stage not in STOCK:
+        require(row['model'] == profile(record['port']), 'missing model-only proof')
+    if stage in GUI:
+        require(row['bytes'] == expected_bytes(stage), 'wrong persisted bytes')
+
+
+def verify(record):
+    digest = checkpoint(record)
+    source(record['revision'])
+    require(record['inputs'] == inputs(), 'changed release or SDK inputs')
+    previous = None
+    for row in record['steps']:
+        check_row(record, row, previous)
+        previous = row
+    check_disk(record, digest)
+    if previous and 'state' in previous:
+        require(readback() == (previous['state'], previous['slots']), 'installed payload mismatch')
+
+
+def fixture():
+    with tempfile.TemporaryDirectory() as tmp:
+        overlay = ad.mkimage.session_overlay(tmp, test_root=True)
+        image = ad.mkimage.build_image([os.environ['TOS_TREE'], str(ROOT / 'patches'), overlay])
+        (OUT / 'Slot.IMG').write_bytes(image)
+    subprocess.run([ad.run_kernel.cargo(), 'build', '-p', 'kernel', '--release', '--target', 'x86_64-unknown-uefi'],
+                   env=dict(os.environ, **x.NET), check=True)
+    kernel = OUT / 'K.efi'
+    kernel.write_bytes(Path('target/x86_64-unknown-uefi/release/kernel.efi').read_bytes())
+
+
+def desktop_image():
+    with tempfile.TemporaryDirectory(dir=OUT) as tmp:
+        stage = Path(tmp)
+        kit = stage / 'kit'
+        dist.export(kit, dist.DESKTOP)
+        for name, src in [('probe', 'gui36/fault.rs'), ('spin', 'gui27/spin.rs')]:
+            shutil.copyfile(ROOT / 'tools/fixtures' / src, kit / 'apps' / (name + '.rs'))
+        over = dist.overlay(kit, dict(dist.DESKTOP, probe='Probe', spin='Spin'), stage)
+        image = OUT / 'Desktop.IMG'
+        image.write_bytes(ad.mkimage.build_image([os.environ['TOS_TREE'], str(ROOT / 'patches'), str(over)]))
+
+
+def prepare_slot(stage):
+    kernel, image, manifest, signature = slot_files(stage)
+    if stage == 'arm-b':
+        image.write_bytes(ad.mkimage.build_image([os.environ['TOS_TREE'], str(ROOT / 'patches')]))
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(ad.SIGN + ['init', '--dir', tmp], check=True, stdout=subprocess.DEVNULL)
+            subprocess.run(ad.SIGN + ['sign', kernel, image, 'missing-session', OUT / 'Bad', '--dir', tmp],
+                           check=True, stdout=subprocess.DEVNULL)
+    else:
+        (fixture if stage == SLOT else desktop_image)()
+        manifest.write_bytes(ad.ci.manifest(kernel.read_bytes(), image.read_bytes()))
+        signature.write_bytes(b'')
+
+
+def after_write(record):
+    identity, digest = snapshot()
+    require(identity == record['disk'], 'disk replaced during write')
+    return digest
+
+
+def write_slot(record, row):
+    stage = row['stage']
+    prepare_slot(stage)
+    letter = 'b' if stage == 'arm-b' else 'a'
+    args = ['trial=1', 'tries=2'] if letter == 'b' else []
+    files = slot_files(stage)
+    row['files'] = hashes(files)
+    safe_tree()
+    check_disk(record, row['before'])
+    ad.ci.write_slot(DISK, letter, *files)
+    row['written'] = after_write(record)
+    _, nxt, _ = ad.ad19.state()
+    check_disk(record, row['written'])
+    ad.ci.write_record(DISK, nxt, args + [f'stamp_{letter}=slot'])
+    row['after'] = after_write(record)
+
+
+def seed_script(stage, port):
+    if stage == 'seed':
+        cfg = profile(port)
+        token = ad.model_server.KEY + '\n'
+        seed = OUT / 'Seed.HC'
+        seed.write_text(''.join(f'"{name}=%d\\n",FileWrite("C:/Modern/Files/{name}",'
+                                f'"{text.strip()}\\n",{len(text)})>0;\n'
+                                for name, text in [('Model.KEY', token), ('Agent.CFG', cfg)]), newline='\n')
+    else:
         test = OUT / 'Colour.HC'
         test.write_text('U8 *t=StrNew("![32mGREENREADY![0m plain\\n");\n'
                         't[0]=27;t[15]=27;\n'
                         '"colour=%d\\n",FileWrite("C:/Modern/Files/colour",t,StrLen(t))>0;\n', newline='\n')
-        before = ad.smoke_runs()
-        log = ad.ad15.ad14m.boot({'KERNEL_NVME': 'qemu'}, BASE + NVME, timeout=180, test=str(test))
-        record_boot(record, 'colour', before, log, 'colour=1')
-    if record['steps'][-1]['stage'] == 'colour':
-        desktop_image(record)
-    apps = sorted(set('Agent AgentPanel App Find build wasi Probe Spin'.split() +
-                      ' '.join(dist.DESKTOP.values()).split()) - {'Tasks'})
-    for stage in GUI:
-        if stage in [row['stage'] for row in record['steps']]:
-            continue
-        verify(record)
-        check_model(record)
-        before = ad.smoke_runs()
-        os.environ.update(x.NET)
-        keys = '\x01' + gui_keys(stage, apps) + capture(stage) + x.quit_vm
-        try:
-            log = ad.run_kernel.run(timeout=150, esp=False, ready=('proc 1: ready session', 1),
-                                    qemu_args=BASE + NVME + ',bootindex=0', keys=keys)
-            # klib::win::APPS_MAX caps the list when AD20 apps are already installed.
-            require('shell apps: ' + ' '.join(apps[:17]) in log.splitlines()
-                    and 'shell notice more apps than the launcher lists' in log, 'unexpected launcher')
-            inspect_bytes(stage)
-            w, h, px = ppm(OUT / (stage + '.ppm'))
-            require((w, h) == (1280, 800), 'wrong desktop size')
-            if stage == 'terminal':
-                require(b'\x70\xdb\xa0' in px, 'missing green SGR output')
-            if stage == 'tasks':
-                require(log.index('tasks end 4 cancelled') < log.index('proc 4 ended by proc 5'), 'premature kill')
-            record_boot(record, stage, before, log, 'select: starting slot A', 'proc 1: ready session')
-        except (SystemExit, ValueError, FileNotFoundError) as exc:
-            # A failed boot can change history or provision packages. Keep both
-            # digests and its own serial/manifest. It cannot advance the stage.
-            run, = ad.smoke_runs() - before
-            manifest = run / 'run.json'
-            data = json.loads(manifest.read_bytes())
-            require(identity() == record['disk'] and data['qemu']['extra'] ==
-                    (BASE + NVME + ',bootindex=0').split(), 'lost desktop continuity')
-            paths = [manifest, run / 'serial.log']
-            shot = OUT / (stage + '.ppm')
-            if shot.is_file():
-                paths.append(shot.rename(run / 'diagnostic.ppm'))
-            attempt = dict(run=run.name, error=str(exc), before=record['digest'], after=ad.run_kernel.sha256(DISK),
-                           files={str(p): ad.sha(p) for p in paths})
-            record.setdefault('diagnostics', {}).setdefault(stage, []).append(attempt)
-            record['digest'] = attempt['after']
-            save(record)
-            raise
+
+
+def expected_bytes(stage):
+    return dict(source=('' if stage in ('terminal', 'history') else '//') + 'fn main() {}\n',
+                setting=None if stage in ('terminal', 'history', 'edit') else 'settings=1\nutc_offset_minutes=330\n')
+
+
+def inspect_disk(stage, port):
+    with tempfile.TemporaryDirectory() as tmp:
+        ad.app_export.extract(DISK, tmp)
+        modern = Path(tmp) / 'Modern'
+        files = modern / 'Files'
+        require((files / 'Agent.CFG').read_bytes() == profile(port).encode()
+                and not (modern / 'Apps/RBuild').exists(), 'unexpected build service')
+        if stage in GUI:
+            saved = modern / 'Settings.TXT'
+            actual = dict(source=(files / 'A/src/main.rs').read_bytes().decode('ascii'),
+                          setting=saved.read_bytes().decode('ascii') if stage not in ('terminal', 'history', 'edit') else None)
+            require(actual == expected_bytes(stage), 'wrong source or setting')
+            return actual
+
+
+def boot(record, row, server):
+    stage = row['stage']
+    for name in list(os.environ):
+        if name.startswith('KERNEL_') or name == 'TOS_DEBUGKEY_TRACE':
+            del os.environ[name]
+    os.environ.update(setup_env(stage))
+    options = dict(timeout=180, keys=keys_for(stage), esp=False, ready=('proc 1: ready session', 1))
+    if stage in STOCK:
+        options.update(image=str(RAM), ready=('select', 0))
+    elif stage in SEEDS:
+        seed_script(stage, record['port'])
+        options.update(test=str(OUT / (stage.title() + '.HC')), esp=True, ready=('prompt', 2))
+    elif stage in AD20:
+        options.update(timeout=120 if stage in TRIAL else 450)
+    # run_kernel builds before spawning. Guard the actual QEMU handoff, after
+    # Cargo and ESP preparation, without changing the shared runner.
+    info = {}
+    popen = subprocess.Popen
+
+    def launch(args, *a, **kw):
+        if isinstance(args, list) and args and args[0] == os.path.join(ad.run_kernel.QEMU_DIR, 'qemu-system-x86_64'):
+            run = run_dir(Path(info['run']).name)
+            require(info['run'] == run.as_posix() and args == qemu(stage, run) and 'run' not in row, 'wrong launch')
+            row['run'] = run.name
+            source(record['revision'])
+            safe_tree()
+            require(all(not os.path.lexists(p) for p in screens(stage)), 'pre-existing capture')
+            check_disk(record, row['before'])
+        return popen(args, *a, **kw)
+
+    start = len(server.log) if server else 0
+    with patch.object(subprocess, 'Popen', launch):
+        ad.run_kernel.run(record=info, qemu_args=boot_args(stage), **options)
+    row['after'] = after_write(record)
+    run = run_dir(row['run'])
+    if stage in AD20 and stage not in TRIAL:
+        row['host'] = [list(event) for event in server.log[start:]]
+    safe_tree()
+    if stage == 'stock-install':
+        from contextlib import redirect_stdout
+        with local(OUT / 'install-check.txt').open('x', newline='\n') as report, redirect_stdout(report):
+            ad.ci.check(DISK, OUT / 'EFI/TOS/KERNEL.EFI', RAM)
+    if stage == 'create':
+        require(not ad.check_package(x.DISK), 'export mismatch')
+    row['files'] = hashes(artifacts(stage, run))
+
+
+def advance(record, stage, server):
+    safe_tree()
+    before = checkpoint(record)
+    source(record['revision'])
+    require(ad.git('rev-parse', 'HEAD') == record['revision'], 'resume requires original code')
+    require(inputs() == record['inputs'], 'changed input')
+    check_disk(record, before)
+    if ORDER.index(stage) > ORDER.index('seed'):
+        inspect_disk(None, record['port'])
+    row = dict(stage=stage, before=before)
+    # A pending journal is never a checkpoint, even if the process died
+    # before the first disk write. Retain it and all diagnostics for review.
+    save(dict(record, pending=row))
+    if stage in WRITES:
+        write_slot(record, row)
+    else:
+        boot(record, row, server)
+    safe_tree()
+    check_disk(record, row['after'])
+    if stage not in STOCK[:2]:
+        row['state'], row['slots'] = readback()
+    if stage not in STOCK:
+        actual = inspect_disk(stage, record['port'])
+        row['model'] = profile(record['port'])
+        if actual:
+            row['bytes'] = actual
+    check_row(record, row, record['steps'][-1] if record['steps'] else None)
+    check_disk(record, row['after'])
+    record['steps'].append(row)
+    checkpoint(record)
+    save(record)
+    print('committed', stage, row.get('run', ''), row['after'], flush=True)
+
+
+def fresh(revision, port):
+    OUT.mkdir()
+    with local(media.OUTPUT.relative_to(ROOT)).open('rb') as f:
+        find = ad.ci.fat_read(f, 2048)
+        for path in STOCK_FILES:
+            dest = OUT / path
+            dest.parent.mkdir(exist_ok=True, parents=True)
+            dest.write_bytes(find([f'{p.stem:8}{p.suffix[1:]:3}'.encode()
+                                   for p in map(Path, path.upper().split('/'))]))
+    with local(DISK).open('xb') as disk:
+        disk.truncate(SIZE)
+    identity, digest = snapshot()
+    require(digest == BLANK, 'nonblank target')
+    record = dict(revision=revision, disk=identity, inputs=inputs(), port=port, steps=[])
+    save(record)
+    return record
+
+
+def reject(fn, *args):
+    try:
+        fn(*args)
+    except SystemExit:
+        return
+    raise AssertionError(f'{fn.__name__} accepted a negative control')
 
 
 def controls():
-    require(healthy('proc 1: panel agent agent | the panic handler') and
-            not healthy('kernel panic: failed'), 'panic detection')
-    def reject(fn, *args):
-        try:
-            fn(*args)
-        except SystemExit:
-            return
-        raise AssertionError(f'{fn.__name__} accepted a negative control')
-
-    with tempfile.TemporaryDirectory() as tmp:
-        disk = Path(tmp) / 'first.img'
-        other = disk.with_name('second.img')
+    with tempfile.TemporaryDirectory(dir='target') as tmp:
+        root = Path(tmp).relative_to(ROOT) if Path(tmp).is_absolute() else Path(tmp)
+        lock = root / 'runner.lock'
+        with writer(lock):
+            reject(lambda: writer(lock).__enter__())
+        disk = root / 'fixture.img'
         disk.write_bytes(b'blank')
+        original = snapshot(disk)
+        disk.write_bytes(b'other')
+        require(snapshot(disk)[1] != original[1], 'missed content change')
+        other = root / 'replacement'
         other.write_bytes(b'blank')
-        with patch.dict(globals(), DISK=disk):
-            record = dict(disk=identity(), digest=ad.sha(disk))
-            check_disk(record)
-            with patch.dict(globals(), DISK=other):
-                reject(check_disk, record)
-            disk.write_bytes(b'other')
-            reject(check_disk, record)
-    steps = [dict(stage=name, files={'manifest': 'sha'}, before=i, after=i+1)
-             for i, name in enumerate(ORDER)]
-    record = dict(steps=steps, blank=0, digest=len(steps), port=1234,
-                  model=f'model 10.0.2.2 1234 tls.test {ad.ad15.MODEL}\n',
-                  exchanges={name: [('agent', 'dropped offline 0' if name == 'offline' else 'served')]
-                             for name in AD20})
-    check_order(record)
-    reject(check_order, dict(record, steps=steps[1:]))
-    reject(check_order, dict(record, steps=[dict(steps[0], files={}), *steps[1:]]))
-    reject(check_order, dict(record, steps=[dict(steps[0], after=-1), *steps[1:]]))
-    reject(check_order, dict(record, model=''))
-    reject(check_order, dict(record, model=record['model'] + 'build remote\n'))
-    reject(check_order, dict(record, exchanges={}))
-    src, cfg = b'//fn main() {}\n', b'settings=1\nutc_offset_minutes=330\n'
-    stored(src, cfg)
-    reject(stored, src[2:], cfg)
-    reject(stored, src, cfg[:-1])
+        other.replace(disk)
+        require(snapshot(disk)[0] != original[0], 'missed substitution')
+        alias = root / 'alias'
+        os.link(disk, alias)
+        reject(local, alias)
+        reject(local, root / '..' / 'escape')
+        reject(run_dir, '../outside')
+    for name in ('seed', 'update-1'):
+        steps = [dict(stage=s, before=BLANK, after=BLANK) for s in ORDER[:ORDER.index(name) + 1]]
+        r = dict(revision='0' * 40, disk=[1, 2, SIZE], inputs={}, steps=steps, port=1)
+        require(checkpoint(r) == BLANK and ORDER[len(steps)] == (SLOT if name == 'seed' else 'update-2'),
+                'wrong continuation')
+        reject(checkpoint, dict(r, pending={'stage': name}))
+        reject(checkpoint, dict(r, diagnostics={name: [{}]}))
+        reject(checkpoint, dict(r, steps=steps[1:]))
+        reject(checkpoint, dict(r, steps=[dict(steps[0], before='changed'), *steps[1:]]))
+    require(healthy('proc 1: panel agent agent | the panic handler') and not healthy('kernel panic'), 'panic')
     print('preview controls passed')
+
+
+def evidence_controls(record):
+    from copy import deepcopy
+    rows = {s['stage']: s for s in record['steps']}
+    row = rows['create']
+    run = run_dir(row['run'])
+    data = json.loads((run / 'run.json').read_bytes())
+    for section, field, value in [('result', 'qemu_exit', 2), ('result', 'keys_typed', False),
+                                  ('source', 'head', 'a' * 40), ('source', 'diff_sha256', ''),
+                                  ('qemu', 'args', data['qemu']['args'] + ['-nic', 'user']),
+                                  ('qemu', 'extra', []), ('build', 'profile', 'debug')]:
+        bad = deepcopy(data)
+        bad[section][field] = value
+        reject(check_manifest, record, 'create', run, bad)
+    reject(check_row, record, dict(row, files={}), rows['refusal'])
+    reject(check_row, record, dict(row, host=[]), rows['refusal'])
+    reject(check_row, record, dict(row, model=''), rows['refusal'])
+    reject(check_row, record, dict(rows[SLOT], slots={}), rows['seed'])
+    reject(check_row, record, dict(rows['arm-b'], written=''), rows['reboot'])
+    reject(outcome, record, row, 'boot profile: modern')
+    for stage in ('seed', 'update-1'):
+        prefix = dict(record, steps=record['steps'][:ORDER.index(stage) + 1])
+        require(checkpoint(prefix) == rows[stage]['after'], 'committed checkpoint')
+        reject(checkpoint, dict(prefix, pending=rows[stage]))
+    print('evidence controls passed')
 
 
 def main():
     os.chdir(ROOT)
-    controls()
     x.OUT = OUT
     ad.OUT = ad.ad15.OUT = str(OUT)
     ad.ad19.DISK = ad.ad15.DISK = ad.DISK = x.DISK = DISK.as_posix()
     ad.DRIVE = ad.DRIVE.replace('target/ad20/disk.img', x.DISK)
-    if sys.argv[1:] == ['--check']:
-        if (OUT / 'chain.json').is_file():
-            record = json.loads((OUT / 'chain.json').read_bytes())
-            check_evidence(record)
-            print(f"validated {len(record['steps'])} recorded steps, disk not checked")
-        return
-    for name in list(os.environ):
-        if name.startswith('KERNEL_'):
-            del os.environ[name]
-    os.environ['TOS_RELEASE'] = '1'
-    # run_kernel normally prunes after twenty boots, shorter than this chain.
-    os.environ['TOS_RUNS_KEEP'] = str(max(64, int(os.environ.get('TOS_RUNS_KEEP') or 20)))
-    if sys.argv[1:] == ['--resume']:
-        record = json.loads((OUT / 'chain.json').read_bytes())
+    os.environ['TOS_RUNS_KEEP'] = '128'
+    mode = sys.argv[1:]
+    require(mode in ([], ['--check'], ['--resume']), 'expected --check or --resume')
+    local(Path('target'), True).mkdir(exist_ok=True)
+    with writer():
+        safe_tree()
+        if mode == ['--check'] and not OUT.exists():
+            controls()
+            return
+        server = None
+        if mode:
+            record = json.loads(local(CHAIN).read_bytes())
+            verify(record)
+            if mode == ['--check']:
+                require(len(record['steps']) == len(ORDER), 'incomplete chain')
+                controls()
+                evidence_controls(record)
+        else:
+            revision = ad.git('rev-parse', 'HEAD')
+            source(revision)
+            server = ad.model_server.Server(script=x.script, agent_port=0)
+            record = fresh(revision, server.ports['agent'])
+        for stage in ORDER[len(record['steps']):]:
+            if stage in AD20 and server is None:
+                server = ad.model_server.Server(script=x.script, agent_port=record['port'])
+            advance(record, stage, server)
         verify(record)
-    else:
-        require(not sys.argv[1:], 'expected --resume or no arguments')
-        OUT.mkdir()
-        with DISK.open('xb') as disk:
-            disk.truncate(512 << 20)
-        blank = ad.run_kernel.sha256(DISK)
-        record = dict(revision=ad.git('rev-parse', 'HEAD'), disk=identity(), blank=blank, digest=blank,
-                      medium=ad.sha(media.OUTPUT), sdk=ad.sha(SDK), steps=[])
-        save(record)
-    if len(record['steps']) < len(STOCK):
-        stock(record)
-    verify(record)
-    if len(record['steps']) < ORDER.index('colour'):
-        product(record)
-    desktop(record)
-    verify(record)
-    require(len(record['steps']) == len(ORDER), 'incomplete preview')
-    check_model(record)
-    inspect_bytes('read-settings')
-    print('test_eve_preview: ok')
+        require(len(record['steps']) == len(ORDER), 'incomplete preview')
+        inspect_disk('read-settings', record['port'])
+        print('test_eve_preview: ok')
 
 
 if __name__ == '__main__':
