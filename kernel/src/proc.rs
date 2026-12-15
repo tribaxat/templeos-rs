@@ -544,7 +544,10 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
     };
     log_counts("start");
     workspace::refresh_apps();
-    let s = settings::load(&read_file(settings::PATH, settings::FILE_MAX).unwrap_or_default());
+    let mut s = settings::load(&read_file(settings::PATH, settings::FILE_MAX).unwrap_or_default());
+    if let Ok(file) = read_file(settings::APPEARANCE, settings::FILE_MAX) {
+        s.load_appearance(&file);
+    }
     window::apply_settings(&s, false);
     state().settings = s;
     let k = state();
@@ -2027,7 +2030,12 @@ fn settings_write(ptr: u64, len: u64) -> Result<i64, i64> {
     let line = &mut buf[..len as usize];
     copy_in(ptr, line)?;
     let mut new = state().settings.clone();
-    let changed = new.apply(settings::change(line)?)?;
+    let change = settings::change(line)?;
+    let path = match change {
+        settings::Change::Theme(_) | settings::Change::Accent(_) => settings::APPEARANCE,
+        _ => settings::PATH,
+    };
+    let changed = new.apply(change)?;
     // SAFETY: disk supplies Adam's locked context. The device stays mounted
     // throughout this call and both path and data are kernel-owned.
     disk(|cx| unsafe {
@@ -2042,9 +2050,14 @@ fn settings_write(ptr: u64, len: u64) -> Result<i64, i64> {
             let parent: &[u8] = if missing { b"C:/" } else { b"C:/Modern" };
             let blocks = workspace::dir_blocks(cx, parent)?;
             workspace::room(cx, blocks + 2 + i64::from(missing))?;
-            // Count even an oversized file without reading its contents.
-            let old = dsk::file_read_at(cx, settings::PATH, 0, &mut [])?
-                .map_or(0, |run| run.size as usize);
+            // Check the actual target under the disk lock, even if it has
+            // changed since boot. An experimental combined file is read-only.
+            let mut prefix = [0; b"settings=1\naccent=".len()];
+            let old =
+                dsk::file_read_at(cx, path, 0, &mut prefix)?.map_or(0, |run| run.size as usize);
+            if path == settings::PATH && settings::combined(&prefix) {
+                return Ok(Err(E_IO));
+            }
             settings::journal_blocks(blocks as usize, old)
         } else {
             0
@@ -2055,11 +2068,15 @@ fn settings_write(ptr: u64, len: u64) -> Result<i64, i64> {
         if !changed {
             return Ok(Ok(()));
         }
-        if dsk::is_dir(cx, settings::PATH)? {
+        if dsk::is_dir(cx, path)? {
             return Err(dsk::Throw::File);
         }
-        let bytes = new.encode();
-        if dsk::file_write(cx, settings::PATH, &bytes, 0, 0)? <= 0 {
+        let bytes = if path == settings::APPEARANCE {
+            new.appearance()
+        } else {
+            new.encode()
+        };
+        if dsk::file_write(cx, path, &bytes, 0, 0)? <= 0 {
             return Err(dsk::Throw::File);
         }
         match journal::commit_install(bd, || true)? {

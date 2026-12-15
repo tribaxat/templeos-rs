@@ -239,15 +239,19 @@ impl App {
         let mut rejected_size = false;
         loop {
             // Drain pre-modal parent input. Preserve geometry and focus, never replay a close.
+            let mut repaint = false;
             while let Some(ev) = window_event(self.h)? {
                 match ev[0] {
                     EV_RESIZE => self.resize(ev[1] as usize, ev[2] as usize),
                     EV_FOCUS => self.active = ev[1] == 1,
                     EV_SETTINGS => {
-                        ui::load_theme(settings_get);
+                        repaint |= ui::load_theme(settings_get);
                     }
                     _ => {}
                 }
+            }
+            if repaint {
+                self.draw();
             }
             // A wake can mean the surface has already shrunk. Apply queued
             // events in order before sizing the frame, including repeated resizes.

@@ -144,7 +144,7 @@ pub const DARK: Palette = Palette {
 const LIGHT: Palette = Palette {
     bg: 0xF2_F3F5,
     fg: 0x1D_2129,
-    dim: 0x55_5C6B,
+    dim: 0x51_5867,
     field: 0xFF_FFFF,
     sel: 0xB9_D3F7,
     sel_idle: 0xD9_DDE4,
@@ -1581,7 +1581,7 @@ mod tests {
                     Theme::Dark => (300, &[p.bg][..]),
                     _ => (
                         450,
-                        &[p.bg, p.field, p.sel_idle, p.idle_bar, p.panel_bg][..],
+                        &[p.bg, p.field, p.sel, p.sel_idle, p.idle_bar, p.panel_bg][..],
                     ),
                 };
                 for &bg in under {

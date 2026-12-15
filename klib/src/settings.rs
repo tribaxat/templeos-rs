@@ -8,7 +8,17 @@ use alloc::format;
 use alloc::vec::Vec;
 
 pub const PATH: &[u8] = b"C:/Modern/Settings.TXT";
+pub const APPEARANCE: &[u8] = b"C:/Modern/Appearance.TXT";
 const HEADER: &[u8] = b"settings=1\n";
+const APPEARANCE_HEADER: &[u8] = b"appearance=1\ntheme=";
+
+/// A development build put appearance first in the shared file. Never
+/// implicitly drop those rows on a clock or file-choice write.
+pub fn combined(prefix: &[u8]) -> bool {
+    prefix
+        .strip_prefix(HEADER)
+        .is_some_and(|rest| rest.starts_with(b"theme=") || rest.starts_with(b"accent="))
+}
 pub const FILE_MAX: usize = 4096;
 const BLOCK: usize = crate::hc::BLK_SIZE as usize;
 
@@ -111,20 +121,43 @@ impl Settings {
         Ok(choice_line(e, a))
     }
 
-    /// The versioned file `load` reads.
+    /// Keep the shared file writable by the previous AD19 slot.
     pub fn encode(&self) -> Vec<u8> {
         let mut f = HEADER.to_vec();
-        if self.theme != Theme::Dark {
-            f.extend_from_slice(format!("theme={}\n", self.theme.name()).as_bytes());
-        }
-        if self.accent != Accent::Blue {
-            f.extend_from_slice(format!("accent={}\n", self.accent.name()).as_bytes());
-        }
         for (e, a) in &self.choices {
             f.extend_from_slice(&choice_line(e, a));
         }
         f.extend_from_slice(text(self.offset).as_bytes());
         f
+    }
+
+    pub fn appearance(&self) -> Vec<u8> {
+        [
+            APPEARANCE_HEADER,
+            self.theme.name().as_bytes(),
+            b"\naccent=",
+            self.accent.name().as_bytes(),
+            b"\n",
+        ]
+        .concat()
+    }
+
+    /// A complete pair overrides any experimental inline values. Never
+    /// take a partial pair from a truncated or structurally invalid file.
+    pub fn load_appearance(&mut self, file: &[u8]) {
+        let Some(body) = file
+            .strip_prefix(APPEARANCE_HEADER)
+            .and_then(|b| b.strip_suffix(b"\n"))
+        else {
+            return;
+        };
+        let mut lines = body.split(|&b| b == b'\n');
+        if let (Some(t), Some(a), None) = (lines.next(), lines.next(), lines.next())
+            && let Some(a) = a.strip_prefix(b"accent=")
+        {
+            self.theme = Theme::from_name(t).unwrap_or_default();
+            self.accent = Accent::from_name(a).unwrap_or_default();
+        }
     }
 }
 
@@ -165,7 +198,7 @@ pub fn change(line: &[u8]) -> Result<Change, i64> {
     Ok(Change::Open(e.to_vec(), Some(a.to_vec())))
 }
 
-/// A versioned file has the header, optional theme then accent, up to `CHOICES_MAX`
+/// A versioned file has the header, up to `CHOICES_MAX`
 /// choices sorted by ending and the offset last. Each line ends in LF. Invalid structure
 /// or excess size selects all defaults. A GUI16 file supplies only the offset.
 pub fn load(file: &[u8]) -> Settings {
@@ -193,6 +226,7 @@ fn versioned(rest: &[u8]) -> Option<Settings> {
         offset: parse(last).ok()?,
         ..Settings::default()
     };
+    // Read-only compatibility for experimental combined files.
     let mut lines = choices.split_inclusive(|&b| b == b'\n').peekable();
     // Unknown names fall back independently. Duplicates or misplaced keys
     // reach the strict choice parser below and invalidate the whole file.
@@ -346,8 +380,6 @@ mod tests {
     #[test]
     fn choices_bound_and_one_block() {
         let mut s = Settings {
-            theme: Theme::Contrast,
-            accent: Accent::Purple,
             offset: -720,
             ..Settings::default()
         };
@@ -380,10 +412,8 @@ mod tests {
             assert_eq!(change(line).and_then(|c| s.apply(c)), Ok(true));
             assert_eq!(change(line).and_then(|c| s.apply(c)), Ok(false));
         }
-        assert_eq!(
-            s.encode(),
-            b"settings=1\ntheme=light\naccent=green\nopen.md=Edit\nutc_offset_minutes=60\n"
-        );
+        assert_eq!(s.encode(), original);
+        assert_eq!(s.appearance(), b"appearance=1\ntheme=light\naccent=green\n");
         assert_eq!(s.read(b""), Ok(b"utc_offset_minutes=60\n".to_vec()));
         assert_eq!(s.read(b"theme"), Ok(b"theme=light\n".to_vec()));
         assert_eq!(s.read(b"accent"), Ok(b"accent=green\n".to_vec()));
@@ -409,6 +439,38 @@ mod tests {
                 super::load(&[HEADER, bad, b"utc_offset_minutes=60\n"].concat()),
                 Settings::default()
             );
+        }
+    }
+
+    #[test]
+    fn rollback_and_combined_file_protection() {
+        let old = b"settings=1\nopen.txt=Edit\nutc_offset_minutes=330\n";
+        let mut s = super::load(old);
+        assert!(!combined(old));
+        for t in Theme::ALL {
+            for a in Accent::ALL {
+                s.theme = t;
+                s.accent = a;
+                let appearance = s.appearance();
+                assert!(appearance.len() <= BLOCK);
+                assert_eq!(s.encode(), old);
+                for n in 0..appearance.len() {
+                    let mut partial = super::load(old);
+                    partial.load_appearance(&appearance[..n]);
+                    assert_eq!(partial, super::load(old));
+                }
+                let mut back = super::load(b"settings=1\nopen.txt=Edit\nutc_offset_minutes=-60\n");
+                back.load_appearance(&appearance);
+                assert_eq!((back.theme, back.accent, back.offset), (t, a, -60));
+                assert_eq!(back.choice(b"txt"), Some(&b"Edit"[..]));
+            }
+        }
+        for key in [&b"theme=light\n"[..], b"accent=green\n"] {
+            let file = [HEADER, key, &old[HEADER.len()..]].concat();
+            assert!(combined(&file[..18]));
+            let parsed = super::load(&file);
+            assert_eq!(parsed.offset, 330);
+            assert_eq!(parsed.choice(b"txt"), Some(&b"Edit"[..]));
         }
     }
 

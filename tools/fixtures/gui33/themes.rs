@@ -17,18 +17,38 @@ fn plan(mode: &[u8]) -> Option<(&'static [u8], &'static [&'static [u8]], &'stati
     Some(match mode {
         b"light" => (
             DARK,
-            &[b"open.txt=Edit", b"theme=light\n", b"accent=green"],
+            &[
+                b"utc_offset_minutes=330",
+                b"open.txt=Edit",
+                b"theme=light\n",
+                b"accent=green",
+            ],
             LIGHT,
         ),
+        // This boot also runs against the GUI32 kernel. Use only its calls.
+        b"offset" => (b"", &[b"utc_offset_minutes=-60"], b""),
+        b"fail" => (LIGHT, &[b"theme=dark"], LIGHT),
         b"contrast" => (LIGHT, &[b"theme=high-contrast\r\n"], CONTRAST),
         b"dark" => (CONTRAST, &[b"theme=dark", b"accent=blue\n"], DARK),
         _ => return None,
     })
 }
 
-fn reads(text: &[u8]) -> bool {
+fn reads(mode: &[u8], after: bool, text: &[u8]) -> bool {
     let mut buf = [0xaa; SETTINGS_MAX];
-    let offset = b"utc_offset_minutes=0\n";
+    let offset: &[u8] = match (mode, after) {
+        (b"light", false) => b"utc_offset_minutes=0\n",
+        (b"light", true) | (b"offset", false) => b"utc_offset_minutes=330\n",
+        _ => b"utc_offset_minutes=-60\n",
+    };
+    if mode != b"light" || after {
+        let choice = b"open.txt=Edit\n";
+        if settings_get(b"open.txt", &mut buf) != choice.len() as i64
+            || &buf[..choice.len()] != choice
+        {
+            return false;
+        }
+    }
     settings_read(&mut buf[..32]) == offset.len() as i64
         && &buf[..offset.len()] == offset
         && text.split_inclusive(|&b| b == b'\n').all(|line| {
@@ -52,7 +72,7 @@ fn changes(w: u64) -> Option<usize> {
 }
 
 /// The culprit: every refusal leaves the text and the windows' events unchanged.
-fn refusals(w: u64, before: &[u8]) -> bool {
+fn refusals(w: u64, mode: &[u8], before: &[u8]) -> bool {
     let bad: [&[u8]; 8] = [
         b"theme=Light",
         b"theme=",
@@ -69,7 +89,7 @@ fn refusals(w: u64, before: &[u8]) -> bool {
         && sc(57, BAD, 11, 0, 0) == E_FAULT
         && sc(57, BAD, u64::MAX, 0, 0) == E_LIMIT
         && sc(56, BAD, SETTINGS_MAX as u64, 0, 0) == E_FAULT
-        && reads(before)
+        && reads(mode, false, before)
         // Rewriting a current value commits nothing and signals nobody.
         && settings_write(unchanged) == 0
         && changes(w) == Some(0)
@@ -83,17 +103,21 @@ fn writer() -> bool {
     let Ok(n) = usize::try_from(stdin(&mut m)) else {
         return false;
     };
-    let Some((before, lines, after)) = plan(&m[..n]) else {
+    let mode = &m[..n];
+    let Some((before, lines, after)) = plan(mode) else {
         return false;
     };
     let Ok(w) = window_create(200, 60) else {
         return false;
     };
-    let ok = refusals(w, before) && lines.iter().all(|l| settings_write(l) == 0) && reads(after);
+    let expected = if mode == b"fail" { E_IO } else { 0 };
+    let ok = (mode == b"offset" || refusals(w, mode, before))
+        && lines.iter().all(|l| settings_write(l) == expected)
+        && reads(mode, true, after);
     let events = changes(w);
     debug(alloc::format!("writer {ok} changes {events:?}").as_bytes());
     // Changes before one poll coalesce into one event.
-    ok && events == Some(1)
+    ok && events == Some(usize::from(expected == 0))
 }
 
 fn supervisor(mode: &[u8]) -> bool {
@@ -101,7 +125,7 @@ fn supervisor(mode: &[u8]) -> bool {
         return false;
     };
     // Only a granted process may write, whatever the line.
-    if !reads(before) || settings_write(b"theme=light") != E_RIGHTS {
+    if !reads(mode, false, before) || settings_write(b"theme=light") != E_RIGHTS {
         return false;
     }
     let Ok(w) = window_create(300, 60) else {
@@ -118,12 +142,7 @@ fn supervisor(mode: &[u8]) -> bool {
     {
         return false;
     }
-    let mut buf = [0; SETTINGS_MAX];
-    let choice = b"open.txt=Edit\n";
-    changes(w) == Some(1)
-        && reads(after)
-        && settings_get(b"open.txt", &mut buf) == choice.len() as i64
-        && &buf[..choice.len()] == choice
+    changes(w) == Some(usize::from(mode != b"fail")) && reads(mode, true, after)
 }
 
 fn main() -> u32 {
