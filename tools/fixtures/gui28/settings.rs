@@ -12,6 +12,16 @@ use tos::*;
 const ZERO: &[u8] = b"utc_offset_minutes=0\n";
 const EAST: &[u8] = b"utc_offset_minutes=780\n";
 const BAD: u64 = 0x0000_0090_0000_0000;
+const INPUT_DEFAULTS: [&[u8]; 3] = [
+    b"key_repeat_delay_ms=500\n",
+    b"key_repeat_rate=11\n",
+    b"pointer_speed_percent=100\n",
+];
+const INPUT_SAVED: [&[u8]; 3] = [
+    b"key_repeat_delay_ms=750\n",
+    b"key_repeat_rate=19\n",
+    b"pointer_speed_percent=175\n",
+];
 
 fn reads(line: &[u8]) -> bool {
     let mut buf = [0xaa; SETTINGS_MAX];
@@ -43,18 +53,11 @@ fn changes(w: u64) -> Option<usize> {
     Some(count)
 }
 
-fn input_reads(layout: &[u8]) -> bool {
-    [
-        layout,
-        b"key_repeat_delay_ms=500\n",
-        b"key_repeat_rate=11\n",
-        b"pointer_speed_percent=100\n",
-    ]
-    .iter()
-    .all(|line| {
+fn input_reads(layout: &[u8], preferences: [&[u8]; 3]) -> bool {
+    core::iter::once(layout).chain(preferences).all(|line| {
         let mut buf = [0; SETTINGS_MAX];
         let key = line.split(|&b| b == b'=').next().unwrap_or_default();
-        settings_get(key, &mut buf) == line.len() as i64 && &buf[..line.len()] == *line
+        settings_get(key, &mut buf) == line.len() as i64 && &buf[..line.len()] == line
     })
 }
 
@@ -91,7 +94,7 @@ fn writer() -> bool {
     }
     if matches!(mode, b"plain" | b"live")
         && (settings_write(b"keyboard_layout=de") != E_IO
-            || !input_reads(b"keyboard_layout=us\n")
+            || !input_reads(b"keyboard_layout=us\n", INPUT_DEFAULTS)
             || changes(w) != Some(0))
     {
         return false;
@@ -104,7 +107,7 @@ fn writer() -> bool {
         };
         let result = settings_write(b"keyboard_layout=de");
         let events = changes(w);
-        let read = reads(EAST) && input_reads(b"keyboard_layout=uk\n");
+        let read = reads(EAST) && input_reads(b"keyboard_layout=uk\n", INPUT_SAVED);
         debug(alloc::format!("input write {result} read {read} changes {events:?}").as_bytes());
         return result == expected && read && events == Some(0);
     }
@@ -117,8 +120,13 @@ fn writer() -> bool {
     let read = reads(if expected == 0 { after } else { before });
     let events = changes(w);
     debug(alloc::format!("write {result} read {read} changes {events:?}").as_bytes());
+    // Pending settings notifications coalesce per window.
     if mode == b"initial"
-        && (settings_write(b"keyboard_layout=uk") != 0 || changes(w) != Some(1) || !reads(EAST))
+        && (settings_write(b"keyboard_layout=uk") != 0
+            || INPUT_SAVED.iter().any(|line| settings_write(line) != 0)
+            || changes(w) != Some(1)
+            || !input_reads(b"keyboard_layout=uk\n", INPUT_SAVED)
+            || !reads(EAST))
     {
         return false;
     }
@@ -144,11 +152,11 @@ fn supervisor(mode: &[u8]) -> bool {
     if matches!(
         mode,
         b"fail" | b"reboot" | b"recover" | b"input-fail" | b"input-recover"
-    ) && !input_reads(b"keyboard_layout=uk\n")
+    ) && !input_reads(b"keyboard_layout=uk\n", INPUT_SAVED)
     {
         return false;
     }
-    if mode == b"input-replay" && !input_reads(b"keyboard_layout=de\n") {
+    if mode == b"input-replay" && !input_reads(b"keyboard_layout=de\n", INPUT_SAVED) {
         return false;
     }
     let mut h = [0; 4];

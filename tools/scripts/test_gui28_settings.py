@@ -122,8 +122,8 @@ def check_storage(mode, installed, offset):
         expected = f'settings=1\nutc_offset_minutes={offset}\n'.encode()
         if Path(extracted, 'Modern/Settings.TXT').read_bytes() != expected:
             sys.exit(f'wrong settings on disk after {mode}')
-        inputs = (b'input=1\nkeyboard_layout=uk\nkey_repeat_delay_ms=500\n'
-                  b'key_repeat_rate=11\npointer_speed_percent=100\n')
+        inputs = (b'input=1\nkeyboard_layout=uk\nkey_repeat_delay_ms=750\n'
+                  b'key_repeat_rate=19\npointer_speed_percent=175\n')
         if mode == 'input-replay':
             inputs = inputs.replace(b'layout=uk', b'layout=de')
         if Path(extracted, 'Modern/Input.TXT').read_bytes() != inputs:
@@ -197,7 +197,7 @@ def main():
     capacity_cases(base)
     ad7.DISK = 'target/gui28/disk.img'
     installed = ad7.install(base)
-    for mode, offsets, size in [('initial', ['0', '780', '780'], (1280, 800)),
+    for mode, offsets, size in [('initial', ['0'] + ['780'] * 5, (1280, 800)),
                                 ('fail', ['780'], (1280, 800)),
                                 ('reboot', ['780', '0'], (1920, 1080)),
                                 ('recover', ['0'], (1920, 1080)),
