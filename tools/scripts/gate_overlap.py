@@ -163,7 +163,7 @@ def entry_only(test, base):
     """Only audited driver modules whose importers use helpers and never call main()."""
     helpers = {
         'tools/scripts/test_ad11_windows.py': {'test_gui26_procs', 'test_gui41_usb', 'test_install'},
-        'tools/scripts/test_ad12_shell.py': {'test_ad12_editor'},
+        'tools/scripts/test_ad12_shell.py': {'test_ad12_editor', 'test_gui32_open'},
     }
     if not base or test not in helpers:
         return False
@@ -636,7 +636,9 @@ def test():
     with patch(__name__ + '.sh', return_value=original.replace('def main():', 'def main():\n    pass')):
         assert gates([shell], 'base') == [f'py -I {shell}']
     with patch(__name__ + '.sh', return_value=original + '\nCASES = []'):
-        assert 'py -I tools/scripts/test_ad12_editor.py' in gates([shell], 'base')
+        selected = gates([shell], 'base')
+        assert 'py -I tools/scripts/test_ad12_editor.py' in selected
+        assert 'py -I tools/scripts/test_gui32_open.py' in selected
     with patch(__name__ + '.fixture_sources', return_value=set()):
         assert gates([sched]) == gates(['tools/fixtures/ad6/common.rs'])
     assert gated('kernel/src/cpu.rs') and gated('Cargo.lock') and gated('tools/scripts/run_kernel.py')
