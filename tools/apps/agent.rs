@@ -468,7 +468,7 @@ impl Input {
     }
 
     /// The next line, waiting for it; None once input has ended.
-    fn next(&mut self) -> Option<String> {
+    fn next(&mut self, work: &Work, session_end: u64) -> Option<String> {
         loop {
             self.pump();
             if let Some(l) = self.lines.pop_front() {
@@ -477,7 +477,14 @@ impl Input {
             if !self.open {
                 return None;
             }
-            tos::wait_any(&[self.h]);
+            let remaining = session_end.saturating_sub(now());
+            if remaining == 0 {
+                // Also covers expiry between the last publication and this wait.
+                say(&format!("actions {}", work.admission(true).hint()));
+                tos::wait_any(&[self.h]);
+            } else {
+                tos::wait_timeout(&[self.h], remaining.min(60) * 1000);
+            }
         }
     }
 }
@@ -634,6 +641,8 @@ fn exchange(
 /// What a tool process did.
 #[derive(Default)]
 struct Ran {
+    /// True only after the kernel accepted this invocation's child launch.
+    child_started: bool,
     /// Set when a deadline, a cancel or the output limit stopped it: the first one wins.
     stopped: Option<Status>,
     exit: Option<i64>,
@@ -760,10 +769,10 @@ impl Rt {
         self.store(false)
     }
 
-    fn store(&mut self, result: bool) -> bool {
+    fn store(&mut self, child_started: bool) -> bool {
         let name = self.state_name();
         let ws = self.workspace();
-        if self.work.checkpoint(ws, self.profiles, result) {
+        if self.work.checkpoint(ws, self.profiles, child_started) {
             self.drift = "since the last save: workspace or profiles changed; verify again".into();
         }
         match self.work.save() {
@@ -849,6 +858,7 @@ impl Rt {
             ran.out = format!("launch of {} failed: {r}{why}", text(args[0]));
             return ran;
         }
+        ran.child_started = true;
         let soft = tool == Tool::Build;
         if let Some(f) = feed {
             tos::write_all(h[1], f);
@@ -1011,7 +1021,7 @@ impl Rt {
         let shown = r.render();
         // A patch or build that was stopped may have written; a stopped run keeps the revision,
         // so a run that hangs twice still meets the repeated-failure stop (verify counts both).
-        if Work::changed(r) && matches!(call.tool, Tool::Patch | Tool::Build) {
+        if ran.child_started && Work::changed(r) && matches!(call.tool, Tool::Patch | Tool::Build) {
             self.work.rev += 1;
         }
         let mut stop = self.work.stop_after();
@@ -1020,7 +1030,7 @@ impl Rt {
             stop = true;
         }
         // A restart sees either Started or the result AND its stop state.
-        if !self.store(true) {
+        if !self.store(ran.child_started) {
             self.set(WorkStatus::Incomplete, "result not saved; inspect workspace before retrying");
             stop = true;
         }
@@ -1441,7 +1451,7 @@ fn runtime(project: &[u8]) -> u32 {
     }
     // `new` replaces the record only when the user's next non-empty line is `new` again (#499).
     let mut new_asked = false;
-    while let Some(l) = rt.input.next() {
+    while let Some(l) = rt.input.next(&rt.work, rt.session_end) {
         let confirmed = new_asked;
         new_asked &= l.is_empty();
         match l.as_str() {

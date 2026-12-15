@@ -293,6 +293,7 @@ SCRIPTS['Recover store.'] = ['@tool list\n@end'] * 3 + ['@done recovered']
 SCRIPTS['Cancel edit.'] = ['@tool list\n@end', ('late', 'Waiting for cancellation.')]
 SCRIPTS['Drop edit.'] = ['@tool list\n@end', None]
 SCRIPTS['Read edit.'] = ['@tool list\n@end', '@tool read stall.flag 0 4\n@end']
+SCRIPTS['Admit edit.'] = ['@tool list\n@end', '@tool build App 1\n@end']
 SCRIPTS['Check drift.'] = ['@tool list\n@end', '@done listed', '@done stale']
 # F21: a patch cut after its write; on resume, an inspection and the same patch again.
 ONE = fnv(b'one' + bytes([10]))
@@ -359,7 +360,7 @@ def script(req):
     if any('[output omitted from the retained record]' in m['content'] for m in msgs):
         note += ' omitted'
     replies = SCRIPTS.get(task, [])
-    if task in ('Cancel edit.', 'Drop edit.', 'Read edit.') and msgs[-1]['content'].endswith('prove'):
+    if task in ('Cancel edit.', 'Drop edit.', 'Read edit.', 'Admit edit.') and msgs[-1]['content'].endswith('prove'):
         return '@done stale', note
     if step >= len(replies):
         return 'Nothing more is scripted.', note
@@ -866,9 +867,11 @@ def judge_followups(lines, served, built):
     if (p := session('Recover', ['unavailable', 'unavailable', 'success'])) is not None:
         need(bad, p, 'agent work done complete')
     for name, status in [('CancelEdit', 'cancelled'), ('DropEdit', 'incomplete model error Disconnected'),
-                         ('ReadEdit', 'cancelled')]:
-        if (p := session(name, ['success'] + (['cancelled'] if name == 'ReadEdit' else []))) is not None:
+                         ('ReadEdit', 'cancelled'), ('AdmitEdit', 'cancelled')]:
+        if (p := session(name, ['success'] + (['cancelled'] if name in ('ReadEdit', 'AdmitEdit') else []))) is not None:
             need(bad, p, 'sup manual edit committed', 'agent work ' + status)
+            if name == 'AdmitEdit':
+                need(bad, p, 'agent | cancelled before it started; nothing ran')
         if (p := session(name + 'Again', [])) is not None:
             need(bad, p, 'agent say @done stale', 'agent work unverified')
             if any(l.startswith('agent resume the workspace') for l in p):

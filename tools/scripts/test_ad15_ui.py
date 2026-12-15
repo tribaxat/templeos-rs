@@ -157,6 +157,7 @@ def script(req):
     seen = re.findall(r'@result (\d+) (\S+)[^\n]*\nstatus (\S+)', msgs[-1]['content'])
     prompt = msgs[0]['content'].split('\n')[0]
     name, steps = {PROMPT: ('ui', SCRIPT), PROMPT_LOCAL: ('local', LOCAL_SCRIPT),
+                   'Wait here': ('idle', ['Waiting here.', 'Session renewed.']),
                    PROMPT_REAL: ('real', REAL_SCRIPT),
                    'Check refusal': ('check', ['@tool install\n@end', 'Which application?',
                                                '@tool install\n@end', '@tool install\n@end', None]),
@@ -186,6 +187,17 @@ AGENT_BUTTON = key('alt-p') + key('left') + key('ret') + wait('panel open')
 def shot(name):
     """A screen dump of the panel's state, kept as target/ad15ui/<name>.ppm for docs/screenshots."""
     return mon('screendump ' + os.path.join(OUT, name + '.ppm').replace(os.sep, '/')) + '\x01'
+
+
+# No input between the waiting reply and the expiry notification.
+KEYS_IDLE = ''.join([
+    AGENT_BUTTON, 'Demo\n', wait('panel agent agent work waiting no task yet'),
+    'Wait here\n', wait('panel agent agent work waiting the model waits'),
+    wait('panel agent agent actions quit and reopen'), '\x01', shot('panel-idle-expired'),
+    'quit\n', wait('panel agent ended with 0'), 'Demo\n',
+    wait('panel agent agent work waiting the model waits'), '\x01', shot('panel-idle-renewed'),
+    'resume\n', wait('panel agent agent say Session renewed.'), key('ctrl-q'),
+])
 
 
 def keys_first(dump):
@@ -523,6 +535,22 @@ def ordered(bad, lines, wants):
         i += 1
 
 
+def judge_idle(log):
+    lines = ad15.text(log)
+    bad = ad15.common(log, lines)
+    ordered(bad, lines, [
+        'panel start Demo', 'panel agent agent say Waiting here.',
+        'panel agent agent actions retry  resume', 'panel agent agent work waiting the model waits',
+        'panel agent agent actions quit and reopen to renew session', 'panel chooser cleared',
+        'panel start Demo', 'panel agent agent resume Demo: 0 invocations, 1 exchanges',
+        'panel agent agent actions retry  resume', 'panel agent agent request resume',
+        'panel agent agent exchange 2 ', 'panel agent agent say Session renewed.',
+    ])
+    if sum(l.startswith('panel agent agent exchange ') for l in lines) != 2:
+        bad.append('idle expiry spent an exchange')
+    return bad
+
+
 def judge_first(log, served, dump):
     lines = ad15.text(log)
     bad = ad15.common(log, lines)
@@ -827,7 +855,10 @@ def main():
         ppm_local = os.path.join(OUT, 'panel-build-local.ppm')
         if os.path.exists(ppm_local):
             os.remove(ppm_local)
+    phases.append(('idle', KEYS_IDLE))
     for phase, keys in phases:
+        if phase == 'idle':
+            ad15.install(base, cfg + 'limits 120 10\n')
         if phase == 'real':
             ad15.install(base, cfg)   # phase `real` sets up a fresh drive
         log = boot(phase, sizes, svc.key_hex, keys)
@@ -837,7 +868,8 @@ def main():
         for l in ad15.text(log):
             if l.startswith(('panel ', 'sup ', 'shell launch')) and not l.startswith('panel agent agent |'):
                 print(' ', l[:160])
-        judged = {'first': lambda: judge_first(log, srv.log, dump), 'local': lambda: judge_local(log, srv.log),
+        judged = {'idle': lambda: judge_idle(log),
+                  'first': lambda: judge_first(log, srv.log, dump), 'local': lambda: judge_local(log, srv.log),
                   'second': lambda: judge_second(log), 'real': lambda: judge_real(log, srv.log)}[phase]()
         bad += [f'{phase}: {b}' for b in judged]
     print('  model server:', srv.log)

@@ -1042,8 +1042,8 @@ impl Work {
 
     /// Compare before replacing the digest on *every* store. Only a result
     /// whose own mutation is accounted for by verify can explain a change.
-    pub fn checkpoint(&mut self, ws: Option<u64>, profile: u64, result: bool) -> bool {
-        let accounted = result && self.records.last().is_some_and(Self::changed);
+    pub fn checkpoint(&mut self, ws: Option<u64>, profile: u64, child_started: bool) -> bool {
+        let accounted = child_started && self.records.last().is_some_and(Self::changed);
         let stale = self
             .snap
             .is_some_and(|(old, p)| p != profile || (!accounted && (old != ws || ws.is_none())));
@@ -1621,13 +1621,16 @@ impl Work {
         // An old writer could overwrite both the digest and reason after drift.
         // Its history is useful but cannot attest to the current workspace.
         if legacy {
-            w.evidence_after = w.records.len() as u32;
             w.retry_required = w.records.last().is_some_and(Self::declined);
-            if w.status == WorkStatus::Done {
-                w.invalidate("legacy history; completion requires new evidence".into());
-            }
         } else if w.retry_required && !w.records.last().is_some_and(Self::declined) {
             return Err(Corrupt("invalid pending refusal"));
+        }
+        // A provenance line cannot tie results to a workspace without a snapshot.
+        if legacy || w.snap.is_none() {
+            w.evidence_after = w.records.len() as u32;
+            if w.status == WorkStatus::Done {
+                w.invalidate("unverified history; completion requires new evidence".into());
+            }
         }
         Ok(w)
     }
@@ -2067,6 +2070,7 @@ mod tests {
     #[test]
     fn work_round_trip_and_bounds() {
         let mut w = Work::new("Demo");
+        w.snap = Some((Some(1), 5));
         w.msgs = vec![
             Msg::User("make\nit".into()),
             Msg::Assistant("ok:\n1:2".into()),
@@ -2205,6 +2209,7 @@ mod tests {
     /// A record as the runtime leaves it: each invocation followed by its result.
     fn task(recs: Vec<Record>, status: WorkStatus) -> Work {
         let mut w = Work::new("Demo");
+        w.snap = Some((Some(1), 5));
         w.msgs.push(Msg::User("make App".into()));
         for r in &recs {
             w.msgs
@@ -2301,6 +2306,53 @@ mod tests {
             legacy.rev = fresh.rev;
             legacy.status = WorkStatus::Done;
             assert!(Work::load(&legacy.encode()).unwrap().verify().is_ok());
+        }
+    }
+
+    #[test]
+    fn cancelled_before_launch_cannot_account_for_an_edit() {
+        use Status::{Cancelled, Success};
+        for tool in [Tool::Patch, Tool::Build, Tool::Run, Tool::Launch] {
+            let mut w = task(
+                chain(&[(Tool::List, Success), (tool, Cancelled)]),
+                WorkStatus::Cancelled,
+            );
+            assert!(w.checkpoint(Some(2), 5, false));
+            let mut saved = Work::load(&w.encode()).unwrap();
+            assert_eq!(saved.evidence_after, 2);
+            assert!(saved.verify().is_err());
+            assert!(!saved.checkpoint(Some(2), 5, false));
+            assert!(Work::load(&saved.encode()).unwrap().verify().is_err());
+        }
+        let mut w = task(chain(&[(Tool::Patch, Success)]), WorkStatus::Active);
+        assert!(!w.checkpoint(Some(2), 5, true));
+        assert_eq!(w.evidence_after, 0);
+        assert!(w.verify().is_err());
+    }
+
+    #[test]
+    fn missing_snapshot_preserves_only_history() {
+        use Status::Success;
+        let proof = [
+            (Tool::Build, Success),
+            (Tool::Install, Success),
+            (Tool::Test, Success),
+        ];
+        for status in [WorkStatus::Done, WorkStatus::Waiting] {
+            let mut w = task(chain(&proof), status);
+            w.snap = None;
+            let mut saved = Work::load(&w.encode()).unwrap();
+            assert_eq!(saved.history(), w.history());
+            assert_ne!(saved.status, WorkStatus::Done);
+            saved.checkpoint(Some(2), 5, false);
+            assert!(Work::load(&saved.encode()).unwrap().verify().is_err());
+            let fresh = task(chain(&proof.repeat(2)), WorkStatus::Done);
+            saved.records = fresh.records;
+            saved.msgs = fresh.msgs;
+            saved.rev = fresh.rev;
+            saved.exchanges = fresh.exchanges;
+            saved.status = WorkStatus::Done;
+            assert!(Work::load(&saved.encode()).unwrap().verify().is_ok());
         }
     }
 
@@ -2858,6 +2910,7 @@ mod tests {
     #[test]
     fn f21_snapshot() {
         let mut w = task(chain(&[(Tool::List, Status::Success)]), WorkStatus::Waiting);
+        w.snap = None;
         let plain = w.save().unwrap();
         assert_eq!(Work::load(&plain).unwrap().snap, None);
         w.snap = Some((Some(1), u64::MAX));

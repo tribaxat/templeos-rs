@@ -355,8 +355,9 @@ fn followups(key: &'static [u8], deaf: &'static [u8], silent: &'static [u8]) {
         ("CancelEdit", "Cancel edit.", "exchange 2 ", true),
         ("DropEdit", "Drop edit.", "exchange 2 ", false),
         ("ReadEdit", "Read edit.", "tool 2 read ", true),
+        ("AdmitEdit", "Admit edit.", "tool 2 build ", true),
     ] {
-        if workspace(p, &[("stall.flag", b"work read\n")]) {
+        if workspace(p, &[("stall.flag", b"work read\nadmit build\n")]) {
             session(p, p.as_bytes(), key, &[
                 ("work waiting", Act::Send(prompt)),
                 (event, Act::Edit(cancel)),
