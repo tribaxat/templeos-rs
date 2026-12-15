@@ -321,8 +321,31 @@ def setup_env(stage):
     return env
 
 
+def seed_tree(run, expected=None):
+    # The whole directory is attached as a FAT drive. Check names before
+    # descending so no unexpected directory or link is ever traversed.
+    esp = run / 'esp'
+    identities = []
+    for directory, children in (
+        (esp, {'EFI', 'TempleOS.IMG', 'Test.HC'}),
+        (esp / 'EFI', {'BOOT', 'TOS'}),
+        (esp / 'EFI/BOOT', {'BOOTX64.EFI'}),
+        (esp / 'EFI/TOS', {'SELECT.EFI'}),
+    ):
+        local(directory, True)
+        require(directory.is_dir() and {p.name for p in directory.iterdir()} == children,
+                f'unexpected provisioning ESP contents in {directory}')
+        st = directory.stat()
+        identities.append((st.st_dev, st.st_ino))
+    for name in ('TempleOS.IMG', 'Test.HC', 'EFI/BOOT/BOOTX64.EFI', 'EFI/TOS/SELECT.EFI'):
+        identities.append(snapshot(esp / name))
+    require(expected is None or identities == expected, 'provisioning ESP changed')
+    return identities
+
+
 def check_prepared(record, stage, run, data):
     rk = ad.run_kernel
+    tree = seed_tree(run) if stage in SEEDS else None
     src, build = data['source'], data['build']
     diff = local(run / 'source.diff')
     require(src['head'] == record['revision'] and src['dirty'] is False and src['status'] == []
@@ -352,6 +375,7 @@ def check_prepared(record, stage, run, data):
     require(data['ready'] == ready and data['timeout'] == timeout
             and data['install_selector']['sha256'] == HASH(local(run / 'esp/EFI/TOS/SELECT.EFI')),
             'wrong readiness, timeout or selector')
+    return tree
 
 
 def check_manifest(record, stage, run, data):
@@ -505,6 +529,10 @@ def installer_report(text, stamp, slot):
     parts = ad.ci.layout(SIZE // ad.ci.BLK)
     _, ds, de = parts[4]
     _, js, je = parts[5]
+    # klib::install::Data reserves one bit per sector, then places the
+    # root after the boot sector and all bitmap blocks.
+    sectors = de - ds + 1
+    bitmap = (sectors + ad.ci.BLK * 8 - 1) // (ad.ci.BLK * 8)
     selector, kernel = OUT / STOCK_FILES[0], OUT / STOCK_FILES[1]
     lines = text.splitlines()
     expected = [
@@ -518,13 +546,11 @@ def installer_report(text, stamp, slot):
         f'image {RAM.stat().st_size} bytes {slot[1]}',
         'slot B ok: no header',
         'record ok: copy 0 sequence 1, A active and confirmed with its stamp, no trial; copy 1 zero',
+        f'data RedSea ok: drv_offset={ds} sects={sectors} root={ds + 1 + bitmap} bitmap={bitmap}',
         f'journal ok: blocks {js} to {je}, header clear',
         'install check ok',
     ]
-    require(len(lines) == len(expected) + 1 and lines[:-3] + lines[-2:] == expected
-            and re.fullmatch(rf'data RedSea ok: drv_offset={ds} sects={de - ds + 1} '
-                             r'root=[1-9][0-9]* bitmap=[1-9][0-9]*', lines[-3]),
-            'incomplete or contradictory installer readback')
+    require(lines == expected, 'incomplete or contradictory installer readback')
 
 
 def check_state(row, previous):
@@ -713,10 +739,11 @@ def check_launch(record, row, run):
     for path in [run / 'serial.log', *screens(stage)]:
         unused(path)
     prepared = json.loads(local(run / 'run.json').read_bytes())
-    check_prepared(record, stage, run, prepared)
+    tree = check_prepared(record, stage, run, prepared)
     require(HASH(local(run / 'ovmf-vars.fd')) == prepared['firmware']['vars_sha256'], 'wrong OVMF input')
     check_inputs(record, row)
     check_disk(record, row['before'])
+    return tree
 
 
 def boot(record, row, server):
@@ -754,7 +781,7 @@ def boot(record, row, server):
             safe_tree()
             if stage in SEEDS:
                 require(HASH(local(options['test'])) == seed_digest, 'changed seed before launch')
-            check_launch(record, row, run)
+            info['tree'] = check_launch(record, row, run)
         return popen(args, *a, **kw)
 
     start = len(server.log) if server else 0
@@ -765,6 +792,7 @@ def boot(record, row, server):
     require(row.get('run') == run.name, 'missing guarded QEMU launch')
     check_inputs(record, row)
     if stage in SEEDS:
+        seed_tree(run, info['tree'])
         require(HASH(local(options['test'])) == seed_digest, 'changed seed during boot')
     if stage in AD20 and stage not in TRIAL:
         row['host'] = [list(event) for event in server.log[start:]]
@@ -777,6 +805,7 @@ def boot(record, row, server):
         unused(OUT / 'Find.XFILE')
         require(not ad.check_package(x.DISK), 'export mismatch')
     row['files'] = hashes(artifacts(stage, run))
+    return info['tree']
 
 
 def advance(record, stage, server):
@@ -794,7 +823,7 @@ def advance(record, stage, server):
     if stage in WRITES:
         write_slot(record, row)
     else:
-        boot(record, row, server)
+        tree = boot(record, row, server)
     safe_tree()
     check_disk(record, row['after'])
     if stage not in STOCK[:2]:
@@ -807,6 +836,8 @@ def advance(record, stage, server):
     check_row(record, row, record['steps'][-1] if record['steps'] else None)
     check_inputs(record, row)
     check_disk(record, row['after'])
+    if stage in SEEDS:
+        seed_tree(run_dir(row['run']), tree)
     record['steps'].append(row)
     checkpoint(record)
     save(record)
@@ -842,9 +873,42 @@ def reject(fn, *args):
     raise AssertionError(f'{fn.__name__} accepted a negative control')
 
 
+def seed_tree_controls(root):
+    run = root / 'provision'
+    esp = run / 'esp'
+    for name in ('TempleOS.IMG', 'Test.HC', 'EFI/BOOT/BOOTX64.EFI', 'EFI/TOS/SELECT.EFI'):
+        path = esp / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b'known')
+    expected = seed_tree(run)
+    seed_tree(run, expected)
+    extra = esp / 'EFI/BOOT/extra'
+    extra.mkdir()
+    reject(seed_tree, run)
+    extra.rmdir()
+    script = esp / 'Test.HC'
+    spare = root / 'spare'
+    script.rename(spare)
+    reject(seed_tree, run)
+    spare.rename(script)
+    spare.write_bytes(b'known')
+    spare.replace(script)
+    reject(seed_tree, run, expected)
+    expected = seed_tree(run)
+    script.write_bytes(b'other')
+    reject(seed_tree, run, expected)
+    os.link(script, spare)
+    reject(seed_tree, run)
+    spare.unlink()
+    seed_tree(run)
+    (esp / 'Profile.TXT').write_bytes(b'modern')
+    reject(seed_tree, run)
+
+
 def controls():
     with tempfile.TemporaryDirectory(dir='target') as tmp:
         root = Path(tmp).relative_to(ROOT) if Path(tmp).is_absolute() else Path(tmp)
+        seed_tree_controls(root)
         lock = root / 'runner.lock'
         with writer(lock):
             reject(lambda: writer(lock).__enter__())
@@ -972,6 +1036,9 @@ def evidence_controls(record):
     report = (OUT / 'install-check.txt').read_text()
     args = install['state']['stamp_a'], install['slots']['a']
     installer_report(report, *args)
+    for field in ('root', 'bitmap'):
+        wrong = re.sub(rf'{field}=[0-9]+', f'{field}=1', report)
+        reject(installer_report, wrong, *args)
     reject(installer_report, 'install check ok\n', *args)
     for line in report.splitlines(keepends=True):
         reject(installer_report, report.replace(line, ''), *args)

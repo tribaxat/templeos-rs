@@ -82,6 +82,8 @@ The harness trusts the local host. It checks file identity and bytes on one open
 
 After the recorded run, host checks added exclusive allocation of the run directory before preparation and repeated input checks at launch, slot handoff and stage acceptance. The installer report must match the GPT layout, ESP files, slot A stamp and payloads, empty slot B, initial boot record, RedSea volume and clear journal. A disposable fixture replayed the archived installer handoff with an intact input set, a mismatched release digest and a stale capture. Separate host controls changed the medium and SDK bytes and removed individual report lines. Resume coverage at `seed` and `update-1` used committed and pending host checkpoints. The 22-boot run proceeded without intentional interruptions.
 
+The host verifier also checks the entire provisioning ESP for `seed` and `colour`. Only the boot kernel, selector, RAM image, test script and their parent directories are allowed. New runs compare their identities and file hashes at launch, return and commit. Replay confirms the retained membership and hashes. It cannot reconstruct earlier file identities. The installer report must place the RedSea root immediately after the boot sector and bitmap. For the 241,631-sector data partition starting at 790528, this requires 59 bitmap sectors and root block 790588.
+
 The earlier run is archived under `target/preview-8c775c96/` with manifest SHA-256 `2b33f8270ebb410dffdcc75e0800292088d4138564436acd8ebe5db0c96e3131`. Its fault-stage server list was lost after the old checker misread quoted SDK documentation. The guest transcript remains diagnostic evidence only. The new run started from a separate blank image and needed no retries.
 
 ## Installed release session
