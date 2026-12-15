@@ -136,6 +136,10 @@ fn session(name: &str, project: &[u8], key: &[u8], steps: &[(&str, Act)]) {
         debug(l);
         let l = core::str::from_utf8(l).unwrap_or("");
         if let Some(p) = l.strip_prefix("agent install? ") {
+            if p == "Decline" {
+                send(h[1], b"resume\nretry\nqueued work\ninstall refused\n");
+                return;
+            }
             // F15: in Stall the user cancels the wait; the launcher's answer comes too late.
             if p == "Stall" {
                 send(h[1], b"cancel\n");
@@ -271,7 +275,8 @@ fn followups(key: &'static [u8], deaf: &'static [u8], silent: &'static [u8]) {
     }
     if workspace("Session", &[]) {
         with_cfg(&cfg, &rewrite(&cfg, |_| true, b"limits 120 5\n"), || {
-            session("Session", b"Session", key, &task("Outlast the session."))
+            session("Session", b"Session", key, &task("Outlast the session."));
+            session("Renew", b"Session", key, &[("work ", Act::Send("resume")), ("work ", Act::Send("quit"))]);
         });
     }
     // After Session, whose 7 s run outlasts the connection's TIME-WAIT, so the reply is under
@@ -305,6 +310,24 @@ fn followups(key: &'static [u8], deaf: &'static [u8], silent: &'static [u8]) {
             session("Cut2", b"Cut", key, &steps);
         });
         show("cut", &["Cut/x.txt", "Cut/keep.txt"]);
+    }
+    // Kill on publication of the result. The durable state must already
+    // describe a refusal, even if the later work line is never consumed.
+    if workspace("Decline", &[]) {
+        session("Decline", b"Decline", key, &[("work ", Act::Send("Decline install.")), ("result 1", Act::Kill)]);
+        session("Decline2", b"Decline", key, &[("work ", Act::Send("resume\nordinary\nquit"))]);
+        session("Queue", b"Decline", key, &[("work ", Act::Send("retry")), ("work ", Act::Send("quit"))]);
+    }
+    if workspace("Unsaved", &[]) && put(b"Save.FAIL", b"Unsaved.WRK\n") {
+        session("Unsaved", b"Unsaved", key, &task("Decline install."));
+        remove(b"Save.FAIL");
+    }
+    if workspace("Drift", &[]) {
+        session("BeforeEdit", b"Drift", key, &task("Check drift."));
+        if put(b"Drift/manual.txt", b"changed") {
+            session("AfterEdit", b"Drift", key, &[("work ", Act::Send("quit"))]);
+            session("Reopen", b"Drift", key, &[("work ", Act::Send("resume")), ("work ", Act::Send("quit"))]);
+        }
     }
 }
 

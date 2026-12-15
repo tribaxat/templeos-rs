@@ -287,7 +287,9 @@ SCRIPTS['Race the cancel.'] = ['@tool run App tree\n@end', '@tool run App sleep 
 SCRIPTS['Build for a deaf service.'] = ['@tool build App 1\n@end', 'Deaf done.']
 # F16: a reply that arrives a line every 0.25 s, its tool call after the user's cancel at 2 s.
 SCRIPTS['Reply late.'] = [('late', 'Plan: list late.\n' + ''.join(f'tick {i}\n' for i in range(16)) + '@tool list\n@end\n')]
-SCRIPTS['Outlast the session.'] = ['@tool run App sleep 7\n@end', 'Not reached.']
+SCRIPTS['Outlast the session.'] = ['@tool run App sleep 7\n@end', 'Session renewed.']
+SCRIPTS['Decline install.'] = ['@tool install\n@end'] * 3
+SCRIPTS['Check drift.'] = ['@tool list\n@end', '@done listed', '@done stale']
 # F21: a patch cut after its write; on resume, an inspection and the same patch again.
 ONE = fnv(b'one' + bytes([10]))
 SCRIPTS['Change x.'] = [f'@tool patch x.txt {ONE}\none\n@with\ntwo\n@end', '@tool inspect\n@end',
@@ -830,6 +832,30 @@ def judge_followups(lines, served, built):
         need(bad, p, 'agent work limited the session deadline passed')
         if any(l.startswith('agent exchange 2') for l in p):
             bad.append('session: an exchange started after the session deadline')
+    if (p := session('Renew', [])) is not None:
+        need(bad, p, 'agent work waiting session renewed', 'agent request resume', 'agent say Session renewed.')
+    if (p := session('Decline', ['refused'])) is not None:
+        need(bad, p, 'sup session Decline exit -200')
+    if (p := session('Decline2', [])) is not None:
+        need(bad, p, 'agent work waiting request refused')
+        if sum(l.startswith('agent request refused') for l in p) != 2 or any(l.startswith('agent exchange ') for l in p):
+            bad.append('refusal did not survive restart, resume or ordinary input')
+    if (p := session('Queue', ['refused'], first=2)) is not None:
+        need(bad, p, 'agent request retry', 'agent work waiting request refused')
+        if sum(l.startswith('agent exchange ') for l in p) != 1:
+            bad.append('queued input bypassed refusal')
+    if (p := session('Unsaved', ['unavailable'])) is not None:
+        need(bad, p, 'agent state not saved', 'agent work incomplete result not saved')
+        if any(l.startswith('agent install?') for l in p):
+            bad.append('unsaved invocation reached approval')
+    if (p := session('BeforeEdit', ['success'])) is not None:
+        need(bad, p, 'agent work done')
+    if (p := session('AfterEdit', [])) is not None:
+        need(bad, p, "agent work incomplete the workspace's files changed")
+    if (p := session('Reopen', [])) is not None:
+        need(bad, p, 'agent say @done stale', 'agent work unverified')
+        if any(l.startswith('agent work done') for l in p):
+            bad.append('stale evidence accepted after reopen')
     if (p := session('Cut', [])) is not None:
         need(bad, p, 'agent tool 1 patch x.txt ', 'sup session Cut exit -200')
     changed = "the workspace's files and the profiles in Agent.CFG changed"

@@ -188,6 +188,7 @@ impl App {
     }
 
     fn reset_view(&mut self) {
+        self.field = TextField::new(field_rect(self.size.1), 240);
         self.term.clear();
         self.history.clear();
         self.raw = false;
@@ -195,6 +196,11 @@ impl App {
         self.building = false;
         self.plan_next = false;
         self.set(5, &self.project.clone());
+        if !product() && self.project.is_empty() && self.field.text().is_empty()
+            && self.view.iter().all(Vec::is_empty) && self.term.line(self.term.first()).is_none()
+            && self.history.line(self.history.first()).is_none() && !self.raw {
+            report(&[b"panel chooser cleared"]);
+        }
     }
 
     fn set(&mut self, i: usize, v: &[u8]) {
@@ -213,6 +219,8 @@ impl App {
     }
 
     fn start(&mut self, project: &[u8]) {
+        self.reset_view();
+        self.set(0, b"enter a project name");
         if product() {
             let (op, p) = match project.iter().position(|&c| c == b' ') {
                 Some(i) => (&project[..i], &project[i+1..]),
@@ -429,6 +437,8 @@ impl App {
         let field = |p: &[u8]| l.strip_prefix(p);
         if let Some(r) = field(b"history ") {
             self.history.push(&[&clean(r)[..], b"\n"].concat(), false);
+        } else if let Some(r) = field(b"detail ") {
+            self.history.push(&[b"Detail ", &clean(r)[..], b"\n"].concat(), false);
         } else if let Some(r) = field(b"progress ") {
             self.set(6, r);
         } else if let Some(r) = field(b"say ") {
@@ -614,6 +624,8 @@ impl App {
             self.agent = None;
             self.install_tool = None;
             control(b"end", &self.project);
+            self.project.clear();
+            self.reset_view();
             self.launch_tool = None;
             self.launch = None;
             self.confirm = false;
@@ -660,7 +672,7 @@ impl App {
         } else if self.raw {
             b"RAW   Ctrl+H history   Up/Down scroll   quit returns to projects"
         } else {
-            b"HISTORY   Ctrl+R raw   retry   resume   new twice resets   quit"
+            b"Ctrl+R raw  detail N [page]  retry  resume  new twice resets  quit"
         };
         c.text(4, TOP - ui::ROW - 2, hint, (W - 8) / 8, ui::pal().focus);
         if self.raw { self.term.draw(&mut c, false); } else { self.history.draw(&mut c, false); }

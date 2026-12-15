@@ -20,7 +20,7 @@ Usage: py -I tools/scripts/test_ad15_ui.py
    waits for (run_kernel's byte 0x05):
    first boot: the supervisor answers an install of Demo before anything is built there, and
    `RBuild check` refuses it (no Build.SIG). Open Agent and refuse an install in Check.
-   Retry explicitly, cancel the second request, resume into a disconnect and open Demo.
+   Refuse again, then approve a fresh retry. The unsigned install fails and the model disconnects.
    the model lists the workspace (a file name that is an instruction), writes main.rs (the diff),
    builds it remotely and asks for the install; the user cancels at the confirmation (Ctrl+C),
    types `resume` and confirms the second request with `y`. The supervisor checks the build
@@ -158,7 +158,7 @@ def script(req):
     prompt = msgs[0]['content'].split('\n')[0]
     name, steps = {PROMPT: ('ui', SCRIPT), PROMPT_LOCAL: ('local', LOCAL_SCRIPT),
                    PROMPT_REAL: ('real', REAL_SCRIPT),
-                   'Check refusal': ('check', ['@tool install\n@end', '@tool install\n@end', None]),
+                   'Check refusal': ('check', ['@tool install\n@end'] * 3 + [None]),
                    }.get(prompt, ('?', []))
     note = name + f' {step}' + ''.join(f' r{i} {t} {s}' for i, t, s in seen)
     if step >= len(steps):
@@ -192,9 +192,11 @@ def keys_first(dump):
         AGENT_BUTTON, 'Check\n', wait('panel agent agent work waiting no task yet'),
         'Check refusal\n', wait('panel confirm? Check'), '\x01n',
         wait('panel agent agent work waiting request refused'), '\x01', shot('panel-refused'),
-        'retry\n', wait('panel confirm? Check'), key('ctrl-c'), wait('panel agent agent work cancelled'),
-        'resume\n', wait('panel agent agent work incomplete model error Disconnected'),
-        'quit\n', wait('panel agent ended with 0'), 'Demo\n', wait('panel agent agent work waiting no task yet'),
+        'resume\n', wait('panel agent agent request refused'), 'ordinary\n', wait('panel agent agent request refused'),
+        'retry\n', wait('panel confirm? Check'), '\x01n', wait('panel agent agent work waiting request refused'),
+        'retry\n', wait('panel confirm? Check'), '\x01y', wait('panel agent agent work incomplete model error Disconnected'),
+        'quit\n', wait('panel agent ended with 0'), '.bad\n', wait('panel a project name'), '\x01', shot('panel-chooser'),
+        'Demo\n', wait('panel agent agent work waiting no task yet'),
         PROMPT + '\n', wait('panel view Running 3 build App 1'), shot('panel-build-running'),
         wait('panel confirm? Demo'),
         key('ctrl-c'), wait('panel agent agent work cancelled'), '\x01', shot('panel-cancelled'),
@@ -223,6 +225,9 @@ KEYS_SECOND = ''.join([
     AGENT_BUTTON, 'Check\n', wait('panel view Status incomplete model error Disconnected'),
     '\x01', shot('panel-disconnected'), 'quit\n', wait('panel agent ended with 0'),
     'Demo\n', wait('panel view Status done'), '\x01', shot('panel-resumed'),
+    'detail 4\n', wait('panel agent agent detail 4 page 1'), '\x01', shot('panel-message'),
+    'detail 5\n', wait('panel agent agent detail 5 page 1'), '\x01', shot('panel-result'),
+    'detail 0\n', wait('panel agent agent detail unavailable'),
     key('ctrl-r'), wait('panel raw'), '\x01', shot('panel-raw'), key('ctrl-h'), wait('panel history'),
     key('ctrl-q'), wait('sup model key removed'),
     AGENT_BUTTON, 'Demo\n', wait('panel agent agent model unavailable'),
@@ -521,10 +526,14 @@ def judge_first(log, served, dump):
     ordered(bad, lines, [
         'sup setup ready', 'sup unsigned install -1', 'shell launch AgentPanel', 'sup started AgentPanel', 'panel open',
         'panel start Check', 'panel confirm? Check', 'panel refused Check', 'panel agent agent result 1 refused',
-        'panel view Status waiting request refused', 'panel agent agent request retry',
-        'panel agent agent exchange 2', 'panel confirm? Check', 'panel agent agent result 2 cancelled',
-        'panel view Status cancelled', 'panel agent agent request resume',
-        'panel view Status incomplete model error Disconnected', 'panel start Demo',
+        'panel view Status waiting request refused', 'panel agent agent request refused', 'panel agent agent request refused',
+        'panel agent agent request retry', 'panel agent agent exchange 2', 'panel confirm? Check',
+        'panel agent agent result 2 refused', 'panel view Status waiting request refused',
+        'panel agent agent request retry', 'panel agent agent exchange 3', 'panel confirm? Check',
+        'panel confirmed Check', 'panel agent agent result 3 failed',
+        'panel view Status incomplete model error Disconnected', 'panel chooser cleared', 'panel agent ended',
+        'panel chooser cleared', 'panel a project name',
+        'panel start Demo',
         'panel agent agent work new Demo',
         'panel view Running exchange 1 inference remote model fixture-model at tls.test:',
         'panel view Plan Plan: list the workspace',
@@ -553,7 +562,7 @@ def judge_first(log, served, dump):
         'panel agent agent end done', 'panel bye', 'sup AgentPanel exit 0',
     ])
     # The build location comes only from the build's own lines, never from App inject's output.
-    for line, n in (('panel confirm? Check', 2), ('panel confirm? Demo', 2), ('sup install check exit', 2), ('panel view Build ', 2)):
+    for line, n in (('panel confirm? Check', 3), ('panel confirm? Demo', 2), ('sup install check exit', 3), ('panel view Build ', 2)):
         if sum(l.startswith(line) for l in lines) != n:
             bad.append(f'want {n} of {line!r}')
     # #499: the unsigned workspace's check, before the panel starts, failed.
@@ -643,11 +652,13 @@ def judge_second(log):
     ordered(bad, lines, [
         'sup started AgentPanel', 'panel open', 'panel start Check',
         'panel agent agent history You: Check refusal', 'panel agent agent history #1 install supervisor refused',
-        'panel agent agent history #2 install supervisor cancelled',
+        'panel agent agent history #2 install supervisor refused', 'panel agent agent history #3 install supervisor failed',
         'panel view Status incomplete model error Disconnected', 'panel start Demo',
         'panel agent agent resume Demo: 8 invocations, 9 exchanges, 0 interrupted',
         'panel agent agent resume 4 install cancelled', 'panel agent agent history You: Build App',
         'panel view Budget 9 / 64 exchanges   8 / 64 tools', 'panel view Status done complete; the records prove it',
+        'panel agent agent detail 4 page 1 Creating the application.',
+        'panel agent agent detail 5 page 1 @result 2 patch', 'panel agent agent detail unavailable',
         'panel raw', 'panel history',
         'sup AgentPanel exit 0', 'sup model key removed 0',
         'sup started AgentPanel', 'panel start Demo', 'panel agent agent model unavailable: ',

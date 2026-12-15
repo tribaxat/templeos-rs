@@ -646,7 +646,6 @@ struct Ran {
 
 struct Rt {
     session: bool,
-    recovery_pending: bool,
     project: String,
     work: Work,
     input: Input,
@@ -942,6 +941,7 @@ impl Rt {
         let line = call.line();
         let Some(id) = self.work.next_id() else {
             self.set(WorkStatus::Limited, "the invocation bound is used up");
+            self.save();
             return true;
         };
         if self.work.repeated_failure(&line) {
@@ -949,6 +949,7 @@ impl Rt {
             say(&m);
             self.work.msgs.push(Msg::User(m));
             self.set(WorkStatus::Incomplete, "the same call failed twice on unchanged files; waiting for the user");
+            self.save();
             return true;
         }
         let location = match call.tool {
@@ -982,7 +983,7 @@ impl Rt {
         self.deadline = t0.saturating_add(call.tool.deadline());
         // A `cancel` that came after the exchange, or the deadline, stops it before it starts.
         let (status, detail, ran) = if !marked {
-            (Status::Refused, String::from("the work record could not be stored; nothing ran"), Ran::default())
+            (Status::Unavailable, String::from("the work record could not be stored; nothing ran"), Ran::default())
         } else if let Some(s) = self.hold("admit", &line) {
             (s, format!("{} before it started; nothing ran", s.label()), Ran::default())
         } else {
@@ -1002,18 +1003,28 @@ impl Rt {
         if Work::changed(r) && matches!(call.tool, Tool::Patch | Tool::Build) {
             self.work.rev += 1;
         }
+        let mut stop = self.work.stop_after();
+        if !marked {
+            self.set(WorkStatus::Incomplete, "cannot save invocation; nothing ran");
+            stop = true;
+        }
+        // A restart sees either Started or the result AND its stop state.
+        if !self.save() {
+            self.set(WorkStatus::Incomplete, "result not saved; inspect workspace before retrying");
+            stop = true;
+        }
+        if self.work.needs_retry() {
+            // Drop even a queued retry or partial command. Closing still works.
+            self.input.pump();
+            self.input.lines.retain(|l| matches!(l.as_str(), "quit" | "stop"));
+            self.input.discard |= !self.input.held.is_empty();
+            self.input.held.clear();
+        }
         for l in shown.lines() {
             say(&format!("| {l}"));
         }
         say(&format!("result {id} {}", status.label()));
-        self.save();
-        if call.tool == Tool::Install && status == Status::Unavailable && self.recovery_pending {
-            self.set(WorkStatus::Incomplete, "install recovery pending; reboot and check the version before retrying");
-            return true;
-        }
-        // A standalone launch has no approval prompt. Its process errors are ordinary results.
-        (call.tool != Tool::Launch || self.session || status != Status::Refused)
-            && self.work.stop_after(call.tool, status)
+        stop
     }
 
     /// The tool's terminal status, its one-line detail and what its process did.
@@ -1179,7 +1190,6 @@ impl Rt {
                 }
                 return match answer {
                     "recovery" if op == "install" => {
-                        self.recovery_pending = true;
                         (Status::Unavailable, String::from("install recovery pending; reboot and verify the active version"), Ran::default())
                     }
                     "refused" if op == "launch" => (Status::Refused, String::from("the user refused the launch"), Ran::default()),
@@ -1205,6 +1215,10 @@ impl Rt {
     /// Exchanges and tools until the model waits for the user, claims completion, or a bound,
     /// a failure or a cancel stops the work.
     fn turns(&mut self) {
+        if let (Some(c), drift) = agent::drift(self.work.snap, || self.workspace(), self.profiles) {
+            self.work.invalidate(format!("{c} changed since the record was stored"));
+            self.drift = drift;
+        }
         self.set(WorkStatus::Active, "running");
         self.save();
         loop {
@@ -1245,6 +1259,13 @@ impl Rt {
                     break;
                 }
             };
+            // A manual edit during inference must not be folded into the next
+            // snapshot as if the old build and tests still described it.
+            if let (Some(c), drift) = agent::drift(self.work.snap, || self.workspace(), self.profiles) {
+                self.work.invalidate(format!("{c} changed since the record was stored"));
+                self.drift = drift;
+                break;
+            }
             self.work.msgs.push(Msg::Assistant(text.clone()));
             for l in text.lines() {
                 say(&format!("say {l}"));
@@ -1254,12 +1275,19 @@ impl Rt {
                     let m = format!("@error the reply broke the tool protocol: {e:?}; nothing ran");
                     say(&m);
                     self.work.msgs.push(Msg::User(m));
+                    if self.work.needs_retry() {
+                        self.set(WorkStatus::Waiting, "request refused; type retry or new twice");
+                        break;
+                    }
                 }
                 Ok(r) => {
                     if let Some(call) = r.call {
                         if self.dispatch(call) {
-                            break;
+                            say(&format!("work {} {}", self.work.status.label(), self.work.reason));
+                            return;
                         }
+                        // dispatch already committed the result.
+                        continue;
                     } else if r.done.is_some() {
                         match self.work.verify() {
                             Ok(()) => self.set(WorkStatus::Done, "complete; the records prove it"),
@@ -1312,7 +1340,6 @@ fn runtime(project: &[u8]) -> u32 {
     let input = Input { h: tos::block().handles[1], open: true, held: Vec::new(), lines: VecDeque::new(), discard: false };
     let mut rt = Rt {
         session: cfg!(session_agent) && tos::env().any(|v| v == b"TOS_SESSION=1"),
-        recovery_pending: false,
         project: project.into(),
         work: Work::new(project),
         input,
@@ -1346,12 +1373,17 @@ fn runtime(project: &[u8]) -> u32 {
                 let (changed, drift) = agent::drift(rt.work.snap, || rt.workspace(), profiles);
                 if let Some(c) = changed {
                     say(&format!("resume {c} changed since the record was stored; inspect before trying again"));
-                    rt.set(WorkStatus::Incomplete, &format!("{c} changed since the record was stored"));
+                    rt.work.invalidate(format!("{c} changed since the record was stored"));
+                } else if rt.work.status == WorkStatus::Limited && rt.work.can_resume() {
+                    rt.set(WorkStatus::Waiting, "session renewed; type resume to continue");
                 }
                 rt.drift = drift;
                 rt.save();
-                for line in rt.work.history() {
-                    say(&format!("history {line}"));
+                let entries = rt.work.msgs.len();
+                let history = rt.work.history();
+                for (i, line) in history.iter().enumerate() {
+                    let index = entries + i + 1 - history.len();
+                    say(&format!("history {line} [{index}]"));
                 }
             }
             Ok(_) => {
@@ -1383,6 +1415,17 @@ fn runtime(project: &[u8]) -> u32 {
             "quit" => break,
             "cancel" => say("nothing to cancel"),
             "stop" => rt.stop_launched(),
+            "detail" => say("detail ENTRY [PAGE] (numbered from 1)"),
+            s if s.starts_with("detail ") => {
+                let mut args = s.split_ascii_whitespace().skip(1);
+                let entry = args.next().and_then(|n| n.parse().ok()).unwrap_or(0);
+                let page = args.next().unwrap_or("1").parse().unwrap_or(0);
+                if args.next().is_none() && let Some(text) = rt.work.detail(entry, page) {
+                    say(&format!("detail {entry} page {page} {text}"));
+                } else {
+                    say("detail unavailable; use detail ENTRY [PAGE] from 1");
+                }
+            }
             "new" if !confirmed => {
                 new_asked = true;
                 say(&format!(
@@ -1407,7 +1450,10 @@ fn runtime(project: &[u8]) -> u32 {
                 say(&format!("work {} {}", rt.work.status.label(), rt.work.reason));
             }
             l if l.starts_with("install ") => say("no install was requested"),
-            "retry" | "resume" if rt.work.msgs.is_empty() || matches!(rt.work.status, WorkStatus::Done | WorkStatus::Limited) => {
+            _ if rt.work.needs_retry() && l != "retry" => {
+                say("request refused; type retry or new twice");
+            }
+            "retry" | "resume" if !rt.work.can_resume() => {
                 say("no resumable task; give instructions or type new twice to reset");
             }
             "retry" | "resume" => {
@@ -1427,7 +1473,6 @@ fn runtime(project: &[u8]) -> u32 {
         }
     }
     rt.stop_launched();
-    rt.save();
     say(&format!("end {} {}", rt.work.status.label(), rt.work.reason));
     0
 }
