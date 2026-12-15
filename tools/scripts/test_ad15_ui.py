@@ -48,10 +48,12 @@ the agent with Mozilla's roots, asks in the panel for the workspace's files and 
 panel's lines and keeps a screen dump target/ad15ui/panel-real.ppm; it checks only that the exchange reached the service, a work status came back
 and the credential is not in the serial log. It removes every Test.HC that held the credential
 afterwards; target/ad15ui/disk.img keeps it until deleted.
---bridge does the same through AD14's Claude Code bridge on the user's subscription instead of an
-API key: it starts the bridge of claude_bridge.py's default directory (made once with `init`) with
-`claude` from PATH, stores that directory's Bridge.KEY and Bridge.CA, and points the agent's model
-line at claude-bridge.internal; it also wants the bridge to log `served`. --bridge --step <n> runs
+--bridge does the same through an AD14 bridge on the user's subscription instead of an API key
+(docs/AD14-Bridge.md): by default the Codex bridge of codex_bridge.py's default directory (made once
+with `init` and signed in) with codex_bridge.native_cli() and the model gpt-6.3-astra; with any other
+model name the Claude Code bridge of claude_bridge.py's default directory with `claude` from PATH. It
+stores that directory's Bridge.KEY and Bridge.CA, and points the agent's model line at
+claude-bridge.internal; it also wants the bridge to log `served`. --bridge --step <n> runs
 step n of the real model's ladder (#444, LADDER below) instead, on a fresh drive whose supervisor phase
 `real` also installs the local build and makes the workspaces Hello and Fresh; it needs
 target/sdk/sdk.img, answers the panel's install question with y when the step installs, keeps
@@ -70,6 +72,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
 import build_server  # noqa: E402
 import claude_bridge  # noqa: E402
+import codex_bridge  # noqa: E402
 import model_server  # noqa: E402
 import run_kernel  # noqa: E402
 import test_ad13_https as https  # noqa: E402
@@ -652,20 +655,20 @@ def last_serial():
     return run_kernel.read_log(max(logs, key=os.path.getmtime)) if logs else ''
 
 
-def real(model, key_file=None, bridge_dir=None, cli=None, step=None):
+def real(model, key_file=None, bridge=False, step=None):
     """The user's real-model check: with `key_file`, api.anthropic.com with that API key; with
-    `bridge_dir` (made by claude_bridge.py init), AD14's Claude Code bridge started here with the
-    CLI `cli` (default `claude` from PATH: the user's subscription). With `step`, the ladder's
+    `bridge`, the AD14 bridge that codex_bridge.pick chooses for `model`, started here on the
+    user's subscription. With `step`, the ladder's
     task of LADDER on the phase `real` drive with the SDK image, the local build and installs."""
     base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
     svc = build_server.Service()
     build_line = (f'build {build_server.SERVICE} 10.0.2.2 {svc.ports["good"]} tls.test {svc.key_hex} {svc.tool} '
                   f'{build_server.TARGET}\n')
-    bridge = None
-    if bridge_dir:
+    if bridge:
+        kind, bridge_dir, cli = codex_bridge.pick(model)
         secret, ca = test_ad14_bridge.guest_files(bridge_dir)
         # Below the agent's 120 s exchange bound (klib/src/agent.rs), so the guest sees the bridge's reason.
-        bridge = claude_bridge.Bridge(bridge_dir, port=0, cli=cli, deadline=110).start()
+        bridge = kind(bridge_dir, port=0, cli=cli, deadline=110).start()
         at = f'{claude_bridge.NAME}:{bridge.port}'
         cfg = f'model 10.0.2.2 {bridge.port} {claude_bridge.NAME} {model}\n'
         creds, files = [], [('Bridge.KEY', secret), ('Bridge.CA', ca)]
@@ -747,7 +750,7 @@ def main():
             if not os.path.isfile(os.path.join(ROOT, SDK)):
                 raise SystemExit(f'--step needs {SDK}')
             del a[i:i + 2]
-        return real(a[0] if a else 'claude-opus-5-5', bridge_dir=claude_bridge.DEFAULT_DIR, step=step)
+        return real(a[0] if a else codex_bridge.MODEL, bridge=True, step=step)
     base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
     svc = build_server.Service()
     srv = model_server.Server(script=script)

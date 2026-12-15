@@ -205,8 +205,9 @@ py -I tools/scripts/codex_bridge.py init
 # the window afterwards. Keep the entire codex directory on the host.
 $env:CODEX_HOME = "$env:LOCALAPPDATA/TempleOS/codex-bridge/codex"
 & $cli login
-# In the original window, serve on 127.0.0.1:47822. For guest setup see AD14-Bridge.md.
-py -I tools/scripts/codex_bridge.py serve --cli $cli
+# In the original window, serve on 127.0.0.1:47822. For guest setup see AD14-Bridge.md. Without --cli,
+# serve uses CODEX_CLI or the native codex.exe inside npm's global @openai/codex package.
+py -I tools/scripts/codex_bridge.py serve [--cli $cli]
 # Only with separate approval for one live subscription request, use a disposable installation,
 # no other clients and the default 110-second bridge deadline. From another window ask for pong
 # once, then stop the listener. Do not retry or run the #444 ladder. No live call runs in tests.
@@ -267,10 +268,13 @@ py -I tools/scripts/test_ad15_ui.py --reading
 # the panel's screen dump in target/ad15ui/panel-real.ppm; removes
 # every Test.HC that held the key; delete target/ad15ui/disk.img afterwards, since it holds the key.
 py -I tools/scripts/test_ad15_ui.py --real-model <key file> [model name, default claude-opus-5-5]
-# The same run on the user's Claude subscription instead of an API key: it starts AD14's bridge from
-# claude_bridge.py's default directory (made once with `py -I tools/scripts/claude_bridge.py init`) with `claude`
-# from PATH, stores its Bridge.KEY and Bridge.CA, and also wants the bridge to log `served`.
-py -I tools/scripts/test_ad15_ui.py --bridge [model name, default claude-opus-5-5]
+# The same run on the user's subscription instead of an API key (I82c). With the default model gpt-6.3-astra it
+# starts the Codex bridge from codex_bridge.py's default directory (made and signed in once, see the Codex bridge
+# above) with the native Codex of `serve`. With claude-opus-5-5 it starts the Claude bridge from claude_bridge.py's
+# default directory (made once with `py -I tools/scripts/claude_bridge.py init`) with `claude` from PATH. Either
+# way it stores that directory's Bridge.KEY and Bridge.CA and also wants the bridge to log `served`.
+# test_ad20_product.py --bridge chooses its bridge the same way.
+py -I tools/scripts/test_ad15_ui.py --bridge [model name, default gpt-6.3-astra]
 # One step (1 to 4) of the real model's ladder (#444, docs/AD15-Agent.md "Real-model ladder"), on the same bridge:
 # a fresh drive whose supervisor installs the local build and makes the workspaces Hello and Fresh, the step's
 # task typed into the panel, its install question answered y. Needs target/sdk/sdk.img; up to 35 minutes, usually

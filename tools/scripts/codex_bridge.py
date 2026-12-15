@@ -277,6 +277,24 @@ class Bridge(wire.Bridge):
                 pass
 
 
+def native_cli():
+    """CODEX_CLI, else the native binary inside npm's global @openai/codex package."""
+    # shortcut: knows only the Windows x64 npm layout; set CODEX_CLI elsewhere.
+    npm = Path(os.environ.get('APPDATA', '')) / 'npm/node_modules/@openai/codex/node_modules'
+    path = Path(os.environ.get('CODEX_CLI') or
+                npm / '@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe')
+    if not path.is_file():
+        raise SystemExit('bridge: native Codex not found; set CODEX_CLI to codex.exe')
+    return str(path.resolve())
+
+
+def pick(model):
+    """(bridge class, directory, CLI) serving `model`: Codex for MODEL, else the Claude Code bridge."""
+    if model == MODEL:
+        return Bridge, str(DEFAULT), native_cli()
+    return wire.Bridge, wire.DEFAULT_DIR, None
+
+
 def smoke(root, port):
     """One explicit, fixed request to an already running listener."""
     key = (root / 'guest/Bridge.KEY').read_text().strip()
@@ -302,7 +320,8 @@ if __name__ == '__main__':
     elif opts.action == 'smoke':
         smoke(opts.dir, opts.port)
     else:
-        if not opts.cli or not opts.cli.is_file() or opts.cli.suffix.lower() in ('.py', '.bat', '.cmd'):
+        opts.cli = opts.cli or Path(native_cli())
+        if not opts.cli.is_file() or opts.cli.suffix.lower() in ('.py', '.bat', '.cmd'):
             parser.error('pass --cli pointing to the native Codex executable')
         if not 1 <= opts.deadline <= 600:
             parser.error('deadline must be 1 to 600 seconds')

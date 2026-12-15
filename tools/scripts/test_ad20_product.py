@@ -4,9 +4,10 @@
 Usage: py -I tools/scripts/test_ad20_product.py [--from STAGE] [SDK image]
        py -I tools/scripts/test_ad20_product.py --bridge [model name]
 
---bridge runs only the stage `create`, with the real model (default claude-opus-5-5) through AD14's
-Claude Code bridge on the user's subscription, as test_ad15_ui.py --bridge does: it starts the bridge
-of claude_bridge.py's default directory with `claude` from PATH, and stores a per-run Bridge.KEY and Bridge.CA.
+--bridge runs only the stage `create`, with the real model (default gpt-6.3-astra) through an AD14
+bridge on the user's subscription, as test_ad15_ui.py --bridge does: it starts the bridge that
+codex_bridge.pick chooses for the model (Codex for gpt-6.3-astra, otherwise the Claude Code bridge)
+from that bridge's default directory, and stores a per-run Bridge.KEY and Bridge.CA.
 It judges the outcome (a local build of Find, its install, `work done`, the launcher's Find, the
 package) rather than the scripted steps, keeps target/ad20/real.log and real-*.ppm, and saves no
 after-create.img. It never uses an API key.
@@ -65,6 +66,7 @@ sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
 import app_export  # noqa: E402
 import check_install as ci  # noqa: E402
 import claude_bridge  # noqa: E402
+import codex_bridge  # noqa: E402
 import guest_events  # noqa: E402
 import mkimage  # noqa: E402
 import model_server  # noqa: E402
@@ -518,12 +520,12 @@ def judge_offline(log, srv):
 
 
 def real(model, sdk):
-    """--bridge: the stage `create` with the real model through AD14's Claude Code bridge on the
-    user's subscription (the bridge directory of `claude_bridge.py init`, `claude` from PATH). The
-    model chooses its own steps, so the oracle is the outcome, not the scripted order."""
-    bridge_dir = claude_bridge.DEFAULT_DIR
+    """--bridge: the stage `create` with the real model through the AD14 bridge that
+    codex_bridge.pick chooses for `model`, on the user's subscription. The model chooses its own
+    steps, so the oracle is the outcome, not the scripted order."""
     if not claude_bridge.MODEL.fullmatch(model):
         raise SystemExit('invalid bridge model name')
+    kind, bridge_dir, cli = codex_bridge.pick(model)
     with open(os.path.join(bridge_dir, 'guest', 'Bridge.CA')) as f:
         ca = f.read().strip()
     secret = secrets.token_hex(32)
@@ -534,7 +536,7 @@ def real(model, sdk):
         ui.key('ctrl-q'), W('sup AgentPanel exit'), LAUNCH_FIND(2),
     ])
     # Only this listener accepts the guest key, even if an interrupted install leaves a disk behind.
-    bridge = claude_bridge.Bridge(bridge_dir, port=0, deadline=110)
+    bridge = kind(bridge_dir, port=0, cli=cli, deadline=110)
     bridge.token = secret.encode()
     try:
         bridge.start()
@@ -594,7 +596,7 @@ def main():
         if not os.path.isfile(os.path.join(ROOT, sdk)):
             raise SystemExit(f'--bridge needs {sdk}')
         os.makedirs(OUT, exist_ok=True)
-        return real(a[1] if len(a) > 1 else 'claude-opus-5-5', sdk)
+        return real(a[1] if len(a) > 1 else codex_bridge.MODEL, sdk)
     start = 'create'
     if a[:1] == ['--from']:
         if len(a) < 2 or a[1] not in STAGES:
