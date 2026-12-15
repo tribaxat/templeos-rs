@@ -861,6 +861,14 @@ def judge_followups(lines, served, built):
         need(bad, p, 'agent request retry', 'agent work waiting request refused')
         if sum(l.startswith('agent exchange ') for l in p) != 1:
             bad.append('queued input bypassed refusal')
+    for project, result, reason in [
+        ('Pending', 'unavailable', 'install recovery pending; reboot and check the version before retrying'),
+        ('Failed', 'failed', 'result not saved; inspect workspace before retrying'),
+    ]:
+        if (p := session(project, [result])) is not None:
+            need(bad, p, f'agent install? {project}', 'agent state not saved: error ', f'agent end incomplete {reason}')
+            if [l for l in p if l.startswith('agent work incomplete')] != [f'agent work incomplete {reason}']:
+                bad.append(f'{project}: wrong recovery action after failed result save')
     if (p := session('Unsaved', ['unavailable'])) is not None:
         need(bad, p, 'agent state not saved', 'agent work incomplete result not saved')
         if any(l.startswith('agent install?') for l in p):

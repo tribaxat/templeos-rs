@@ -138,6 +138,12 @@ fn session(name: &str, project: &[u8], key: &[u8], steps: &[(&str, Act)]) {
         debug(l);
         let l = core::str::from_utf8(l).unwrap_or("");
         if let Some(p) = l.strip_prefix("agent install? ") {
+            // Fail only the result save, after the durable Started mark.
+            if matches!(p, "Pending" | "Failed") {
+                put(b"Save.FAIL", format!("{p}.WRK\n").as_bytes());
+                send(h[1], if p == "Pending" { b"install recovery\n" } else { b"install -1\n" });
+                return;
+            }
             if p == "Decline" {
                 send(h[1], b"resume\nretry\nqueued work\ninstall refused\n");
                 return;
@@ -338,6 +344,12 @@ fn followups(key: &'static [u8], deaf: &'static [u8], silent: &'static [u8]) {
         session("Queue", b"Decline", key, &[("work ", Act::Send("retry")), ("work ", Act::Send("quit"))]);
         session("Clarify", b"Decline", key, &[("work ", Act::Send("retry")), ("work ", Act::Send("quit"))]);
         session("Answer", b"Decline", key, &[("work ", Act::Send("App")), ("work ", Act::Send("quit"))]);
+    }
+    for project in ["Pending", "Failed"] {
+        if workspace(project, &[]) {
+            session(project, project.as_bytes(), key, &task("Decline install."));
+            remove(b"Save.FAIL");
+        }
     }
     if workspace("Unsaved", &[]) && put(b"Save.FAIL", b"Unsaved.WRK\n") {
         session("Unsaved", b"Unsaved", key, &task("Decline install."));

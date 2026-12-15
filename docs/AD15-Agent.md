@@ -63,6 +63,8 @@ The [refused request](screenshots/2026-12-15-201314-ad15-panel-panel-refused.png
 
 Compare the [idle expiry at scale 1](screenshots/2026-12-15-210304-ad15-panel-panel-idle-expired.png) with the [renewed session](screenshots/2026-12-15-210310-ad15-panel-panel-idle-renewed.png). At scale 2, [expiry](screenshots/2026-12-15-211741-ad15-panel-panel-idle-expired.png) and [renewal](screenshots/2026-12-15-211746-ad15-panel-panel-idle-renewed.png) also show one exchange used and no invocation.
 
+If the installer reports pending recovery, reboot and check the active version before retrying. The task remains incomplete. A failed save of that result still reports the storage error and keeps the reboot instruction visible. Other failed result saves direct the user to inspect the workspace.
+
 ## Installed desktop (I120)
 
 Choose Agent, then type `new NAME` to create a workspace with the image SDK's `tos.rs`, or type its name to reopen it. Creation refuses an existing project. Ctrl+Q closes the panel. At the project prompt, `export APP` writes `APP.XFILE` to the file service once per command. It refuses existing destinations. For a name longer than 31 bytes the filename uses the first 22 bytes, a hyphen, eight hexadecimal digits of the 32-bit FNV-1a hash of the name and `.XFILE`. `previous APP` swaps the installed versions and restores the project and revision named by the newly active source record. This replaces the workspace contents. If only the second operation failed, `restore APP` retries it without swapping back. These commands are unavailable in the model conversation.

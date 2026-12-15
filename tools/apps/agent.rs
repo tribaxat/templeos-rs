@@ -1025,12 +1025,15 @@ impl Rt {
             self.work.rev += 1;
         }
         let mut stop = self.work.stop_after();
+        // A pending install can take the drive offline. Preserve its reboot
+        // instruction even when store reports that the result could not be saved.
+        let recovery_pending = stop && call.tool == Tool::Install && status == Status::Unavailable;
         if !marked {
             self.set(WorkStatus::Incomplete, "cannot save invocation; nothing ran");
             stop = true;
         }
         // A restart sees either Started or the result AND its stop state.
-        if !self.store(ran.child_started) {
+        if !self.store(ran.child_started) && !recovery_pending {
             self.set(WorkStatus::Incomplete, "result not saved; inspect workspace before retrying");
             stop = true;
         }
