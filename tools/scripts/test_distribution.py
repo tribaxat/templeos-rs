@@ -265,11 +265,11 @@ def check():
             dest.mkdir()
             dist.produce(profile, dest, tree)
             expected = {name for names in apps.values() for name in names.split()}
-            # Settings fills the last developer row. Tasks opens by shortcut only.
+            # Tasks opens by shortcut only.
             listed = expected - {'Tasks'}
-            assert len(listed) <= 16
+            assert len(listed) <= 17
             if profile == 'developer':
-                assert len(listed) == 16 and {'Settings', 'Tasks'} <= expected
+                assert len(listed) == 17 and {'Settings', 'Tasks', 'Files'} <= expected
             if apps:
                 # Check the actual supervisor payload independently of the
                 # package directory, which also contains optional commands.
@@ -280,7 +280,7 @@ def check():
                     assert bundled == {'Term', 'shell'}
                 else:
                     assert {'Term', 'shell', 'Edit', 'pwd', 'ls', 'cp', 'mkdir', 'cat', 'grep', 'Logs',
-                            'Settings', 'Tasks'} <= bundled
+                            'Settings', 'Tasks', 'Files'} <= bundled
                 assert b'setup interrupted before install' not in session
             for app in apps:
                 expected.update(dist.OPTIONAL.get(app, '').split())
@@ -290,6 +290,7 @@ def check():
                 members = dict(app_export.unpack(path.read_bytes()))
                 assert members['App.TXT'].startswith(f'name={path.stem}\nabi=1\n'.encode())
                 assert members['App.ELF'].startswith(b'\x7fELF')
+                assert (b'opens=rs,txt,md\n' in members['App.TXT']) == (path.stem == 'Edit')
                 assert (b'memory=1024\n' in members['App.TXT']) == (path.stem == 'wasi')
             assert (dest / 'overlay/Modern/Session.ELF').exists() == bool(apps)
             for name in ('Agent', 'AgentPanel', 'wasi', 'build', 'Settings'):

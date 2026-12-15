@@ -246,7 +246,7 @@ impl Tasks {
 }
 
 /// Installed applications the launcher lists.
-pub const APPS_MAX: usize = 16;
+pub const APPS_MAX: usize = 17;
 /// Launches waiting for the session to take them.
 pub const LAUNCH_MAX: usize = 4;
 /// Bytes of the panel's notice.
@@ -7183,17 +7183,18 @@ mod tests {
     fn product_launcher_reserves_agent_after_hiding_tasks() {
         let mut d = desk();
         let mut apps = vec![TASKS.to_vec()];
-        apps.extend((0..14).map(|i| vec![b'A' + i]));
+        let slot = APPS_MAX - 2;
+        apps.extend((0..slot).map(|i| vec![b'A' + i as u8]));
         apps.push(b"Settings".to_vec());
         assert!(!d.set_apps(apps.clone(), true));
         assert_eq!(d.apps().len(), APPS_MAX);
-        assert_eq!(&d.apps()[14..], names(&[b"Settings", AGENT_PANEL]));
-        d.launch(14);
+        assert_eq!(&d.apps()[slot..], names(&[b"Settings", AGENT_PANEL]));
+        d.launch(slot);
         assert_eq!(d.take_launch().as_deref(), Some(&b"Settings"[..]));
         apps.insert(1, AGENT_PANEL.to_vec());
         assert!(!d.set_apps(apps, true));
         assert_eq!(d.apps()[0], AGENT_PANEL);
-        assert_eq!(d.apps()[15], b"Settings");
+        assert_eq!(d.apps()[slot + 1], b"Settings");
     }
 
     /// GUI27: Ctrl+Shift+Esc queues the task manager even when the launcher does not list it,
@@ -7202,7 +7203,7 @@ mod tests {
     fn task_manager_key() {
         let (mut d, a, b) = shell_desk();
         assert_eq!(key_name(CTRL | SHIFT, 0x1B), b"Ctrl+Shift+Esc");
-        // The launcher never lists it, so sixteen others still fit.
+        // The launcher never lists it, so all other rows still fit.
         let mut many: Vec<Vec<u8>> = (0..APPS_MAX).map(|i| alloc::vec![b'a' + i as u8]).collect();
         many.insert(0, TASKS.to_vec());
         assert!(!d.set_apps(many, false));
