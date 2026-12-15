@@ -369,6 +369,24 @@ fn followups(key: &'static [u8], deaf: &'static [u8], silent: &'static [u8]) {
             ]);
         }
     }
+    if workspace("RetryPatch", &[("stall.flag", b"admit patch\n")]) {
+        session("RetryPatch", b"RetryPatch", key, &[
+            ("work waiting", Act::Send("Retry the patch.")),
+            ("tool 1 patch", Act::Send("cancel")),
+            ("work cancelled", Act::Send("retry")),
+            ("tool 2 patch", Act::Send("cancel")),
+            ("work cancelled", Act::Send("quit")),
+        ]);
+        show("before retry", &["RetryPatch/new.txt"]);
+        // Release the fixture stall. The two stopped invocations remain at revision zero.
+        if remove(b"RetryPatch/stall.flag") == 0 {
+            session("RetryPatchAgain", b"RetryPatch", key, &[
+                ("work ", Act::Send("retry")),
+                ("work ", Act::Send("quit")),
+            ]);
+            show("after retry", &["RetryPatch/new.txt"]);
+        }
+    }
     if workspace("Drift", &[]) {
         session("BeforeEdit", b"Drift", key, &task("Check drift."));
         if put(b"Drift/manual.txt", b"changed") {

@@ -294,6 +294,7 @@ SCRIPTS['Cancel edit.'] = ['@tool list\n@end', ('late', 'Waiting for cancellatio
 SCRIPTS['Drop edit.'] = ['@tool list\n@end', None]
 SCRIPTS['Read edit.'] = ['@tool list\n@end', '@tool read stall.flag 0 4\n@end']
 SCRIPTS['Admit edit.'] = ['@tool list\n@end', '@tool build App 1\n@end']
+SCRIPTS['Retry the patch.'] = ['@tool patch new.txt new\n@with\nsaved\n@end'] * 3 + ['Patch applied.']
 SCRIPTS['Check drift.'] = ['@tool list\n@end', '@done listed', '@done stale']
 # F21: a patch cut after its write; on resume, an inspection and the same patch again.
 ONE = fnv(b'one' + bytes([10]))
@@ -876,6 +877,14 @@ def judge_followups(lines, served, built):
             need(bad, p, 'agent say @done stale', 'agent work unverified')
             if any(l.startswith('agent resume the workspace') for l in p):
                 bad.append(f'{name}: the edit was only observed after reopening')
+    if (p := session('RetryPatch', ['cancelled', 'cancelled'])) is not None:
+        if p.count('agent | cancelled before it started; nothing ran') != 2:
+            bad.append('RetryPatch: both attempts must stop before child launch')
+    if (p := session('RetryPatchAgain', ['success'], first=3)) is not None:
+        need(bad, p, 'agent resume RetryPatch: 2 invocations, 2 exchanges, 0 interrupted',
+             'agent request retry', 'agent tool 3 patch new.txt new body ', 'agent say Patch applied.')
+    need(bad, lines, 'sup before retry files RetryPatch/new.txt=absent',
+         f'sup after retry files RetryPatch/new.txt="saved{chr(92)}n"')
     if (p := session('BeforeEdit', ['success'])) is not None:
         need(bad, p, 'agent work done')
     if (p := session('AfterEdit', [])) is not None:

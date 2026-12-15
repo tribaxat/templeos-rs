@@ -1180,6 +1180,14 @@ impl Work {
         let mut same = self.records.iter().rev().filter(|r| {
             r.call == call
                 && !Self::declined(r)
+                // A launched child is reaped even on cancellation or timeout.
+                // In-process tools can have no exit code even after execution,
+                // so only skip their explicit pre-admission stops.
+                && !(matches!(r.status, Status::Cancelled | Status::Deadline)
+                    && r.exit.is_none()
+                    && (r.tool.writes() || matches!(r.detail.as_str(),
+                        "cancelled before it started; nothing ran" |
+                        "deadline before it started; nothing ran")))
                 && !(matches!(r.status, Status::Unavailable | Status::Refused)
                     && r.detail == "the work record could not be stored; nothing ran")
         });
@@ -2306,6 +2314,52 @@ mod tests {
             legacy.rev = fresh.rev;
             legacy.status = WorkStatus::Done;
             assert!(Work::load(&legacy.encode()).unwrap().verify().is_ok());
+        }
+    }
+
+    #[test]
+    fn retry_after_two_admission_stops() {
+        for tool in [Tool::Patch, Tool::Build] {
+            for status in [Status::Cancelled, Status::Deadline] {
+                let stopped = |id| {
+                    let mut r = rec(id, tool, status);
+                    r.exit = None;
+                    r.detail = format!("{} before it started; nothing ran", status.label());
+                    r
+                };
+                let state = if status == Status::Cancelled {
+                    WorkStatus::Cancelled
+                } else {
+                    WorkStatus::Waiting
+                };
+                let mut w = task(vec![stopped(1), stopped(2)], state);
+                let saved = Work::load(&w.save().unwrap()).unwrap();
+                assert_eq!(saved.rev, 0);
+                assert_eq!(saved.history(), w.history());
+                assert!(saved.admission(false).accepts("retry"));
+                assert!(!saved.repeated_failure(tool.name()));
+                let mut ran = saved.clone();
+                for r in &mut ran.records {
+                    r.exit = Some(-200);
+                    r.detail = "stopped during execution".into();
+                }
+                assert!(ran.repeated_failure(tool.name()));
+
+                // A non-execution between two failures cannot hide either one.
+                let mut failed = task(
+                    vec![
+                        rec(1, tool, Status::Failed),
+                        stopped(2),
+                        rec(3, tool, Status::Failed),
+                    ],
+                    state,
+                );
+                assert!(
+                    Work::load(&failed.save().unwrap())
+                        .unwrap()
+                        .repeated_failure(tool.name())
+                );
+            }
         }
     }
 
