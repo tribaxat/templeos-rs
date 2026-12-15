@@ -126,6 +126,17 @@ pub fn apply_settings(new: &klib::settings::Settings, changed: bool) {
         s.utc_offset = offset;
         s.update_clock();
         log!("desk utc_offset_minutes={offset}");
+        let input = new.input;
+        s.desk.set_input(input.layout, input.pointer_speed);
+        let typematic = klib::hid::typematic_byte(input.repeat_delay, input.repeat_rate);
+        if typematic != kbd::typematic() {
+            kbd::type_matic(typematic);
+        }
+        log!(
+            "desk input keyboard_layout={} typematic={typematic:#04x} pointer_speed_percent={}",
+            input.layout.name(),
+            input.pointer_speed
+        );
         // The desk's palette (GUI33); settings_changed repaints it.
         ui::set_theme(new.theme, new.accent);
         log!(

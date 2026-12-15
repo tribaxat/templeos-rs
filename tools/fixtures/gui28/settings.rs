@@ -82,6 +82,13 @@ fn writer() -> bool {
     let read = reads(if expected == 0 { after } else { before });
     let events = changes(w);
     debug(alloc::format!("write {result} read {read} changes {events:?}").as_bytes());
+    if mode == b"initial"
+        && (settings_write(b"keyboard_layout=uk") != 0
+            || changes(w) != Some(1)
+            || !reads(EAST))
+    {
+        return false;
+    }
     result == expected
         && read
         && events == Some(usize::from(expected == 0))
@@ -98,6 +105,15 @@ fn supervisor(mode: &[u8]) -> bool {
     };
     if !reads(before) || settings_write(EAST) != E_RIGHTS {
         return false;
+    }
+    if matches!(mode, b"fail" | b"reboot" | b"recover") {
+        let mut buf = [0; SETTINGS_MAX];
+        let expected = b"keyboard_layout=uk\n";
+        if settings_get(b"keyboard_layout", &mut buf) != expected.len() as i64
+            || &buf[..expected.len()] != expected
+        {
+            return false;
+        }
     }
     let mut h = [0; 4];
     if mode == b"initial" {

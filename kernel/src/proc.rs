@@ -549,6 +549,9 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
     if let Ok(file) = read_file(settings::APPEARANCE, settings::FILE_MAX) {
         s.load_appearance(&file);
     }
+    if let Ok(file) = read_file(settings::INPUT, settings::FILE_MAX) {
+        s.load_input(&file);
+    }
     window::apply_settings(&s, false);
     state().settings = s;
     let k = state();
@@ -2034,7 +2037,8 @@ fn settings_write(ptr: u64, len: u64) -> Result<i64, i64> {
     let change = settings::change(line)?;
     let path = match change {
         settings::Change::Theme(_) | settings::Change::Accent(_) => settings::APPEARANCE,
-        _ => settings::PATH,
+        settings::Change::Offset(_) | settings::Change::Open(..) => settings::PATH,
+        _ => settings::INPUT,
     };
     let changed = new.apply(change)?;
     // SAFETY: disk supplies Adam's locked context. The device stays mounted
@@ -2074,6 +2078,11 @@ fn settings_write(ptr: u64, len: u64) -> Result<i64, i64> {
         }
         let bytes = if path == settings::APPEARANCE {
             new.appearance()
+        } else if path == settings::INPUT {
+            match new.encode_input() {
+                Ok(bytes) => bytes,
+                Err(e) => return Ok(Err(e)),
+            }
         } else {
             new.encode()
         };

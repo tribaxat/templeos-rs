@@ -242,6 +242,17 @@ pub fn typematic(byte: u8) -> (i64, i64) {
     (delay, period)
 }
 
+/// The typematic byte for a delay of 250, 500, 750 or 1000 ms (others round down, at
+/// least 250) and `rate` repeats a second (GUI37): the period nearest to 1000 / rate.
+pub fn typematic_byte(delay_ms: u16, rate: u8) -> u8 {
+    let delay = (delay_ms / 250).clamp(1, 4) as u8 - 1;
+    let want = 1000 / i64::from(rate.max(1));
+    let code = (0..32u8)
+        .min_by_key(|&c| (typematic(c).1 - want).abs())
+        .unwrap_or(0x0B);
+    delay << 5 | code
+}
+
 /// A keyboard with the key repeat a PS/2 keyboard does itself, timed in milliseconds: the
 /// modern profile's USB keyboards (GUI41), whose bytes go straight to the desk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -263,6 +274,11 @@ impl Typist {
             held: 0,
             at: 0,
         }
+    }
+
+    /// A new typematic byte from the settings (GUI37); the next repeat keeps its time.
+    pub fn set_typematic(&mut self, byte: u8) {
+        self.rate = typematic(byte);
     }
 
     /// One report at `now`, as `Keyboard::report`; a newly held key repeats after the delay.
@@ -537,6 +553,19 @@ mod tests {
 
     #[test]
     fn typematic_bytes() {
+        // GUI37: the defaults give the keyboard's own byte, and the extremes its limits.
+        assert_eq!(typematic_byte(500, 11), 0x2B);
+        assert_eq!(typematic_byte(250, 30), 0);
+        assert_eq!(typematic_byte(1000, 2), 0x7F);
+        assert_eq!(typematic_byte(0, 0), 0x1F);
+        for delay in [250, 500, 750, 1000] {
+            for rate in 2..=30u8 {
+                let (d, period) = typematic(typematic_byte(delay, rate));
+                let want = 1000 / i64::from(rate);
+                assert_eq!(d, i64::from(delay));
+                assert!((0..32).all(|c| (typematic(c).1 - want).abs() >= (period - want).abs()));
+            }
+        }
         assert_eq!(typematic(0x2B), (500, 91));
         assert_eq!(typematic(0), (250, 33));
         assert_eq!(typematic(0x7F), (1000, 500));

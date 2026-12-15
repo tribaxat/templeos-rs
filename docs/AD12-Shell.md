@@ -57,6 +57,31 @@ An application's manifest names the file endings it opens in its last line, for 
 
 `app_open` queues the entry `<app>`, a NUL and the path in the launcher's queue, as the launcher queues a name, and logs `shell open <app> <path>`. The session supervisor takes it with `shell_take` and starts it with `app_spawn`, which gives the application the arguments `<app>` and the path. The applications started this way keep running after the caller ends. A file whose ending no installed application names is not launched: `app_open` returns `E_NOENT` and queues nothing, as for a name without an ending. A full queue returns `E_LIMIT`, a malformed path `E_INVAL` and a confined caller `E_RIGHTS`. Nothing reads the file before the application does.
 
+### Keyboard and pointer (GUI37)
+
+Call 56 takes one key below and returns its effective line with LF. The empty key still returns only the offset. Call 57 writes one value. `C:/Modern/Input.TXT` holds `input=1` followed by the four rows in table order, all LF-terminated. Missing, malformed or truncated input selects all four defaults. Neither the shared settings file nor appearance changes. Older slots ignore this file.
+
+| Key | Values | Default | Meaning |
+|---|---|---|---|
+| `keyboard_layout` | `us`, `uk`, `de`, `us-intl` | `us` | [keyboard layouts](#keyboard-and-pointer-gui37) |
+| `key_repeat_delay_ms` | 250, 500, 750, 1000 | 500 | key repeat delay |
+| `key_repeat_rate` | 2 through 30 repeats a second | 11 | key repeat rate |
+| `pointer_speed_percent` | 25 through 400 | 100 | pointer speed |
+
+The modern profile decodes keys with the layout of `keyboard_layout` (`klib::kbd::Layout`). The compatibility profile keeps the fixed US table of `Kernel/SerialDev/Keyboard.HC:2` (`klib::kbd::scan_code2char`). The layouts change characters only. Ctrl and Alt shortcuts use the character the layout gives, so Ctrl+Z on a German keyboard is the key labelled Z.
+
+- `us` is the compatibility table. `uk` adds `"` on Shift+2, `@` and `~` on the keys beside Enter, and `\` and `|` on the key left of Z.
+- `de` is QWERTZ: Y and Z swap, the symbols move to their German keys, and the right Alt key is AltGr for `@ { [ ] } \ ~ |`. AltGr on a key without a third character stays Alt. The key left of 1 is a dead `^`, and Shift with the key left of Backspace is a dead `` ` ``.
+- `us-intl` has dead `'`, `"`, `` ` ``, `~` and `^` (Shift+6). Its AltGr characters all lie outside ASCII, so its right Alt stays Alt.
+
+A dead key waits for the next character. Space gives the accent alone. Escape drops it. Any other character follows the accent. A second dead key gives both accents. A key without a character, such as an arrow or a letter outside ASCII, keeps the accent waiting. With Ctrl, Alt or the Windows key held, a dead key gives its accent at once. Each source keeps its own waiting accent, and a layout change drops it. Letters outside ASCII (the German umlauts, sharp s, pound and acute accents) give nothing. Composing an accent with a letter gives the accent and the letter, because the text service is ASCII. Both come with GUI38 (#389).
+
+The repeat keys become one typematic byte (`klib::hid::typematic_byte`): the delay, and the period nearest to one second divided by the rate. The defaults give 0x2B, which a PS/2 keyboard uses from reset. A different byte goes to the PS/2 keyboard with command 0xF3, as `KbdTypeMatic` does (`Kernel/SerialDev/Keyboard.HC:86`). USB keyboards, which repeat in software, take it at their next poll. QEMU's PS/2 keyboard does not repeat by itself, so only the USB path is measured there.
+
+The desk scales every mouse report by `pointer_speed_percent` before moving the pointer (`klib::win::Speed`). Each axis carries the remainder of its hundredths to the next report, so slow motion is not lost and a move and its reverse return to the same point. Clamping at the screen edge is unchanged.
+
+The kernel logs `desk input keyboard_layout=… typematic=0x… pointer_speed_percent=…` at boot and after each committed change.
+
 ### Screenshots (GUI25)
 
 Installed Eve writes binary PPM files under `C:/Modern/Files/`. It creates missing directories but refuses to replace a regular file at either directory component. It picks the first free name from `Shot0001.PPM` through `Shot9999.PPM` under the disk lock, including after a reboot. A single listing checks both files and directories. More than 9,999 entries of either kind or exhaustion of the numbered names cancels the save. The image contains the physical pixels of the next composed frame, including the pointer and any overlays. The window crop includes the title and borders, clips at the screen edges and excludes the shadow outside the frame. It requires the same focused window ID at composition.

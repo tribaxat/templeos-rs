@@ -122,6 +122,10 @@ def check_storage(mode, installed, offset):
         expected = f'settings=1\nutc_offset_minutes={offset}\n'.encode()
         if Path(extracted, 'Modern/Settings.TXT').read_bytes() != expected:
             sys.exit(f'wrong settings on disk after {mode}')
+        inputs = (b'input=1\nkeyboard_layout=uk\nkey_repeat_delay_ms=500\n'
+                  b'key_repeat_rate=11\npointer_speed_percent=100\n')
+        if Path(extracted, 'Modern/Input.TXT').read_bytes() != inputs:
+            sys.exit(f'wrong input settings on disk after {mode}')
 
 
 def capacity_cases(base):
@@ -169,7 +173,8 @@ def capacity_pair(base, tree, old, adequate):
                 sys.exit(f'wrong files after {mode} journal test')
         if old is None and mode == 'large':
             log = scenario(base, 'replay', None)
-            if 'proc 1: gui28 pass' not in log or 'desk utc_offset_minutes=780' not in log:
+            if ('proc 1: gui28 pass' not in log or 'desk utc_offset_minutes=780' not in log
+                    or 'desk input keyboard_layout=us ' not in log):
                 sys.exit(f'new settings directory lost at reboot\n{log[-1600:]}')
         print(f'GUI28 {mode} journal ({length} blocks, root {size // 512}) pass, settings and follow-up write verified')
 
@@ -190,7 +195,7 @@ def main():
     capacity_cases(base)
     ad7.DISK = 'target/gui28/disk.img'
     installed = ad7.install(base)
-    for mode, offsets, size in [('initial', ['0', '780'], (1280, 800)),
+    for mode, offsets, size in [('initial', ['0', '780', '780'], (1280, 800)),
                                 ('fail', ['780'], (1280, 800)),
                                 ('reboot', ['780', '0'], (1920, 1080)),
                                 ('recover', ['0'], (1920, 1080)),
@@ -206,6 +211,7 @@ def main():
                 or (mode == 'recover' and ('test: install home write failed after header flush' not in log
                                            or 'write -12 read true changes Some(0)' not in log))
                 or (mode == 'replay' and not re.search(r'replayed [1-9]\d* blocks', log))
+                or 'desk input keyboard_layout=uk ' not in log
                 or 'nvme: 1 of 6 partitions mounted' not in log
                 or (w, h) != size or f'win screen hash {fnv(pixels):016x}' not in log
                 or re.search(r'^halted|^fault 0x|panic|gui28 fail|^proc \d+ fault', log, re.M)):
