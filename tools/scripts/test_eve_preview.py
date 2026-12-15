@@ -1,5 +1,4 @@
 """#641. Follow one disposable NVMe from the live selector through installed Eve."""
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -98,13 +97,16 @@ def stock(record):
     installed = NVME + ',bootindex=0'
     own = ("the selector's own disk has the layout", 'hand-over: slot A,')
     boot('default', installed, eve, *own, 'boot profile: modern', 'modern: session supervisor /Modern/Session.ELF')
-    boot('alternate', installed, WAIT('any key opens menu') + ' ' + WAIT('[c] Adam') + 'c' + adam,
+    boot('alternate', installed, WAIT('any key opens the menu') + ' ' + WAIT('[c] Adam') + 'c' + adam,
          *own, 'boot profile: compatibility')
 
 
 def main():
     os.chdir(ROOT)
     OUT.mkdir()
+    for name in list(os.environ):
+        if name.startswith('KERNEL_'):
+            del os.environ[name]
     with DISK.open('xb') as disk:
         disk.truncate(512 << 20)
     blank = ad.sha(DISK)
