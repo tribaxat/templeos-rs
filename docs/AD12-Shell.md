@@ -78,7 +78,7 @@ A dead key waits for the next character. Space gives the accent alone. Escape dr
 
 The repeat keys become one typematic byte (`klib::hid::typematic_byte`): the delay, and the period nearest to one second divided by the rate. The defaults give 0x2B, which a PS/2 keyboard uses from reset. A different byte goes to the PS/2 keyboard with command 0xF3, as `KbdTypeMatic` does (`Kernel/SerialDev/Keyboard.HC:86`). USB keyboards, which repeat in software, use the new delay for the first new press, even on the next poll. An already held key keeps its next deadline. QEMU's PS/2 keyboard does not repeat by itself, so only the USB path is measured there.
 
-The desk scales every mouse report by `pointer_speed_percent` before moving the pointer (`klib::win::Speed`). Each axis carries the remainder of its hundredths to the next report, so slow motion is not lost and a move and its reverse return to the same point. Clamping at the screen edge is unchanged.
+The desk scales every mouse report by `pointer_speed_percent` before moving the pointer (`klib::win::Speed`). Each axis carries fractional motion into the next report so small movements accumulate. If a move starts with a nonzero remainder, reversing it can leave the pointer one pixel away from its starting point (GUI37-R6). Clamping at the screen edge is unchanged.
 
 The kernel logs `desk input keyboard_layout=… typematic=0x… pointer_speed_percent=…` at boot and after each committed change.
 
