@@ -378,7 +378,8 @@ fn images(supervisor: &str) -> (Vec<Img>, bool) {
         // Fixed indices for I120. Never shift a later image into a missing one's slot.
         // Live.ELF shares the volume but only serves its desktop packages. Leave
         // the first-use slots empty, just as on a volume without those images.
-        for name in ["Agent", "AgentPanel", "wasi", "build"] {
+        // Settings (5, GUI29) is the only image the supervisor grants the settings right.
+        for name in ["Agent", "AgentPanel", "wasi", "build", "Settings"] {
             let bytes = if supervisor == SESSION {
                 crate::ramdisk::read(format!("/Modern/{name}.ELF").as_bytes()).unwrap_or_default()
             } else {

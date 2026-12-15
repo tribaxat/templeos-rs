@@ -125,6 +125,7 @@ The kind tells how to read a document. A **plan** says what to do. A **contract*
 | [AD12-Terminal-Contract.md](AD12-Terminal-Contract.md) | Record | The terminal's requirement design, settled by the next document |
 | [AD12-Terminal.md](AD12-Terminal.md) | Design | The desktop terminal |
 | [AD12-Editor.md](AD12-Editor.md) | Design | The editor and file browser |
+| [AD12-Settings.md](AD12-Settings.md) | Design | The Settings application and who may write settings |
 | [Modern-GUI-Roadmap.md](Modern-GUI-Roadmap.md) | Plan | GUI1 to GUI72, one issue per feature (D23, D27, D30) |
 | [Desktop-Experience.md](Desktop-Experience.md) | Design | Approved Eve prototype, appearance, shortcuts and developer workflows (D30) |
 

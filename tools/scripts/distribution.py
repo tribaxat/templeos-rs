@@ -18,13 +18,13 @@ import xfile
 # Source name -> installed commands. Each alias gets its own AD18 manifest.
 MINIMAL = {'shell': 'shell', 'term': 'Term'}
 DESKTOP = {**MINIMAL, 'edit': 'Edit', 'files': 'pwd ls cp mkdir', 'text': 'cat grep',
-           'logview': 'Logs'}
+           'logview': 'Logs', 'settings': 'Settings'}
 # Leave room in the 16-entry launcher for user applications.
 OPTIONAL = {'files': 'find mv rm', 'text': 'head tail wc sort uniq diff'}
 DEVELOPER = {**DESKTOP, 'build': 'build', 'wasi': 'wasi', 'agent': 'Agent',
              'agentpanel': 'AgentPanel', 'rbuild': 'RBuild'}
 PROFILES = {'compatibility': {}, 'minimal': MINIMAL, 'desktop': DESKTOP, 'developer': DEVELOPER}
-MODULES = ('agent app display edit elf font gpt look model pkg procs rbuild shell/mod shell/expand '
+MODULES = ('agent app display edit elf font gpt look model pkg prefs procs rbuild shell/mod shell/expand '
            'shell_session sys syslog term text ui').split()
 
 
@@ -84,7 +84,7 @@ def overlay(kit, apps, dest):
         elf = dest / (source + '.ELF')
         cfg = {'agent': 'session_agent', 'agentpanel': 'session_panel'}.get(source)
         guest_sdk.build(kit, kit / f'apps/{source}.rs', elf, cfg=cfg)
-        if source in ('agent', 'agentpanel', 'wasi', 'build'):
+        if source in ('agent', 'agentpanel', 'wasi', 'build', 'settings'):
             shutil.copyfile(elf, over / 'Modern' / (names + '.ELF'))
         image = elf.read_bytes()
         bundled = names.split()

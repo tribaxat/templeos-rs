@@ -35,6 +35,7 @@ The full text and the reasons of every decision are in section 10 of [RustPort-P
 | Desktop shell, widgets, clipboard, editor, file browser and terminal (AD12), key list (GUI23) | I68, I72, I73, I104, I117, I121, I125 | `docs/AD12-Shell.md`, `docs/AD12-Editor.md`, `docs/AD12-Terminal.md` |
 | Desk settings store (GUI28), file types and default applications (GUI32) | I126, I127 | [Settings](AD12-Shell.md#settings-gui28), [file types](AD12-Shell.md#file-types-gui32), [manifest](AD8-Install.md) |
 | Themes and accents (GUI33) | I128 | [Themes](AD12-Look.md#themes-gui33) |
+| Settings application and its write right (GUI29) | I129 | [Settings application](AD12-Settings.md) |
 | Networking (AD13) | I60, I74, I119 | `docs/AD13-IP-Stack.md`, `docs/AD13-Net-Device.md` |
 | Tool authority and workspaces (AD16) | I75, I77 | `docs/AD16-Policy.md` |
 | TLS and HTTPS (AD13) | D17, I76 | `docs/AD13-TLS.md` |
