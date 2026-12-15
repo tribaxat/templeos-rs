@@ -265,8 +265,11 @@ def check():
             dest.mkdir()
             dist.produce(profile, dest, tree)
             expected = {name for names in apps.values() for name in names.split()}
-            # The launcher lists 16 and never Tasks (GUI27); leave a row for user applications.
-            assert len(expected - {'Tasks'}) < 16
+            # Settings fills the last developer row. Tasks opens by shortcut only.
+            listed = expected - {'Tasks'}
+            assert len(listed) <= 16
+            if profile == 'developer':
+                assert len(listed) == 16 and {'Settings', 'Tasks'} <= expected
             if apps:
                 # Check the actual supervisor payload independently of the
                 # package directory, which also contains optional commands.

@@ -19,7 +19,7 @@ import xfile
 MINIMAL = {'shell': 'shell', 'term': 'Term'}
 DESKTOP = {**MINIMAL, 'edit': 'Edit', 'files': 'pwd ls cp mkdir', 'text': 'cat grep',
            'logview': 'Logs', 'settings': 'Settings', 'tasks': 'Tasks'}
-# Leave room in the 16-entry launcher for user applications.
+# The developer profile fills all 16 launcher rows. Tasks uses only its shortcut.
 OPTIONAL = {'files': 'find mv rm', 'text': 'head tail wc sort uniq diff'}
 DEVELOPER = {**DESKTOP, 'build': 'build', 'wasi': 'wasi', 'agent': 'Agent',
              'agentpanel': 'AgentPanel', 'rbuild': 'RBuild'}

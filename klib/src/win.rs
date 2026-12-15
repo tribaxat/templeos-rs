@@ -773,11 +773,6 @@ impl Keys {
             (true, 0x4D) => K_RIGHT,
             (true, _) => return [None; 2],
             (false, 0x3E) => K_F4,
-            (false, 0x01) => {
-                // Escape cancels any pending accent, including under Shift (GUI27).
-                self.dead = None;
-                0x1B
-            }
             _ => return self.character(code, mods, other),
         };
         [None, Some((key, mods))]
@@ -790,7 +785,9 @@ impl Keys {
     /// waiting. Composed letters outside ASCII need GUI38 (#389). With Ctrl, Alt or the
     /// Windows key held a dead key is its plain accent, so shortcuts work.
     fn character(&mut self, code: u8, mut mods: u32, other: [u32; 2]) -> Presses {
-        let shift = mods & SHIFT != 0;
+        // Shift+Esc is 0x1C in the original table. Keep the modifier but use
+        // the Escape glyph so it also cancels a pending accent (GUI27, GUI37).
+        let shift = mods & SHIFT != 0 && code != 0x01;
         let mut glyph = self.layout.glyph(code, shift, false);
         if self.layout.alt_gr() && (self.held[1] | other[1]) & ALT != 0 {
             let third = self.layout.glyph(code, shift, true);
@@ -2524,7 +2521,9 @@ impl Desk {
             Act::Keys if self.chrome == Some(Chrome::Keys) => self.set_chrome(None),
             Act::Keys => self.set_chrome(Some(Chrome::Keys)),
             Act::TaskManager => {
-                self.queue_launch(TASKS.to_vec());
+                if !self.queue_launch(TASKS.to_vec()) {
+                    self.set_notice(b"launches are waiting");
+                }
                 self.set_chrome(None);
             }
             Act::Panel => self.set_chrome(Some(Chrome::Panel(0))),
@@ -3444,6 +3443,10 @@ mod tests {
         assert_eq!(typed(&mut de, &[0x29, 0xA9, 0x39]).0, b"^");
         assert_eq!(typed(&mut de, &[0x29, 0x1E]).0, b"^a");
         assert_eq!(typed(&mut de, &[0x29, 0x01]).0, b"\x1b");
+        assert_eq!(
+            typed(&mut de, &[0x29, 0x1D, 0x2A, 0x01, 0x81, 0xAA, 0x9D, 0x1E]),
+            (b"\x1ba".to_vec(), vec![CTRL | SHIFT, 0])
+        );
         assert_eq!(typed(&mut de, &[0x29, 0x2A, 0x0D, 0xAA]).0, b"^`");
         assert_eq!(
             typed(&mut de, &[0x29, 0x28, 0xE0, 0x48, 0x12]).0[1..],
@@ -7154,9 +7157,11 @@ mod tests {
         assert_eq!(key_name(CTRL | SHIFT, 0x1B), b"Ctrl+Shift+Esc");
         // The launcher never lists it, so sixteen others still fit.
         let mut many: Vec<Vec<u8>> = (0..APPS_MAX).map(|i| alloc::vec![b'a' + i as u8]).collect();
-        many.push(TASKS.to_vec());
+        many.insert(0, TASKS.to_vec());
         d.set_apps(many);
         assert!(d.apps().len() == APPS_MAX && !d.apps().iter().any(|a| a == TASKS));
+        d.key(0x1B, CTRL | SHIFT);
+        assert_eq!(d.take_launch(), Some(TASKS.to_vec()));
         d.set_apps(names(&[b"Gone", b"Notes", b"Pad"]));
         d.key(u32::from(b' '), ALT);
         d.key(0x1B, CTRL | SHIFT);
