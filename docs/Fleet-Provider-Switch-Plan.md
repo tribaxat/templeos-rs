@@ -1,6 +1,6 @@
 # Fleet provider switch plan
 
-Status: proposed (2026-12-15). Nothing here is implemented yet.
+Status: implemented (2026-12-15). The rules live in [Fast path item 19](Coordination-Policy.md#fast-path-user-decision-2026-12-08-overrides-everything-below); this page keeps the design and invariants.
 
 ## Goal
 
@@ -21,10 +21,10 @@ Both sets live in one place and replace the single Claude table of [Fast path it
 
 "Fast" on Codex is `serviceTier: priority`. Sonnet 5.5 has no `fastMode` option, so it is omitted; Opus keeps `fastMode: false`. Option names and values were checked against `orchestrator_capabilities` on 2026-12-15.
 
-Two values change from today's rules and need the user's confirmation as a decision of item 19:
+The user chose two values that differ from the earlier rules (2026-12-15):
 
-- Codex coordinator effort moves from `medium` (external `t3-task-coordinator` skill) to `high`.
-- Claude reviewer effort moves from "model default, never pass `medium`" to an explicit `high`. The current default of Sonnet 5.5 is already `high`, so behaviour does not change; the value becomes explicit so a later default change cannot move it.
+- The Codex coordinator runs at `high`, not the `medium` of the external `t3-task-coordinator` skill.
+- The Claude reviewer passes `high` explicitly instead of omitting effort. Sonnet 5.5 already defaults to `high`, so behaviour is unchanged until that default moves.
 
 ## Command
 
@@ -38,13 +38,13 @@ py -I tools/scripts/fleet_profile.py resolve ROLE      # coordinator | implement
 - `set` writes the active set. Without `--now` each thread moves at its next rollover or dispatch. With `--now` the coordinator rolls itself over at its next safe boundary and asks each owner to roll over at its next safe boundary.
 - `resolve` prints the `providerInstanceId`, `model` and `options` JSON for one role of the active set. The coordinator pastes this into `delegate_task` `target` and `t3_thread_configure` `modelSelection` instead of copying a table by hand.
 
-The user can also say "switch the fleet to Codex" (or Claude, optionally "now") to the coordinator thread. The coordinator runs the same `set` command; no separate skill is needed. A row is added to the coordinator skill and to [Commands](Commands.md).
+In chat the user runs `/fleet set codex|claude [--now]`, which calls the same script and tells the coordinator thread. The user can also ask the coordinator directly to switch. See [Commands](Commands.md).
 
 ### Where the state lives
 
-- Both profile sets are a constant in `fleet_profile.py`, the single source. Fast path item 19 links to it and keeps only the rule text.
-- The active selection is a `fleetProfile` record in the coordinator ledger, written under the existing dispatch lock: `{ "set": "codex", "since": "<UTC>", "by": "user", "applyNow": false, "pending": [thread IDs not yet moved] }`. The ledger is already the durable state every scheduled tick reads.
-- `fleet_profile.py` gets a `--ledger PATH` argument like `preview_status.py`.
+- Both profile sets are a constant in `fleet_profile.py`, the single source; item 19 shows the same table for readers.
+- The active selection is a `fleetProfile` record in the coordinator ledger, written under the existing dispatch lock: `{ "set", "since", "by", "applyNow", "previous", "pending": ["coordinator", "owners"], "roles" }`. The coordinator narrows `pending` to the thread IDs still on the old set and removes each when it moves. The first `set` replaces the old `modelPolicy` record with a pointer to `fleetProfile`. A ledger without `fleetProfile` runs the Claude set.
+- `--ledger PATH` points at another ledger, like `preview_status.py`. Setting the already active set without `--now` changes nothing.
 
 ## How the switch is applied
 
@@ -70,16 +70,14 @@ The coordinator does this on every scheduled tick, after the usual preflight. No
 
 Quota stops follow "Provider usage-window recovery" unchanged. A quota stop does not switch providers by itself; the user decides with `set`. Switching away from a quota-stopped provider is allowed: the stopped owner moves at its resume point instead of waiting for the reset. A provider content or safety block still stops the affected task; switching does not clear it without the user's permission.
 
-## Changes needed
+## Where it is wired in
 
-| File | Change |
+| File | Role |
 | --- | --- |
-| `tools/scripts/fleet_profile.py` (new) | Profile constant, `show`, `set`, `resolve`, ledger read and write under the dispatch lock, and a `--self-test` covering both sets, an unknown set, an unknown role and a missing ledger. |
-| `docs/Coordination-Policy.md` | Item 19 becomes "two sets, active one in the ledger, switch rules above"; item 5 and "Coordinator context rollover" mention `t3_thread_configure` before the fresh send. "Use the implementation and review profiles in Fast path item 19" stays valid. |
-| `.agents/skills/templeos-coordinator/SKILL.md` | One line: run `fleet_profile.py resolve` for every launch, configure and rollover; switch on user request with `set`. |
-| `.agents/skills/templeos-fleet/SKILL.md` | Show the active set and `pending` threads. |
-| `docs/Commands.md` | The three commands. |
-| `docs/README.md` | Index line for this plan (already added). |
+| `tools/scripts/fleet_profile.py` | Profile constant, `show`, `set`, `resolve`, ledger write under the dispatch lock, and `--self-test`. |
+| `docs/Coordination-Policy.md` | Item 19 and "Coordinator context rollover" (configure before the fresh send). |
+| `.agents/skills/templeos-coordinator/SKILL.md` | Resolve every launch, configure and rollover model; switch on request. |
+| `.agents/skills/templeos-fleet/SKILL.md` | `/fleet set` and the active set in every report. |
 
 The external `~/.codex/skills/t3-task-coordinator/` skill keeps its own Codex table, which item 19 already overrides. Its `agents/openai.yaml` default prompt still says "medium" for the coordinator; the user may update it locally, but the repository rule wins either way.
 
@@ -91,7 +89,7 @@ The external `~/.codex/skills/t3-task-coordinator/` skill keeps its own Codex ta
 
 ## Acceptance
 
-1. `fleet_profile.py --self-test` passes.
-2. `set claude` then `resolve reviewer` prints `claudeAgent`, `claude-sonnet-5-5`, `{"effort": "high"}`; `set codex` then `resolve coordinator` prints `codex`, `gpt-6.2-sol`, `{"reasoningEffort": "high", "serviceTier": "priority"}`.
+1. `fleet_profile.py --self-test` passes. It covers both sets, a no-op re-set, the held lock, unknown names and a missing ledger.
+2. `resolve reviewer --set claude` prints `claudeAgent`, `claude-sonnet-5-5`, `{"effort": "high"}`; `resolve coordinator --set codex` prints `codex`, `gpt-6.2-sol`, `{"reasoningEffort": "high", "serviceTier": "priority"}`.
 3. A live trial with one owner and the coordinator: after `set codex --now`, both threads keep their T3 IDs and worktree, `t3_thread_configure` shows the Codex models, and the owner's next commit lands on the same branch.
 4. `py -I tools/scripts/check_docs.py` passes.
