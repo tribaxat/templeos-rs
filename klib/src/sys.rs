@@ -105,7 +105,11 @@ pub const SYSTEM_INSTALL: u64 = 54;
 pub const APP_LIST: u64 = 55;
 pub const SETTINGS_READ: u64 = 56;
 pub const SETTINGS_WRITE: u64 = 57;
-pub const SETTINGS_MAX: usize = 32;
+/// Bytes of a line call 57 takes, and of a key call 56 takes, at most (GUI32).
+pub const SETTINGS_MAX: usize = 64;
+/// Queues a file for the launcher with the application that opens its ending (GUI32):
+/// `app_open(path, len)`.
+pub const APP_OPEN: u64 = 58;
 pub const GRANT_SETTINGS: u64 = 4;
 pub const INSTALL_PACKAGE: u64 = 1 << 62;
 /// DNS from applications (AD13, #54, docs/AD13-IP-Stack.md), appended to version 1:
@@ -386,6 +390,7 @@ mod tests {
         assert_eq!(SYSTEM_INSTALL, 54);
         assert_eq!(APP_LIST, 55);
         assert_eq!((SETTINGS_READ, SETTINGS_WRITE, GRANT_SETTINGS), (56, 57, 4));
+        assert_eq!(APP_OPEN, 58);
     }
 
     #[test]

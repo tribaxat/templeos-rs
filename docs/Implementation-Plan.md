@@ -229,6 +229,7 @@ The [GUI roadmap](Modern-GUI-Roadmap.md) tracks GUI1 to GUI72 with one GitHub is
 
 GUI30 (#381, I124) extends the [application file service](AD7-Services.md) and shell to nested directories. The AD10 and AD16 scenarios cover tree operations and confinement. The terminal scenario runs its pipeline in a nested project at both scales. GUI31 owns the file manager.
 - [x] GUI16 (#367) — [Panel clock and month view](AD12-Shell.md) at both desktop scales.
+- [x] GUI32 (#383) — [File types and default applications](AD12-Shell.md#file-types-gui32): the manifest's `opens=` line, call 58 and the launcher entry with a file, and the choice among candidates kept in the settings store. Claimed for QEMU only (D16).
 - [x] GUI28 (#379) — [Settings store](AD12-Shell.md#settings-gui28), calls 56 and 57, a supervisor-granted writer and change events for windows. GUI29 owns the application.
 - [x] GUI36 (#387) — [Logs](Distribution.md) pages and filters caller-visible records from call 48. The two-scale Eve scenario checks a confined launch, diagnostics and a fault.
 - [x] GUI17 (#368) — [Post and silence notifications](AD12-Shell.md) and browse the last 32 messages, including failed launches and application faults.

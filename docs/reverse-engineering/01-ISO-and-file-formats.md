@@ -1,6 +1,6 @@
 # ISO and file formats
 
-The modern profile defines its own [versioned settings file](../AD12-Shell.md#settings-gui28) on drive C. It is separate from the original ISO formats below.
+The modern profile defines its own [versioned settings file](../AD12-Shell.md#settings-gui28) on drive C, which also keeps the [file type choices](../AD12-Shell.md#file-types-gui32). It is separate from the original ISO formats below.
 
 Everything here is implemented in `tools/scripts/redsea_extract.py` (reader) and `tools/scripts/redsea_mkiso.py` (writer) and was checked by extracting the whole image and rebuilding it, except where a section says otherwise. The original TempleOS in QEMU mounts the writer's output, and the reader extracts files that TempleOS wrote to a RedSea hard-disk partition.
 

@@ -1,7 +1,10 @@
 //! GUI28. Accept the original GUI16 file at boot. New files have a header
 //! and require a final LF so no proper prefix can become another valid offset.
-use crate::sys::{E_INVAL, E_LIMIT, SETTINGS_MAX};
+//! GUI32 adds the default application chosen per file ending.
+use crate::app;
+use crate::sys::{E_INVAL, E_LIMIT, E_NOENT, SETTINGS_MAX};
 use alloc::format;
+use alloc::vec::Vec;
 
 pub const PATH: &[u8] = b"C:/Modern/Settings.TXT";
 const HEADER: &[u8] = b"settings=1\n";
@@ -29,17 +32,158 @@ pub fn journal_blocks(blocks: usize, old_bytes: usize) -> usize {
     growth + metadata + 2 + bitmap_blocks(old_bytes.div_ceil(BLOCK))
 }
 
-pub fn load(file: &[u8]) -> i16 {
+/// Bytes of the offset line at most, with its line end; call lines may be longer (`SETTINGS_MAX`).
+const OFFSET_MAX: usize = 32;
+/// Default applications the settings keep at most (GUI32). With the longest offset line, each
+/// choice's longest line (`open.`, 8 bytes, `=`, 37 bytes, LF) keeps the file in one block,
+/// which `journal_blocks` counts.
+pub const CHOICES_MAX: usize = 8;
+
+/// The desk's settings: the panel clock's offset in minutes east of UTC, and the application
+/// chosen for each file ending that several applications open (GUI32), by lowercase ending,
+/// in byte order, each ending once.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Settings {
+    pub offset: i16,
+    choices: Vec<(Vec<u8>, Vec<u8>)>,
+}
+
+/// One line of call 57: a new offset, or the application chosen for an ending (`None` clears
+/// the choice).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Change {
+    Offset(i16),
+    Open(Vec<u8>, Option<Vec<u8>>),
+}
+
+impl Settings {
+    /// The application chosen for the lowercase `ending`.
+    pub fn choice(&self, ending: &[u8]) -> Option<&[u8]> {
+        let i = self.choices.binary_search_by(|(e, _)| e[..].cmp(ending));
+        i.ok().map(|i| &self.choices[i].1[..])
+    }
+
+    /// Applies `c`; whether anything changed. `E_LIMIT` for a choice past `CHOICES_MAX`, which
+    /// changes nothing.
+    pub fn apply(&mut self, c: Change) -> Result<bool, i64> {
+        match c {
+            Change::Offset(o) => Ok(core::mem::replace(&mut self.offset, o) != o),
+            Change::Open(e, app) => {
+                let at = self.choices.binary_search_by(|(k, _)| k.cmp(&e));
+                match (at, app) {
+                    (Ok(i), Some(a)) => {
+                        Ok(core::mem::replace(&mut self.choices[i].1, a.clone()) != a)
+                    }
+                    (Ok(i), None) => {
+                        self.choices.remove(i);
+                        Ok(true)
+                    }
+                    (Err(_), None) => Ok(false),
+                    (Err(_), Some(_)) if self.choices.len() == CHOICES_MAX => Err(E_LIMIT),
+                    (Err(i), Some(a)) => {
+                        self.choices.insert(i, (e, a));
+                        Ok(true)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Call 56's reply for `key`: the offset line for an empty key, the choice's line for
+    /// `open.<ending>` (`E_NOENT` when none is made), `E_INVAL` for another key.
+    pub fn read(&self, key: &[u8]) -> Result<Vec<u8>, i64> {
+        if key.is_empty() {
+            return Ok(text(self.offset).into_bytes());
+        }
+        let e = key.strip_prefix(b"open.").filter(|e| app::ending_ok(e));
+        let e = e.ok_or(E_INVAL)?;
+        let a = self.choice(e).ok_or(E_NOENT)?;
+        Ok(choice_line(e, a))
+    }
+
+    /// The versioned file `load` reads.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut f = HEADER.to_vec();
+        for (e, a) in &self.choices {
+            f.extend_from_slice(&choice_line(e, a));
+        }
+        f.extend_from_slice(text(self.offset).as_bytes());
+        f
+    }
+}
+
+fn choice_line(e: &[u8], a: &[u8]) -> Vec<u8> {
+    [b"open.", e, b"=", a, b"\n"].concat()
+}
+
+/// Reads call 57's line: `utc_offset_minutes=<n>` as `parse`, or `open.<ending>=<app>`, the
+/// ending `app::ending_ok` and the application `app::name`, or empty to clear the choice. An
+/// optional LF or CRLF ends it. `E_LIMIT` past `SETTINGS_MAX` bytes, `E_INVAL` otherwise.
+pub fn change(line: &[u8]) -> Result<Change, i64> {
+    if line.len() > SETTINGS_MAX {
+        return Err(E_LIMIT);
+    }
+    let Some(rest) = line.strip_prefix(b"open.") else {
+        return parse(line).map(Change::Offset);
+    };
+    let rest = rest
+        .strip_suffix(b"\r\n")
+        .or_else(|| rest.strip_suffix(b"\n"))
+        .unwrap_or(rest);
+    let eq = rest.iter().position(|&c| c == b'=').ok_or(E_INVAL)?;
+    let (e, a) = (&rest[..eq], &rest[eq + 1..]);
+    if !app::ending_ok(e) {
+        return Err(E_INVAL);
+    }
+    if a.is_empty() {
+        return Ok(Change::Open(e.to_vec(), None));
+    }
+    app::name(a)?;
+    Ok(Change::Open(e.to_vec(), Some(a.to_vec())))
+}
+
+/// The settings a file holds. A versioned file is the header, up to `CHOICES_MAX` choice lines
+/// in byte order of their endings, then the offset line, each ending in LF; anything else,
+/// and an oversized file, gives the defaults (UTC, no choice). A GUI16 file gives its offset.
+pub fn load(file: &[u8]) -> Settings {
     if file.len() > FILE_MAX {
-        return 0;
+        return Settings::default();
     }
-    if let Some(line) = file.strip_prefix(HEADER) {
-        return if line.ends_with(b"\n") {
-            parse(line).unwrap_or_default()
-        } else {
-            0
+    if let Some(rest) = file.strip_prefix(HEADER) {
+        return versioned(rest).unwrap_or_default();
+    }
+    Settings {
+        offset: legacy(file),
+        choices: Vec::new(),
+    }
+}
+
+fn versioned(rest: &[u8]) -> Option<Settings> {
+    // The offset line comes last and ends in LF, so no proper prefix of a file reads as other
+    // settings: a cut inside a line lacks its LF, a cut between lines the offset.
+    let body = rest.strip_suffix(b"\n")?;
+    let (choices, last) = match body.iter().rposition(|&b| b == b'\n') {
+        Some(i) => (&rest[..=i], &rest[i + 1..]),
+        None => (&rest[..0], rest),
+    };
+    let mut s = Settings {
+        offset: parse(last).ok()?,
+        choices: Vec::new(),
+    };
+    for l in choices.split_inclusive(|&b| b == b'\n') {
+        let Ok(Change::Open(e, Some(a))) = change(l) else {
+            return None;
         };
+        let ordered = s.choices.last().is_none_or(|(p, _)| *p < e);
+        if !ordered || s.choices.len() == CHOICES_MAX {
+            return None;
+        }
+        s.choices.push((e, a));
     }
+    Some(s)
+}
+
+fn legacy(file: &[u8]) -> i16 {
     // Legacy GUI16 files may contain unrelated keys. A version marker
     // must never fall through to this more permissive lookup.
     let mut offset = None;
@@ -54,7 +198,7 @@ pub fn load(file: &[u8]) -> i16 {
         match &line[..eq] {
             b"" | b"settings" => return 0,
             b"utc_offset_minutes" => {
-                if offset.is_some() || raw.len() > SETTINGS_MAX {
+                if offset.is_some() || raw.len() > OFFSET_MAX {
                     return 0;
                 }
                 offset = Some(crate::date::utc_offset(line));
@@ -66,7 +210,7 @@ pub fn load(file: &[u8]) -> i16 {
 }
 
 pub fn parse(line: &[u8]) -> Result<i16, i64> {
-    if line.len() > SETTINGS_MAX {
+    if line.len() > OFFSET_MAX {
         return Err(E_LIMIT);
     }
     let line = line
@@ -85,13 +229,135 @@ pub fn text(offset: i16) -> alloc::string::String {
     format!("utc_offset_minutes={offset}\n")
 }
 
-pub fn encode(offset: i16) -> alloc::vec::Vec<u8> {
-    [HEADER, text(offset).as_bytes()].concat()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn load(file: &[u8]) -> i16 {
+        super::load(file).offset
+    }
+
+    fn encode(offset: i16) -> Vec<u8> {
+        let s = Settings {
+            offset,
+            ..Settings::default()
+        };
+        s.encode()
+    }
+
+    fn open(e: &str, a: Option<&str>) -> Change {
+        Change::Open(e.into(), a.map(Into::into))
+    }
+
+    #[test]
+    fn choice_lines() {
+        assert_eq!(change(b"open.txt=Pad"), Ok(open("txt", Some("Pad"))));
+        assert_eq!(change(b"open.txt=Pad\r\n"), Ok(open("txt", Some("Pad"))));
+        assert_eq!(change(b"open.md=\n"), Ok(open("md", None)));
+        assert_eq!(change(b"utc_offset_minutes=60\n"), Ok(Change::Offset(60)));
+        let longest = [b"open.12345678=", &[b'A'; app::NAME_MAX][..], b"\r\n"].concat();
+        assert_eq!(longest.len(), 53);
+        assert!(change(&longest).is_ok());
+        for bad in [
+            &b"open.TXT=Pad"[..],
+            b"open.=Pad",
+            b"open.txt",
+            b"open.123456789=Pad",
+            b"open.txt=../Pad",
+            b"open.txt=Pad Two",
+            b"open.txt=Pad.Z",
+            b"open.t.x=Pad",
+            b"open.txt=Pad\n\n",
+            b"Open.txt=Pad",
+            b"utc_offset_minutes=000000000000000060",
+        ] {
+            let r = change(bad);
+            assert!(matches!(r, Err(E_INVAL) | Err(E_LIMIT)), "{bad:?} {r:?}");
+        }
+        assert_eq!(change(&[b'o'; SETTINGS_MAX + 1]), Err(E_LIMIT));
+    }
+
+    #[test]
+    fn choices_apply_and_read() {
+        let mut s = Settings::default();
+        assert_eq!(s.read(b"open.txt"), Err(E_NOENT));
+        assert_eq!(s.apply(open("txt", Some("Pad"))), Ok(true));
+        assert_eq!(s.apply(open("txt", Some("Pad"))), Ok(false));
+        assert_eq!(s.apply(open("md", Some("Edit"))), Ok(true));
+        assert_eq!(s.choice(b"txt"), Some(&b"Pad"[..]));
+        assert_eq!(s.read(b"open.txt"), Ok(b"open.txt=Pad\n".to_vec()));
+        assert_eq!(s.read(b""), Ok(b"utc_offset_minutes=0\n".to_vec()));
+        for bad in [
+            &b"open.TXT"[..],
+            b"open.",
+            b"utc_offset_minutes",
+            b"open.txt=",
+        ] {
+            assert_eq!(s.read(bad), Err(E_INVAL));
+        }
+        assert_eq!(s.apply(open("txt", Some("View"))), Ok(true));
+        assert_eq!(s.apply(Change::Offset(60)), Ok(true));
+        assert_eq!(s.apply(Change::Offset(60)), Ok(false));
+        let file = s.encode();
+        assert_eq!(
+            file,
+            b"settings=1\nopen.md=Edit\nopen.txt=View\nutc_offset_minutes=60\n"
+        );
+        assert_eq!(super::load(&file), s);
+        // Clearing: once a change, then none.
+        assert_eq!(s.apply(open("txt", None)), Ok(true));
+        assert_eq!(s.apply(open("txt", None)), Ok(false));
+        assert_eq!(s.choice(b"txt"), None);
+        assert_eq!(s.choice(b"md"), Some(&b"Edit"[..]));
+    }
+
+    #[test]
+    fn choices_bound_and_one_block() {
+        let mut s = Settings {
+            offset: -720,
+            ..Settings::default()
+        };
+        let app = "A".repeat(app::NAME_MAX);
+        for i in 0..CHOICES_MAX {
+            let e = format!("{i:08}");
+            assert_eq!(s.apply(open(&e, Some(&app))), Ok(true));
+        }
+        let before = s.clone();
+        assert_eq!(s.apply(open("zz", Some("Pad"))), Err(E_LIMIT));
+        assert_eq!(s, before);
+        // Replacing or clearing a kept choice is no new one.
+        assert_eq!(s.apply(open("00000000", Some("Pad"))), Ok(true));
+        let file = s.encode();
+        assert!(file.len() <= BLOCK, "{}", file.len());
+        assert_eq!(super::load(&file), s);
+        // No proper prefix of the file is settings, nor one with a choice too many.
+        for n in 0..file.len() {
+            assert_eq!(super::load(&file[..n]), Settings::default(), "{n}");
+        }
+        let extra = [HEADER, b"open.zz=Pad\n", &file[HEADER.len()..]].concat();
+        assert_eq!(super::load(&extra), Settings::default());
+    }
+
+    #[test]
+    fn versioned_choices_strict() {
+        let ok = b"settings=1\nopen.md=Edit\nutc_offset_minutes=60\n";
+        assert_eq!(super::load(ok).choice(b"md"), Some(&b"Edit"[..]));
+        for bad in [
+            // after the offset, out of order, repeated, cleared, or malformed
+            &b"settings=1\nutc_offset_minutes=60\nopen.md=Edit\n"[..],
+            b"settings=1\nopen.txt=Pad\nopen.md=Edit\nutc_offset_minutes=60\n",
+            b"settings=1\nopen.md=Edit\nopen.md=Pad\nutc_offset_minutes=60\n",
+            b"settings=1\nopen.md=\nutc_offset_minutes=60\n",
+            b"settings=1\nopen.MD=Edit\nutc_offset_minutes=60\n",
+            b"settings=1\nother=1\nutc_offset_minutes=60\n",
+            b"settings=1\n\nutc_offset_minutes=60\n",
+        ] {
+            assert_eq!(super::load(bad), Settings::default(), "{bad:?}");
+        }
+        // GUI16 files keep only their offset.
+        let legacy = super::load(b"open.md=Edit\nutc_offset_minutes=60\n");
+        assert_eq!((legacy.offset, legacy.choice(b"md")), (60, None));
+    }
 
     #[test]
     fn root_growth_admission() {
@@ -140,7 +406,7 @@ mod tests {
 
     #[test]
     fn gui16_control() {
-        assert_eq!(super::load(b"utc_offset_minutes=780"), 780);
+        assert_eq!(super::load(b"utc_offset_minutes=780").offset, 780);
     }
 
     #[test]
@@ -156,7 +422,7 @@ mod tests {
     #[test]
     fn reject_duplicate() {
         assert_eq!(
-            super::load(b"utc_offset_minutes=780\nutc_offset_minutes=1"),
+            super::load(b"utc_offset_minutes=780\nutc_offset_minutes=1").offset,
             0
         );
     }
@@ -164,7 +430,7 @@ mod tests {
     #[test]
     fn bounds_and_round_trip() {
         let longest = b"utc_offset_minutes=000000000840\n";
-        assert_eq!(longest.len(), SETTINGS_MAX);
+        assert_eq!(longest.len(), OFFSET_MAX);
         assert_eq!(parse(longest), Ok(840));
         assert_eq!(load(b""), 0);
         assert_eq!(load(b"settings=2\nutc_offset_minutes=60\n"), 0);
@@ -184,7 +450,7 @@ mod tests {
             assert_eq!(parse(line.as_bytes()), Err(E_INVAL));
             assert_eq!(load(line.as_bytes()), 0);
         }
-        assert_eq!(parse(&[0; SETTINGS_MAX + 1]), Err(E_LIMIT));
+        assert_eq!(parse(&[0; OFFSET_MAX + 1]), Err(E_LIMIT));
         assert_eq!(parse(b"utc_offset_minutes=+60\r\n"), Ok(60));
     }
 }
