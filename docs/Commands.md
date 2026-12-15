@@ -767,7 +767,17 @@ instructions. Keep the prompt private. The Windows hooks resolve scripts from th
 `origin/main`. If the revision or checker cannot be read, the hook can pass
 without checking. Verify the revision directly before merging in that case.
 
+## Verification lanes
+
+Under the dispatch lock, import `verification` from the trusted main checkout's `tools/scripts` in the coordinator's ledger update. After assigning the primary lane for final validation, call `second = verification.spare(ledger, primary, request)` with the primary lane name and its fresh request ID. Save once with `ledger_io.save_ledger`. A returned name reserves that lane for the same owner. `None` means use one lane. A stale grant raises an error. Reconcile the ledger before retrying. Before freeing the primary, call the same function with `release=True` in that update. Never infer a grant from idle processes.
+
+Pass `TOS_KERNEL_JOBS=2` and `TOS_SUITE_JOBS=2` for a double grant, otherwise set both to 1. Keep `CARGO_BUILD_JOBS=4`. Run the selected commands separately. The full kernel gate serializes six fault builds, then schedules machine, jobs and debugger boots with isolated arguments and run directories. Cargo and shared artifact preparation stay serialized. NVMe selector builds stay single lane. Smoke and typing diagnostics stay serial. After failure let admitted boots finish and inspect the failed case's own record.
+
+Each full run prints a fresh `target/verification/kernel-*.jsonl` path. Each completed case records its name, UTC start, seconds waiting from matrix submission (including prerequisites), elapsed seconds including preparation, result and run directory when available. Missing rows after interruption are unverified. Overlapping durations do not add up to wall time. Run `py -I tools/scripts/test_verification.py` for host coverage.
+
 ## Focused checks
+
+Before requesting review, exercise a successful control and the most relevant rejection on the same build. For mutations, verify the old state survives interruption and stale input. For directory operations, check malformed ancestors and mismatched parent and child metadata. For UI assertions, replay a wrong page, stale value or truncated capture and require rejection. Include the actual observed results and any untested cases in the focused evidence. Reuse valid captures and host fixtures.
 
 1. During edits, pass a repository-relative path to `--focus` or omit paths for the branch. The command prints suggestions. Pick the smallest check that exercises the change. For host code, narrow the suggested crate test by test name and check that it ran at least one test.
 2. Exercise the feature when it works. Use the relevant scenario from this guide. A WHPX smoke boot checks desktop startup, terminal input and the timer bounds. It omits the other machines, fault injections, jobs and debugger.

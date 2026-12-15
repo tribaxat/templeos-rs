@@ -67,7 +67,7 @@ def gated(path):
 HOST = ('holyc/', 'klib/', 'hcbindgen/', 'Cargo.')   # what `cargo test` and the host clippy line cover
 # What ends up in the booted kernel or its RAM disk, and what the three kernel gates import or run.
 BOOTED = HOST + ('kernel/', 'patches/') + tuple('tools/scripts/' + s for s in (
-    'run_kernel.py', 'guest_events.py', 'tos_ref.py', 'mkimage.py', 'redsea_', 'gen.sh', 'probes/', 'test_jobs.HC',
+    'run_kernel.py', 'verification.py', 'guest_events.py', 'tos_ref.py', 'mkimage.py', 'redsea_', 'gen.sh', 'probes/', 'test_jobs.HC',
     'test_kernel.py', 'test_kernel_ref.py', 'test_kernel_diff.py'))
 # What AD17's guest build runs (docs/AD17-Build.md): a change to any of it runs both of its QEMU tests.
 AD17 = ('wasirt/', 'tools/apps/build.rs', 'tools/apps/relay.rs', 'tools/apps/wasi.rs', 'tools/sdk/',
@@ -659,7 +659,9 @@ def test():
     both = gates(['tools/scripts/run_kernel.py', 'tools/scripts/test_run_kernel.py', 'tools/scripts/test_kernel.py'])
     # Each command once; test_dev_recovery.py imports test_run_kernel.py.
     run = kernel + ['py -I tools/scripts/test_run_kernel.py', 'py -I tools/scripts/test_dev_recovery.py']
-    assert both[-5:] == run
+    verification = 'py -I tools/scripts/test_verification.py'
+    assert both[-6:] == run + [verification]
+    assert gates(['tools/scripts/verification.py'])[-4:] == kernel + [verification]
     assert gates(['.gitignore'])[-3:] == kernel
     assert gates(['holyc/tests/diff.rs']) == ['cargo fmt', 'cargo clippy --all-targets', 'cargo test']
     assert gates(['holyc/tests/diff/New.HC'])[-3:] == kernel

@@ -45,6 +45,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -495,9 +496,12 @@ def build_kernel(cmd, manifest, boot_efi, batch):
     build['kernel_sha256'] = sha256(boot_efi)
 
 
+_prepare = threading.Lock()  # Cargo, shared batch and PID-named image cache, never the VM
+
+
 def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shots=None, image=None, replay=None,
         esp=True, boot_profile=None, boot_display=None, boot_fonts=None, install_profile=None, selector=False,
-        finish_after=None, batch=None, ps2_flow=False):
+        finish_after=None, batch=None, ps2_flow=False, qemu_args=None, record=None):
     """Boots the kernel and returns its serial log. `keys` is typed once the log holds the line ready[0]
     ready[1] times and, for the stage "prompt", the line "Adam serves" (StartOS.HC has finished); in
     `keys`, byte 0x14 is <CTRL-ALT-T>, after which typing waits for one more ready[0], the new
@@ -527,6 +531,7 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
     esp False, so a test can compare it with an installed disk.
     With finish_after, take the last shot after all input and the screen hash following that exact log
     line. A missing frame fails at the deadline. A batch holds one built kernel for a fixed test matrix.
+    qemu_args overrides TOS_QEMU_ARGS for one boot. record receives the run directory.
     A failure at any stage is recorded in run.json before it is raised."""
     # Paths are relative to the repository root: QEMU's fat: drive mishandles a drive-letter colon.
     started = time.time()
@@ -537,7 +542,10 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
                 'started': datetime.datetime.now().isoformat(timespec='seconds')}
     p, stage = None, 'record'
     try:
-        manifest.update(source=source(abs_dir), toolchain=toolchain())
+        if record is not None:
+            record['run'] = run_dir
+        with _prepare:
+            manifest.update(source=source(abs_dir), toolchain=toolchain())
         if replay:
             stage = 'replay'
             old = replay_inputs(replay, abs_dir, manifest)
@@ -563,7 +571,8 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
                 cmd.append('--release')
             manifest['build'] = {'command': cmd[1:], 'profile': profile, 'env': env}
             write_manifest(run_dir, manifest)
-            build_kernel(cmd, manifest, boot_efi, batch)
+            with _prepare:
+                build_kernel(cmd, manifest, boot_efi, batch)
             stage = 'inputs'
             if selector or env['KERNEL_NVME'] == 'qemu':
                 stage = 'build'
@@ -584,7 +593,8 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
                 shutil.copyfile(boot_efi, os.path.join(abs_dir, 'kernel.efi'))
                 shutil.copyfile(built_select, boot_efi)
                 manifest['selector'] = {'command': cmd[1:], 'sha256': sha256(boot_efi)}
-            manifest['image'] = image_into(os.path.join(abs_dir, 'esp/TempleOS.IMG'), image)
+            with _prepare:
+                manifest['image'] = image_into(os.path.join(abs_dir, 'esp/TempleOS.IMG'), image)
             manifest['image']['sha256'] = sha256(os.path.join(abs_dir, 'esp/TempleOS.IMG'))
             if test:
                 with open(test, 'rb') as f:
@@ -626,7 +636,8 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
             if shot:
                 keys = None if keys is REBOOT else keys
             code, template = CODE, VARS_TEMPLATE
-            extra, debug_exit = os.environ.get('TOS_QEMU_ARGS', '').split(), not shot
+            extra = (os.environ.get('TOS_QEMU_ARGS', '') if qemu_args is None else qemu_args).split()
+            debug_exit = not shot
             manifest['firmware'] = {'code': code, 'code_sha256': sha256(code),
                                     'vars_template': template, 'vars_sha256': sha256(template)}
         # A fresh variable store each run: a boot order saved under one machine type sends another to the EFI shell.
