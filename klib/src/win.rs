@@ -86,9 +86,6 @@ pub const EVENT_SIZE: usize = 16;
 /// right edge and top.
 const CLOSE: i64 = 18;
 const CLOSE_GAP: i64 = 3;
-/// The close button under the pointer, and the maximise or minimise button under it.
-const CLOSE_HOT: u32 = 0xC4_2B1C;
-const BUTTON_HOT: u32 = 0x55_6380;
 /// Milliseconds and logical pixels within which a second press on a title bar is a double
 /// click (GUI5).
 const DOUBLE_MS: u64 = 500;
@@ -212,16 +209,6 @@ pub const GLOBAL_KEYS: &[(u32, u32, Act)] = &[
     (0, K_PRINT, Act::Screenshot),
     (ALT, K_PRINT, Act::WindowShot),
 ];
-
-/// The palette of docs/AD12-Look.md: the frames, title bars and title text of the focused
-/// window and of the others, the desk's gradient from top to bottom, and the panel.
-const FRAME_ON: u32 = 0x2E_3546;
-const BAR_ON: u32 = 0x3B_4560;
-const FRAME: u32 = 0x24_2934;
-const IDLE_BAR: u32 = 0x2A_303B;
-const DESK_TOP: u32 = 0x33_4766;
-const DESK_BOTTOM: u32 = 0x0F_131B;
-const PANEL_BG: u32 = 0x16_1A22;
 
 /// The panel's height at the bottom of the screen.
 pub const PANEL: i64 = 28;
@@ -1522,8 +1509,8 @@ impl Desk {
             _ => None,
         };
         self.draw_box(s, look, (0, self.h - PANEL, self.w, PANEL), |c| {
-            c.fill(Rect::new(0, 0, self.w, PANEL), PANEL_BG);
-            c.fill(Rect::new(0, 0, self.w, 1), ui::EDGE);
+            c.fill(Rect::new(0, 0, self.w, PANEL), ui::pal().panel_bg);
+            c.fill(Rect::new(0, 0, self.w, 1), ui::pal().edge);
             ui::button(c, self.element(0), b"Apps", at == Some(0), true);
             for (i, &(slot, _)) in tasks.iter().take(layout.visible).enumerate() {
                 let r = self.element(i + 1);
@@ -1538,7 +1525,7 @@ impl Desk {
                 if self.focus.map(|s| self.root(s)) == Some(slot) {
                     // The window with the keyboard focus: a bar under its task's name.
                     let (x, _, w, _) = r.parts();
-                    c.fill(Rect::new(x + 10, PANEL - 3, w - 20, 2), ui::FOCUS);
+                    c.fill(Rect::new(x + 10, PANEL - 3, w - 20, 2), ui::pal().focus);
                 }
             }
             if n > layout.visible {
@@ -1551,7 +1538,7 @@ impl Desk {
                     (PANEL - LINE) / 2,
                     warning,
                     warning.len(),
-                    ui::FG,
+                    ui::pal().fg,
                 );
             }
             if let Some(d) = self.clock {
@@ -1589,8 +1576,8 @@ impl Desk {
         let rows = if alerts { self.alert_rows() } else { 3 };
         if alerts && let Some(p) = self.popup() {
             self.draw_box(s, look, p, |c| {
-                c.chrome(Rect::new(0, 0, p.2, p.3), ui::BG, false);
-                c.text(12, 10, b"Notifications", 16, ui::FG);
+                c.chrome(Rect::new(0, 0, p.2, p.3), ui::pal().bg, false);
+                c.text(12, 10, b"Notifications", 16, ui::pal().fg);
                 ui::button(
                     c,
                     silence_button(),
@@ -1609,12 +1596,12 @@ impl Desk {
                 break;
             };
             self.draw_box(s, look, (x, top, w, ALERT_ROW - 2), |c| {
-                c.chrome(Rect::new(0, 0, w, ALERT_ROW - 2), ui::BG, false);
+                c.chrome(Rect::new(0, 0, w, ALERT_ROW - 2), ui::pal().bg, false);
                 let inset = 10.min((w - n.title.len() as i64 * look::CELL) / 2);
-                c.mono(inset, 3, &n.title, crate::app::NAME_MAX, ui::FOCUS);
+                c.mono(inset, 3, &n.title, crate::app::NAME_MAX, ui::pal().focus);
                 let (first, second) = alert_lines(&n.body);
-                c.mono(10, 3 + LINE, first, ALERT_COLS, ui::FG);
-                c.mono(10, 3 + 2 * LINE, second, ALERT_COLS, ui::FG);
+                c.mono(10, 3 + LINE, first, ALERT_COLS, ui::pal().fg);
+                c.mono(10, 3 + 2 * LINE, second, ALERT_COLS, ui::pal().fg);
             });
         }
         if alerts {
@@ -1623,8 +1610,8 @@ impl Desk {
         let Some(p) = self.popup() else { return };
         if let Some(selected) = self.switching {
             self.draw_box(s, look, p, |c| {
-                c.chrome(Rect::new(0, 0, p.2, p.3), ui::BG, false);
-                c.text(12, 3, b"Windows", 12, ui::DIM);
+                c.chrome(Rect::new(0, 0, p.2, p.3), ui::pal().bg, false);
+                c.text(12, 3, b"Windows", 12, ui::pal().dim);
                 let rows = self.switch_rows();
                 let at = self.mru().position(|s| s == selected).unwrap_or(0);
                 let first = (at + 1).saturating_sub(rows);
@@ -1634,31 +1621,31 @@ impl Desk {
                     };
                     let y = HEADER + (LINE + 4) * i as i64;
                     if slot == selected {
-                        c.fill(Rect::new(6, y, p.2 - 12, LINE + 4), ui::SEL);
+                        c.fill(Rect::new(6, y, p.2 - 12, LINE + 4), ui::pal().sel);
                     }
                     let mut buf = [0; 32];
                     let cols = ((p.2 - 24) / look::CELL).max(0) as usize;
                     let label = win.shown(&mut buf);
                     if win.minimised {
-                        c.text(p.2 - 100, y + 2, b"Minimised", 10, ui::DIM);
+                        c.text(p.2 - 100, y + 2, b"Minimised", 10, ui::pal().dim);
                     }
                     c.text(
                         12,
                         y + 2,
                         label,
                         cols.saturating_sub(if win.minimised { 12 } else { 0 }),
-                        ui::FG,
+                        ui::pal().fg,
                     );
                 }
             });
         } else if matches!(self.chrome, Some(Chrome::Launcher | Chrome::More)) {
             self.draw_box(s, look, p, |c| {
-                c.chrome(Rect::new(0, 0, p.2, p.3), ui::BG, false);
+                c.chrome(Rect::new(0, 0, p.2, p.3), ui::pal().bg, false);
                 if self.chrome == Some(Chrome::More) {
-                    c.text(8, 3, b"More windows", 24, ui::DIM);
+                    c.text(8, 3, b"More windows", 24, ui::pal().dim);
                     self.more.draw(c, true);
                 } else {
-                    c.text(8, 3, b"Applications", 24, ui::DIM);
+                    c.text(8, 3, b"Applications", 24, ui::pal().dim);
                     self.launcher.draw(c, true);
                 }
             });
@@ -1666,7 +1653,7 @@ impl Desk {
             && let Some(d) = self.clock
         {
             self.draw_box(s, look, p, |c| {
-                c.chrome(Rect::new(0, 0, p.2, p.3), ui::BG, false);
+                c.chrome(Rect::new(0, 0, p.2, p.3), ui::pal().bg, false);
                 let months = [
                     "January",
                     "February",
@@ -1682,21 +1669,21 @@ impl Desk {
                     "December",
                 ];
                 let title = alloc::format!("{} {}", months[usize::from(d.month - 1)], d.year);
-                c.text(14, 8, title.as_bytes(), 24, ui::FG);
+                c.text(14, 8, title.as_bytes(), 24, ui::pal().fg);
                 for (col, name) in [b"Su", b"Mo", b"Tu", b"We", b"Th", b"Fr", b"Sa"]
                     .iter()
                     .enumerate()
                 {
-                    c.mono(16 + col as i64 * 32, 32, *name, 2, ui::DIM);
+                    c.mono(16 + col as i64 * 32, 32, *name, 2, ui::pal().dim);
                 }
                 for day in 1..=d.days {
                     let cell = i64::from(d.first + day - 1);
                     let (x, y) = (16 + cell % 7 * 32, 54 + cell / 7 * 23);
                     let fg = if day == d.day {
-                        c.fill(Rect::new(x - 5, y - 2, 26, 20), ui::FOCUS);
-                        ui::BG
+                        c.fill(Rect::new(x - 5, y - 2, 26, 20), ui::pal().focus);
+                        ui::pal().bg
                     } else {
-                        ui::FG
+                        ui::pal().fg
                     };
                     let digits = [b'0' + day / 10, b'0' + day % 10];
                     if day < 10 {
@@ -1709,20 +1696,20 @@ impl Desk {
         } else if self.chrome == Some(Chrome::Keys) {
             // Drawn from the table itself, so the list cannot go stale (GUI23).
             self.draw_box(s, look, p, |c| {
-                c.chrome(Rect::new(0, 0, p.2, p.3), ui::BG, false);
-                c.text(12, 3, b"Keys", 24, ui::DIM);
+                c.chrome(Rect::new(0, 0, p.2, p.3), ui::pal().bg, false);
+                c.text(12, 3, b"Keys", 24, ui::pal().dim);
                 for (i, &(mods, code, act)) in GLOBAL_KEYS.iter().enumerate() {
                     let y = HEADER + LINE * i as i64;
-                    c.text(12, y, &key_name(mods, code), KEY_COLS, ui::FOCUS);
+                    c.text(12, y, &key_name(mods, code), KEY_COLS, ui::pal().focus);
                     let x = 12 + (KEY_COLS as i64 + 1) * look::CELL;
-                    c.text(x, y, act.label(), LABEL_COLS, ui::FG);
+                    c.text(x, y, act.label(), LABEL_COLS, ui::pal().fg);
                 }
             });
         } else {
             self.draw_box(s, look, p, |c| {
-                c.chrome(Rect::new(0, 0, p.2, p.3), ui::BG, false);
+                c.chrome(Rect::new(0, 0, p.2, p.3), ui::pal().bg, false);
                 for (i, line) in AGENT_TEXT.iter().enumerate() {
-                    c.text(10, 6 + LINE * i as i64, line, 30, ui::FG);
+                    c.text(10, 6 + LINE * i as i64, line, 30, ui::pal().fg);
                 }
                 ui::button(c, agent_close(), b"Close", true, true);
             });
@@ -1747,7 +1734,7 @@ impl Desk {
         if w == 0 || px.try_reserve_exact(w * h).is_err() {
             return;
         }
-        px.resize(w * h, ui::BG);
+        px.resize(w * h, ui::pal().bg);
         if let Some(c) = Canvas::new(&mut px, w) {
             f(&mut c.styled(look, k));
         }
@@ -1994,11 +1981,13 @@ impl Desk {
     }
 
     /// One coalesced wakeup per window, independent of the input queue's
-    /// reservations for button releases, focus, resize and close.
+    /// reservations for button releases, focus, resize and close. The whole desk repaints, in
+    /// case the theme changed (GUI33).
     pub fn settings_changed(&mut self) {
         for w in self.wins.iter_mut().flatten() {
             w.settings_pending = true;
         }
+        self.damage((0, 0, self.w, self.h));
     }
 
     /// The next event of `slot`'s queue.
@@ -2835,9 +2824,16 @@ impl Desk {
         }
         s.set_clip(Some(a));
         // The desk: a gradient from top to bottom, one colour a line.
+        let pal = ui::pal();
         for row in a.y0..a.y1 {
             let t = (row * 255 / sh.max(1) as usize) as u8;
-            s.fill(0, row as i64, sw, 1, look::mix(DESK_TOP, DESK_BOTTOM, t));
+            s.fill(
+                0,
+                row as i64,
+                sw,
+                1,
+                look::mix(pal.desk_top, pal.desk_bottom, t),
+            );
         }
         let mut look = core::mem::take(&mut self.look);
         self.draw_windows(s, &mut look, a);
@@ -2882,15 +2878,15 @@ impl Desk {
             // accent line under the title bar, so it differs in shape as well as colour.
             let on = self.focus == Some(slot);
             let (frame, bar, fg) = if on {
-                (FRAME_ON, BAR_ON, ui::FG)
+                (ui::pal().frame_on, ui::pal().bar_on, ui::pal().fg)
             } else {
-                (FRAME, IDLE_BAR, ui::DIM)
+                (ui::pal().frame, ui::pal().idle_bar, ui::pal().dim)
             };
             look::shadow(s, p, SHADOW * k, 2 * k);
             look.round(s, p, RADIUS * k, frame, true, true);
             look.round(s, (p.0, p.1, p.2, TITLE * k), RADIUS * k, bar, true, false);
             if on {
-                s.fill(p.0, p.1 + (TITLE - 1) * k, p.2, k, ui::FOCUS);
+                s.fill(p.0, p.1 + (TITLE - 1) * k, p.2, k, ui::pal().focus);
             }
             let mut buf = [0u8; 32];
             let at = (x + 12, y + (TITLE - LINE) / 2);
@@ -2921,13 +2917,13 @@ impl Desk {
             // lighter square.
             let lit = |b: Option<(i64, i64, i64, i64)>| b.is_some_and(|b| hot == Some((slot, b)));
             for (bx, by, bw, _) in [max, min].into_iter().flatten().filter(|&b| lit(Some(b))) {
-                s.fill(bx * k, by * k, bw * k, bw * k, BUTTON_HOT);
+                s.fill(bx * k, by * k, bw * k, bw * k, ui::pal().button_hot);
             }
             // The close button: a cross.
             if let Some((bx, by, bw, _)) = close {
                 let (bx, by, bw) = (bx * k, by * k, bw * k);
                 let fg = if lit(close) {
-                    s.fill(bx, by, bw, bw, CLOSE_HOT);
+                    s.fill(bx, by, bw, bw, ui::pal().close_hot);
                     0xFF_FFFF
                 } else {
                     fg
@@ -3126,6 +3122,17 @@ fn title_text(buf: &mut [u8; 32], id: u32, owner: u32) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::DARK;
+    // Tests draw in the default dark theme (GUI33).
+    const FRAME_ON: u32 = DARK.frame_on;
+    const BAR_ON: u32 = DARK.bar_on;
+    const FRAME: u32 = DARK.frame;
+    const IDLE_BAR: u32 = DARK.idle_bar;
+    const DESK_TOP: u32 = DARK.desk_top;
+    const DESK_BOTTOM: u32 = DARK.desk_bottom;
+    const PANEL_BG: u32 = DARK.panel_bg;
+    const CLOSE_HOT: u32 = DARK.close_hot;
+    const BUTTON_HOT: u32 = DARK.button_hot;
     use alloc::vec;
 
     fn switch(d: &mut Desk, mods: u32) {
@@ -3855,6 +3862,40 @@ mod tests {
         assert_eq!(input.last(), Some(&Event::Close));
         assert!(!input.contains(&Event::Settings));
         assert_eq!(Event::Settings.record(), 7u128.to_le_bytes());
+    }
+
+    /// A theme change repaints the whole desk in the new palette at either scale (GUI33).
+    #[test]
+    fn theme_change_repaints_desk() {
+        for k in [1, 2] {
+            let (w, h) = (640 * k, 480 * k);
+            let mut d = Desk::new(w, h, k);
+            let a = d.create(1, 200, 100).unwrap();
+            put(&mut d, a, 40, 40);
+            let mut px = vec![0; w * h];
+            let mut s = Surface::new(w, h, w, true, &mut px).unwrap();
+            d.compose(&mut s).unwrap();
+            assert_eq!(d.compose(&mut s), None);
+            events(&mut d, a);
+            let p = ui::palette(ui::Theme::Light, ui::Accent::Purple);
+            ui::set_theme(ui::Theme::Light, ui::Accent::Purple);
+            d.settings_changed();
+            let area = d.compose(&mut s).unwrap();
+            ui::set_theme(ui::Theme::Dark, ui::Accent::Blue);
+            assert_eq!((area.x0, area.y0, area.x1, area.y1), (0, 0, w, h));
+            assert_eq!(s.get(w - 1, 0), p.desk_top);
+            assert_eq!(s.get(w - 1, h - 1), p.panel_bg);
+            let bar = ((40 + 4) * k, (40 + TITLE as usize - 4) * k);
+            assert_eq!(s.get(bar.0, bar.1), p.bar_on);
+            let line = (40 + TITLE as usize - 1) * k;
+            assert_eq!(s.get(bar.0, line), p.focus);
+            assert_eq!(events(&mut d, a), [Event::Settings]);
+            // Back in dark, a full repaint matches the palette from before themes.
+            d.settings_changed();
+            d.compose(&mut s).unwrap();
+            assert_eq!(s.get(w - 1, h - 1), PANEL_BG);
+            assert_eq!(s.get(bar.0, bar.1), BAR_ON);
+        }
     }
 
     /// A full queue keeps the last size and every focus change; old input makes room.

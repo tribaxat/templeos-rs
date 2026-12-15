@@ -545,7 +545,7 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
     log_counts("start");
     workspace::refresh_apps();
     let s = settings::load(&read_file(settings::PATH, settings::FILE_MAX).unwrap_or_default());
-    window::apply_settings(s.offset, false);
+    window::apply_settings(&s, false);
     state().settings = s;
     let k = state();
     match load(k, 0, None, 0, [0; 4], vm::PROC_FRAMES) {
@@ -2072,7 +2072,7 @@ fn settings_write(ptr: u64, len: u64) -> Result<i64, i64> {
         // `change` admitted only printable ASCII and a line end.
         let line = core::str::from_utf8(line.trim_ascii_end()).unwrap_or("?");
         log!("settings set {line}");
-        window::apply_settings(new.offset, true);
+        window::apply_settings(&new, true);
         state().settings = new;
     }
     Ok(0)

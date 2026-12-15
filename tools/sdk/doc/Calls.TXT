@@ -73,10 +73,13 @@ granted the right), 47 process_grant. 41 is not assigned.
 56   settings_read(buf)     all apps, including confined. Returns bytes copied, E_LIMIT
                             for short output. One utc_offset_minutes=N line with LF.
      settings_get(key, buf) the same with a key: open.<ending> gives open.<ending>=<app>
-                            with LF, E_NOENT when unset, E_INVAL for another key.
+                            with LF, E_NOENT when unset. Keys theme and accent return
+                            their effective key=value lines with LF, including defaults.
+                            E_INVAL for another key.
 57   settings_write(line)   unconfined holder of process_grant right 4 only (E_RIGHTS).
                             At most 64 bytes, optional LF or CRLF:
-                            utc_offset_minutes=N, decimal -720 through 840, or
+                            utc_offset_minutes=N, decimal -720 through 840,
+                            theme=dark|light|high-contrast, accent=blue|green|orange|purple, or
                             open.<ending>=<app> (ending 1-8 of a-z 0-9), the application
                             for a file ending several open; open.<ending>= clears it.
                             At most 8 choices (E_LIMIT for a ninth).

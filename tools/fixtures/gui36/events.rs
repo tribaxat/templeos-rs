@@ -6,6 +6,7 @@ pub const EV_KEY: u32 = 1;
 pub const EV_POINTER: u32 = 2;
 pub const EV_RESIZE: u32 = 4;
 pub const EV_CLOSE: u32 = 5;
+pub const EV_SETTINGS: u32 = 7;
 pub use sys::E_INVAL;
 
 #[derive(Default)]
@@ -16,6 +17,8 @@ struct Desk {
     error: Option<i64>,
     frames: Vec<Vec<u32>>,
     status: Vec<String>,
+    /// One pair of settings per refresh, then dark.
+    settings: VecDeque<&'static [u8]>,
 }
 thread_local! {static DESK: RefCell<Desk> = RefCell::default();}
 
@@ -45,6 +48,23 @@ pub fn log_read(out: &mut [u8], _: u64) -> i64 {
     out[..bytes.len()].copy_from_slice(&bytes);
     2
 }
+pub fn settings_get(key: &[u8], out: &mut [u8]) -> i64 {
+    let pair = DESK.with_borrow_mut(|d| {
+        if key == b"theme" {
+            d.settings.front().copied()
+        } else {
+            d.settings.pop_front()
+        }
+    });
+    let Some(text) = pair.and_then(|p| {
+        p.split_inclusive(|&b| b == b'\n')
+            .find(|l| l.starts_with(key))
+    }) else {
+        return -9;
+    };
+    out[..text.len()].copy_from_slice(text);
+    text.len() as i64
+}
 pub fn debug(msg: &[u8]) {
     DESK.with_borrow_mut(|d| d.status.push(String::from_utf8_lossy(msg).into_owned()));
 }
@@ -62,9 +82,15 @@ pub fn window_draw(_: u64, _: u32, _: u32, w: u32, px: &[u32]) -> i64 {
 }
 
 fn run(error: Option<i64>, events: &[[u32; 4]]) -> (u32, Desk) {
+    run_with(error, events, &[])
+}
+
+// The palette is one per process: test_gui36_log.py runs these tests on one thread.
+fn run_with(error: Option<i64>, events: &[[u32; 4]], settings: &[&'static [u8]]) -> (u32, Desk) {
     DESK.set(Desk {
         error,
         events: events.iter().copied().collect(),
+        settings: settings.iter().copied().collect(),
         ..Desk::default()
     });
     let result = crate::main();
@@ -132,4 +158,22 @@ fn usable_minimum() {
     assert!(frame[84 * 616..].contains(&0xff9988));
     assert!(frame[52 * 616..84 * 616].contains(&ui::FG));
     assert_eq!(d.status.last().unwrap(), "logs page 1 matches 2");
+}
+
+#[test]
+fn theme_change_repaints() {
+    // The start reads dark; event 7 rereads light, then dark again (GUI33).
+    let light: &[u8] = b"theme=light\naccent=green\nutc_offset_minutes=0\n";
+    let set = [EV_SETTINGS, 0, 0, 0];
+    let dark: &[u8] = b"utc_offset_minutes=0\n";
+    let (exit, d) = run_with(None, &[set, set, set, CLOSE], &[dark, light, light, dark]);
+    assert_eq!(exit, 0);
+    let p = ui::palette(ui::Theme::Light, ui::Accent::Green);
+    // An unchanged theme draws nothing new.
+    assert_eq!(d.frames.len(), 3);
+    assert_eq!(d.frames[0][0], ui::BG);
+    assert_eq!(d.frames[1][0], p.bg);
+    assert!(d.frames[1].contains(&p.field) && !d.frames[1].contains(&ui::FG));
+    assert_eq!(d.frames[2], d.frames[0]);
+    assert_eq!(ui::pal(), ui::DARK);
 }

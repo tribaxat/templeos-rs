@@ -23,6 +23,7 @@ fn main() -> u32 {
     let Ok(h) = window_create(620, 394) else {
         return 1;
     };
+    ui::load_theme(settings_get);
     window_title(h, b"Install TempleOS");
     let mut input = [0; CHUNK];
     let n = stdin(&mut input);
@@ -41,29 +42,29 @@ fn main() -> u32 {
         include_bytes!("../fonts/Mono.TTF"),
     );
     let (mut w, mut height) = (620usize, 394usize);
-    let mut pixels = vec![ui::BG; w * height];
+    let mut pixels = vec![ui::pal().bg; w * height];
     let mut selected = None;
     let mut profile = 0u8;
     let mut pressed = false;
     let mut status = "Select a blank NVMe disk by number.";
     let mut done = false;
     loop {
-        pixels.fill(ui::BG);
+        pixels.fill(ui::pal().bg);
         let Some(c) = Canvas::new(&mut pixels, w) else {
             return 1;
         };
         let mut c = c.styled(&mut look, 1);
         let cols = w.saturating_sub(32) / 8;
-        c.text(16, 12, b"NVMe disks", cols, ui::FG);
+        c.text(16, 12, b"NVMe disks", cols, ui::pal().fg);
         let row_rect = |i: usize| Rect::new(16, 40 + 24 * i as i64, w as i64 - 32, 24);
         for (i, row) in rows.iter().enumerate() {
             let r = row_rect(i);
             c.fill(
                 r,
                 if selected == Some(i) {
-                    ui::SEL
+                    ui::pal().sel
                 } else {
-                    ui::FIELD
+                    ui::pal().field
                 },
             );
             c.text(
@@ -72,14 +73,14 @@ fn main() -> u32 {
                 row,
                 cols.saturating_sub(2),
                 if row.ends_with(b"  blank") {
-                    ui::FG
+                    ui::pal().fg
                 } else {
-                    ui::DIM
+                    ui::pal().dim
                 },
             );
         }
         let y = 56 + rows.len() as i64 * 24;
-        c.text(16, y, b"Default desktop", cols, ui::FG);
+        c.text(16, y, b"Default desktop", cols, ui::pal().fg);
         let buttons: [(u8, &[u8], bool); 4] = [
             (b'a', b"A   Adam", selected.is_some()),
             (b'e', b"E   Eve", selected.is_some()),
@@ -108,7 +109,7 @@ fn main() -> u32 {
         } else {
             format!("{status}")
         };
-        c.text(16, y + 76, message.as_bytes(), cols, ui::FG);
+        c.text(16, y + 76, message.as_bytes(), cols, ui::pal().fg);
         if window_draw(h, 0, 0, w as u32, &pixels) < 0 {
             return 1;
         }
@@ -124,9 +125,10 @@ fn main() -> u32 {
             };
             match ev[0] {
                 EV_CLOSE => return 0,
+                EV_SETTINGS if ui::load_theme(settings_get) => break 0,
                 EV_RESIZE => {
                     (w, height) = (ev[1] as usize, ev[2] as usize);
-                    pixels.resize(w * height, ui::BG);
+                    pixels.resize(w * height, ui::pal().bg);
                     break 0;
                 }
                 EV_KEY if ev[1] < 128 => break (ev[1] as u8).to_ascii_lowercase(),

@@ -651,7 +651,7 @@ impl Pane {
 
     fn draw(&mut self, h: u64, area: Rect, look: &mut Look, active: bool) {
         let (x, y, w, height) = area.parts();
-        let mut px = vec![ui::BG; (w * height) as usize];
+        let mut px = vec![ui::pal().bg; (w * height) as usize];
         let Some(canvas) = Canvas::new(&mut px, w as usize) else {
             return;
         };
@@ -659,7 +659,7 @@ impl Pane {
         self.term.draw(&mut c, false);
         let (width, high) = (self.size.0 as i64, self.size.1 as i64);
         let footer = Rect::new(4, high - 28, (width - 8).max(0), 24);
-        c.chrome(footer, ui::FIELD, active);
+        c.chrome(footer, ui::pal().field, active);
         let base = field_rect(self.size);
         let (_, _, fw, _) = base.parts();
         if let Some(s) = &mut self.search {
@@ -670,15 +670,15 @@ impl Pane {
             } else {
                 b"Find"
             };
-            c.mono(fw + 10, high - 24, label, 8, ui::FOCUS);
+            c.mono(fw + 10, high - 24, label, 8, ui::pal().focus);
             let preview = self.preview();
-            c.fill(Rect::new(4, high - 50, (width - 8).max(0), 20), ui::SEL);
+            c.fill(Rect::new(4, high - 50, (width - 8).max(0), 20), ui::pal().sel);
             c.mono(
                 8,
                 high - 48,
                 &preview,
                 ((width - 16) / 8).max(0) as usize,
-                ui::FG,
+                ui::pal().fg,
             );
         } else {
             // Keep the directory beside the draft even if output is scrolled away.
@@ -690,11 +690,11 @@ impl Pane {
             // At most fw / 3 + 12 <= fw pixels, so the field width stays at least 0.
             let shown = cwd.len().min((fw / 24) as usize);
             let inset = if shown == 0 { 0 } else { shown as i64 * 8 + 12 };
-            c.mono(9, high - 24, &cwd[cwd.len() - shown..], shown, ui::FOCUS);
+            c.mono(9, high - 24, &cwd[cwd.len() - shown..], shown, ui::pal().focus);
             self.field.r = Rect::new(4 + inset, high - 28, fw - inset, 24);
             self.field.draw(&mut c, active);
             let status = self.status();
-            c.mono(fw + 10, high - 24, status.as_bytes(), 12, ui::FG);
+            c.mono(fw + 10, high - 24, status.as_bytes(), 12, ui::pal().fg);
         }
         let r = window_draw(h, x as u32, y as u32, w as u32, &px);
         if r < 0 {
@@ -865,7 +865,7 @@ impl Desktop {
         let top = self.top();
         if top != 0 {
             let w = self.size.0;
-            let mut px = vec![ui::BG; w * top];
+            let mut px = vec![ui::pal().bg; w * top];
             if let Some(canvas) = Canvas::new(&mut px, w) {
                 let mut c = canvas.styled(look, 1);
                 let width = w / self.tabs.len();
@@ -884,9 +884,9 @@ impl Desktop {
                         alloc::string::String::from_utf8_lossy(cwd)
                     );
                     if i == self.current {
-                        c.fill(Rect::new(x, 0, width as i64, 24), ui::SEL);
+                        c.fill(Rect::new(x, 0, width as i64, 24), ui::pal().sel);
                     }
-                    c.mono(x, 4, label.as_bytes(), width / 8, ui::FG);
+                    c.mono(x, 4, label.as_bytes(), width / 8, ui::pal().fg);
                 }
                 window_draw(h, 0, 0, w as u32, &px);
             }
@@ -903,6 +903,7 @@ fn main() -> u32 {
     let Ok(h) = window_create(W as u64, H as u64) else {
         return 1;
     };
+    ui::load_theme(settings_get);
     let mut look = Look::new(
         include_bytes!("../fonts/Sans.TTF"),
         include_bytes!("../fonts/Mono.TTF"),
@@ -928,6 +929,9 @@ fn main() -> u32 {
                             app.layout();
                         }
                         EV_CLOSE => app.quit(),
+                        EV_SETTINGS => {
+                            ui::load_theme(settings_get);
+                        }
                         _ => {}
                     }
                     dirty = true;

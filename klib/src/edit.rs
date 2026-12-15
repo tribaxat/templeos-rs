@@ -6,8 +6,8 @@
 //! `ui`, it needs only `alloc`, calls nothing and touches no hardware; an application includes
 //! it with `#[path]` beside `ui.rs` and `font.rs`, and performs what a key returns.
 use crate::ui::{
-    ALT, CTRL, Canvas, DIM, Edit, FG, FIELD, FOCUS, K_DOWN, K_LEFT, K_RIGHT, K_UP, PAD, ROW, Rect,
-    SEL, SHIFT, SUPER, wheel_top,
+    ALT, CTRL, Canvas, Edit, K_DOWN, K_LEFT, K_RIGHT, K_UP, PAD, ROW, Rect, SHIFT, SUPER, pal,
+    wheel_top,
 };
 use alloc::vec::Vec;
 use core::ops::Range;
@@ -527,7 +527,7 @@ impl TextArea {
     }
 
     pub fn draw(&self, c: &mut Canvas, focused: bool) {
-        c.chrome(self.r, FIELD, focused);
+        c.chrome(self.r, pal().field, focused);
         let (rx, ry, _, _) = self.r.parts();
         let (cols, sel) = (self.cols(), self.selection());
         let tx = rx + PAD + GUTTER as i64 * 8;
@@ -546,20 +546,20 @@ impl TextArea {
                     break;
                 }
             }
-            let fg = if li == cur_line { FG } else { DIM };
+            let fg = if li == cur_line { pal().fg } else { pal().dim };
             c.mono(rx + PAD + 1, y, &num, 5, fg);
             // The line's bytes from column `left`, and its line feed as one cell.
             let shown = (start + self.left..=end).take(cols);
             for (i, p) in shown.enumerate() {
                 let cx = tx + i as i64 * 8;
                 if sel.contains(&p) {
-                    c.fill(Rect::new(cx, y, 8, ROW), SEL);
+                    c.fill(Rect::new(cx, y, 8, ROW), pal().sel);
                 }
                 if p < end {
-                    c.mono(cx, y, &self.text[p..p + 1], 1, FG);
+                    c.mono(cx, y, &self.text[p..p + 1], 1, pal().fg);
                 }
                 if focused && p == self.cur {
-                    c.fill(Rect::new(cx, y, 1, ROW), FOCUS);
+                    c.fill(Rect::new(cx, y, 1, ROW), pal().focus);
                 }
             }
             if end == self.text.len() {
@@ -609,6 +609,7 @@ pub fn location(line: &[u8]) -> Option<(&[u8], u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::{DIM, FG, FIELD, FOCUS, SEL};
     use alloc::vec;
 
     fn area(text: &[u8]) -> TextArea {

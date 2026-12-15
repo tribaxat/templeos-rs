@@ -32,7 +32,8 @@ def host_tests():
     tests = OUT / 'logtest.exe'
     subprocess.run(['rustc', '--edition', '2024', '--test', ROOT / 'tools/apps/logview.rs',
                     '--extern', f'klib={libs["klib"]}', *deps, '-o', tests], check=True)
-    subprocess.run([tests], check=True)
+    # One thread: the palette (GUI33) is one per process, as on the guest.
+    subprocess.run([tests, '--test-threads=1'], check=True)
 
 
 def build():

@@ -484,13 +484,15 @@ pub fn settings_read(buf: &mut [u8]) -> i64 {
     sc(56, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0)
 }
 
-/// The line of one setting with LF, for the key `open.<ending>` the application chosen
+/// One line with LF. Keys theme and accent return their effective names.
+/// For the key `open.<ending>` the application chosen
 /// for that file ending (GUI32); E_NOENT when none is chosen. Returns bytes copied.
 pub fn settings_get(key: &[u8], buf: &mut [u8]) -> i64 {
     sc(56, buf.as_mut_ptr() as u64, buf.len() as u64, key.as_ptr() as u64, key.len() as u64)
 }
 
 /// Change one setting: utc_offset_minutes=N (minutes east of UTC, -720..=840),
+/// theme=dark|light|high-contrast, accent=blue|green|orange|purple,
 /// or open.<ending>=<app> to choose the application for a file ending that
 /// several open, open.<ending>= to clear the choice (GUI32, at most 8 kept).
 /// Requires writable journaled C. On E_RECOVERY reboot and reread after

@@ -511,6 +511,10 @@ py -I tools/scripts/test_gui28_settings.py
 # the settings' choice and its clearing, two editors of the opened file and the stored settings file. Exit 2 means
 # not run. The rules alone: cargo test -p klib --lib app settings
 py -I tools/scripts/test_gui32_open.py
+# GUI33 (#384). Three installed boots at scales 1, 2 and 1. Check rejected writes,
+# keyed appearance reads, the legacy offset read, a preserved file choice, event 7,
+# desk and panel pixels, the screen hash and the stored bytes.
+py -I tools/scripts/test_gui33_themes.py
 # GUI36 (#387). Use --host for the viewer and controlled window event tests alone.
 # The full run also installs a disposable desktop with a synthetic fault fixture,
 # launches Logs from Eve and the shell, and checks its initial filter and minimum

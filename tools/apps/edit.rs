@@ -243,6 +243,9 @@ impl App {
                 match ev[0] {
                     EV_RESIZE => self.resize(ev[1] as usize, ev[2] as usize),
                     EV_FOCUS => self.active = ev[1] == 1,
+                    EV_SETTINGS => {
+                        ui::load_theme(settings_get);
+                    }
                     _ => {}
                 }
             }
@@ -272,8 +275,8 @@ impl App {
                 return Err(E_INVAL);
             }
             let (w, h) = d.size();
-            px.resize((w * h) as usize, ui::BG);
-            px.fill(ui::BG);
+            px.resize((w * h) as usize, ui::pal().bg);
+            px.fill(ui::pal().bg);
             let mut c = Canvas::new(&mut px, w as usize)
                 .ok_or(E_INVAL)?
                 .styled(&mut self.look, 1);
@@ -575,7 +578,7 @@ impl App {
         }
     }
     fn draw(&mut self) {
-        self.px.fill(ui::BG);
+        self.px.fill(ui::pal().bg);
         let (w, h) = self.size;
         let Some(c) = Canvas::new(&mut self.px, w) else {
             return;
@@ -587,7 +590,7 @@ impl App {
         if let Some(b) = &self.bar {
             for (i, f, label) in [(0, &b.find, &b"Find"[..]), (1, &b.with, b"Replace")] {
                 let (x, y, _, _) = f.r.parts();
-                c.text(x - LABEL_W + 4, y + 6, label, 7, ui::FG);
+                c.text(x - LABEL_W + 4, y + 6, label, 7, ui::pal().fg);
                 f.draw(&mut c, live && focus == i);
             }
         }
@@ -607,8 +610,8 @@ impl App {
             ]
             .concat()
         };
-        c.text(4, 4, &title, cols, ui::FG);
-        c.text(4, h as i64 - 22, &self.status, cols, ui::FG);
+        c.text(4, 4, &title, cols, ui::pal().fg);
+        c.text(4, h as i64 - 22, &self.status, cols, ui::pal().fg);
         let r = window_draw(self.h, 0, 0, w as u32, &self.px);
         if r < 0 {
             debug(&[&b"draw failed "[..], &num(r)].concat());
@@ -620,6 +623,7 @@ fn main() -> u32 {
     let Ok(h) = window_create(W as u64, H as u64) else {
         return 1;
     };
+    ui::load_theme(settings_get);
     let cwd = cwd().unwrap_or(b"/").to_vec();
     let mut app = App {
         h,
@@ -682,6 +686,9 @@ fn main() -> u32 {
             EV_FOCUS => app.active = ev[1] == 1,
             EV_RESIZE => app.resize(ev[1] as usize, ev[2] as usize),
             EV_CLOSE => app.key(ESC, 0),
+            EV_SETTINGS => {
+                ui::load_theme(settings_get);
+            }
             _ => {}
         }
     }
