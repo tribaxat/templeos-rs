@@ -14,8 +14,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import claude_bridge as wire  # noqa: E402
 
-MODEL = 'gpt-6.3-astra'
-EFFORT = 'medium'
+MODEL = 'gpt-6.2-sol'
+EFFORT = 'high'
 # Codex's Fast speed: 2x speed at increased subscription usage.
 TIER = 'priority'
 VERSION = '0.177.3'
@@ -27,7 +27,7 @@ DEFAULT = Path(wire.DEFAULT_DIR).with_name('codex-bridge')
 # Use a single static catalog without native, code-mode or experimental tools.
 CATALOG = dict(models=[dict(
     slug=MODEL, display_name=MODEL, default_reasoning_level=EFFORT,
-    supported_reasoning_levels=[dict(effort=EFFORT, description='Medium')],
+    supported_reasoning_levels=[dict(effort=EFFORT, description='High')],
     service_tiers=[dict(id=TIER, name='Fast', description='2x speed, increased usage')],
     shell_type='disabled', visibility='list', supported_in_api=True, priority=1,
     support_verbosity=False, truncation_policy=dict(mode='tokens', limit=10000),
@@ -83,7 +83,7 @@ class Failure(Exception):
 
 
 ISOLATION = 'Codex inference isolation unavailable'
-UNAVAILABLE = 'Codex gpt-6.3-astra medium fast unavailable or failed'
+UNAVAILABLE = 'Codex gpt-6.2-sol high fast unavailable or failed'
 
 
 def require(ok, why=ISOLATION):

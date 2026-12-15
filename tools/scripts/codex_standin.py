@@ -31,11 +31,11 @@ def main():
     cfg = dict(features=features, forced_login_method='chatgpt', web_search='disabled',
                model_provider='openai', model_catalog_json=str(root / 'models.json'))
     mode = (root / 'mode').read_text() if (root / 'mode').exists() else ''
-    model = 'gpt-6.3-astra'
+    model = 'gpt-6.2-sol'
     replies = {
         'initialize': dict(userAgent='templeos/0.177.3 (test)' if mode != 'version' else 'templeos/0.177.4'),
         'model/list': dict(data=[dict(model=model, inputModalities=['text'],
-                                      supportedReasoningEfforts=[dict(reasoningEffort='medium')],
+                                      supportedReasoningEfforts=[dict(reasoningEffort='high')],
                                       serviceTiers=[dict(id='default' if mode == 'tier' else 'priority')])]),
         'account/read': dict(account=dict(type='apiKey' if mode == 'api' else 'chatgpt', email='secret-account')),
         'config/read': dict(layers=[dict(name=dict(type='sessionFlags'), config=cfg)]),
@@ -44,7 +44,7 @@ def main():
         'hooks/list': dict(data=[dict(hooks=[{}] if mode == 'hooks' else [], errors=[], warnings=[])]),
         'skills/list': dict(data=[dict(skills=[dict(enabled=mode == 'skills')], errors=[])]),
         'thread/start': dict(model='other' if mode == 'model' else model, modelProvider='openai',
-                             reasoningEffort='low' if mode == 'effort' else 'medium',
+                             reasoningEffort='low' if mode == 'effort' else 'high',
                              serviceTier=None if mode == 'speed' else 'priority',
                              approvalPolicy='never', sandbox=dict(type='readOnly'),
                              instructionSources=['file'] if mode == 'instructions' else [],
@@ -57,7 +57,7 @@ def main():
         if method == 'initialized':
             continue
         if method == 'thread/start':
-            assert p['allowProviderModelFallback'] is False and p['config']['model_reasoning_effort'] == 'medium'
+            assert p['allowProviderModelFallback'] is False and p['config']['model_reasoning_effort'] == 'high'
             assert p['ephemeral'] and p['approvalPolicy'] == 'never' and p['sandbox'] == 'read-only'
         if method in ('thread/start', 'turn/start'):
             assert p['environments'] == [] and p['model'] == model and p['serviceTier'] == 'priority'
@@ -69,7 +69,7 @@ def main():
                 sys.stdout.buffer.write(b'{"method":"notice"}\n' * 65536)
         emit(id=req['id'], result=replies[method])
         if method == 'turn/start':
-            assert p['effort'] == 'medium' and p['threadId'] == 'private-thread'
+            assert p['effort'] == 'high' and p['threadId'] == 'private-thread'
             (root / 'sent').touch()
             break
     else:

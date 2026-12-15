@@ -7,7 +7,7 @@ Two bridges serve subscription runs, and `tools/scripts/bridge_profile.py` selec
 | Profile | Listener | Model | Port |
 |---|---|---|---|
 | `claude` (default) | `claude_bridge.py` | `claude-sonnet-5-5` at the model's default effort; the bridge passes no `--effort` | 47821 |
-| `codex` | `codex_bridge.py` | `gpt-6.3-astra` at medium effort with Codex's Fast speed (service tier `priority`, twice the speed at increased subscription usage) | 47822 |
+| `codex` | `codex_bridge.py` | `gpt-6.2-sol` at high effort with Codex's Fast speed (service tier `priority`, twice the speed at increased subscription usage) | 47822 |
 
 Each bridge refuses any other model with 400. Both listeners speak the same streamed Messages protocol, so the modern agent, its work record and its tool loop stay unchanged. The TLS name `claude-bridge.internal` is the existing guest selector for the pinned bridge transport. The port, certificate root, token and model select the installation.
 

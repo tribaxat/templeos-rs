@@ -7,7 +7,7 @@ Usage:
   py -I tools/scripts/bridge_profile.py guest IMAGE
 
 The profile `claude` is claude_bridge.py with claude-sonnet-5-5 on port 47821, the profile `codex`
-is codex_bridge.py with gpt-6.3-astra on port 47822. The active profile is one word in STATE, next to
+is codex_bridge.py with gpt-6.2-sol on port 47822. The active profile is one word in STATE, next to
 both bridge directories; without the file it is `claude`. `serve` starts the active listener with
 its own defaults and passes further options through. test_ad15_ui.py --bridge and
 test_ad20_product.py --bridge default to the active profile's model. `guest` stores the active
@@ -185,7 +185,7 @@ def selftest():
         try:
             assert active() == 'claude' and model() == 'claude-sonnet-5-5'
             use('codex')
-            assert active() == 'codex' and model() == 'gpt-6.3-astra'
+            assert active() == 'codex' and model() == 'gpt-6.2-sol'
             try:
                 use('gemini')
                 raise AssertionError('unknown profile accepted')

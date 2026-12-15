@@ -278,7 +278,7 @@ py -I tools/scripts/test_ad15_ui.py --reading
 # every Test.HC that held the key; delete target/ad15ui/disk.img afterwards, since it holds the key.
 py -I tools/scripts/test_ad15_ui.py --real-model <key file> [model name, default claude-opus-5-5]
 # The same run on the user's subscription instead of an API key (I82d). The model defaults to the active
-# bridge_profile.py profile: claude-sonnet-5-5, or gpt-6.3-astra after `use codex`. With gpt-6.3-astra it
+# bridge_profile.py profile: claude-sonnet-5-5, or gpt-6.2-sol after `use codex`. With gpt-6.2-sol it
 # starts the Codex bridge from codex_bridge.py's default directory (made and signed in once, see the Codex bridge
 # above) with the native Codex of `serve`. With claude-sonnet-5-5 it starts the Claude bridge from claude_bridge.py's
 # default directory (made once with `py -I tools/scripts/claude_bridge.py init`) with `claude` from PATH. Either
