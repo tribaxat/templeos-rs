@@ -65,9 +65,15 @@ pub fn line(offset: i16) -> String {
     format!("utc_offset_minutes={offset}\n")
 }
 
-/// The offset in the canonical line call 56 returns, or `None`.
-pub fn read(line: &[u8]) -> Option<i16> {
-    let v = line.strip_prefix(KEY)?.strip_suffix(b"\n")?;
+/// Read exactly one offset from call 56, even if other settings precede it.
+pub fn read(reply: &[u8]) -> Option<i16> {
+    let mut offsets = reply
+        .split_inclusive(|&b| b == b'\n')
+        .filter_map(|line| line.strip_prefix(KEY));
+    let v = offsets.next()?.strip_suffix(b"\n")?;
+    if offsets.next().is_some() {
+        return None;
+    }
     core::str::from_utf8(v)
         .ok()?
         .parse::<i16>()
@@ -160,6 +166,7 @@ mod tests {
 
     #[test]
     fn every_accepted_offset_round_trips() {
+        let mut store = crate::settings::Settings::default();
         for v in MIN..=MAX {
             let label = zone(v);
             assert_eq!(parse_zone(label.as_bytes()), Ok(v));
@@ -168,14 +175,19 @@ mod tests {
             // The kernel's rule accepts exactly what the application sends.
             assert_eq!(crate::settings::parse(l.as_bytes()), Ok(v));
             assert_eq!(crate::settings::text(v), l);
+            store.offset = v;
+            assert_eq!(store.read(b"").ok().as_deref().and_then(read), Some(v));
         }
     }
 
     #[test]
     fn stored_line() {
         assert_eq!(read(b"utc_offset_minutes=-720\n"), Some(-720));
+        assert_eq!(read(b"theme=dark\nutc_offset_minutes=330\n"), Some(330));
         for bad in [
             &b"utc_offset_minutes=60"[..],
+            b"utc_offset_minutes=0\nutc_offset_minutes=1\n",
+            b"theme=dark\nutc_offset_minutes=60",
             b"utc_offset_minutes=841\n",
             b"utc_offset_minutes=\n",
             b"x=1\n",
