@@ -555,10 +555,12 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
     };
     log_counts("start");
     workspace::refresh_apps();
-    state().next_display = read_file(DISPLAY_PATH, 64)
+    // SAFETY: disk holds the mounted drive lock through the bounded read.
+    let saved_display = disk(|cx| unsafe { mounted_display(cx, false) })
         .ok()
-        .and_then(|bytes| klib::display::parse_display(&bytes).ok())
+        .flatten()
         .filter(|&r| crate::display::supported(r));
+    state().next_display = saved_display;
     let mut s = settings::load(&read_file(settings::PATH, settings::FILE_MAX).unwrap_or_default());
     if let Ok(file) = read_file(settings::APPEARANCE, settings::FILE_MAX) {
         s.load_appearance(&file);
@@ -2030,6 +2032,39 @@ fn process_end(pid: u64) -> Result<i64, i64> {
 
 const DISPLAY_PATH: &[u8] = b"C:/Modern/Display.TXT";
 
+/// # Safety
+/// The caller holds the drive lock through disk, before any journal writes.
+unsafe fn mounted_display(
+    cx: &dsk::Ctx,
+    writing: bool,
+) -> Result<Option<klib::display::Request>, dsk::Throw> {
+    // SAFETY: let2drv checks the drive and the lock keeps it mounted. Every
+    // transfer is one checked block into a private 512-byte buffer.
+    unsafe {
+        let dv = dsk::let2drv(cx, b'C')?;
+        let start = u64::try_from((*dv).drv_offset).map_err(|_| dsk::Throw::Drv)?;
+        let end = (*dv)
+            .drv_offset
+            .checked_add((*dv).size)
+            .and_then(|n| u64::try_from(n).ok())
+            .ok_or(dsk::Throw::Drv)?;
+        let read = |at: u64, b: &mut [u8; 512]| {
+            at >= start
+                && at < end
+                && matches!(
+                    dsk::blk_read(cx, dv, b.as_mut_ptr(), at as i64, 1),
+                    Ok(true)
+                )
+        };
+        if writing {
+            klib::display::display_path(start, end, true, read).map_err(|_| dsk::Throw::Drv)?;
+            Ok(None)
+        } else {
+            klib::display::stored_request(start, end, read).map_err(|_| dsk::Throw::Drv)
+        }
+    }
+}
+
 fn display_text(r: klib::display::Request) -> String {
     format!("{}x{}@{}\n", r.width, r.height, r.scale)
 }
@@ -2100,6 +2135,12 @@ fn settings_write(ptr: u64, len: u64) -> Result<i64, i64> {
     disk(|cx| unsafe {
         use crate::journal::{self, Install};
         let bd = dsk::drv_is_writable(cx, b'C')?;
+        if request.is_some() {
+            let saved = mounted_display(cx, changed)?;
+            if !changed && saved != request {
+                return Ok(Err(E_IO));
+            }
+        }
         // Even a no-op requires a persistent drive. The normal disk epilogue
         // releases its empty reservation. RAM C has no journal.
         let required = if changed {

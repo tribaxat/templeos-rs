@@ -7,6 +7,9 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-15 17:55:09 | [2026-12-15-175509-gui29-display-scale.png](2026-12-15-175509-gui29-display-scale.png) | e753ec3dbd94 | `target/gui29/display-scale.ppm` | #380 GUI29-D1–D3 installed Display after bounded admission and firmware validation, active and saved choices at both scales. |
+| 2026-12-15 17:54:44 | [2026-12-15-175444-gui29-display-reboot.png](2026-12-15-175444-gui29-display-reboot.png) | 40f62f5a677b | `target/gui29/display-reboot.ppm` | #380 GUI29-D1–D3 installed Display after bounded admission and firmware validation, active and saved choices at both scales. |
+| 2026-12-15 17:54:17 | [2026-12-15-175417-gui29-display-save.png](2026-12-15-175417-gui29-display-save.png) | da292aab68b9 | `target/gui29/display-save.ppm` | #380 GUI29-D1–D3 installed Display after bounded admission and firmware validation, active and saved choices at both scales. |
 | 2026-12-15 17:39:30 | [2026-12-15-173930-gui29-settings-input1.png](2026-12-15-173930-gui29-settings-input1.png) | 6041c27912d6 | `target/gui29/input1.ppm` | #380 Final Settings checks for live palette, permissions, time zone and input across scales. |
 | 2026-12-15 17:39:00 | [2026-12-15-173900-gui29-settings-network2.png](2026-12-15-173900-gui29-settings-network2.png) | 5a30737c0a38 | `target/gui29/network2.ppm` | #380 Final Settings checks for live palette, permissions, time zone and input across scales. |
 | 2026-12-15 17:39:00 | [2026-12-15-173900-gui29-settings-input2.png](2026-12-15-173900-gui29-settings-input2.png) | e66f55c0c907 | `target/gui29/input2.ppm` | #380 Final Settings checks for live palette, permissions, time zone and input across scales. |

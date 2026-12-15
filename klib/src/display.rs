@@ -150,6 +150,63 @@ pub fn parse_display(text: &[u8]) -> Result<Request, &'static str> {
     })
 }
 
+/// No kernel heap is available before ExitBootServices. Reconstruct the
+/// installer's fixed layout from the media length and the seven identities.
+/// Compare both headers (including CRCs), both complete arrays and the MBR.
+/// No address or length taken from firmware disk contents controls a read.
+#[cfg(any(test, target_os = "uefi"))]
+pub fn display_disk(
+    disk: &[u8; 16],
+    last: u64,
+    mut read: impl FnMut(u64, &mut [u8; 512]) -> bool,
+) -> Option<crate::install::Layout> {
+    use crate::install::{Gpt, Layout};
+    let layout = Layout::new(last.checked_add(1)?).ok()?;
+    let mut b = [0; 512];
+    if *disk == [0; 16] || !read(1, &mut b) || b[56..72] != *disk {
+        return None;
+    }
+    let mut ids = [[0; 16]; 7];
+    ids[0] = *disk;
+    for i in 0..6 {
+        if i % 4 == 0 && !read(2 + (i / 4) as u64, &mut b) {
+            return None;
+        }
+        let at = (i % 4) * 128 + 16;
+        let id = b[at..at + 16].try_into().ok()?;
+        if id == [0; 16] || ids[..=i].contains(&id) {
+            return None;
+        }
+        ids[i + 1] = id;
+    }
+    let expected = Gpt::new(&layout, ids);
+    for (at, sector) in [
+        (0, &expected.mbr),
+        (1, &expected.primary),
+        (last, &expected.backup),
+    ] {
+        if !read(at, &mut b) || &b != sector {
+            return None;
+        }
+    }
+    for base in [2, Gpt::backup_array_lba(&layout)] {
+        for (i, sector) in expected.array.chunks_exact(512).enumerate() {
+            if !read(base + i as u64, &mut b) || b != sector {
+                return None;
+            }
+        }
+    }
+    Some(layout)
+}
+
+pub fn unique_disk<T>(mut candidates: impl Iterator<Item = T>) -> Result<T, &'static str> {
+    let disk = candidates.next().ok_or("installed disk unavailable")?;
+    if candidates.next().is_some() {
+        return Err("ambiguous installed disk");
+    }
+    Ok(disk)
+}
+
 /// Read only the two named entries of a clean installed RedSea volume before
 /// the heap and journal exist. CRedSeaBoot and CDirEntry use absolute LBAs
 /// (Kernel/KernelA.HH:2335). A dirty journal belongs to normal mount/replay.
@@ -158,6 +215,52 @@ pub fn installed_request(
     end: u64,
     mut read: impl FnMut(u64, &mut [u8; 512]) -> bool,
 ) -> Result<Option<Request>, &'static str> {
+    let mut header = [0; 512];
+    if !read(end, &mut header) || header != [0; 512] {
+        return Err("journal unavailable or needs replay");
+    }
+    stored_request(start, end, read)
+}
+
+pub fn stored_request(
+    start: u64,
+    end: u64,
+    mut read: impl FnMut(u64, &mut [u8; 512]) -> bool,
+) -> Result<Option<Request>, &'static str> {
+    let Some((at, len)) = display_path(start, end, false, &mut read)? else {
+        return Ok(None);
+    };
+    let mut b = [0; 512];
+    if !(1..=64).contains(&len) || !read(at, &mut b) {
+        return Err("unavailable on installed drive");
+    }
+    parse_display(&b[..len as usize]).map(Some)
+}
+
+const DIRECTORY_BLOCKS: u64 = 512;
+
+fn directory_fits(bytes: u64, grow: bool) -> bool {
+    bytes != 0 && bytes.is_multiple_of(512) && bytes / 512 + u64::from(grow) <= DIRECTORY_BLOCKS
+}
+
+fn insertion_fits(bytes: u64, last_slot: bool, root: bool, present: bool) -> bool {
+    // FileWrite deletes the old file first. Even a reused deleted slot
+    // reaches the terminator. Root only inserts when Modern is absent.
+    directory_fits(bytes, last_slot && (!root || !present))
+}
+
+fn disjoint(a: &core::ops::Range<u64>, b: &core::ops::Range<u64>) -> bool {
+    a.end <= b.start || b.end <= a.start
+}
+
+/// Called before mounting and under the mounted drive lock. In the latter
+/// case a write must also leave room for RedSeaDirNew's trailing empty slot.
+pub fn display_path(
+    start: u64,
+    end: u64,
+    writing: bool,
+    mut read: impl FnMut(u64, &mut [u8; 512]) -> bool,
+) -> Result<Option<(u64, u64)>, &'static str> {
     const BAD: &str = "unavailable on installed drive";
     fn word(b: &[u8], at: usize) -> u64 {
         let mut a = [0; 8];
@@ -166,9 +269,6 @@ pub fn installed_request(
     }
     let blocks = end.checked_sub(start).filter(|&n| n > 2).ok_or(BAD)?;
     let mut b = [0; 512];
-    if !read(end, &mut b) || b != [0; 512] {
-        return Err("journal unavailable or needs replay");
-    }
     if !read(start, &mut b)
         || b[3] != 0x88
         || b[510..] != [0x55, 0xaa]
@@ -181,6 +281,7 @@ pub fn installed_request(
     let first = start + 1 + word(&b, 32);
     let mut at = word(&b, 24);
     let mut size = None;
+    let mut root = 0..0;
     for (name, dir) in [(b"Modern".as_slice(), true), (b"Display.TXT", false)] {
         if !(first..end).contains(&at)
             || !read(at, &mut b)
@@ -192,20 +293,19 @@ pub fn installed_request(
             return Err(BAD);
         }
         let len = word(&b, 48);
-        if size.is_some_and(|n| n != len)
-            || !(512..=512 * 512).contains(&len)
-            || len % 512 != 0
-            || len / 512 > end - at
-        {
+        if size.is_some_and(|n| n != len) || !directory_fits(len, false) || len / 512 > end - at {
             return Err(BAD);
         }
+        let current = at..at + len / 512;
         let mut found = None;
+        let mut last_slot = None;
         'scan: for i in 0..len / 512 {
             if i != 0 && !read(at + i, &mut b) {
                 return Err(BAD);
             }
-            for e in b.chunks_exact(64) {
+            for (slot, e) in b.chunks_exact(64).enumerate() {
                 if e[2] == 0 {
+                    last_slot = Some(i + 1 == len / 512 && slot == 7);
                     break 'scan;
                 }
                 let attr = u16::from_le_bytes([e[0], e[1]]);
@@ -220,18 +320,25 @@ pub fn installed_request(
                 found = Some((word(e, 40), word(e, 48)));
             }
         }
+        let last_slot = last_slot.ok_or(BAD)?;
+        if writing && !insertion_fits(len, last_slot, dir, found.is_some()) {
+            return Err("directory would exceed boot limit");
+        }
         let Some((next, n)) = found else {
             return Ok(None);
         };
-        if !(first..end).contains(&next) || next == at {
+        let count = n.div_ceil(512);
+        if !(first..end).contains(&next) || count == 0 || count > end - next {
+            return Err(BAD);
+        }
+        let child = next..next + count;
+        if !disjoint(&current, &child) || !disjoint(&root, &child) {
             return Err(BAD);
         }
         if !dir {
-            if !(1..=64).contains(&n) || !read(next, &mut b) {
-                return Err(BAD);
-            }
-            return parse_display(&b[..n as usize]).map(Some);
+            return Ok(Some((next, n)));
         }
+        root = current;
         at = next;
         size = Some(n);
     }
@@ -656,6 +763,80 @@ mod tests {
         ] {
             assert!(parse_display(bad).is_err());
         }
+    }
+
+    #[test]
+    fn display_directory_budget_includes_growth() {
+        let max = 512 * DIRECTORY_BLOCKS;
+        for root in [true, false] {
+            for present in [true, false] {
+                assert!(insertion_fits(max - 512, true, root, present));
+                assert!(insertion_fits(max, false, root, present));
+                assert_eq!(insertion_fits(max, true, root, present), root && present);
+                assert!(!insertion_fits(max + 512, false, root, present));
+            }
+        }
+        assert!(directory_fits(max, false));
+        for n in [0, 511, 513, max + 512, u64::MAX] {
+            assert!(!directory_fits(n, false));
+        }
+    }
+
+    #[test]
+    fn display_extents_are_pairwise_disjoint() {
+        let root = 10..14;
+        let modern = 14..16;
+        assert!(disjoint(&root, &modern));
+        assert!(disjoint(&modern, &(16..17)));
+        for run in [root, modern] {
+            for at in run.clone() {
+                assert!(!disjoint(&run, &(at..at + 1)));
+                assert!(!disjoint(&(at..at + 2), &run));
+            }
+            assert!(!disjoint(&(run.start - 1..run.end + 1), &run));
+            assert!(disjoint(&(run.start - 1..run.start), &run));
+        }
+    }
+
+    #[test]
+    fn display_disk_requires_one_complete_installer_layout() {
+        use crate::install::{Gpt, Layout};
+        let blocks = 512 << 11;
+        let layout = Layout::new(blocks).unwrap();
+        let ids = core::array::from_fn(|i| [i as u8 + 1; 16]);
+        let gpt = Gpt::new(&layout, ids);
+        let backup = Gpt::backup_array_lba(&layout);
+        // Only standard installer output is supplied. Simulate unavailable
+        // firmware reads and a media size that no longer matches the layout.
+        let candidate = |id, last, unavailable| {
+            display_disk(id, last, |lba, b| {
+                if unavailable == Some(lba) {
+                    return false;
+                }
+                match lba {
+                    0 => *b = gpt.mbr,
+                    1 => *b = gpt.primary,
+                    n if n == blocks - 1 => *b = gpt.backup,
+                    n => {
+                        let base = if n >= backup { backup } else { 2 };
+                        let at = (n - base) as usize * 512;
+                        b.copy_from_slice(&gpt.array[at..at + 512]);
+                    }
+                }
+                true
+            })
+        };
+        let good = candidate(&ids[0], blocks - 1, None);
+        assert_eq!(good, Some(layout));
+        assert_eq!(candidate(&ids[1], blocks - 1, None), None);
+        assert_eq!(candidate(&ids[0], blocks, None), None);
+        for at in [0, 1, 2, 3, 33, backup, backup + 1, blocks - 1] {
+            assert_eq!(candidate(&ids[0], blocks - 1, Some(at)), None);
+        }
+        let select = |choices: [Option<Layout>; 2]| unique_disk(choices.into_iter().flatten());
+        assert_eq!(select([None, good]), Ok(layout));
+        assert!(select([None, None]).is_err());
+        assert!(select([good, good]).is_err());
     }
 
     #[test]

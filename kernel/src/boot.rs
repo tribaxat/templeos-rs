@@ -243,8 +243,8 @@ fn qemu_namespace(mut path: &DevicePath) -> bool {
     status.is_success() && id == 0x0010_1b36
 }
 
-/// The selector already validated the installed layout. Match its disk GUID
-/// on a whole NVMe namespace before reading C. No allocation through the
+/// Match the selector's GUID and independently validate each whole QEMU
+/// namespace before deciding uniqueness and reading C. No allocation through the
 /// kernel heap, no journal replay and no firmware writes here.
 fn installed_display(disk: &[u8; 16]) -> Result<Option<display::Request>, &'static str> {
     use uefi::Identify;
@@ -254,58 +254,41 @@ fn installed_display(disk: &[u8; 16]) -> Result<Option<display::Request>, &'stat
     #[repr(align(4096))]
     struct Sector([u8; 512]);
     let mut buf = Sector([0; 512]);
+    let mut read = |blk: &mut BlockIO, id, at, out: &mut [u8; 512]| {
+        if blk.read_blocks(id, at, &mut buf.0).is_err() {
+            return false;
+        }
+        *out = buf.0;
+        true
+    };
     let mut handles = [core::mem::MaybeUninit::uninit(); 128];
     let all = boot::locate_handle(SearchType::ByProtocol(&BlockIO::GUID), &mut handles)
         .map_err(|_| BAD)?;
-    let mut result = None;
-    for &handle in all {
-        let Some(path) = protocol::<DevicePath>(handle) else {
-            continue;
-        };
+    let candidates = all.iter().filter_map(|&handle| {
+        let path = protocol::<DevicePath>(handle)?;
         if !qemu_namespace(&path) {
-            continue;
+            return None;
         }
-        let Some(mut blk) = protocol::<BlockIO>(handle) else {
-            continue;
-        };
+        let mut blk = protocol::<BlockIO>(handle)?;
         let media = blk.media();
         if media.is_logical_partition()
             || !media.is_media_present()
             || media.block_size() != 512
             || media.io_align() > 4096
         {
-            continue;
+            return None;
         }
-        let Some(layout) = media
-            .last_block()
-            .checked_add(1)
-            .and_then(|n| klib::install::Layout::new(n).ok())
-        else {
-            continue;
-        };
+        let last = media.last_block();
         let id = media.media_id();
-        if blk.read_blocks(id, 1, &mut buf.0).is_err()
-            || &buf.0[..8] != b"EFI PART"
-            || &buf.0[56..72] != disk
-        {
-            continue;
-        }
-        if result.is_some() {
-            return Err("ambiguous installed disk");
-        }
-        result = Some(display::installed_request(
-            klib::install::DATA_START,
-            layout.journal_start(),
-            |at, out| {
-                if blk.read_blocks(id, at, &mut buf.0).is_err() {
-                    return false;
-                }
-                *out = buf.0;
-                true
-            },
-        ));
-    }
-    result.ok_or(BAD)?
+        let layout = display::display_disk(disk, last, |at, out| read(&mut blk, id, at, out))?;
+        Some((layout, blk, id))
+    });
+    let (layout, mut blk, id) = display::unique_disk(candidates)?;
+    display::installed_request(
+        klib::install::DATA_START,
+        layout.journal_start(),
+        |at, out| read(&mut blk, id, at, out),
+    )
 }
 
 /// Chooses and sets the modern profile's GOP mode, then allocates its back buffer.

@@ -14,11 +14,10 @@ import os
 from pathlib import Path
 import re
 import shutil
-import struct
 import subprocess
 import sys
 import tempfile
-import zlib
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -325,8 +324,14 @@ def display_scenario(base, esp, image):
     quit_vm = key('esc') + '\x01\x02quit\n'
     shot = key('print') + '\x05screenshot saved Shot\n'
 
-    def boot(name, keys, active):
-        log = run_kernel.run(timeout=120, esp=False, qemu_args=args, keys=keys, ready=('proc 1: ready session', 1))
+    def boot(name, keys, active, override=None):
+        # The debug selector can boot the installed slot with a temporary
+        # runner ESP. No change to the installation or its own ESP.
+        runner = override is not None
+        log = run_kernel.run(timeout=120, esp=runner, selector=runner,
+                             boot_display=override, boot_profile=b'modern\n' if runner else None,
+                             qemu_args=args.replace(',bootindex=0', '') if runner else args,
+                             keys=keys, ready=('proc 1: ready session', 1))
         (OUT / f'display-{name}.log').write_text(log, encoding='utf-8', newline='\n')
         mode, scale = active.split('@')
         assert 'select: starting slot A' in log and 'panic' not in log
@@ -343,19 +348,24 @@ def display_scenario(base, esp, image):
                 + wait(pid, f'display {value} result {result} active {active} saved {saved}')
                 + wait(pid, 'page 5 focus 2'))
 
-    def verify(log, name, active, saved):
-        [file] = re.findall(r'^screenshot saved (Shot\d{4}\.PPM)', log, re.M)
+    def storage(saved, file=None, name=None):
         with tempfile.TemporaryDirectory(dir=OUT) as tmp:
             subprocess.run(install.CHECK + ['check', str(disk), str(esp / 'EFI/BOOT/BOOTX64.EFI'),
                                             image, tmp], check=True, stdout=subprocess.DEVNULL)
             modern = Path(tmp) / 'Modern'
             assert (modern / 'Display.TXT').read_bytes() == (saved + '\n').encode()
+            if file is None:
+                return
             path = OUT / f'display-{name}.ppm'
             shutil.copyfile(modern / 'Files' / file, path)
-            w, h, px = ppm(path)
-            mode, scale = active.split('@')
-            assert f'{w}x{h}' == mode
-            check_client(log, 2, name, w, h, px, scale=int(scale))
+            return path
+
+    def verify(log, name, active, saved):
+        [file] = re.findall(r'^screenshot saved (Shot\d{4}\.PPM)', log, re.M)
+        w, h, px = ppm(storage(saved, file, name))
+        mode, scale = active.split('@')
+        assert f'{w}x{h}' == mode
+        check_client(log, 2, name, w, h, px, scale=int(scale))
 
     low, high, small = '1280x800@1', '1920x1080@2', '1920x1080@1'
     start = launch('Settings') + page(4)
@@ -370,42 +380,26 @@ def display_scenario(base, esp, image):
     verify(log, 'reboot', high, small)
     log = boot('scale', start + shot + quit_vm, small)
     verify(log, 'scale', small, small)
-    display_recovery(disk, boot, low, small)
+    with patch.dict(os.environ, TOS_RELEASE='0'):
+        boot('override', '\x02quit\n', '1024x768@1', b'1024x768\n')
+    storage(small)
+    boot('restored', '\x02quit\n', small)
 
-
-def display_recovery(disk, boot, low, small):
-    """Substitute one equally sized block on the stopped test image, then model
-    the AD8 cut after the journal header flush but before the first home write."""
+    # Use AD8's debug power cut on a normal guest FileWrite. The old home
+    # value, new transaction and default are three distinct supported modes.
+    test = ('U8 *mode="1920x1080@2\\n";\n'
+            'FileWrite("C:/Modern/Display.TXT",mode,StrLen(mode));\n')
+    with patch.dict(os.environ, TOS_RELEASE='0', KERNEL_JOURNAL_FAULT='commit'):
+        cut = install.source_boot('target/gui29/display.img', test=test, image=image)
+    (OUT / 'display-cut.log').write_text(cut, encoding='utf-8', newline='\n')
+    assert 'journal: fault commit stops the machine' in cut
     with disk.open('rb') as f:
-        parts = check_install.parts_ok(f, disk.stat().st_size // 512)
-        _, first, last = parts[-2]
-        _, journal, end = parts[-1]
-        f.seek(first * 512)
-        data = f.read((last - first + 1) * 512)
-    line = (small + '\n').encode()
-    assert data.count(line) == 1
-    at = data.index(line)
-    assert at % 512 == 0
-    home = first + at // 512
-    original = data[at:at+512]
-    for name, bad, reason in [('invalid', b'bad'.ljust(len(line)), 'is not WIDTHxHEIGHT'),
-                              ('unsupported', b'4000x3000@1\n', '4000x3000 is not offered')]:
-        assert len(bad) == len(line)
-        with disk.open('r+b') as f:
-            f.seek(home * 512)
-            f.write(bad)
-        assert reason in boot(name, '\x02quit\n', low)
-    payload = struct.pack('<Q', home).ljust(512, b'\0') + original
-    header = bytearray(512)
-    struct.pack_into('<8sQQQI', header, 0, b'TOSJRNL1', journal, end-journal+1, 1, zlib.crc32(payload))
-    struct.pack_into('<QQ8s', header, 40, first, last+1, data[40:48])
-    struct.pack_into('<I', header, 508, zlib.crc32(header[:508]))
-    with disk.open('r+b') as f:
-        f.seek(journal * 512)
-        f.write(header + payload)
+        journal = check_install.parts_ok(f, disk.stat().st_size // 512)[-1]
+        assert check_install.journal_header(f, journal[1]).startswith(b'TOSJRNL1')
     log = boot('pending', '\x02quit\n', low)
-    assert 'needs replay' in log and 'replayed 1 blocks' in log
-    boot('recovered', '\x02quit\n', small)
+    assert 'needs replay' in log and re.search(r'journal: .*replayed [1-9]\d* blocks', log)
+    storage(high)
+    boot('recovered', '\x02quit\n', high)
 
 
 def main():
