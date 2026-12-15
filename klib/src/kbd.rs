@@ -248,6 +248,26 @@ impl InputRing {
         }
     }
 
+    /// Read a mouse reply from (controller status, data) pairs under one deadline.
+    pub fn mouse_reply(&mut self, mut next: impl FnMut() -> Option<(u8, u8)>) -> Option<u8> {
+        while let Some((status, byte)) = next() {
+            if status & 0x20 != 0 {
+                return Some(byte);
+            }
+            self.push(false, byte);
+        }
+        None
+    }
+
+    /// Failed setup disables further reads, so a buffered modifier may never be released.
+    pub fn finish_setup(&mut self, wheel: Option<bool>) {
+        if wheel.is_none() {
+            self.len = 0;
+            self.key_gap = false;
+            self.mouse_gap = false;
+        }
+    }
+
     pub fn push(&mut self, mouse: bool, b: u8) {
         if self.len == INPUT_RING {
             self.dropped += 1;
@@ -289,6 +309,53 @@ impl Default for InputRing {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Negotiate a PS/2 mouse. Returns whether reports include the wheel, or None on failure.
+pub fn mouse_setup(
+    mut send: impl FnMut(u8) -> Option<()>,
+    mut read: impl FnMut() -> Option<u8>,
+) -> Option<bool> {
+    send(0xF6)?; // No defaults ACK: don't wait for a missing mouse at every step.
+    if read() != Some(0xFA) {
+        return None;
+    }
+    // Finish each rate pair even if the first ACK was lost. A reset must not become a rate.
+    let mut knock = true;
+    for rate in [200, 100, 80] {
+        send(0xF3)?;
+        knock &= read() == Some(0xFA);
+        send(rate)?;
+        knock &= read() == Some(0xFA);
+        if !knock {
+            break;
+        }
+    }
+    let mut id = None;
+    if knock {
+        send(0xF2)?;
+        if read() == Some(0xFA) {
+            id = read();
+        }
+    }
+    let wheel = match id {
+        Some(3) => true,
+        Some(0) => false,
+        _ => {
+            send(0xFF)?;
+            if read() != Some(0xFA) || read() != Some(0xAA) || read() != Some(0) {
+                return None;
+            }
+            false
+        }
+    };
+    for b in [0xF3, 100, 0xF4] {
+        send(b)?;
+        if read() != Some(0xFA) {
+            return None;
+        }
+    }
+    Some(wheel)
 }
 
 /// The PS/2 mouse's packets (AD11, GUI9): 3 bytes of buttons and 9-bit signed motion, or 4
@@ -461,6 +528,129 @@ mod tests {
         assert_eq!(r.dropped, 1);
         while let Some(e) = r.pop() {
             assert_ne!(e.0, Src::MouseAfterGap);
+        }
+    }
+
+    const ACK: Option<u8> = Some(0xFA);
+    const IDENTIFY: &[u8] = &[0xF6, 0xF3, 200, 0xF3, 100, 0xF3, 80, 0xF2];
+    const ENABLE: &[u8] = &[0xF3, 100, 0xF4];
+
+    fn setup(replies: &[Option<u8>], commands: &[u8]) -> Option<bool> {
+        let mut sent = alloc::vec::Vec::new();
+        let mut replies = replies.iter().copied();
+        let result = mouse_setup(
+            |b| {
+                sent.push(b);
+                Some(())
+            },
+            || replies.next().unwrap(),
+        );
+        assert_eq!(sent, commands);
+        assert_eq!(replies.len(), 0);
+        result
+    }
+
+    #[test]
+    fn mouse_reply_preserves_keys() {
+        let mut ring = InputRing::new();
+        // A make and break straddle the ACK. Neither is an AUX reply.
+        let mut bytes = [(1, 0x1E), (0x21, 0xFA), (1, 0x9E), (0x21, 3)].into_iter();
+        assert_eq!(ring.mouse_reply(|| bytes.next()), ACK);
+        assert_eq!(ring.mouse_reply(|| bytes.next()), Some(3));
+        assert_eq!(ring.pop(), Some((Src::Kbd, 0x1E)));
+        assert_eq!(ring.pop(), Some((Src::Kbd, 0x9E)));
+        assert!(ring.is_empty());
+
+        // A keyboard byte equal to ACK cannot make an absent mouse answer.
+        let mut bytes = [(1, 0xFA)].into_iter();
+        assert_eq!(ring.mouse_reply(|| bytes.next()), None);
+        assert_eq!(ring.pop(), Some((Src::Kbd, 0xFA)));
+        for reply in [0xFA, 0xFE] {
+            let mut bytes = [(0x21, reply)].into_iter();
+            assert_eq!(ring.mouse_reply(|| bytes.next()), Some(reply));
+            assert!(ring.is_empty());
+        }
+    }
+
+    #[test]
+    fn startup_modifier_requires_working_controller() {
+        for wheel in [None, Some(false), Some(true)] {
+            let mut ring = InputRing::new();
+            let mut bytes = [(1, 0x2A), (0x21, 0xFA)].into_iter();
+            assert_eq!(ring.mouse_reply(|| bytes.next()), ACK);
+            ring.finish_setup(wheel);
+            assert_eq!(ring.pop(), wheel.map(|_| (Src::Kbd, 0x2A)));
+            assert!(ring.is_empty());
+        }
+    }
+
+    #[test]
+    fn mouse_known_modes() {
+        for id in [0, 3] {
+            let mut replies = [ACK; 12];
+            replies[8] = Some(id);
+            assert_eq!(setup(&replies, &[IDENTIFY, ENABLE].concat()), Some(id == 3));
+        }
+    }
+
+    #[test]
+    fn mouse_defaults_refused() {
+        for reply in [None, Some(0xFE)] {
+            assert_eq!(setup(&[reply], &[0xF6]), None);
+        }
+    }
+
+    #[test]
+    fn mouse_unknown_mode() {
+        for id in [None, Some(4)] {
+            let mut replies = [ACK; 15];
+            replies[8] = id;
+            replies[10] = Some(0xAA);
+            replies[11] = Some(0);
+            assert_eq!(
+                setup(&replies, &[IDENTIFY, &[0xFF], ENABLE].concat()),
+                Some(false)
+            );
+        }
+    }
+
+    #[test]
+    fn mouse_reset_requires_complete_reply() {
+        let commands = [IDENTIFY, &[0xFF]].concat();
+        for reset in [
+            &[None][..],
+            &[Some(0xFE)],
+            &[Some(3)], // late id, not an ACK
+            &[ACK, None],
+            &[ACK, Some(0xFC)],
+            &[ACK, Some(0xAA), None],
+            &[ACK, Some(0xAA), Some(3)],
+        ] {
+            assert_eq!(
+                setup(&[&[ACK; 8][..], &[None], reset].concat(), &commands),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn mouse_refused_knock_or_identify() {
+        for (n, refused) in [(3, 1), (3, 2), (8, 7)] {
+            let mut replies = alloc::vec![ACK; n];
+            replies[refused] = Some(0xFE);
+            replies.extend([ACK, Some(0xAA), Some(0), ACK, ACK, ACK]);
+            let commands = [&IDENTIFY[..n], &[0xFF], ENABLE].concat();
+            assert_eq!(setup(&replies, &commands), Some(false));
+        }
+    }
+
+    #[test]
+    fn mouse_enable_requires_ack() {
+        for n in 1..=3 {
+            let mut replies = alloc::vec![ACK; 9 + n];
+            replies[8] = Some(3);
+            replies[8 + n] = None;
+            assert_eq!(setup(&replies, &[IDENTIFY, &ENABLE[..n]].concat()), None);
         }
     }
 
