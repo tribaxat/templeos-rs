@@ -7,6 +7,16 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-15 22:45:21 | [2026-12-15-224521-preview-read-settings.png](2026-12-15-224521-preview-read-settings.png) | e25fc24bfa2f | `target/preview/read-settings.ppm` | #641 Fresh Settings process reads the persisted UTC+05:30 after reboot |
+| 2026-12-15 22:44:50 | [2026-12-15-224450-preview-reopen.png](2026-12-15-224450-preview-reopen.png) | eb3ada799c12 | `target/preview/reopen.ppm` | #641 Reopened A/src/main.rs after reboot, including the saved comment |
+| 2026-12-15 22:44:15 | [2026-12-15-224415-preview-tasks.png](2026-12-15-224415-preview-tasks.png) | 5e05cfc25a51 | `target/preview/tasks.ppm` | #641 Task Manager identified Spin as hung, cancelled once and then ended only Spin |
+| 2026-12-15 22:44:08 | [2026-12-15-224408-preview-hung.png](2026-12-15-224408-preview-hung.png) | 3c4f6d3a62e6 | `target/preview/hung.ppm` | #641 Task Manager identified Spin as hung, cancelled once and then ended only Spin |
+| 2026-12-15 22:43:30 | [2026-12-15-224330-preview-logs.png](2026-12-15-224330-preview-logs.png) | 78fc4056a11e | `target/preview/logs.ppm` | #641 Logs filtered the Probe fault on the installed desktop |
+| 2026-12-15 22:42:55 | [2026-12-15-224255-preview-settings.png](2026-12-15-224255-preview-settings.png) | 9614526856d9 | `target/preview/settings.ppm` | #641 Settings saved UTC+05:30 after refusing +15:00 |
+| 2026-12-15 22:42:20 | [2026-12-15-224220-preview-edit.png](2026-12-15-224220-preview-edit.png) | 7d505a475579 | `target/preview/edit.ppm` | #641 Files opened A/src/main.rs in Edit and Ctrl+S saved the 15-byte source |
+| 2026-12-15 22:42:15 | [2026-12-15-224215-preview-edit-files.png](2026-12-15-224215-preview-edit-files.png) | fcac632b6765 | `target/preview/edit-files.ppm` | #641 Files opened A/src/main.rs in Edit and Ctrl+S saved the 15-byte source |
+| 2026-12-15 22:41:13 | [2026-12-15-224113-preview-terminal.png](2026-12-15-224113-preview-terminal.png) | 8ec1241ad2b8 | `target/preview/terminal.ppm` | #641 Nested terminal prompt with ps, protected task denial, SGR green text and restored draft |
+| 2026-12-15 22:35:42 | [2026-12-15-223542-preview-repaired.png](2026-12-15-223542-preview-repaired.png) | 3d1d3637e8d6 | `target/preview/repaired.ppm` | #641 App 2 repaired after fault 14, tested and launched from the installed desktop |
 | 2026-12-15 22:31:58 | [2026-12-15-223158-preview-created.png](2026-12-15-223158-preview-created.png) | 2ac9246eb9ab | `target/preview/created.ppm` | #641 Find built, tested and launched locally with the read-only AD17 SDK |
 | 2026-12-15 22:28:29 | [2026-12-15-222829-preview-stock-alternate.png](2026-12-15-222829-preview-stock-alternate.png) | cf7383c5d7fe | `target/preview/stock-alternate.ppm` | #641 Stock release run in order, live Adam and Eve, NVMe install, detached Eve default and one-boot Adam |
 | 2026-12-15 22:28:09 | [2026-12-15-222809-preview-stock-default.png](2026-12-15-222809-preview-stock-default.png) | 3bcb61b1bb0e | `target/preview/stock-default.ppm` | #641 Stock release run in order, live Adam and Eve, NVMe install, detached Eve default and one-boot Adam |

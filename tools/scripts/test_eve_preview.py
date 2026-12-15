@@ -230,7 +230,7 @@ def stage_slot(record, kernel, image, label):
     save(record)
 
 
-def fixture(record):
+def seed_model(record):
     verify(record)
     cfg = record['model']
     token = ad.model_server.KEY + '\n'
@@ -241,6 +241,9 @@ def fixture(record):
     before = ad.smoke_runs()
     log = ad.ad15.ad14m.boot({'KERNEL_NVME': 'qemu'}, BASE + NVME, timeout=180, test=str(seed))
     record_boot(record, 'seed', before, log, 'Model.KEY=1', 'Agent.CFG=1')
+
+
+def fixture(record):
     with tempfile.TemporaryDirectory() as tmp:
         overlay = ad.mkimage.session_overlay(tmp, test_root=True)
         image = ad.mkimage.build_image([os.environ['TOS_TREE'], str(ROOT / 'patches'), overlay])
@@ -249,7 +252,7 @@ def fixture(record):
                    env=dict(os.environ, **x.NET), check=True)
     kernel = OUT / 'K.efi'
     kernel.write_bytes(Path('target/x86_64-unknown-uefi/release/kernel.efi').read_bytes())
-    stage_slot(record, kernel, OUT / 'Slot.IMG', 'session_test_ca-session_trace')
+    stage_slot(record, kernel, OUT / 'Slot.IMG', SLOT)
 
 
 def check_model(record):
@@ -267,8 +270,9 @@ def product(record):
         record['port'] = srv.ports['agent']
         record['model'] = f'model 10.0.2.2 {record["port"]} tls.test {ad.ad15.MODEL}\n'
     if record['steps'][-1]['stage'] == STOCK[-1]:
+        seed_model(record)
+    if record['steps'][-1]['stage'] == 'seed':
         fixture(record)
-    require(record['steps'][-1]['stage'] != 'seed', 'incomplete slot preparation')
     stages = {
         'refusal': panel + '\x01' + key('ctrl-i') + W('panel session state') + '\x01'
                    + key('ctrl-i') + W('panel session state') + 'previous Missing\n' + W('panel previous failed')
@@ -306,6 +310,8 @@ def product(record):
         if name == 'fault' and record['steps'][-1]['stage'] == 'reboot':
             with patch.object(x, 'boot', trial_boot):
                 x.trial()
+        elif name == 'fault' and record['steps'][-1]['stage'] == 'update-1':
+            trial_boot('update-2', None, 120)
         before = ad.smoke_runs()
         start = len(srv.log)
         log = original(name, keys + x.quit_vm)

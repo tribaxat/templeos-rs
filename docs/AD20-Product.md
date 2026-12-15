@@ -25,6 +25,56 @@ The distribution proof builds on [media](https://github.com/AMisljenovic/templeo
 
 The desktop follows D27 through [prompt](https://github.com/AMisljenovic/templeos-rs/pull/558), [directories](https://github.com/AMisljenovic/templeos-rs/pull/610), [completion and history](https://github.com/AMisljenovic/templeos-rs/pull/653), [built-ins](https://github.com/AMisljenovic/templeos-rs/pull/654) and [colour and draft recall](https://github.com/AMisljenovic/templeos-rs/pull/660). It uses [Files](https://github.com/AMisljenovic/templeos-rs/pull/688), [registered open](https://github.com/AMisljenovic/templeos-rs/pull/677), [Time Zone](https://github.com/AMisljenovic/templeos-rs/pull/679) with the [settings store](https://github.com/AMisljenovic/templeos-rs/pull/666), [Logs](https://github.com/AMisljenovic/templeos-rs/pull/640) and [Task Manager](https://github.com/AMisljenovic/templeos-rs/pull/684). Other Settings pages and physical hardware are outside this run.
 
+### One installation on 15 December 2026
+
+The release and guest inputs were those of `668394e4123cce1ea9f927ce282457d51b7cc8ba`. The harness evolved separately. Each run below has a local `target/runs/<id>/run.json`, `serial.log` and source metadata. The local `target/preview/chain.json` links the runs by disk SHA-256, with device ID `11997298975166669163` and file ID `1407374887052183`. The 512 MiB file started at `9acca8e8c22201155389f65abbf6bc9723edc7384ead80503839f49dcc56d767`. It stayed at `427687ca6c582745d58e5fbe852cdfaf661069dbfe576360d7a793a61b100302` from installation through both detached stock boots.
+
+| Input | SHA-256 |
+|---|---|
+| Release GPT medium | `deb34819738b93c673e3b3193da1ca2645a35aa05da4260cc899ff10e09f2d5b` |
+| Stock selector | `249c652a31762cb27023219fcaf6d244dc7295a12a9e5929d346d6a97a77849b` |
+| Stock kernel | `a17bbdeb701838c4f2a1ef0af13459efa0dcfb7a4bdd90df1f2c30b7d7a6e010` |
+| Stock slot A image | `d9fb2ba5cbe3772671911bafba75063810167514dcc5358bab12b965181462fa` |
+| AD17 image | `8f2c79bb5c057de5260a9a2ae54d97f00e0be16687d0e18d51c980d8163921e6` |
+| Network release kernel | `a28dd29225abb8824a16702530001a1bc08685440d2fd17b0c63fe0d7f74b08d` |
+| Scripted slot A image | `2ea73676e060f42eecd7ca0feb4a5b2d56e4b3c28b5d7cd7abe94ee00467cb29` |
+| Missing-Session trial B | `2b0257212cc3dbf786e6cb3c58f8bcfd633a613dec43a69303e93c30c839f45e` |
+
+QEMU used WHPX, host CPU, 2,048 MiB RAM, OVMF, 1280×800 and NVMe serial `prod0`. The snapshot IDE medium was the only boot disk until installation. Installed choices used NVMe boot index 0. Only the scripted boots added virtio-net on `pc-i440fx-11.1` with user networking. The TLS fixture served `fixture-model` at `tls.test:55663` through `10.0.2.2`. The harness compared the model-only profile on disk, rejected RBuild and checked local build transcripts. The guest export of Find matched all 146,262 bytes of the independent export, SHA-256 `3e7279c05c9e1d2b5dc21a82cbe943275ab0b3964efcf86a193a52fafbe0ae60`.
+
+The desktop slot A image had SHA-256 `1bc4813f6da8e39a55f20b20d655a58088bf80cebc061e6b520ccfa3530915d8`. After the final reboot the disk digest was `248e955d78ce0265c8e88863bec5245525faa2dad6077d2cce8e16425cddd334` and the chain JSON digest was `2b33f8270ebb410dffdcc75e0800292088d4138564436acd8ebe5db0c96e3131`.
+
+| Stage and capture | Run directory | Checkout HEAD | Serial SHA-256 prefix |
+|---|---|---|---|
+| [stock-live-adam](screenshots/2026-12-15-222557-preview-stock-live-adam.png) | `20261215-222535-36536-0` | `1af0c4ed` | `916292e16e66aab9` |
+| [stock-live-eve](screenshots/2026-12-15-222719-preview-stock-live-eve.png) | `20261215-222647-21448-0` | `c86a2fc3` | `057b0b3f5764cadd` |
+| [stock-install](screenshots/2026-12-15-222749-preview-stock-install.png) | `20261215-222721-21448-0` | `c86a2fc3` | `2117b8b597d344f0` |
+| [stock-default](screenshots/2026-12-15-222809-preview-stock-default.png) | `20261215-222751-21448-0` | `c86a2fc3` | `48dd8a28e9515dfe` |
+| [stock-alternate](screenshots/2026-12-15-222829-preview-stock-alternate.png) | `20261215-222811-21448-0` | `c86a2fc3` | `7417802231e0c8ac` |
+| seed | `20261215-222831-21448-0` | `c86a2fc3` | `68d62d5259d47346` |
+| refusal | `20261215-223006-21448-0` | `c86a2fc3` | `f1835511b2284d8a` |
+| [create](screenshots/2026-12-15-223158-preview-created.png) | `20261215-223054-21448-0` | `c86a2fc3` | `a38f0d9a30413b11` |
+| reboot | `20261215-223211-21448-0` | `c86a2fc3` | `7fd1ad015419f34e` |
+| update-1 | `20261215-223328-21448-0` | `9555438f` | `7bd5a9c23adf87a4` |
+| update-2 | `20261215-223348-21448-0` | `9555438f` | `c4f18ef2da6e0ec3` |
+| [fault](screenshots/2026-12-15-223542-preview-repaired.png) | `20261215-223407-21448-0` | `9555438f` | `9e5685740e143624` |
+| offline | `20261215-223648-2516-0` | `7b10f50f` | `18a4902efbaeb194` |
+| colour | `20261215-223758-2516-0` | `7b10f50f` | `ff8fb3dd3358f795` |
+| [terminal](screenshots/2026-12-15-224113-preview-terminal.png) | `20261215-224023-5340-0` | `314127c4` | `e41dcef6a935ac5a` |
+| history | `20261215-224117-5340-0` | `314127c4` | `ec012771a90ac123` |
+| [edit](screenshots/2026-12-15-224220-preview-edit.png) | `20261215-224147-5340-0` | `314127c4` | `66c476f952ea055a` |
+| [settings](screenshots/2026-12-15-224255-preview-settings.png) | `20261215-224224-5340-0` | `314127c4` | `faced740da67b3af` |
+| [logs](screenshots/2026-12-15-224330-preview-logs.png) | `20261215-224259-5340-0` | `314127c4` | `ab9c29181fc543ae` |
+| [tasks](screenshots/2026-12-15-224415-preview-tasks.png) | `20261215-224334-5340-0` | `314127c4` | `98381f3ce8fdd350` |
+| [reopen](screenshots/2026-12-15-224450-preview-reopen.png) | `20261215-224420-5340-0` | `314127c4` | `d7bbead59bff5329` |
+| [read-settings](screenshots/2026-12-15-224521-preview-read-settings.png) | `20261215-224455-5340-0` | `314127c4` | `9fd4eb684cb544ac` |
+
+Find 2 failed its test. Restoring version 1 also restored source revision 1 and the needle search succeeded. Both trial boots halted without Session. Slot A recovered, App 1 faulted with vector 14 and the repaired App 2 returned 49. When the model dropped the connection, Find still launched manually. The resumed panel built and tested Find 3 and launched it successfully.
+
+The terminal completed a command and a filename under `/A/src`, cleared its output, listed processes, denied `kill 1`, restored the colour command draft and recalled `echo persisted` after reboot. [Files](screenshots/2026-12-15-224215-preview-edit-files.png) opened the original 13-byte source. Edit saved `//fn main() {}` plus LF. Settings refused +15:00 and saved +05:30. Logs filtered 20 records to the single Probe fault. Task Manager first cancelled and then ended [hung Spin](screenshots/2026-12-15-224408-preview-hung.png). Separate boots reopened the file and read 330 minutes. Extraction after both confirmed all 15 source bytes and the two LF-terminated settings lines `settings=1` and `utc_offset_minutes=330`.
+
+The run used checkpoints as the harness changed. Source diffs accompany the manifests. Early selector and live Edit assertion failures preceded installation. The fault judge and server checks passed before an outer check matched “panic handler” in quoted SDK documentation. The same file ID, post-run digest, slot, manifest and serial were rechecked with corrected detection. The fault row retains all 16 guest exchanges instead of the transient host event list. A terminal attempt (`20261215-223858-2516-0`) expected every installed name in the launcher. It created the nested directories. The retry verified the 17-row limit and overflow notice on that same disk. Host controls rejected equal-content substitution, changed bytes, broken links, missing exchanges, a builder profile, the original source and a truncated setting.
+
 ## Installed release session
 
 [Issue #543](https://github.com/AMisljenovic/templeos-rs/issues/543) uses `test_ad20_release.py` with the [installed desktop](AD15-Agent.md#installed-desktop-i120). The preparation boots create the disk and store the scripted service profile and test credential. The selector then loads the release kernel with `KERNEL_NVME=qemu KERNEL_NET=qemu` and the normal session overlay. The scripted run supplies a test CA to Agent and enables panel transcript logging. The normal image uses the production roots and keeps the conversation out of the supervisor log. Neither image contains a test supervisor or needs `Run.TXT`.
