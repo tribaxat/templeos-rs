@@ -25,11 +25,13 @@ The distribution proof builds on [media](https://github.com/AMisljenovic/templeo
 
 The desktop follows D27 through [prompt](https://github.com/AMisljenovic/templeos-rs/pull/558), [directories](https://github.com/AMisljenovic/templeos-rs/pull/610), [completion and history](https://github.com/AMisljenovic/templeos-rs/pull/653), [built-ins](https://github.com/AMisljenovic/templeos-rs/pull/654) and [colour and draft recall](https://github.com/AMisljenovic/templeos-rs/pull/660). It uses [Files](https://github.com/AMisljenovic/templeos-rs/pull/688), [registered open](https://github.com/AMisljenovic/templeos-rs/pull/677), [Time Zone](https://github.com/AMisljenovic/templeos-rs/pull/679) with the [settings store](https://github.com/AMisljenovic/templeos-rs/pull/666), [Logs](https://github.com/AMisljenovic/templeos-rs/pull/640) and [Task Manager](https://github.com/AMisljenovic/templeos-rs/pull/684). Other Settings pages and physical hardware are outside this run.
 
-### Verified installation on 15 December 2026
+### Final release gate on 15–16 December 2026
 
-All 22 QEMU boots passed on clean `510e62c17de171dd466f428415281cb9b50f3182`, based on `668394e4123cce1ea9f927ce282457d51b7cc8ba`. All source diffs were empty. The later rebase to `9f986f2829c8c09b19e5cc07ba245f73489559a0` brought [PR #690](https://github.com/AMisljenovic/templeos-rs/pull/690) into the checkout. Its live Codex changes affected only docstrings in the imported AD15 and AD20 test helpers. No live bridge ran. Host verification after rebase used the original manifest digest and replayed the recorded evidence.
+All 22 QEMU boots and three slot transitions passed without retries on the reviewed commit `9031ad28c1ae955f9c81ecdb7599a7afc499b896`, based on `9f986f2829c8c09b19e5cc07ba245f73489559a0`. Every source diff was empty. The [live bridge changes](https://github.com/AMisljenovic/templeos-rs/pull/690) affected only docstrings in the imported AD15 and AD20 test helpers. No live bridge ran.
 
-The local `target/preview/chain.json` has SHA-256 `f380aee5ff0b2b6fe35fe434a7a74dc0ed48b7ee2ce7c136e6183d777b82874f`. It binds each run below to `target/runs/<id>/run.json`, `serial.log`, `source.diff` and its required artifacts. The 512 MiB file had device ID `11997298975166669163` and file ID `14355223812640052`. The initially blank disk hashed to `9acca8e8c22201155389f65abbf6bc9723edc7384ead80503839f49dcc56d767`. From installer readback through both detached profile boots it remained `d66302cea96d00d60f8e4da669cff812bf5a603e27af2ac340746f3f55512af8`. The final digest was `c29c8750f42668b52e7ea7cfa644cced4381b08bc5e30d892192ca54b03560f8`.
+The local logs in `target/final-9031ad28/` include `times.log` with UTC start and end times. All four commands exited zero. The SDK check took 0.68 seconds, the release build 141.06 seconds, the default preview gate 1,036.70 seconds and the documentation check 0.52 seconds. The rebuilt medium reproduced the previous digest. The build emitted two existing unreachable-code warnings in the terminal app.
+
+The local `target/preview/chain.json` has SHA-256 `2f3a2f5f68b3bf4aaa13175db5895d2be8044449a6c4ad3c214e3611ad28bd31`. It binds each run below to `target/runs/<id>/run.json`, `serial.log`, `source.diff` and its required artifacts. The 512 MiB file had device ID `11997298975166669163` and file ID `2251799815527293`. The initially blank disk hashed to `9acca8e8c22201155389f65abbf6bc9723edc7384ead80503839f49dcc56d767`. From installer readback through both detached profile boots it remained `04ab8d3ed5ba53d09eca64432801a156506d54cf77e6147ac4e8b4b1fcd861ce`. The final digest was `08c154ada891fa887fc86b4eec5124c7f03f71b56b2b3758970e85b8e0e6f9a9`.
 
 | Input | SHA-256 |
 |---|---|
@@ -39,40 +41,40 @@ The local `target/preview/chain.json` has SHA-256 `f380aee5ff0b2b6fe35fe434a7a74
 | Stock slot A image | `d9fb2ba5cbe3772671911bafba75063810167514dcc5358bab12b965181462fa` |
 | AD17 image | `8f2c79bb5c057de5260a9a2ae54d97f00e0be16687d0e18d51c980d8163921e6` |
 | Network release kernel | `a28dd29225abb8824a16702530001a1bc08685440d2fd17b0c63fe0d7f74b08d` |
-| Scripted slot A image | `a9693dffebf9061ad6b8f73891ab4d84de9953ca84d6b6885bada10249597285` |
-| Missing-Session trial B | `0d52f03f6d1cd969a29d39cdefbad93807e81544aef47cc75b23e943b6b5fa04` |
-| Desktop slot A image | `af5228166cbe186c99103034c60935fd6bafcb79ef180cdae4313f8706ac295f` |
+| Scripted slot A image | `2440ad71b577eaf9d8904ff5315f7a7128d28c8e1907a9a056f4d64f905a7caf` |
+| Missing-Session trial B | `a7375d4f2bdf1d967aba218bff194954ecfaebe1bce612f4eae18b195060507b` |
+| Desktop slot A image | `ccdb4a18585a71e1e1460c6d821172981b4e1bfd35d20596341dbf811999e5b2` |
 
-QEMU used WHPX, host CPU, 2,048 MiB RAM, OVMF, 1280×800 and NVMe serial `prod0`. The snapshot IDE medium was the only boot disk until installation. Installed choices used NVMe boot index 0. Only the scripted boots added virtio-net on `pc-i440fx-11.1` with user networking. The TLS fixture served `fixture-model` at `tls.test:64833` through `10.0.2.2`. The harness compared the model-only profile on disk, rejected RBuild and checked local build transcripts. The guest export of Find matched all 146,262 bytes of the independent export, SHA-256 `3e7279c05c9e1d2b5dc21a82cbe943275ab0b3964efcf86a193a52fafbe0ae60`.
+QEMU used WHPX, host CPU, 2,048 MiB RAM, OVMF, 1280×800 and NVMe serial `prod0`. The snapshot IDE medium was the only boot disk until installation. Installed choices used NVMe boot index 0. Only the scripted boots added virtio-net on `pc-i440fx-11.1` with user networking. The TLS fixture served `fixture-model` at `tls.test:63216` through `10.0.2.2`. The harness compared the model-only profile on disk, rejected RBuild and checked local build transcripts. The guest export of Find matched all 146,262 bytes of the independent export, SHA-256 `3e7279c05c9e1d2b5dc21a82cbe943275ab0b3964efcf86a193a52fafbe0ae60`.
 
 | Stage and capture | Run directory | Serial SHA-256 prefix |
 |---|---|---|
-| [stock-live-adam](screenshots/2026-12-15-230005-preview-stock-live-adam.png) | `20261215-225933-16504-0` | `152e9ccc08e20934` |
-| [stock-live-eve](screenshots/2026-12-15-230040-preview-stock-live-eve.png) | `20261215-230007-16504-0` | `260ec3849d2acbf2` |
-| [stock-install](screenshots/2026-12-15-230112-preview-stock-install.png) | `20261215-230043-16504-0` | `a1e14ba23f05a1d4` |
-| [stock-default](screenshots/2026-12-15-230136-preview-stock-default.png) | `20261215-230115-16504-0` | `cd07b41584d8c18b` |
-| [stock-alternate](screenshots/2026-12-15-230158-preview-stock-alternate.png) | `20261215-230139-16504-0` | `b70baf314d325dfd` |
-| seed | `20261215-230201-16504-0` | `1ae4eed716be4f6c` |
-| refusal | `20261215-230250-16504-0` | `3903da6ec622cd3d` |
-| [create](screenshots/2026-12-15-230459-preview-created.png) | `20261215-230346-16504-0` | `8b3d02a982205589` |
-| reboot | `20261215-230513-16504-0` | `00e58db077d02592` |
-| update-1 | `20261215-230641-16504-0` | `cd33b408369e6092` |
-| update-2 | `20261215-230705-16504-0` | `4f8e7abb303a3eb6` |
-| [fault](screenshots/2026-12-15-230907-preview-repaired.png) | `20261215-230728-16504-0` | `66dc2ea9296bb67b` |
-| offline | `20261215-230918-16504-0` | `e78e2a88b58ada93` |
-| colour | `20261215-231034-16504-0` | `8fdcfd131535cc49` |
-| [terminal](screenshots/2026-12-15-231230-preview-terminal.png) | `20261215-231129-16504-0` | `45cca523b5401cd9` |
-| [history](screenshots/2026-12-15-231302-preview-history.png) | `20261215-231236-16504-0` | `0411adf0d677d090` |
-| [edit](screenshots/2026-12-15-231342-preview-edit.png) | `20261215-231307-16504-0` | `e06d4cdda7a6b5da` |
-| [settings](screenshots/2026-12-15-231420-preview-settings.png) | `20261215-231348-16504-0` | `e1cb88cf2061042e` |
-| [logs](screenshots/2026-12-15-231458-preview-logs.png) | `20261215-231426-16504-0` | `ed586c5479f0d0b7` |
-| [tasks](screenshots/2026-12-15-231546-preview-tasks.png) | `20261215-231504-16504-0` | `3e515de088920716` |
-| [reopen](screenshots/2026-12-15-231623-preview-reopen.png) | `20261215-231552-16504-0` | `92d11a2e7d6b761f` |
-| [read-settings](screenshots/2026-12-15-231657-preview-read-settings.png) | `20261215-231629-16504-0` | `a2f3a179c27546da` |
+| [stock-live-adam](screenshots/2026-12-15-234901-preview-stock-live-adam.png) | `20261215-234831-9940-0` | `e9d9baee0b8e9b6f` |
+| [stock-live-eve](screenshots/2026-12-15-234936-preview-stock-live-eve.png) | `20261215-234904-9940-0` | `041a6df248e28bcf` |
+| [stock-install](screenshots/2026-12-15-235010-preview-stock-install.png) | `20261215-234940-9940-0` | `795e978c3dbafe4f` |
+| [stock-default](screenshots/2026-12-15-235033-preview-stock-default.png) | `20261215-235013-9940-0` | `527e639592ba946d` |
+| [stock-alternate](screenshots/2026-12-15-235056-preview-stock-alternate.png) | `20261215-235037-9940-0` | `9aee1c80afc38f3d` |
+| seed | `20261215-235100-9940-0` | `8db141505c3b68e9` |
+| refusal | `20261215-235149-9940-0` | `dc10a3ccba29e03b` |
+| [create](screenshots/2026-12-15-235346-preview-created.png) | `20261215-235240-9940-0` | `5155b767a9c44e93` |
+| reboot | `20261215-235401-9940-0` | `28739dcbe70d880b` |
+| update-1 | `20261215-235525-9940-0` | `4c766a9d9c023255` |
+| update-2 | `20261215-235549-9940-0` | `85837e420b7f6646` |
+| [fault](screenshots/2026-12-15-235745-preview-repaired.png) | `20261215-235612-9940-0` | `5047e8bb01221a84` |
+| offline | `20261215-235753-9940-0` | `d1e0b42879de6004` |
+| colour | `20261215-235907-9940-0` | `facd00a8e0a55694` |
+| [terminal](screenshots/2026-12-16-000100-preview-terminal.png) | `20261216-000000-9940-0` | `1ea62707a41bc7ae` |
+| [history](screenshots/2026-12-16-000132-preview-history.png) | `20261216-000107-9940-0` | `8620441df7e2257e` |
+| [edit](screenshots/2026-12-16-000213-preview-edit.png) | `20261216-000139-9940-0` | `841c5dcc1a8591f6` |
+| [settings](screenshots/2026-12-16-000253-preview-settings.png) | `20261216-000220-9940-0` | `3ab08879ecc994c6` |
+| [logs](screenshots/2026-12-16-000332-preview-logs.png) | `20261216-000259-9940-0` | `7fcd636b0f15f36c` |
+| [tasks](screenshots/2026-12-16-000422-preview-tasks.png) | `20261216-000339-9940-0` | `5bfee0c120fd428a` |
+| [reopen](screenshots/2026-12-16-000501-preview-reopen.png) | `20261216-000429-9940-0` | `e799a44b1343d51a` |
+| [read-settings](screenshots/2026-12-16-000535-preview-read-settings.png) | `20261216-000507-9940-0` | `5f1a819a4861ec98` |
 
 Find 2 failed its test. Restoring version 1 restored the source and the search succeeded. The journal records the signed slot B payload write separately from arming the trial. The boot record advanced from sequence 3 with two tries to 4 with one and 5 with none. Both trials halted without Session. Slot A recovered at sequence 6. The fault stage retained 16 host TLS fixture events and 16 independent guest exchanges. App 1 faulted with vector 14 and the repaired App 2 returned 49. When the model dropped the connection, Find still launched manually. The resumed panel built and tested Find 3 and launched it successfully.
 
-The desktop payload took sequence 7. The terminal completed a command and a filename under `/A/src`, cleared output, listed processes, denied `kill 1`, restored the colour command draft and recalled `echo persisted` after reboot. [Files](screenshots/2026-12-15-231337-preview-edit-files.png) opened 13 source bytes. Edit saved `//fn main() {}` plus LF. Settings refused +15:00 and saved +05:30. Logs filtered the Probe fault. Task Manager cancelled once and then ended [hung Spin](screenshots/2026-12-15-231539-preview-hung.png). [Files reopened the project](screenshots/2026-12-15-231621-preview-reopen-files.png) and a separate boot read 330 minutes. Extraction after both confirmed all 15 source bytes and the two LF-terminated settings lines `settings=1` and `utc_offset_minutes=330`.
+The desktop payload took sequence 7. The terminal completed a command and a filename under `/A/src`, cleared output, listed processes, denied `kill 1`, restored the colour command draft and recalled `echo persisted` after reboot. [Files](screenshots/2026-12-16-000208-preview-edit-files.png) opened 13 source bytes. Edit saved `//fn main() {}` plus LF. Settings refused +15:00 and saved +05:30. Logs filtered the Probe fault. Task Manager cancelled once and then ended [hung Spin](screenshots/2026-12-16-000416-preview-hung.png). [Files reopened the project](screenshots/2026-12-16-000458-preview-reopen-files.png) and a separate boot read 330 minutes. Extraction after both confirmed all 15 source bytes and the two LF-terminated settings lines `settings=1` and `utc_offset_minutes=330`.
 
 ### Continuity and limits
 
@@ -80,11 +82,13 @@ One writer holds the checkout lock. An atomic journal records a pending operatio
 
 The harness trusts the local host. It checks file identity and bytes on one open handle before launch and after return. It checks again between the slot write and boot record update. Another process with host write access could ignore the lock and modify the same file during QEMU execution, or swap and restore a path between checks. The journal cannot attribute such writes or defend against a host that replaces the verifier.
 
-After the recorded run, host checks added exclusive allocation of the run directory before preparation and repeated input checks at launch, slot handoff and stage acceptance. The installer report must match the GPT layout, ESP files, slot A stamp and payloads, empty slot B, initial boot record, RedSea volume and clear journal. A disposable fixture replayed the archived installer handoff with an intact input set, a mismatched release digest and a stale capture. Separate host controls changed the medium and SDK bytes and removed individual report lines. Resume coverage at `seed` and `update-1` used committed and pending host checkpoints. The 22-boot run proceeded without intentional interruptions.
+The final run used exclusive allocation of the run directory before preparation and repeated input checks at launch, slot handoff and stage acceptance. The installer report must match the GPT layout, ESP files, slot A stamp and payloads, empty slot B, initial boot record, RedSea volume and clear journal. A disposable fixture replayed the archived installer handoff with an intact input set, a mismatched release digest and a stale capture. Separate host controls changed the medium and SDK bytes and removed individual report lines. Resume coverage at `seed` and `update-1` used committed and pending host checkpoints. The 22-boot run proceeded without intentional interruptions.
 
 The host verifier also checks the entire provisioning ESP for `seed` and `colour`. Only the boot kernel, selector, RAM image, test script and their parent directories are allowed. New runs compare their identities and file hashes at launch, return and commit. Replay confirms the retained membership and hashes. It cannot reconstruct earlier file identities. The installer report must place the RedSea root immediately after the boot sector and bitmap. For the 241,631-sector data partition starting at 790528, this requires 59 bitmap sectors and root block 790588.
 
-The earlier run is archived under `target/preview-8c775c96/` with manifest SHA-256 `2b33f8270ebb410dffdcc75e0800292088d4138564436acd8ebe5db0c96e3131`. Its fault-stage server list was lost after the old checker misread quoted SDK documentation. The guest transcript remains diagnostic evidence only. The new run started from a separate blank image and needed no retries.
+The earlier focused run at `510e62c17de171dd466f428415281cb9b50f3182` is preserved under `target/preview-510e62c1/` with manifest SHA-256 `f380aee5ff0b2b6fe35fe434a7a74dc0ed48b7ee2ce7c136e6183d777b82874f`.
+
+The original diagnostic run is archived under `target/preview-8c775c96/` with manifest SHA-256 `2b33f8270ebb410dffdcc75e0800292088d4138564436acd8ebe5db0c96e3131`. Its fault-stage server list was lost after the old checker misread quoted SDK documentation. The guest transcript remains diagnostic evidence only. The new run started from a separate blank image and needed no retries.
 
 ## Installed release session
 
