@@ -22,6 +22,7 @@ The kind tells how to read a document. A **plan** says what to do. A **contract*
 | [Commands.md](Commands.md) | Reference | Every build, test and run command, by section |
 | [HolyC.md](HolyC.md) | Reference | HolyC as differences from C |
 | [Coordination-Policy.md](Coordination-Policy.md) | Policy | The rules of the T3 backlog coordinator, its owners and reviewers |
+| [Fleet-Provider-Switch-Plan.md](Fleet-Provider-Switch-Plan.md) | Plan | Proposed command to switch the coordinator fleet between Codex and Claude models through rollover |
 | [Preview-Workflow-Plan.md](Preview-Workflow-Plan.md) | Plan | Proposed steps to reduce repeat repairs and waiting before the Eve preview demonstration |
 | [reverse-engineering/](reverse-engineering/README.md) | Findings | TempleOS 5.03 taken apart: formats, source tree, kernel, compiler, Adam, hardware |
 
