@@ -134,6 +134,7 @@ struct Device {
 
 /// A boot keyboard or mouse interface's interrupt-IN endpoint.
 struct Pipe {
+    generation: u64,
     kind: hid::Kind,
     address: u8,
     dci: u8,
@@ -179,7 +180,7 @@ impl Pipe {
             let held = self.buttons;
             return match self.kind {
                 hid::Kind::Keyboard => window::usb_detach(self.base, &mut self.typist),
-                hid::Kind::Mouse if held => window::usb_mouse_detach(),
+                hid::Kind::Mouse if held => window::usb_mouse_detach((self.generation, self.dci)),
                 hid::Kind::Mouse => {}
             };
         }
@@ -206,7 +207,7 @@ impl Pipe {
                     // Left, right and middle, the buttons a PS/2 packet carries.
                     let bits = (0..3).fold(0, |a, i| a | u32::from(p.bttns[i] != 0) << i);
                     self.buttons = bits != 0;
-                    window::usb_pointer(p.dx, p.dy, bits, p.dz as i32);
+                    window::usb_pointer((self.generation, self.dci), p.dx, p.dy, bits, p.dz as i32);
                 }
             }
         }
@@ -1279,6 +1280,7 @@ impl Usb {
             )
             .map_err(|_| "interrupt ring")?;
             device.pipes.push(Pipe {
+                generation: device.generation,
                 kind: boot.kind,
                 address: boot.endpoint.address,
                 dci,

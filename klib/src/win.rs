@@ -860,6 +860,7 @@ enum Grab {
     /// The title bar, held at this offset from the frame's corner.
     Move {
         slot: usize,
+        source: Option<(u64, u8)>,
         origin: (i64, i64),
         moved: bool,
         dx: i64,
@@ -2751,21 +2752,46 @@ impl Desk {
 
     /// Only the report that dismisses the preview loses its accompanying wheel steps.
     pub fn mouse_report(&mut self, dx: i64, dy: i64, buttons: u32, dz: i32) {
+        self.mouse_report_from(None, dx, dy, buttons, dz);
+    }
+
+    fn accepts_pointer(&self, source: Option<(u64, u8)>) -> bool {
+        !matches!(self.grab, Some(Grab::Move { source: owner, .. }) if owner != source)
+    }
+
+    /// PS/2 uses None. USB identifies one endpoint of one device generation.
+    pub fn mouse_report_from(
+        &mut self,
+        source: Option<(u64, u8)>,
+        dx: i64,
+        dy: i64,
+        buttons: u32,
+        dz: i32,
+    ) {
+        if !self.accepts_pointer(source) {
+            return;
+        }
         let preview = self.switching.is_some();
         let (dx, dy) = self.speed.scale(dx, dy);
-        self.pointer(dx, dy, buttons);
+        self.pointer_from(source, dx, dy, buttons);
         if !preview {
             self.wheel(dz);
         }
     }
 
     /// A lost mouse cannot confirm a snap. Content still receives its button release.
-    pub fn usb_mouse_detach(&mut self) {
-        if let Some(Grab::Move { slot, .. }) = self.grab {
+    pub fn usb_mouse_detach(&mut self, source: (u64, u8)) {
+        if let Some(Grab::Move {
+            slot,
+            source: owner,
+            ..
+        }) = self.grab
+            && owner == Some(source)
+        {
             self.click = None;
             self.cancel_grab(slot);
         }
-        self.mouse_report(0, 0, 0, 0);
+        self.mouse_report_from(Some(source), 0, 0, 0, 0);
     }
 
     /// Pointer motion by `(dx, dy)` logical pixels (y grows downwards) with `buttons` held.
@@ -2775,6 +2801,12 @@ impl Desk {
     /// that dismiss a menu or the switcher never reach the grab owner.
     /// Without a grab the window whose content is under the pointer gets the events.
     pub fn pointer(&mut self, dx: i64, dy: i64, buttons: u32) {
+        if self.accepts_pointer(None) {
+            self.pointer_from(None, dx, dy, buttons);
+        }
+    }
+
+    fn pointer_from(&mut self, source: Option<(u64, u8)>, dx: i64, dy: i64, buttons: u32) {
         let old = self.ptr;
         self.ptr = (
             old.0.saturating_add(dx).clamp(0, (self.w - 1).max(0)),
@@ -2876,6 +2908,7 @@ impl Desk {
                 } else if bar {
                     Some(Grab::Move {
                         slot: s,
+                        source,
                         origin,
                         moved: false,
                         dx: self.ptr.0 - wx,
@@ -2892,6 +2925,7 @@ impl Desk {
         match self.grab {
             Some(Grab::Move {
                 slot,
+                source,
                 origin,
                 moved,
                 mut dx,
@@ -2915,6 +2949,7 @@ impl Desk {
                     }
                     self.grab = Some(Grab::Move {
                         slot,
+                        source,
                         origin,
                         moved: true,
                         dx,
@@ -5916,21 +5951,56 @@ mod tests {
     }
 
     #[test]
+    fn snap_only_drag_owner_can_release() {
+        let usb = Some((2, 3));
+        for (owner, other) in [
+            (None, usb),
+            (usb, None),
+            (usb, Some((3, 3))),
+            (usb, Some((2, 5))),
+        ] {
+            let (mut d, s) = one_window();
+            to_at(&mut d, (130, 110));
+            d.mouse_report_from(owner, 0, 0, 1, 0);
+            d.mouse_report_from(owner, -130, 0, 1, 0);
+            d.mouse_report_from(other, 0, 0, 0, 0);
+            assert_eq!(geometry(&d, s), (-30, 100, 100, 50));
+            assert_eq!(d.snap_preview(), Some(d.side(false)));
+            if let Some(source) = other {
+                d.mouse_report_from(other, 50, 20, 1, 0);
+                d.usb_mouse_detach(source);
+                assert_eq!(d.snap_preview(), Some(d.side(false)));
+            }
+            d.mouse_report_from(owner, 0, 0, 0, 0);
+            assert_eq!(geometry(&d, s), (0, 0, 314, 425));
+            assert_eq!(d.snap_preview(), None);
+        }
+    }
+
+    #[test]
     fn snap_mouse_disconnect() {
         let (mut d, s) = one_window();
         to_at(&mut d, (130, 110));
-        d.mouse_report(0, 0, 1, 0);
-        d.mouse_report(-130, 0, 1, 0);
+        let first = (2, 3);
+        let replacement = (3, 3);
+        d.mouse_report_from(Some(first), 0, 0, 1, 0);
+        d.mouse_report_from(Some(first), -130, 0, 1, 0);
         assert_eq!(d.snap_preview(), Some(d.side(false)));
-        d.usb_mouse_detach();
+        d.usb_mouse_detach(first);
         assert_eq!(d.snap_preview(), None);
         assert_eq!(geometry(&d, s), (-30, 100, 100, 50));
-        d.mouse_report(60, 0, 0, 0);
+        d.mouse_report_from(Some(replacement), 8, 0, 0, 0);
         assert_eq!(geometry(&d, s), (-30, 100, 100, 50));
+        d.mouse_report_from(Some(replacement), 0, 0, 1, 0);
+        d.mouse_report_from(Some(replacement), -8, 0, 1, 0);
+        assert_eq!(d.snap_preview(), Some(d.side(false)));
+        d.usb_mouse_detach(first);
+        assert_eq!(d.snap_preview(), Some(d.side(false)));
+        d.usb_mouse_detach(replacement);
         to_at(&mut d, (20, 140));
         events(&mut d, s);
-        d.mouse_report(0, 0, 1, 0);
-        d.usb_mouse_detach();
+        d.mouse_report_from(Some(replacement), 0, 0, 1, 0);
+        d.usb_mouse_detach(replacement);
         assert!(matches!(
             events(&mut d, s).as_slice(),
             [

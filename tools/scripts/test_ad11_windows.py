@@ -356,13 +356,24 @@ def judge(log, shot, size, scale, fonts, *, usb=False):
     return fails, None
 
 
+def outline_pixels(data, size):
+    """QEMU P6 captures must end exactly after the last pixel."""
+    header = re.match(rb'P6\s+(\d+)\s+(\d+)\s+255\s', data)
+    if not header or (int(header[1]), int(header[2])) != size:
+        return None
+    px = memoryview(data)[header.end():]
+    return px if len(px) == 3 * size[0] * size[1] else None
+
+
 def check_outline(size, scale, name, held):
     path = shot_path(size, name)
     if not os.path.exists(path):
         return ['missing held snap preview']
-    w, h, px = ppm(path)
-    if (w, h) != size or len(px) != 3 * w * h:
-        return ['wrong dimensions or truncated snap preview']
+    with open(path, 'rb') as f:
+        px = outline_pixels(f.read(), size)
+    if px is None:
+        return [f'{name}: malformed snap preview or wrong pixel count']
+    w, h = size
     mid, work = w // scale // 2, h // scale - 28
 
     def outlined(x, y):
@@ -432,6 +443,10 @@ def check_mouse_reset(trace):
 
 
 def main():
+    pixel = b'P6\n1 1\n255\n\x00\x01\x02'
+    if (outline_pixels(pixel, (1, 1)) is None
+            or any(outline_pixels(bad, (1, 1)) is not None for bad in (pixel[:-1], pixel + b'\0'))):
+        sys.exit('FAILED: snap preview length controls')
     build()
     img = image()
     base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
