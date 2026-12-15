@@ -264,9 +264,8 @@ fn qemu_namespace(mut path: &DevicePath) -> Option<display::Namespace> {
     display::Namespace::firmware(segment, bus, device, function, ns.namespace_identifier())
 }
 
-/// Match the selector's GUID and independently validate each whole QEMU
-/// namespace before deciding uniqueness and reading C. No allocation through the
-/// kernel heap, no journal replay and no firmware writes here.
+/// Match whole volumes by GUID and layout before resolving the sole match's
+/// QEMU namespace. No kernel heap, journal replay or firmware writes here.
 fn installed_display(
     disk: &[u8; 16],
     esp: Result<Option<display::Request>, &'static str>,
@@ -289,8 +288,6 @@ fn installed_display(
     let all = boot::locate_handle(SearchType::ByProtocol(&BlockIO::GUID), &mut handles)
         .unwrap_or_default();
     let candidates = all.iter().filter_map(|&handle| {
-        let path = protocol::<DevicePath>(handle)?;
-        let namespace = qemu_namespace(&path)?;
         let mut blk = protocol::<BlockIO>(handle)?;
         let media = blk.media();
         if media.is_logical_partition()
@@ -303,9 +300,12 @@ fn installed_display(
         let last = media.last_block();
         let id = media.media_id();
         let layout = display::display_disk(disk, last, |at, out| read(&mut blk, id, at, out))?;
-        Some((namespace, (layout, blk, id)))
+        Some((handle, (layout, blk, id)))
     });
-    let selected = display::unique_disk(candidates);
+    let selected = display::unique_namespace(candidates, |handle| {
+        let path = protocol::<DevicePath>(handle)?;
+        qemu_namespace(&path)
+    });
     display::boot_choice(*disk, selected, esp, |(layout, mut blk, id)| {
         display::installed_request(
             klib::install::DATA_START,

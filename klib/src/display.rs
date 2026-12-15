@@ -199,12 +199,28 @@ pub fn display_disk(
     Some(layout)
 }
 
-pub fn unique_disk<T>(mut candidates: impl Iterator<Item = T>) -> Result<T, &'static str> {
+#[cfg(any(test, target_os = "uefi"))]
+fn unique_disk<T>(mut candidates: impl Iterator<Item = T>) -> Result<T, &'static str> {
     let disk = candidates.next().ok_or("installed disk unavailable")?;
     if candidates.next().is_some() {
         return Err("ambiguous installed disk");
     }
     Ok(disk)
+}
+
+/// A matching volume with an unreadable device path still counts. Resolve
+/// the controller only after proving uniqueness, and admit only the data
+/// namespace that the runtime driver can mount as writable C.
+#[cfg(any(test, target_os = "uefi"))]
+pub fn unique_namespace<H, T>(
+    matches: impl Iterator<Item = (H, T)>,
+    resolve: impl FnOnce(H) -> Option<Namespace>,
+) -> Result<(Namespace, T), &'static str> {
+    let (handle, target) = unique_disk(matches)?;
+    let namespace = resolve(handle)
+        .filter(|ns| ns.nsid == 1)
+        .ok_or("installed namespace unavailable")?;
+    Ok((namespace, target))
 }
 
 /// The runtime PCI driver addresses segment zero only.
@@ -874,6 +890,36 @@ mod tests {
             }
             assert!(!disjoint(&(run.start - 1..run.end + 1), &run));
             assert!(disjoint(&(run.start - 1..run.start), &run));
+        }
+    }
+
+    #[test]
+    fn display_counts_volume_matches_before_resolving_identity() {
+        let ns = Namespace::firmware(0, 0, 2, 0, 1).unwrap();
+        let sdk = Namespace::firmware(0, 0, 2, 0, 2).unwrap();
+        // None entries are unrelated volumes. Matching handles carry an
+        // optional identity, just as GetLocation can fail on a valid GPT.
+        let resolved = Some((Some(ns), 7));
+        let unresolved = Some((None, 8));
+        type Volume = Option<(Option<Namespace>, u8)>;
+        let select =
+            |volumes: [Volume; 3]| unique_namespace(volumes.into_iter().flatten(), |id| id);
+        assert_eq!(select([None, resolved, None]), Ok((ns, 7)));
+        let missing = select([None, unresolved, None]);
+        assert_eq!(missing, Err("installed namespace unavailable"));
+        let choice = boot_choice([7; 16], missing, Ok(None), |_| panic!("must not read C"));
+        assert!(choice.request.is_err());
+        assert_eq!(choice.save_disk, None);
+        assert!(select([None, Some((Some(sdk), 9)), None]).is_err());
+        for volumes in [[resolved, unresolved], [unresolved, resolved]] {
+            let selected = unique_namespace(volumes.into_iter().flatten(), |_| {
+                panic!("ambiguous volumes must not reach identity resolution")
+            });
+            assert_eq!(selected, Err("ambiguous installed disk"));
+            let esp = parse_display(b"1024x768").map(Some);
+            let choice = boot_choice([7; 16], selected, esp, |_| panic!("must not read C"));
+            assert_eq!(choice.request, esp);
+            assert_eq!(choice.save_disk, None);
         }
     }
 
