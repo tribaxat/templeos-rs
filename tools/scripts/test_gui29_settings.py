@@ -153,9 +153,18 @@ BODIES = {
     'network': 'fd73a2ec961befc1',  # No network device is running.
     'about': 'fba13356573a3547',    # Eve, the modern profile ...
 }
+# (window, scale) -> saved label and complete input, including focus and caret.
+# Hash every physical pixel in these rectangles from the b886a41a captures.
+DATE_VALUES = {
+    (1, 1): ('d1cf53088a3cb2e6', '92fef8c1edb3ac5e'),  # UTC-03:00, UTC+05:30 pending
+    (2, 1): ('ba7343017b4bc4bf', '9fd86aa3400ed0e8'),  # UTC+05:30, UTC+05:30
+    (3, 1): ('ba7343017b4bc4bf', 'ac2569e985e91255'),  # UTC+05:30, -3 denied
+    (2, 2): ('374449db81b226d2', '66ee721078fe5b4d'),  # UTC-03:30, UTC-03:30
+}
 
 
 def check_client(log, win, page, w, h, px, *, apply=False):
+    assert len(px) == w * h * 3, (page, 'wrong RGB byte count', len(px), w * h * 3)
     scale = {(1280, 800): 1, (1920, 1080): 2}[w, h]
     assert f'win {win} title Settings' in log
     [(x, y)] = re.findall(rf'^win {win} at (\d+),(\d+) size 600x300', log, re.M)
@@ -170,8 +179,18 @@ def check_client(log, win, page, w, h, px, *, apply=False):
         rows = b''.join(pixel(i, j) for j in range(y, end) for i in range(212, right))
         return hashlib.sha256(rows).hexdigest()[:16]
 
+    def region(x, y, width, height):
+        start = 3 * scale * ((top + y) * w + left + x)
+        rows = (start + j * w * 3 for j in range(height * scale))
+        data = b''.join(px[at:at + width * scale * 3] for at in rows)
+        return hashlib.sha256(data).hexdigest()[:16]
+
     title = 'date' if page == 'denied' else page
     assert digest(12, 36, 359) == TITLES[title], (page, 'wrong title')
+    if title == 'date':
+        saved, field = DATE_VALUES[win, scale]
+        assert region(348, 102, 112, 22) == saved, (page, 'wrong saved offset')
+        assert region(324, 140, 128, 28) == field, (page, 'wrong offset input')
     if not apply:  # The live draft precedes the first status message.
         body = digest(182, 206, 590) if title == 'date' else digest(54, 76, 590)
         assert body == BODIES[page], (page, 'wrong body', body)
