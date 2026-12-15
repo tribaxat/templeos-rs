@@ -101,7 +101,8 @@ def writer(path=Path('target/preview.lock')):
         yield
 
 
-def snapshot(disk=DISK):
+def snapshot(disk=None):
+    disk = DISK if disk is None else disk
     with local(disk).open('rb') as f:
         st = os.fstat(f.fileno())
         digest = hashlib.file_digest(f, 'sha256').hexdigest()
@@ -154,10 +155,8 @@ def checkpoint(record):
 
 
 def source(revision):
-    require(re.fullmatch('[0-9a-f]{40}', revision) and not ad.git('status', '--porcelain'), 'dirty checkout')
-    if revision != ad.git('rev-parse', 'HEAD'):
-        subprocess.run(['git', 'merge-base', '--is-ancestor', revision, 'HEAD'], check=True)
-        subprocess.run(['git', 'diff', '--quiet', revision, 'HEAD', '--', '.', ':!docs/', ':!README.md'], check=True)
+    require(re.fullmatch('[0-9a-f]{40}', revision) and revision == ad.git('rev-parse', 'HEAD')
+            and not ad.git('status', '--porcelain'), 'expected clean original revision')
 
 
 def inputs():
@@ -316,6 +315,11 @@ def check_manifest(record, stage, run, data):
     else:
         require('test' not in data, 'unexpected test program')
     keys = keys_for(stage)
+    ready = ['select', 0] if stage in STOCK else ['prompt', 2] if stage in SEEDS else ['proc 1: ready session', 1]
+    timeout = 120 if stage in TRIAL else 450 if stage in AD20 else 180
+    require(data['ready'] == ready and data['timeout'] == timeout
+            and data['install_selector']['sha256'] == HASH(local(run / 'esp/EFI/TOS/SELECT.EFI')),
+            'wrong readiness, timeout or selector')
     serial = local(run / 'serial.log')
     require(data['keys'] == keys and result['keys_typed'] is (keys is not None)
             and type(result['qemu_exit']) is int and result['qemu_exit'] == int(keys is None)
@@ -324,9 +328,31 @@ def check_manifest(record, stage, run, data):
             f'{stage} failed or incomplete')
 
 
+def host_events(stage, events):
+    # A guest's exchange transcript alone does not establish what the TLS
+    # fixture actually served. Require its own ordered request identifiers.
+    requests = {
+        'refusal': [(REFUSE, 2)], 'create': [(ad.CREATE, 10)],
+        'reboot': [('fail', 7), (CHECK, 2)], 'fault': [(BROKEN, 4), ('repair', 12)],
+        'offline': [('offline', 7)],
+    }
+    expected = [f'served {prompt} {i}' for prompt, count in requests[stage] for i in range(count)]
+    if stage == 'offline':
+        expected.insert(0, 'dropped offline 0')
+    require(len(events) == len(expected) and all(
+        mode == 'agent' and (note == prefix or re.fullmatch(re.escape(prefix) + r' r[0-9]+ [a-z]+ (success|failed)', note))
+        for (mode, note), prefix in zip(events, expected)), 'missing host exchanges')
+
+
 def outcome(record, row, log):
     stage = row['stage']
     lines = log.splitlines()
+    # Recheck the serial synchronization points even when a manifest says
+    # every key completed. QEMU waits for line prefixes in order.
+    remaining = '\n' + log
+    for token in re.findall(r'\x05([^\n]*)\n', keys_for(stage) or ''):
+        _, found, remaining = remaining.partition('\n' + token)
+        require(found, f'{stage}: missing wait {token}')
     compat = stage in SEEDS + ['stock-live-adam', 'stock-alternate']
     want = 'compatibility (default)' if stage in SEEDS else 'compatibility (Profile.TXT)' if compat else 'modern'
     require(healthy(log) and [s for s in lines if s.startswith('boot profile:')] == ['boot profile: ' + want],
@@ -364,10 +390,7 @@ def outcome(record, row, log):
         guest = [s for s in lines if s.startswith('proc 1: panel agent agent exchange ')]
         require(guest == [f'proc 1: panel agent agent exchange {n} inference remote model {ad.ad15.MODEL} '
                           f'at tls.test:{record["port"]}' for n in range(first, first + count)], 'guest exchanges')
-        host = row['host']
-        require(len(host) == count and all(mode == 'agent' and note.startswith(
-            'dropped offline 0' if stage == 'offline' and i == 0 else 'served ')
-            for i, (mode, note) in enumerate(host)), 'missing host exchanges')
+        host_events(stage, row['host'])
         # The release judge reads the rollback record. Replay the verified record
         # from this boot even after the desktop payload replaces slot A.
         with patch.object(ad.ad19, 'state', return_value=(state, None, [True, True])):
@@ -470,6 +493,16 @@ def check_state(row, previous):
 
 def check_row(record, row, previous):
     stage = row['stage']
+    fields = {'stage', 'before', 'after', 'files', 'written' if stage in WRITES else 'run'}
+    if stage not in STOCK[:2]:
+        fields.update(('state', 'slots'))
+    if stage not in STOCK:
+        fields.add('model')
+    if stage in GUI:
+        fields.add('bytes')
+    if stage in AD20 and stage not in TRIAL:
+        fields.add('host')
+    require(set(row) == fields, f'{stage}: incomplete or contradictory record')
     run = None if stage in WRITES else run_dir(row['run'])
     require(row['files'] == hashes(artifacts(stage, run)), f'{stage}: incomplete or changed evidence')
     if stage not in STOCK[:2]:
@@ -491,9 +524,15 @@ def check_row(record, row, previous):
         require(row['bytes'] == expected_bytes(stage), 'wrong persisted bytes')
 
 
-def verify(record):
+def verify(record, pinned=None):
     digest = checkpoint(record)
-    source(record['revision'])
+    if pinned is None:
+        source(record['revision'])
+    else:
+        # Only --check accepts an independently recorded digest after rebase.
+        # It authorizes no writes or resumption at a different revision.
+        require(len(record['steps']) == len(ORDER) and HASH(local(CHAIN)) == pinned
+                and json.loads(CHAIN.read_bytes()) == record, 'unapproved historical manifest')
     require(record['inputs'] == inputs(), 'changed release or SDK inputs')
     previous = None
     for row in record['steps']:
@@ -558,6 +597,7 @@ def write_slot(record, row):
     check_disk(record, row['before'])
     ad.ci.write_slot(DISK, letter, *files)
     row['written'] = after_write(record)
+    save(dict(record, pending=row))
     _, nxt, _ = ad.ad19.state()
     check_disk(record, row['written'])
     ad.ci.write_record(DISK, nxt, args + [f'stamp_{letter}=slot'])
@@ -630,7 +670,7 @@ def boot(record, row, server):
         return popen(args, *a, **kw)
 
     start = len(server.log) if server else 0
-    with patch.object(subprocess, 'Popen', launch):
+    with patch.object(subprocess, 'Popen', launch), patch.object(ad.run_kernel, 'retain', lambda run: None):
         ad.run_kernel.run(record=info, qemu_args=boot_args(stage), **options)
     row['after'] = after_write(record)
     run = run_dir(row['run'])
@@ -650,7 +690,6 @@ def advance(record, stage, server):
     safe_tree()
     before = checkpoint(record)
     source(record['revision'])
-    require(ad.git('rev-parse', 'HEAD') == record['revision'], 'resume requires original code')
     require(inputs() == record['inputs'], 'changed input')
     check_disk(record, before)
     if ORDER.index(stage) > ORDER.index('seed'):
@@ -714,13 +753,15 @@ def controls():
             reject(lambda: writer(lock).__enter__())
         disk = root / 'fixture.img'
         disk.write_bytes(b'blank')
-        original = snapshot(disk)
-        disk.write_bytes(b'other')
-        require(snapshot(disk)[1] != original[1], 'missed content change')
-        other = root / 'replacement'
-        other.write_bytes(b'blank')
-        other.replace(disk)
-        require(snapshot(disk)[0] != original[0], 'missed substitution')
+        with patch.dict(globals(), DISK=disk):
+            identity, digest = snapshot()
+            check_disk(dict(disk=identity), digest)
+            disk.write_bytes(b'other')
+            reject(check_disk, dict(disk=identity), digest)
+            other = root / 'replacement'
+            other.write_bytes(b'blank')
+            other.replace(disk)
+            reject(check_disk, dict(disk=identity), digest)
         alias = root / 'alias'
         os.link(disk, alias)
         reject(local, alias)
@@ -753,10 +794,26 @@ def evidence_controls(record):
         bad[section][field] = value
         reject(check_manifest, record, 'create', run, bad)
     reject(check_row, record, dict(row, files={}), rows['refusal'])
+    for name in ('source.diff', 'created.ppm', 'Find.XFILE'):
+        missing = {k: v for k, v in row['files'].items() if not k.endswith(name)}
+        reject(check_row, record, dict(row, files=missing), rows['refusal'])
+    reject(check_row, record, dict(row, run='../outside'), rows['refusal'])
+    reject(host_events, 'fault', [['agent', 'served guest serial']] * 16)
     reject(check_row, record, dict(row, host=[]), rows['refusal'])
     reject(check_row, record, dict(row, model=''), rows['refusal'])
     reject(check_row, record, dict(rows[SLOT], slots={}), rows['seed'])
     reject(check_row, record, dict(rows['arm-b'], written=''), rows['reboot'])
+    reject(check_row, record, dict(rows['stock-install'], files={}), rows['stock-live-eve'])
+    reject(check_row, record, dict(rows['update-1'], state=rows['update-2']['state']), rows['arm-b'])
+    saved = rows['read-settings']
+    for field in ('source', 'setting'):
+        truncated = dict(saved['bytes'])
+        truncated[field] = truncated[field][:-1]
+        reject(check_row, record, dict(saved, bytes=truncated), rows['reopen'])
+    reject(check_row, record, dict(saved, bytes=rows['terminal']['bytes']), rows['reopen'])
+    bad = deepcopy(record)
+    bad['inputs'].pop(RAM.as_posix())
+    require(bad['inputs'] != inputs(), 'missing release image')
     reject(outcome, record, row, 'boot profile: modern')
     for stage in ('seed', 'update-1'):
         prefix = dict(record, steps=record['steps'][:ORDER.index(stage) + 1])
@@ -771,23 +828,29 @@ def main():
     ad.OUT = ad.ad15.OUT = str(OUT)
     ad.ad19.DISK = ad.ad15.DISK = ad.DISK = x.DISK = DISK.as_posix()
     ad.DRIVE = ad.DRIVE.replace('target/ad20/disk.img', x.DISK)
-    os.environ['TOS_RUNS_KEEP'] = '128'
     mode = sys.argv[1:]
+    pinned = None
+    if len(mode) == 2 and mode[0] == '--check':
+        pinned = mode.pop()
+        require(re.fullmatch('[0-9a-f]{64}', pinned), 'expected manifest SHA-256')
     require(mode in ([], ['--check'], ['--resume']), 'expected --check or --resume')
     local(Path('target'), True).mkdir(exist_ok=True)
     with writer():
         safe_tree()
-        if mode == ['--check'] and not OUT.exists():
+        if mode == ['--check'] and pinned is None and not OUT.exists():
             controls()
             return
         server = None
         if mode:
             record = json.loads(local(CHAIN).read_bytes())
-            verify(record)
+            verify(record, pinned)
             if mode == ['--check']:
                 require(len(record['steps']) == len(ORDER), 'incomplete chain')
                 controls()
                 evidence_controls(record)
+                inspect_disk('read-settings', record['port'])
+                print('test_eve_preview: ok')
+                return
         else:
             revision = ad.git('rev-parse', 'HEAD')
             source(revision)

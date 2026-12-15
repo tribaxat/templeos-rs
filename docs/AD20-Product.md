@@ -25,9 +25,11 @@ The distribution proof builds on [media](https://github.com/AMisljenovic/templeo
 
 The desktop follows D27 through [prompt](https://github.com/AMisljenovic/templeos-rs/pull/558), [directories](https://github.com/AMisljenovic/templeos-rs/pull/610), [completion and history](https://github.com/AMisljenovic/templeos-rs/pull/653), [built-ins](https://github.com/AMisljenovic/templeos-rs/pull/654) and [colour and draft recall](https://github.com/AMisljenovic/templeos-rs/pull/660). It uses [Files](https://github.com/AMisljenovic/templeos-rs/pull/688), [registered open](https://github.com/AMisljenovic/templeos-rs/pull/677), [Time Zone](https://github.com/AMisljenovic/templeos-rs/pull/679) with the [settings store](https://github.com/AMisljenovic/templeos-rs/pull/666), [Logs](https://github.com/AMisljenovic/templeos-rs/pull/640) and [Task Manager](https://github.com/AMisljenovic/templeos-rs/pull/684). Other Settings pages and physical hardware are outside this run.
 
-### One installation on 15 December 2026
+### Verified installation on 15 December 2026
 
-The release and guest inputs were those of `668394e4123cce1ea9f927ce282457d51b7cc8ba`. The harness evolved separately. Each run below has a local `target/runs/<id>/run.json`, `serial.log` and source metadata. The local `target/preview/chain.json` links the runs by disk SHA-256, with device ID `11997298975166669163` and file ID `1407374887052183`. The 512 MiB file started at `9acca8e8c22201155389f65abbf6bc9723edc7384ead80503839f49dcc56d767`. It stayed at `427687ca6c582745d58e5fbe852cdfaf661069dbfe576360d7a793a61b100302` from installation through both detached stock boots.
+All 22 QEMU boots passed on clean `510e62c17de171dd466f428415281cb9b50f3182`, based on `668394e4123cce1ea9f927ce282457d51b7cc8ba`. All source diffs were empty. The later rebase to `9f986f2829c8c09b19e5cc07ba245f73489559a0` brought [PR #690](https://github.com/AMisljenovic/templeos-rs/pull/690) into the checkout. Its live Codex changes affected only docstrings in the imported AD15 and AD20 test helpers. No live bridge ran. Host verification after rebase used the original manifest digest and replayed the recorded evidence.
+
+The local `target/preview/chain.json` has SHA-256 `f380aee5ff0b2b6fe35fe434a7a74dc0ed48b7ee2ce7c136e6183d777b82874f`. It binds each run below to `target/runs/<id>/run.json`, `serial.log`, `source.diff` and its required artifacts. The 512 MiB file had device ID `11997298975166669163` and file ID `14355223812640052`. The initially blank disk hashed to `9acca8e8c22201155389f65abbf6bc9723edc7384ead80503839f49dcc56d767`. From installer readback through both detached profile boots it remained `d66302cea96d00d60f8e4da669cff812bf5a603e27af2ac340746f3f55512af8`. The final digest was `c29c8750f42668b52e7ea7cfa644cced4381b08bc5e30d892192ca54b03560f8`.
 
 | Input | SHA-256 |
 |---|---|
@@ -37,43 +39,48 @@ The release and guest inputs were those of `668394e4123cce1ea9f927ce282457d51b7c
 | Stock slot A image | `d9fb2ba5cbe3772671911bafba75063810167514dcc5358bab12b965181462fa` |
 | AD17 image | `8f2c79bb5c057de5260a9a2ae54d97f00e0be16687d0e18d51c980d8163921e6` |
 | Network release kernel | `a28dd29225abb8824a16702530001a1bc08685440d2fd17b0c63fe0d7f74b08d` |
-| Scripted slot A image | `2ea73676e060f42eecd7ca0feb4a5b2d56e4b3c28b5d7cd7abe94ee00467cb29` |
-| Missing-Session trial B | `2b0257212cc3dbf786e6cb3c58f8bcfd633a613dec43a69303e93c30c839f45e` |
+| Scripted slot A image | `a9693dffebf9061ad6b8f73891ab4d84de9953ca84d6b6885bada10249597285` |
+| Missing-Session trial B | `0d52f03f6d1cd969a29d39cdefbad93807e81544aef47cc75b23e943b6b5fa04` |
+| Desktop slot A image | `af5228166cbe186c99103034c60935fd6bafcb79ef180cdae4313f8706ac295f` |
 
-QEMU used WHPX, host CPU, 2,048 MiB RAM, OVMF, 1280×800 and NVMe serial `prod0`. The snapshot IDE medium was the only boot disk until installation. Installed choices used NVMe boot index 0. Only the scripted boots added virtio-net on `pc-i440fx-11.1` with user networking. The TLS fixture served `fixture-model` at `tls.test:55663` through `10.0.2.2`. The harness compared the model-only profile on disk, rejected RBuild and checked local build transcripts. The guest export of Find matched all 146,262 bytes of the independent export, SHA-256 `3e7279c05c9e1d2b5dc21a82cbe943275ab0b3964efcf86a193a52fafbe0ae60`.
+QEMU used WHPX, host CPU, 2,048 MiB RAM, OVMF, 1280×800 and NVMe serial `prod0`. The snapshot IDE medium was the only boot disk until installation. Installed choices used NVMe boot index 0. Only the scripted boots added virtio-net on `pc-i440fx-11.1` with user networking. The TLS fixture served `fixture-model` at `tls.test:64833` through `10.0.2.2`. The harness compared the model-only profile on disk, rejected RBuild and checked local build transcripts. The guest export of Find matched all 146,262 bytes of the independent export, SHA-256 `3e7279c05c9e1d2b5dc21a82cbe943275ab0b3964efcf86a193a52fafbe0ae60`.
 
-The desktop slot A image had SHA-256 `1bc4813f6da8e39a55f20b20d655a58088bf80cebc061e6b520ccfa3530915d8`. After the final reboot the disk digest was `248e955d78ce0265c8e88863bec5245525faa2dad6077d2cce8e16425cddd334` and the chain JSON digest was `2b33f8270ebb410dffdcc75e0800292088d4138564436acd8ebe5db0c96e3131`.
+| Stage and capture | Run directory | Serial SHA-256 prefix |
+|---|---|---|
+| [stock-live-adam](screenshots/2026-12-15-230005-preview-stock-live-adam.png) | `20261215-225933-16504-0` | `152e9ccc08e20934` |
+| [stock-live-eve](screenshots/2026-12-15-230040-preview-stock-live-eve.png) | `20261215-230007-16504-0` | `260ec3849d2acbf2` |
+| [stock-install](screenshots/2026-12-15-230112-preview-stock-install.png) | `20261215-230043-16504-0` | `a1e14ba23f05a1d4` |
+| [stock-default](screenshots/2026-12-15-230136-preview-stock-default.png) | `20261215-230115-16504-0` | `cd07b41584d8c18b` |
+| [stock-alternate](screenshots/2026-12-15-230158-preview-stock-alternate.png) | `20261215-230139-16504-0` | `b70baf314d325dfd` |
+| seed | `20261215-230201-16504-0` | `1ae4eed716be4f6c` |
+| refusal | `20261215-230250-16504-0` | `3903da6ec622cd3d` |
+| [create](screenshots/2026-12-15-230459-preview-created.png) | `20261215-230346-16504-0` | `8b3d02a982205589` |
+| reboot | `20261215-230513-16504-0` | `00e58db077d02592` |
+| update-1 | `20261215-230641-16504-0` | `cd33b408369e6092` |
+| update-2 | `20261215-230705-16504-0` | `4f8e7abb303a3eb6` |
+| [fault](screenshots/2026-12-15-230907-preview-repaired.png) | `20261215-230728-16504-0` | `66dc2ea9296bb67b` |
+| offline | `20261215-230918-16504-0` | `e78e2a88b58ada93` |
+| colour | `20261215-231034-16504-0` | `8fdcfd131535cc49` |
+| [terminal](screenshots/2026-12-15-231230-preview-terminal.png) | `20261215-231129-16504-0` | `45cca523b5401cd9` |
+| [history](screenshots/2026-12-15-231302-preview-history.png) | `20261215-231236-16504-0` | `0411adf0d677d090` |
+| [edit](screenshots/2026-12-15-231342-preview-edit.png) | `20261215-231307-16504-0` | `e06d4cdda7a6b5da` |
+| [settings](screenshots/2026-12-15-231420-preview-settings.png) | `20261215-231348-16504-0` | `e1cb88cf2061042e` |
+| [logs](screenshots/2026-12-15-231458-preview-logs.png) | `20261215-231426-16504-0` | `ed586c5479f0d0b7` |
+| [tasks](screenshots/2026-12-15-231546-preview-tasks.png) | `20261215-231504-16504-0` | `3e515de088920716` |
+| [reopen](screenshots/2026-12-15-231623-preview-reopen.png) | `20261215-231552-16504-0` | `92d11a2e7d6b761f` |
+| [read-settings](screenshots/2026-12-15-231657-preview-read-settings.png) | `20261215-231629-16504-0` | `a2f3a179c27546da` |
 
-| Stage and capture | Run directory | Checkout HEAD | Serial SHA-256 prefix |
-|---|---|---|---|
-| [stock-live-adam](screenshots/2026-12-15-222557-preview-stock-live-adam.png) | `20261215-222535-36536-0` | `1af0c4ed` | `916292e16e66aab9` |
-| [stock-live-eve](screenshots/2026-12-15-222719-preview-stock-live-eve.png) | `20261215-222647-21448-0` | `c86a2fc3` | `057b0b3f5764cadd` |
-| [stock-install](screenshots/2026-12-15-222749-preview-stock-install.png) | `20261215-222721-21448-0` | `c86a2fc3` | `2117b8b597d344f0` |
-| [stock-default](screenshots/2026-12-15-222809-preview-stock-default.png) | `20261215-222751-21448-0` | `c86a2fc3` | `48dd8a28e9515dfe` |
-| [stock-alternate](screenshots/2026-12-15-222829-preview-stock-alternate.png) | `20261215-222811-21448-0` | `c86a2fc3` | `7417802231e0c8ac` |
-| seed | `20261215-222831-21448-0` | `c86a2fc3` | `68d62d5259d47346` |
-| refusal | `20261215-223006-21448-0` | `c86a2fc3` | `f1835511b2284d8a` |
-| [create](screenshots/2026-12-15-223158-preview-created.png) | `20261215-223054-21448-0` | `c86a2fc3` | `a38f0d9a30413b11` |
-| reboot | `20261215-223211-21448-0` | `c86a2fc3` | `7fd1ad015419f34e` |
-| update-1 | `20261215-223328-21448-0` | `9555438f` | `7bd5a9c23adf87a4` |
-| update-2 | `20261215-223348-21448-0` | `9555438f` | `c4f18ef2da6e0ec3` |
-| [fault](screenshots/2026-12-15-223542-preview-repaired.png) | `20261215-223407-21448-0` | `9555438f` | `9e5685740e143624` |
-| offline | `20261215-223648-2516-0` | `7b10f50f` | `18a4902efbaeb194` |
-| colour | `20261215-223758-2516-0` | `7b10f50f` | `ff8fb3dd3358f795` |
-| [terminal](screenshots/2026-12-15-224113-preview-terminal.png) | `20261215-224023-5340-0` | `314127c4` | `e41dcef6a935ac5a` |
-| history | `20261215-224117-5340-0` | `314127c4` | `ec012771a90ac123` |
-| [edit](screenshots/2026-12-15-224220-preview-edit.png) | `20261215-224147-5340-0` | `314127c4` | `66c476f952ea055a` |
-| [settings](screenshots/2026-12-15-224255-preview-settings.png) | `20261215-224224-5340-0` | `314127c4` | `faced740da67b3af` |
-| [logs](screenshots/2026-12-15-224330-preview-logs.png) | `20261215-224259-5340-0` | `314127c4` | `ab9c29181fc543ae` |
-| [tasks](screenshots/2026-12-15-224415-preview-tasks.png) | `20261215-224334-5340-0` | `314127c4` | `98381f3ce8fdd350` |
-| [reopen](screenshots/2026-12-15-224450-preview-reopen.png) | `20261215-224420-5340-0` | `314127c4` | `d7bbead59bff5329` |
-| [read-settings](screenshots/2026-12-15-224521-preview-read-settings.png) | `20261215-224455-5340-0` | `314127c4` | `9fd4eb684cb544ac` |
+Find 2 failed its test. Restoring version 1 restored the source and the search succeeded. The journal records the signed slot B payload write separately from arming the trial. The boot record advanced from sequence 3 with two tries to 4 with one and 5 with none. Both trials halted without Session. Slot A recovered at sequence 6. The fault stage retained 16 host TLS fixture events and 16 independent guest exchanges. App 1 faulted with vector 14 and the repaired App 2 returned 49. When the model dropped the connection, Find still launched manually. The resumed panel built and tested Find 3 and launched it successfully.
 
-Find 2 failed its test. Restoring version 1 also restored source revision 1 and the needle search succeeded. Both trial boots halted without Session. Slot A recovered, App 1 faulted with vector 14 and the repaired App 2 returned 49. When the model dropped the connection, Find still launched manually. The resumed panel built and tested Find 3 and launched it successfully.
+The desktop payload took sequence 7. The terminal completed a command and a filename under `/A/src`, cleared output, listed processes, denied `kill 1`, restored the colour command draft and recalled `echo persisted` after reboot. [Files](screenshots/2026-12-15-231337-preview-edit-files.png) opened 13 source bytes. Edit saved `//fn main() {}` plus LF. Settings refused +15:00 and saved +05:30. Logs filtered the Probe fault. Task Manager cancelled once and then ended [hung Spin](screenshots/2026-12-15-231539-preview-hung.png). [Files reopened the project](screenshots/2026-12-15-231621-preview-reopen-files.png) and a separate boot read 330 minutes. Extraction after both confirmed all 15 source bytes and the two LF-terminated settings lines `settings=1` and `utc_offset_minutes=330`.
 
-The terminal completed a command and a filename under `/A/src`, cleared its output, listed processes, denied `kill 1`, restored the colour command draft and recalled `echo persisted` after reboot. [Files](screenshots/2026-12-15-224215-preview-edit-files.png) opened the original 13-byte source. Edit saved `//fn main() {}` plus LF. Settings refused +15:00 and saved +05:30. Logs filtered 20 records to the single Probe fault. Task Manager first cancelled and then ended [hung Spin](screenshots/2026-12-15-224408-preview-hung.png). Separate boots reopened the file and read 330 minutes. Extraction after both confirmed all 15 source bytes and the two LF-terminated settings lines `settings=1` and `utc_offset_minutes=330`.
+### Continuity and limits
 
-The run used checkpoints as the harness changed. Source diffs accompany the manifests. Early selector and live Edit assertion failures preceded installation. The fault judge and server checks passed before an outer check matched “panic handler” in quoted SDK documentation. The same file ID, post-run digest, slot, manifest and serial were rechecked with corrected detection. The fault row retains all 16 guest exchanges instead of the transient host event list. A terminal attempt (`20261215-223858-2516-0`) expected every installed name in the launcher. It created the nested directories. The retry verified the 17-row limit and overflow notice on that same disk. Host controls rejected equal-content substitution, changed bytes, broken links, missing exchanges, a builder profile, the original source and a truncated setting.
+One writer holds the checkout lock. An atomic journal records a pending operation before any boot or slot change. Resume accepts only a committed prefix on the same clean revision, with unchanged inputs, evidence, file identity and disk bytes. An interrupted operation leaves its pending record and diagnostics. Keep that directory and repeat on a fresh installation. A completed run can be checked after rebase with its independently recorded SHA-256. That option cannot resume a partial chain.
+
+The harness trusts the local host. It checks file identity and bytes on one open handle before launch and after return. It checks again between the slot write and boot record update. Another process with host write access could ignore the lock and modify the same file during QEMU execution, or swap and restore a path between checks. The journal cannot attribute such writes or defend against a host that replaces the verifier.
+
+The earlier run is archived under `target/preview-8c775c96/` with manifest SHA-256 `2b33f8270ebb410dffdcc75e0800292088d4138564436acd8ebe5db0c96e3131`. Its fault-stage server list was lost after the old checker misread quoted SDK documentation. The guest transcript remains diagnostic evidence only. The new run started from a separate blank image and needed no retries.
 
 ## Installed release session
 

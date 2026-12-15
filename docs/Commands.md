@@ -321,9 +321,12 @@ py -I tools/scripts/test_eve_preview.py --check
 py -I tools/scripts/gate_overlap.py --sdk
 py -I tools/scripts/mkrelease.py
 py -I tools/scripts/test_eve_preview.py
-# Resume only at a recorded boundary. Keep target/runs, target/preview and the same disk file.
-# If the evidence or disk no longer matches, retain the failed run and start a fresh chain.
+# Resume only at a committed boundary on the original clean revision. Keep target/runs,
+# target/preview and the same disk file. Archive pending or failed runs before starting fresh.
 py -I tools/scripts/test_eve_preview.py --resume
+# With an existing complete chain, --check verifies disk, evidence and negative controls.
+# After a rebase supply the SHA-256 recorded independently for that completed chain.
+py -I tools/scripts/test_eve_preview.py --check [chain-sha256]
 rustc --edition 2024 --test tools/apps/session_requests.rs -o target/session_requests.exe
 target/session_requests.exe
 # Historical debug fixture bridge checks are outside AD20 acceptance. No live smoke is required.
