@@ -287,8 +287,8 @@ const HEADER: i64 = 22;
 const AGENT_BOX: (i64, i64) = (260, 92);
 /// The installed agent panel (AD15, docs/AD15-Agent.md): `Agent` queues its launch.
 pub const AGENT_PANEL: &[u8] = b"AgentPanel";
-/// The installed task manager (GUI27): Ctrl+Shift+Esc queues its launch whether or not the
-/// launcher lists it.
+/// The installed task manager (GUI27): Ctrl+Shift+Esc queues its launch; the launcher does not
+/// list it, so it takes none of the `APPS_MAX` rows.
 pub const TASKS: &[u8] = b"Tasks";
 /// The agent area's text while the panel is not installed (docs/AD12-Shell.md).
 pub const AGENT_TEXT: [&[u8]; 3] = [
@@ -1122,6 +1122,7 @@ impl Desk {
 
     /// The installed applications the launcher lists, at most `APPS_MAX`.
     pub fn set_apps(&mut self, mut apps: Vec<Vec<u8>>) {
+        apps.retain(|a| a != TASKS); // Ctrl+Shift+Esc opens it; it takes no launcher row
         apps.truncate(APPS_MAX);
         self.damage_shell();
         self.apps = apps;
@@ -7151,6 +7152,12 @@ mod tests {
     fn task_manager_key() {
         let (mut d, a, b) = shell_desk();
         assert_eq!(key_name(CTRL | SHIFT, 0x1B), b"Ctrl+Shift+Esc");
+        // The launcher never lists it, so sixteen others still fit.
+        let mut many: Vec<Vec<u8>> = (0..APPS_MAX).map(|i| alloc::vec![b'a' + i as u8]).collect();
+        many.push(TASKS.to_vec());
+        d.set_apps(many);
+        assert!(d.apps().len() == APPS_MAX && !d.apps().iter().any(|a| a == TASKS));
+        d.set_apps(names(&[b"Gone", b"Notes", b"Pad"]));
         d.key(u32::from(b' '), ALT);
         d.key(0x1B, CTRL | SHIFT);
         assert_eq!((d.chrome(), d.take_launch()), (None, Some(TASKS.to_vec())));

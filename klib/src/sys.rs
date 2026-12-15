@@ -317,7 +317,7 @@ mod tests {
         assert!(launch(&req(1, &full)).is_ok());
     }
 
-    /// Version 1 of the interface, as docs/AD6-Process-Contract.md numbers it.
+    /// `handle_wait`'s time limit (GUI27): only `WAIT_TIMEOUT` reads the time.
     #[test]
     fn wait_deadlines() {
         assert_eq!(WAIT_TIMEOUT, 2);
@@ -335,6 +335,7 @@ mod tests {
         }
     }
 
+    /// Version 1 of the interface, as docs/AD6-Process-Contract.md numbers it.
     #[test]
     fn abi_values() {
         let calls = [

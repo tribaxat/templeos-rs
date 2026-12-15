@@ -291,6 +291,8 @@ mod app {
 
         /// Reads the list and the totals and adds a sample to the histories.
         fn refresh(&mut self) {
+            // The next sample is due a period from now even when this one fails.
+            self.due = uptime().map_or(0, |t| t.uptime_ms) + PERIOD;
             let mut buf = vec![0u8; procs::LIST_BYTES];
             let n = process_list(&mut buf);
             let list = if n >= 0 {
@@ -331,7 +333,6 @@ mod app {
             self.last = t.map(|t| (t, list.clone()));
             self.totals = t;
             self.all = list;
-            self.due = t.map_or(0, |t| t.uptime_ms) + PERIOD;
             self.keep_visible();
         }
 
@@ -592,6 +593,8 @@ mod app {
             if window_title(child, b"End task") < 0 {
                 return Err(E_BADHANDLE);
             }
+            // The press that opened the dialog never reaches the parent's release; forget it.
+            self.pressed = false;
             let mut px = Vec::new();
             let mut rejected = false;
             loop {
@@ -725,7 +728,8 @@ mod app {
                 let ev = match window_event(win) {
                     Ok(Some(ev)) => ev,
                     Ok(None) => {
-                        let left = uptime().map_or(0, |t| app.due.saturating_sub(t.uptime_ms));
+                        // Without the totals there is no clock: sample once a period.
+                        let left = uptime().map_or(PERIOD, |t| app.due.saturating_sub(t.uptime_ms));
                         let woke = if left == 0 {
                             1
                         } else {

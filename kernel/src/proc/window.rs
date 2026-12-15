@@ -561,7 +561,8 @@ fn names(apps: &[Vec<u8>]) -> String {
 pub fn set_apps(apps: Vec<Vec<u8>>) {
     if let Some(s) = svc() {
         log!("shell apps: {}", names(&apps));
-        let more = apps.len() > klib::win::APPS_MAX;
+        let listed = apps.iter().filter(|a| *a != klib::win::TASKS).count();
+        let more = listed > klib::win::APPS_MAX;
         s.desk.set_apps(apps);
         if more {
             s.desk.set_notice(b"more apps than the launcher lists");

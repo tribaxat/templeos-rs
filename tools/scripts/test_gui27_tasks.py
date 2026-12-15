@@ -53,8 +53,8 @@ def key(name):
 
 
 def launch(name):
-    # The AD12 launcher lists installed names in byte order.
-    apps = sorted(app for names in APPS.values() for app in names.split())
+    # The AD12 launcher lists installed names in byte order, all but Tasks.
+    apps = sorted(app for names in APPS.values() for app in names.split() if app != 'Tasks')
     return key('meta_l-spc') + '\x01' + key('down') * apps.index(name) + key('ret')
 
 
