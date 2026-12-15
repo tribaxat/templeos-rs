@@ -140,7 +140,8 @@ def rollback():
                 need(log, f'journal: fault {fault} stops the machine')
                 replay = boot(f'replay-{fault}', 'replay')
                 need(replay, 'gui31 mounted', 'proc 1 exit 0')
-                assert ('replayed 0 blocks' in replay) == (fault == 'data')
+                counts = re.findall(r'replayed (\d+) blocks', replay)
+                assert len(counts) == 1 and (int(counts[0]) > 0) == (fault == 'commit')
             moved = fault in (None, 'commit')
             assert (check_tree(disk, moved) != old) == moved
             check_disk(disk, True)

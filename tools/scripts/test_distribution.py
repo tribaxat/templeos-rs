@@ -229,7 +229,8 @@ def boot(directory, feature=False):
 
 
 def check():
-    for endings in [('rs', 'rs'), ('TXT',), ('',), ('toolong99',), tuple('123456789')]:
+    for endings in ['rs', '', None, b'rs', {'rs'}, [None], [[]], ('rs', 'rs'), ('TXT',),
+                    ('',), ('toolong99',), tuple('123456789')]:
         with TestCase().assertRaises(SystemExit):
             dist.xfile.binary('Edit', 1, b'x', opens=endings)
     for args in [('bad/name', 1, b'x'), ('bad.Z', 1, b'x'), ('Test', 0, b'x'),
@@ -295,6 +296,12 @@ def check():
                 assert members['App.ELF'].startswith(b'\x7fELF')
                 endings = [line for line in members['App.TXT'].splitlines() if line.startswith(b'opens=')]
                 assert endings == ([b'opens=rs,txt,md'] if path.stem == 'Edit' else [])
+                if path.stem == 'Edit':
+                    # A manual AD18 update has a higher version than the bundled package.
+                    update = dist.xfile.binary('Edit', 2, members['App.ELF'], opens=['rs', 'txt', 'md'])
+                    manifest = dict(app_export.unpack(update))['App.TXT']
+                    assert b'version=1\n' in members['App.TXT']
+                    assert manifest == members['App.TXT'].replace(b'version=1\n', b'version=2\n')
                 assert (b'memory=1024\n' in members['App.TXT']) == (path.stem == 'wasi')
             assert (dest / 'overlay/Modern/Session.ELF').exists() == bool(apps)
             for name in ('Agent', 'AgentPanel', 'wasi', 'build', 'Settings'):

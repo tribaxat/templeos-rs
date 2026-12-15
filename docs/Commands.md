@@ -559,7 +559,8 @@ py -I tools/scripts/test_gui27_tasks.py
 
 # GUI31 (#382). With no argument, build desktop. Optionally supply a fresh desktop
 # or developer build. Check Files, Edit and saved bytes at both scales on installed
-# QEMU disks, then fail a journal commit on a copy and verify rollback.
+# QEMU disks. Check wide moves, parent links, budget refusal and journal replay
+# before and after the durable commit on separate copies of the installed disk.
 py -I tools/scripts/test_gui31_files.py
 py -I tools/scripts/test_gui31_files.py target/distributions/desktop
 ```

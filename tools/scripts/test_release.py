@@ -183,10 +183,12 @@ def try_eve(boot):
     close = '\x02sendkey alt-f4\n\x01'
     save = '\x02sendkey ctrl-s\n\x01'
     edit = 'Edit live.txt\n\x01'
-    # Bytewise order puts Install, Logs and Settings between Edit and Term.
+    # Files comes after Edit. Only the installed system journals Files changes.
     # Term and its shell already run as 2 and 3. Dismiss Edit's Open child first.
     apps = (launcher + '\n\x05proc 1: launch Edit\n\x01' + close + close + '\x05proc 4 exit 0\n'
-            + launcher + '\x02sendkey down\n' * 4 + '\n\x05proc 1: launch Term\n\x01')
+            + launcher + '\x02sendkey down\n\n\x05proc 1: launch Files\n\x01'
+            + 'ntrial\n\x05proc 5: files error -1\n' + close + '\x05proc 5 exit 0\n'
+            + launcher + '\x02sendkey down\n' * 5 + '\n\x05proc 1: launch Term\n\x01')
     log = boot(eve + apps + edit + 'hello' + save + close + edit + save, 'eve-file')
     first = log.partition('shell launch Edit')[2].partition('shell launch Term')[0]
     events = iter(first.splitlines())
@@ -194,7 +196,9 @@ def try_eve(boot):
                   'win focus 2', 'proc 4: bye', 'proc 4 exit 0', 'win 2 closed'):
         require(event in events, f'missing or out of order: {event}\n{first}')
     listings = [line for line in log.splitlines() if line.startswith('shell launcher:')]
-    require(listings == ['shell launcher: Edit Install Logs Settings Term cat cp grep ls mkdir pwd shell'] * 2, log[-3000:])
+    roster = 'shell launcher: Edit Files Install Logs Settings Term cat cp grep ls mkdir pwd shell'
+    require(listings == [roster] * 3, log[-3000:])
+    require('proc 5: files error -1' in log.splitlines(), log[-3000:])
     for line in ('modern: live RAM drive C', 'modern: session supervisor /Modern/Live.ELF',
                  'shell launch Edit', 'shell launch Term', 'new /live.txt', 'open /live.txt line 1 col 1'):
         require(line in log, log[-3000:])
@@ -269,7 +273,7 @@ def boots(files, tmp):
     log = boot(command + '\x05installed=0\n')
     require('LBA 0 is not all zero' in log, log[-2000:])
     eve = '\x05proc 1: ready session\n\x01'
-    launch = ('e' + eve + '\x02sendkey meta_l-spc\n\x02sendkey down\n\n'
+    launch = ('e' + eve + '\x02sendkey meta_l-spc\n\x02sendkey down\n\x02sendkey down\n\n'
               '\x05proc 4: Select a blank NVMe disk by number.\n')
     log = boot(launch + '1\x05proc 4: Only a blank disk can be selected.\naey\x01', 'install-refused')
     require('512 MiB  not blank' in log and 'install: done' not in log, log[-2000:])

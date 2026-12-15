@@ -64,10 +64,11 @@ def binary(name, version, image, memory=16, *, opens=()):
     grant = f'memory={memory}\n' if memory != 16 else ''
     manifest = (f'name={name}\nabi=1\nversion={version}\nsize={len(image)}\n'
                 f'crc={zlib.crc32(image):08x}\n{grant}').encode()
+    if (not isinstance(opens, (list, tuple)) or len(opens) > 8
+            or not all(isinstance(s, str) and re.fullmatch('[a-z0-9]{1,8}', s) for s in opens)
+            or len(set(opens)) != len(opens)):
+        raise SystemExit('invalid file endings')
     if opens:
-        if (len(opens) > 8 or len(set(opens)) != len(opens)
-                or not all(re.fullmatch('[a-z0-9]{1,8}', ending) for ending in opens)):
-            raise SystemExit('invalid file endings')
         manifest += ('opens=' + ','.join(opens) + '\n').encode('ascii')
     data = pack(manifest, image, None, [])
     if len(data) > 4 << 20:
