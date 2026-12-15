@@ -115,6 +115,331 @@ pub fn ui_scale(width: usize, height: usize) -> usize {
     (width / 640).min(height / 480).clamp(1, MAX_SCALE)
 }
 
+/// GUI29. Legacy files keep the automatic scale. An explicit scale must
+/// leave at least a 640x480 logical desktop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Request {
+    pub width: usize,
+    pub height: usize,
+    pub scale: usize,
+}
+
+pub fn parse_display(text: &[u8]) -> Result<Request, &'static str> {
+    let Some(at) = text.iter().position(|&b| b == b'@') else {
+        let (width, height) = parse_request(text)?;
+        return Ok(Request {
+            width,
+            height,
+            scale: ui_scale(width, height),
+        });
+    };
+    let (width, height) = parse_request(&text[..at])?;
+    let scale = match &text[at + 1..] {
+        [n @ b'1'..=b'8', rest @ ..] if matches!(rest, b"" | b"\n" | b"\r\n") => {
+            usize::from(n - b'0')
+        }
+        _ => return Err("invalid scale"),
+    };
+    if !text[at - 1].is_ascii_digit() || width / scale < 640 || height / scale < 480 {
+        return Err("scale does not fit");
+    }
+    Ok(Request {
+        width,
+        height,
+        scale,
+    })
+}
+
+/// No kernel heap is available before ExitBootServices. Reconstruct the
+/// installer's fixed layout from the media length and the seven identities.
+/// Compare both headers (including CRCs), both complete arrays and the MBR.
+/// No address or length taken from firmware disk contents controls a read.
+#[cfg(any(test, target_os = "uefi"))]
+pub fn display_disk(
+    disk: &[u8; 16],
+    last: u64,
+    mut read: impl FnMut(u64, &mut [u8; 512]) -> bool,
+) -> Option<crate::install::Layout> {
+    use crate::install::{Gpt, Layout};
+    let layout = Layout::new(last.checked_add(1)?).ok()?;
+    let mut b = [0; 512];
+    if *disk == [0; 16] || !read(1, &mut b) || b[56..72] != *disk {
+        return None;
+    }
+    let mut ids = [[0; 16]; 7];
+    ids[0] = *disk;
+    for i in 0..6 {
+        if i % 4 == 0 && !read(2 + (i / 4) as u64, &mut b) {
+            return None;
+        }
+        let at = (i % 4) * 128 + 16;
+        let id = b[at..at + 16].try_into().ok()?;
+        if id == [0; 16] || ids[..=i].contains(&id) {
+            return None;
+        }
+        ids[i + 1] = id;
+    }
+    let expected = Gpt::new(&layout, ids);
+    for (at, sector) in [
+        (0, &expected.mbr),
+        (1, &expected.primary),
+        (last, &expected.backup),
+    ] {
+        if !read(at, &mut b) || &b != sector {
+            return None;
+        }
+    }
+    for base in [2, Gpt::backup_array_lba(&layout)] {
+        for (i, sector) in expected.array.chunks_exact(512).enumerate() {
+            if !read(base + i as u64, &mut b) || b != sector {
+                return None;
+            }
+        }
+    }
+    Some(layout)
+}
+
+#[cfg(any(test, target_os = "uefi"))]
+fn unique_disk<T>(mut candidates: impl Iterator<Item = T>) -> Result<T, &'static str> {
+    let disk = candidates.next().ok_or("installed disk unavailable")?;
+    if candidates.next().is_some() {
+        return Err("ambiguous installed disk");
+    }
+    Ok(disk)
+}
+
+/// A matching volume with an unreadable device path still counts. Resolve
+/// the controller only after proving uniqueness, and admit only the data
+/// namespace that the runtime driver can mount as writable C.
+#[cfg(any(test, target_os = "uefi"))]
+pub fn unique_namespace<H, T>(
+    matches: impl Iterator<Item = (H, T)>,
+    resolve: impl FnOnce(H) -> Option<Namespace>,
+) -> Result<(Namespace, T), &'static str> {
+    let (handle, target) = unique_disk(matches)?;
+    let namespace = resolve(handle)
+        .filter(|ns| ns.nsid == 1)
+        .ok_or("installed namespace unavailable")?;
+    Ok((namespace, target))
+}
+
+/// The runtime PCI driver addresses segment zero only.
+#[cfg(any(test, target_os = "uefi"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Namespace {
+    pub controller: crate::pci::Bdf,
+    pub nsid: u32,
+}
+
+#[cfg(any(test, target_os = "uefi"))]
+impl Namespace {
+    pub fn firmware(
+        segment: usize,
+        bus: usize,
+        device: usize,
+        function: usize,
+        nsid: u32,
+    ) -> Option<Self> {
+        if segment != 0 || matches!(nsid, 0 | u32::MAX) {
+            return None;
+        }
+        let controller = crate::pci::Bdf::new(
+            bus.try_into().ok()?,
+            device.try_into().ok()?,
+            function.try_into().ok()?,
+        )
+        .ok()?;
+        Some(Self { controller, nsid })
+    }
+}
+
+#[cfg(any(test, target_os = "uefi"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DisplayDisk {
+    pub guid: [u8; 16],
+    pub namespace: Namespace,
+}
+
+/// Return the GUID for the AD19 recheck only if C is the driver's mounted
+/// namespace on the controller selected by firmware. Check before deciding
+/// whether the requested setting changes any bytes.
+#[cfg(any(test, target_os = "uefi"))]
+pub fn save_guid<T: Eq>(
+    admitted: Option<DisplayDisk>,
+    mounted: Option<(Namespace, T)>,
+    drive_c: T,
+) -> Option<[u8; 16]> {
+    let disk = admitted?;
+    let (namespace, device) = mounted?;
+    (disk.namespace == namespace && device == drive_c).then_some(disk.guid)
+}
+
+/// Only a unique firmware match can supply the identity used by call 57.
+/// The ESP override and the availability of the file affect this boot's
+/// mode, independently of whether a subsequent save can target the disk.
+#[cfg(any(test, target_os = "uefi"))]
+pub struct BootChoice {
+    pub request: Result<Option<Request>, &'static str>,
+    pub save_disk: Option<DisplayDisk>,
+}
+
+#[cfg(any(test, target_os = "uefi"))]
+pub fn boot_choice<T>(
+    disk: [u8; 16],
+    selected: Result<(Namespace, T), &'static str>,
+    esp: Result<Option<Request>, &'static str>,
+    read: impl FnOnce(T) -> Result<Option<Request>, &'static str>,
+) -> BootChoice {
+    BootChoice {
+        save_disk: selected.as_ref().ok().map(|&(namespace, _)| DisplayDisk {
+            guid: disk,
+            namespace,
+        }),
+        request: match esp {
+            Ok(None) => selected.and_then(|(_, target)| read(target)),
+            other => other,
+        },
+    }
+}
+
+/// Read only the two named entries of a clean installed RedSea volume before
+/// the heap and journal exist. CRedSeaBoot and CDirEntry use absolute LBAs
+/// (Kernel/KernelA.HH:2335). A dirty journal belongs to normal mount/replay.
+pub fn installed_request(
+    start: u64,
+    end: u64,
+    mut read: impl FnMut(u64, &mut [u8; 512]) -> bool,
+) -> Result<Option<Request>, &'static str> {
+    let mut header = [0; 512];
+    if !read(end, &mut header) || header != [0; 512] {
+        return Err("journal unavailable or needs replay");
+    }
+    stored_request(start, end, read)
+}
+
+pub fn stored_request(
+    start: u64,
+    end: u64,
+    mut read: impl FnMut(u64, &mut [u8; 512]) -> bool,
+) -> Result<Option<Request>, &'static str> {
+    let Some((at, len)) = display_path(start, end, false, &mut read)? else {
+        return Ok(None);
+    };
+    let mut b = [0; 512];
+    if !(1..=64).contains(&len) || !read(at, &mut b) {
+        return Err("unavailable on installed drive");
+    }
+    parse_display(&b[..len as usize]).map(Some)
+}
+
+const DIRECTORY_BLOCKS: u64 = 512;
+
+fn directory_fits(bytes: u64, grow: bool) -> bool {
+    bytes != 0 && bytes.is_multiple_of(512) && bytes / 512 + u64::from(grow) <= DIRECTORY_BLOCKS
+}
+
+fn insertion_fits(bytes: u64, last_slot: bool, root: bool, present: bool) -> bool {
+    // FileWrite deletes the old file first. Even a reused deleted slot
+    // reaches the terminator. Root only inserts when Modern is absent.
+    directory_fits(bytes, last_slot && (!root || !present))
+}
+
+fn disjoint(a: &core::ops::Range<u64>, b: &core::ops::Range<u64>) -> bool {
+    a.end <= b.start || b.end <= a.start
+}
+
+/// Called before mounting and under the mounted drive lock. In the latter
+/// case a write must also leave room for RedSeaDirNew's trailing empty slot.
+pub fn display_path(
+    start: u64,
+    end: u64,
+    writing: bool,
+    mut read: impl FnMut(u64, &mut [u8; 512]) -> bool,
+) -> Result<Option<(u64, u64)>, &'static str> {
+    const BAD: &str = "unavailable on installed drive";
+    fn word(b: &[u8], at: usize) -> u64 {
+        let mut a = [0; 8];
+        a.copy_from_slice(&b[at..at + 8]);
+        u64::from_le_bytes(a)
+    }
+    let blocks = end.checked_sub(start).filter(|&n| n > 2).ok_or(BAD)?;
+    let mut b = [0; 512];
+    if !read(start, &mut b)
+        || b[3] != 0x88
+        || b[510..] != [0x55, 0xaa]
+        || word(&b, 8) != start
+        || word(&b, 16) != blocks
+        || word(&b, 32) != blocks.div_ceil(4096)
+    {
+        return Err(BAD);
+    }
+    let first = start + 1 + word(&b, 32);
+    let mut at = word(&b, 24);
+    let mut size = None;
+    let mut root = 0..0;
+    for (name, dir) in [(b"Modern".as_slice(), true), (b"Display.TXT", false)] {
+        if !(first..end).contains(&at)
+            || !read(at, &mut b)
+            || b[..2] != [0x10, 8]
+            // A newly created directory can name itself until its first growth.
+            || !(b[2..4] == *b".\0" || (!dir && b[2..9] == *b"Modern\0"))
+            || word(&b, 40) != at
+        {
+            return Err(BAD);
+        }
+        let len = word(&b, 48);
+        if size.is_some_and(|n| n != len) || !directory_fits(len, false) || len / 512 > end - at {
+            return Err(BAD);
+        }
+        let current = at..at + len / 512;
+        let mut found = None;
+        let mut last_slot = None;
+        'scan: for i in 0..len / 512 {
+            if i != 0 && !read(at + i, &mut b) {
+                return Err(BAD);
+            }
+            for (slot, e) in b.chunks_exact(64).enumerate() {
+                if e[2] == 0 {
+                    last_slot = Some(i + 1 == len / 512 && slot == 7);
+                    break 'scan;
+                }
+                let attr = u16::from_le_bytes([e[0], e[1]]);
+                if attr & 0x100 != 0 || !e[2..40].starts_with(name) || e[2 + name.len()] != 0 {
+                    continue;
+                }
+                // Only contiguous, ordinary entries. Never follow links or compressed data.
+                let expected = if dir { 0x810 } else { 0x800 };
+                if attr != expected || found.is_some() {
+                    return Err(BAD);
+                }
+                found = Some((word(e, 40), word(e, 48)));
+            }
+        }
+        let last_slot = last_slot.ok_or(BAD)?;
+        if writing && !insertion_fits(len, last_slot, dir, found.is_some()) {
+            return Err("directory would exceed boot limit");
+        }
+        let Some((next, n)) = found else {
+            return Ok(None);
+        };
+        let count = n.div_ceil(512);
+        if !(first..end).contains(&next) || count == 0 || count > end - next {
+            return Err(BAD);
+        }
+        let child = next..next + count;
+        if !disjoint(&current, &child) || !disjoint(&root, &child) {
+            return Err(BAD);
+        }
+        if !dir {
+            return Ok(Some((next, n)));
+        }
+        root = current;
+        at = next;
+        size = Some(n);
+    }
+    Err(BAD)
+}
+
 /// A clipped, non-empty pixel area `[x0, x1)` by `[y0, y1)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Area {
@@ -513,6 +838,247 @@ mod tests {
         assert_eq!(choose(&modes, None, None), Some((3, Pick::Largest)));
         assert_eq!(choose(&modes[2..3], Some(0), None), None);
         assert_eq!(choose(&[], None, Some((640, 480))), None);
+    }
+
+    #[test]
+    fn display_setting() {
+        assert_eq!(parse_display(b"1920x1080\r\n").map(|r| r.scale), Ok(2));
+        assert_eq!(parse_display(b"1920x1080@1\n").map(|r| r.scale), Ok(1));
+        assert_eq!(parse_display(b"1920x1080@1\r\n").map(|r| r.scale), Ok(1));
+        for bad in [
+            b"@1".as_slice(),
+            b"0x0@1",
+            b"640x480@2",
+            b"1280x800@0",
+            b"1920x1080@3",
+            b"1920x1080@1@2",
+            b"1920x1080@1\n\r\n",
+            b"640x480 @1",
+            b"640x480@9",
+        ] {
+            assert!(parse_display(bad).is_err());
+        }
+    }
+
+    #[test]
+    fn display_directory_budget_includes_growth() {
+        let max = 512 * DIRECTORY_BLOCKS;
+        for root in [true, false] {
+            for present in [true, false] {
+                assert!(insertion_fits(max - 512, true, root, present));
+                assert!(insertion_fits(max, false, root, present));
+                assert_eq!(insertion_fits(max, true, root, present), root && present);
+                assert!(!insertion_fits(max + 512, false, root, present));
+            }
+        }
+        assert!(directory_fits(max, false));
+        for n in [0, 511, 513, max + 512, u64::MAX] {
+            assert!(!directory_fits(n, false));
+        }
+    }
+
+    #[test]
+    fn display_extents_are_pairwise_disjoint() {
+        let root = 10..14;
+        let modern = 14..16;
+        assert!(disjoint(&root, &modern));
+        assert!(disjoint(&modern, &(16..17)));
+        for run in [root, modern] {
+            for at in run.clone() {
+                assert!(!disjoint(&run, &(at..at + 1)));
+                assert!(!disjoint(&(at..at + 2), &run));
+            }
+            assert!(!disjoint(&(run.start - 1..run.end + 1), &run));
+            assert!(disjoint(&(run.start - 1..run.start), &run));
+        }
+    }
+
+    #[test]
+    fn display_counts_volume_matches_before_resolving_identity() {
+        let ns = Namespace::firmware(0, 0, 2, 0, 1).unwrap();
+        let sdk = Namespace::firmware(0, 0, 2, 0, 2).unwrap();
+        // None entries are unrelated volumes. Matching handles carry an
+        // optional identity, just as GetLocation can fail on a valid GPT.
+        let resolved = Some((Some(ns), 7));
+        let unresolved = Some((None, 8));
+        type Volume = Option<(Option<Namespace>, u8)>;
+        let select =
+            |volumes: [Volume; 3]| unique_namespace(volumes.into_iter().flatten(), |id| id);
+        assert_eq!(select([None, resolved, None]), Ok((ns, 7)));
+        let missing = select([None, unresolved, None]);
+        assert_eq!(missing, Err("installed namespace unavailable"));
+        let choice = boot_choice([7; 16], missing, Ok(None), |_| panic!("must not read C"));
+        assert!(choice.request.is_err());
+        assert_eq!(choice.save_disk, None);
+        assert!(select([None, Some((Some(sdk), 9)), None]).is_err());
+        for volumes in [[resolved, unresolved], [unresolved, resolved]] {
+            let selected = unique_namespace(volumes.into_iter().flatten(), |_| {
+                panic!("ambiguous volumes must not reach identity resolution")
+            });
+            assert_eq!(selected, Err("ambiguous installed disk"));
+            let esp = parse_display(b"1024x768").map(Some);
+            let choice = boot_choice([7; 16], selected, esp, |_| panic!("must not read C"));
+            assert_eq!(choice.request, esp);
+            assert_eq!(choice.save_disk, None);
+        }
+    }
+
+    #[test]
+    fn display_save_requires_admission_even_with_an_override() {
+        let namespace = Namespace::firmware(0, 0, 2, 0, 1).unwrap();
+        let disk = DisplayDisk {
+            guid: [7; 16],
+            namespace,
+        };
+        let esp = parse_display(b"1024x768").map(Some);
+        let saved = parse_display(b"1920x1080@2").map(Some);
+        for count in 0..=2 {
+            let expected = (count == 1).then_some(disk);
+            let selected = unique_disk((0..count).map(|n| (namespace, n)));
+            let choice = boot_choice(disk.guid, selected, esp, |_| panic!("override must skip C"));
+            assert_eq!(choice.request, esp);
+            assert_eq!(choice.save_disk, expected);
+
+            let choice = boot_choice(disk.guid, selected, Ok(None), |_| saved);
+            assert_eq!(choice.save_disk, expected);
+            assert_eq!(choice.request, selected.and(saved));
+        }
+        let selected = Ok((namespace, ()));
+        let deferred = boot_choice(disk.guid, selected, Ok(None), |_| Err("needs replay"));
+        assert_eq!(deferred.request, Err("needs replay"));
+        assert_eq!(deferred.save_disk, Some(disk));
+        let missing = boot_choice(disk.guid, selected, Ok(None), |_| Ok(None));
+        assert_eq!(missing.request, Ok(None));
+        assert_eq!(missing.save_disk, Some(disk));
+    }
+
+    #[test]
+    fn display_save_binds_controller_namespace_and_drive() {
+        let ns = Namespace::firmware(0, 1, 2, 3, 1).unwrap();
+        let disk = DisplayDisk {
+            guid: [7; 16],
+            namespace: ns,
+        };
+        let mounted = Some((ns, 42));
+        assert_eq!(save_guid(Some(disk), mounted, 42), Some(disk.guid));
+        assert_eq!(save_guid(None, mounted, 42), None);
+        assert_eq!(save_guid(Some(disk), None, 42), None);
+        assert_eq!(save_guid(Some(disk), mounted, 43), None);
+        for (bus, dev, fun, id) in [(0, 2, 3, 1), (1, 3, 3, 1), (1, 2, 4, 1), (1, 2, 3, 2)] {
+            let other = Namespace::firmware(0, bus, dev, fun, id).unwrap();
+            assert_eq!(save_guid(Some(disk), Some((other, 42)), 42), None);
+        }
+        for (seg, bus, dev, fun, id) in [
+            (1, 1, 2, 3, 1),
+            (0, 65537, 2, 3, 1),
+            (0, 1, 32, 3, 1),
+            (0, 1, 2, 8, 1),
+            (0, 1, 2, 3, 0),
+            (0, 1, 2, 3, u32::MAX),
+        ] {
+            assert_eq!(Namespace::firmware(seg, bus, dev, fun, id), None);
+        }
+    }
+
+    #[test]
+    fn display_disk_requires_one_complete_installer_layout() {
+        use crate::install::{Gpt, Layout};
+        let blocks = 512 << 11;
+        let layout = Layout::new(blocks).unwrap();
+        let ids = core::array::from_fn(|i| [i as u8 + 1; 16]);
+        let gpt = Gpt::new(&layout, ids);
+        let backup = Gpt::backup_array_lba(&layout);
+        // Only standard installer output is supplied. Simulate unavailable
+        // firmware reads and a media size that no longer matches the layout.
+        let candidate = |id, last, unavailable| {
+            display_disk(id, last, |lba, b| {
+                if unavailable == Some(lba) {
+                    return false;
+                }
+                match lba {
+                    0 => *b = gpt.mbr,
+                    1 => *b = gpt.primary,
+                    n if n == blocks - 1 => *b = gpt.backup,
+                    n => {
+                        let base = if n >= backup { backup } else { 2 };
+                        let at = (n - base) as usize * 512;
+                        b.copy_from_slice(&gpt.array[at..at + 512]);
+                    }
+                }
+                true
+            })
+        };
+        let good = candidate(&ids[0], blocks - 1, None);
+        assert_eq!(good, Some(layout));
+        assert_eq!(candidate(&ids[1], blocks - 1, None), None);
+        assert_eq!(candidate(&ids[0], blocks, None), None);
+        for at in [0, 1, 2, 3, 33, backup, backup + 1, blocks - 1] {
+            assert_eq!(candidate(&ids[0], blocks - 1, Some(at)), None);
+        }
+        let select = |choices: [Option<Layout>; 2]| unique_disk(choices.into_iter().flatten());
+        assert_eq!(select([None, good]), Ok(layout));
+        assert!(select([None, None]).is_err());
+        assert!(select([good, good]).is_err());
+    }
+
+    #[test]
+    fn installed_display_is_bounded_and_waits_for_replay() {
+        let mut disk = [[0u8; 512]; 10];
+        let boot = &mut disk[1];
+        boot[3] = 0x88;
+        boot[510..].copy_from_slice(&[0x55, 0xaa]);
+        boot[8] = 1;
+        boot[16] = 8;
+        boot[24] = 3;
+        boot[32] = 1;
+        let entry = |e: &mut [u8], name: &[u8], at: u8, len: u64, dir: bool| {
+            e[0] = if dir { 16 } else { 0 };
+            e[1] = 8;
+            e[2..2 + name.len()].copy_from_slice(name);
+            e[40] = at;
+            e[48..56].copy_from_slice(&len.to_le_bytes());
+        };
+        let read = |d: &[[u8; 512]; 10]| {
+            installed_request(1, 9, |lba, out| {
+                assert!((1..=9).contains(&lba));
+                *out = d[lba as usize];
+                true
+            })
+        };
+        entry(&mut disk[3], b".", 3, 512, true);
+        assert_eq!(read(&disk), Ok(None));
+        entry(&mut disk[3][64..], b"Modern", 4, 512, true);
+        entry(&mut disk[4], b".", 4, 512, true);
+        assert_eq!(read(&disk), Ok(None));
+        let line = b"1920x1080@1\n";
+        entry(
+            &mut disk[4][64..],
+            b"Display.TXT",
+            5,
+            line.len() as u64,
+            false,
+        );
+        assert!(read(&disk).is_err());
+        disk[5][..line.len()].copy_from_slice(line);
+        assert_eq!(read(&disk), parse_display(line).map(Some));
+        disk[4][2..9].copy_from_slice(b"Modern\0");
+        assert_eq!(read(&disk), parse_display(line).map(Some));
+        disk[9][0] = 1;
+        assert!(read(&disk).is_err());
+        disk[9][0] = 0;
+        assert_eq!(read(&disk), parse_display(line).map(Some));
+        for (sector, byte, val) in [
+            (1, 24, 9),
+            (3, 104, 255),
+            (4, 104, 9),
+            (4, 112, 65),
+            (4, 65, 12),
+        ] {
+            let mut bad = disk;
+            bad[sector][byte] = val;
+            assert!(read(&bad).is_err());
+        }
+        assert!(installed_request(1, 9, |_, _| false).is_err());
     }
 
     #[test]

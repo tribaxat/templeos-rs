@@ -6,8 +6,10 @@ use klib::update::{self, HANDOVER_LEN, Handover};
 use uefi::boot::{self, AllocateType, MemoryType};
 use uefi::mem::memory_map::{MemoryMap, MemoryMapOwned};
 use uefi::proto::console::gop::{GraphicsOutput, ModeInfo, PixelFormat};
+use uefi::proto::device_path::{DevicePath, messaging::NvmeNamespace};
 use uefi::proto::loaded_image::LoadedImage;
 use uefi::proto::media::file::{File, FileAttribute, FileMode, RegularFile};
+use uefi::proto::{ProtocolPointer, unsafe_protocol};
 use uefi::runtime::{self, Time};
 use uefi::table::cfg::ConfigTableEntry;
 
@@ -37,8 +39,9 @@ pub struct Display {
     pub pick: Pick,
     pub offered: usize,
     pub usable: usize,
-    /// `\Display.TXT`: the requested resolution, `Ok(None)` without the file.
-    pub request: Result<Option<(usize, usize)>, &'static str>,
+    pub request: Result<Option<display::Request>, &'static str>,
+    pub scale: usize,
+    pub resolutions: [(u16, u16); MAX_MODES],
     /// `\Fonts\Sans.TTF` and `\Fonts\Mono.TTF`, at most `klib::look::FONT_MAX` bytes each:
     /// the desktop's faces (docs/AD12-Look.md), `Ok(None)` without the file.
     pub fonts: [Result<Option<&'static [u8]>, &'static str>; 2],
@@ -48,6 +51,8 @@ pub struct BootInfo {
     pub fb: FrameBuffer,
     /// Set in the modern profile only; the compatibility profile keeps the firmware's mode.
     pub display: Option<Display>,
+    /// Display-specific admission. An AD19 handover alone cannot grant it.
+    pub display_disk: Option<display::DisplayDisk>,
     /// The final firmware memory map. Every descriptor is page aligned and does not wrap.
     pub map: MemoryMapOwned,
     /// End of the highest RAM descriptor.
@@ -179,7 +184,7 @@ fn frame_buffer() -> Result<FrameBuffer, &'static str> {
 }
 
 /// GOP modes past this many are not considered.
-const MAX_MODES: usize = 64;
+pub const MAX_MODES: usize = 64;
 
 fn mode_of(info: &ModeInfo) -> Mode {
     let (width, height) = info.resolution();
@@ -196,9 +201,123 @@ fn mode_of(info: &ModeInfo) -> Mode {
     }
 }
 
+/// GetProtocol leaves the partition and file system drivers attached.
+fn protocol<P: ProtocolPointer + ?Sized>(handle: uefi::Handle) -> Option<boot::ScopedProtocol<P>> {
+    let params = boot::OpenProtocolParams {
+        handle,
+        agent: boot::image_handle(),
+        controller: None,
+    };
+    // SAFETY: collection never disconnects or uninstalls these interfaces.
+    // The caller drops each borrow before leaving firmware.
+    unsafe { boot::open_protocol::<P>(params, boot::OpenProtocolAttributes::GetProtocol) }.ok()
+}
+
+// UEFI 2.10 section 14.4, EFI_PCI_IO_PROTOCOL through GetLocation.
+#[repr(C)]
+#[unsafe_protocol("4cf5b200-68b8-4ca5-9eec-b23e3f50029a")]
+struct PciIo {
+    prefix: [usize; 6],
+    read: unsafe extern "efiapi" fn(*mut PciIo, u32, u32, usize, *mut u32) -> uefi::Status,
+    // Pci.Write, CopyMem, Map, Unmap, AllocateBuffer, FreeBuffer, Flush.
+    before_location: [usize; 7],
+    get_location: unsafe extern "efiapi" fn(
+        *mut PciIo,
+        *mut usize,
+        *mut usize,
+        *mut usize,
+        *mut usize,
+    ) -> uefi::Status,
+}
+
+fn qemu_namespace(mut path: &DevicePath) -> Option<display::Namespace> {
+    let handle = boot::locate_device_path::<PciIo>(&mut path).ok()?;
+    let mut nodes = path.node_iter();
+    let ns: &NvmeNamespace = nodes.next()?.try_into().ok()?;
+    if nodes.next().is_some() {
+        return None;
+    }
+    let mut pci = protocol::<PciIo>(handle)?;
+    let mut id = 0;
+    // SAFETY: the protocol's Pci.Read reads one Uint32 at PCI offset zero
+    // into the aligned local, with the protocol itself as This.
+    let status = unsafe { (pci.read)(&mut *pci, 2, 0, 1, &mut id) };
+    if !status.is_success() || id != 0x0010_1b36 {
+        return None;
+    }
+    let (mut segment, mut bus, mut device, mut function) =
+        (usize::MAX, usize::MAX, usize::MAX, usize::MAX);
+    // SAFETY: this is the same open PCI I/O protocol as Pci.Read. GetLocation
+    // takes This and four distinct, writable UINTN outputs, valid for this call.
+    let status = unsafe {
+        (pci.get_location)(
+            &mut *pci,
+            &mut segment,
+            &mut bus,
+            &mut device,
+            &mut function,
+        )
+    };
+    if !status.is_success() {
+        return None;
+    }
+    display::Namespace::firmware(segment, bus, device, function, ns.namespace_identifier())
+}
+
+/// Match whole volumes by GUID and layout before resolving the sole match's
+/// QEMU namespace. No kernel heap, journal replay or firmware writes here.
+fn installed_display(
+    disk: &[u8; 16],
+    esp: Result<Option<display::Request>, &'static str>,
+) -> display::BootChoice {
+    use uefi::Identify;
+    use uefi::boot::SearchType;
+    use uefi::proto::media::block::BlockIO;
+    #[repr(align(4096))]
+    struct Sector([u8; 512]);
+    let mut buf = Sector([0; 512]);
+    let mut read = |blk: &mut BlockIO, id, at, out: &mut [u8; 512]| {
+        if blk.read_blocks(id, at, &mut buf.0).is_err() {
+            return false;
+        }
+        *out = buf.0;
+        true
+    };
+    let mut handles = [core::mem::MaybeUninit::uninit(); 128];
+    // Failure (including more handles than the bound) admits no disk.
+    let all = boot::locate_handle(SearchType::ByProtocol(&BlockIO::GUID), &mut handles)
+        .unwrap_or_default();
+    let candidates = all.iter().filter_map(|&handle| {
+        let mut blk = protocol::<BlockIO>(handle)?;
+        let media = blk.media();
+        if media.is_logical_partition()
+            || !media.is_media_present()
+            || media.block_size() != 512
+            || media.io_align() > 4096
+        {
+            return None;
+        }
+        let last = media.last_block();
+        let id = media.media_id();
+        let layout = display::display_disk(disk, last, |at, out| read(&mut blk, id, at, out))?;
+        Some((handle, (layout, blk, id)))
+    });
+    let selected = display::unique_namespace(candidates, |handle| {
+        let path = protocol::<DevicePath>(handle)?;
+        qemu_namespace(&path)
+    });
+    display::boot_choice(*disk, selected, esp, |(layout, mut blk, id)| {
+        display::installed_request(
+            klib::install::DATA_START,
+            layout.journal_start(),
+            |at, out| read(&mut blk, id, at, out),
+        )
+    })
+}
+
 /// Chooses and sets the modern profile's GOP mode, then allocates its back buffer.
 fn modern_display(
-    request: Result<Option<(usize, usize)>, &'static str>,
+    request: Result<Option<display::Request>, &'static str>,
 ) -> Result<Display, &'static str> {
     let handle = boot::get_handle_for_protocol::<GraphicsOutput>()
         .map_err(|_| "no graphics output protocol")?;
@@ -217,7 +336,7 @@ fn modern_display(
     let usable = modes.iter().filter(|m| display::usable(m)).count();
     let cur = modes.iter().position(|m| *m == current);
     let want = request.ok().flatten();
-    let (mode, pick) = display::choose(modes, cur, want)
+    let (mode, pick) = display::choose(modes, cur, want.map(|r| (r.width, r.height)))
         .ok_or("no GOP mode is 32-bit RGB or BGR within the display limits")?;
     if Some(mode) != cur {
         let m = found[mode].as_ref().ok_or("GOP mode vanished")?;
@@ -244,7 +363,19 @@ fn modern_display(
         core::slice::from_raw_parts_mut(mem.as_ptr().cast::<u32>(), bytes / 4)
     };
     let font = |name| load(name, klib::look::FONT_MAX).map(|f| f.map(|b| &*b));
+    let mut resolutions = [(0, 0); MAX_MODES];
+    for (dst, m) in resolutions
+        .iter_mut()
+        .zip(modes.iter().filter(|m| display::usable(m)))
+    {
+        *dst = (m.width as u16, m.height as u16);
+    }
+    let scale = want
+        .filter(|_| pick == Pick::Requested)
+        .map_or_else(|| display::ui_scale(fb.width, fb.height), |r| r.scale);
     Ok(Display {
+        resolutions,
+        scale,
         fb,
         back,
         mode,
@@ -385,9 +516,18 @@ pub fn collect_and_exit() -> Result<BootInfo, &'static str> {
         None => load(uefi::cstr16!("Profile.TXT"), 64).map(|f| f.map(|b| &*b)),
     };
     // Only the modern profile changes the firmware's mode; `main` reports the profile.
+    let mut display_disk = None;
     let display = if profile.and_then(klib::profile::select) == Ok(klib::profile::Profile::Modern) {
-        let request = load(uefi::cstr16!("Display.TXT"), 64)
-            .and_then(|f| f.map(|t| display::parse_request(t)).transpose());
+        let esp = load(uefi::cstr16!("Display.TXT"), 64)
+            .and_then(|file| file.map(|t| display::parse_display(t)).transpose());
+        let request = match handover {
+            Some((h, _)) if crate::nvme::INSTALL && h.slot != update::NONE => {
+                let choice = installed_display(&h.disk, esp);
+                display_disk = choice.save_disk;
+                choice.request
+            }
+            _ => esp,
+        };
         // A display failure costs the status screen, never the profile's own diagnostic.
         modern_display(request)
             .inspect_err(|e| log!("modern display: {e}; no status screen"))
@@ -522,6 +662,7 @@ pub fn collect_and_exit() -> Result<BootInfo, &'static str> {
     Ok(BootInfo {
         fb,
         display,
+        display_disk,
         map,
         ram_top,
         acpi_rsdp,

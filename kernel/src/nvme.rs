@@ -26,7 +26,7 @@ use klib::dsk::{self, Op, Throw};
 use klib::hc::*;
 use klib::journal::Io;
 use klib::nvme::{self as n, Cap, Cqe, Ctrl, Ns, Queue, Sqe};
-use klib::pci::Controller;
+use klib::pci::{Bdf, Controller};
 
 /// DMA pages: admin SQ and CQ, Identify, I/O SQ and CQ, PRP list, then the bounce buffer.
 const PAGES: usize = Owner::Nvme.cap();
@@ -44,6 +44,7 @@ const QEMU_NVME: (u16, u16) = (0x1b36, 0x0010);
 
 struct Nvme {
     dev: pci::Device,
+    bdf: Bdf,
     regs: *mut u8,
     cap: Cap,
     mem: dma::Region,
@@ -60,13 +61,14 @@ struct Nvme {
 // SAFETY of the statics: CPU0 alone touches them, `attach` before any task runs, `start`
 // at boot or on the live supervisor's load stack under the disk lock, and
 // `io` inside `klib::dsk` calls with interrupts off.
-type Mapping = (pci::Device, *mut u8, usize, bool);
+type Mapping = (pci::Device, Bdf, *mut u8, usize, bool);
 static mut ATTACHED: alloc::vec::Vec<Mapping> = alloc::vec::Vec::new();
 // Live controllers never enter the mounted device or journal paths.
 static mut TARGETS: alloc::vec::Vec<Nvme> = alloc::vec::Vec::new();
 static mut NVME: Option<Nvme> = None;
 /// The `BDT_ATA` device of the namespace: [`io`] serves this one only.
 static mut BD: *mut CBlkDev = core::ptr::null_mut();
+const DATA_NSID: u32 = 1;
 /// The `BDT_ATA` device of the SDK namespace, read-only and without a journal.
 static mut SDK_BD: *mut CBlkDev = core::ptr::null_mut();
 /// The SDK volume is namespace 2 of the same controller, mounted as drive `L`, the last
@@ -143,7 +145,7 @@ fn attach_one(boot: &crate::boot::BootInfo, f: &klib::pci::Function) {
     match mapped {
         Ok((dev, regs, len)) => {
             // SAFETY: see the statics.
-            unsafe { (*(&raw mut ATTACHED)).push((dev, regs, len, boot.live)) };
+            unsafe { (*(&raw mut ATTACHED)).push((dev, f.bdf, regs, len, boot.live)) };
         }
         Err(e) => log!("nvme: attach failed: {e:?}"),
     }
@@ -159,8 +161,8 @@ pub fn start() {
     }
 }
 
-fn start_one((dev, regs, len, live): Mapping, pages: usize) {
-    let mut d = match init(dev, regs, len, pages) {
+fn start_one((dev, bdf, regs, len, live): Mapping, pages: usize) {
+    let mut d = match init(dev, bdf, regs, len, pages) {
         Ok(d) => d,
         Err((mut dev, e)) => {
             log!("nvme: init failed: {e}; offline");
@@ -540,6 +542,35 @@ pub fn update_io<T>(
     Ok(f(&mut io))
 }
 
+/// Check C against the firmware choice before the AD19 read-only layout check.
+///
+/// # Safety
+/// CPU0 holds the disk lock, with no outstanding controller references.
+/// The caller keeps that lock through the settings transaction.
+pub unsafe fn display_target(
+    admitted: Option<klib::display::DisplayDisk>,
+    drive_c: *mut CBlkDev,
+) -> Result<(), Throw> {
+    // SAFETY: the lock excludes mounting, detaching and concurrent I/O.
+    // No controller reference crosses update_io. Reject a missing or SDK binding.
+    let mounted = unsafe {
+        let bd = (&raw const BD).read();
+        let d = (&raw const NVME).as_ref().and_then(Option::as_ref);
+        d.filter(|d| !d.offline && !bd.is_null() && bd != (&raw const SDK_BD).read())
+            .map(|d| {
+                (
+                    klib::display::Namespace {
+                        controller: d.bdf,
+                        nsid: DATA_NSID,
+                    },
+                    bd,
+                )
+            })
+    };
+    let guid = klib::display::save_guid(admitted, mounted, drive_c).ok_or(Throw::Drv)?;
+    update_io(&guid, None, |_| ()).map_err(|_| Throw::Drv)
+}
+
 /// Called by `BlkDevDel`: a deleted device is no longer the NVMe disk, so a later device
 /// in the same slot is never served.
 pub fn forget(bd: *mut CBlkDev) {
@@ -685,7 +716,7 @@ fn wait_rdy(regs: *mut u8, rdy: bool, ms: u32) -> Result<(), &'static str> {
 
 /// The controller up to an enabled admin queue, Identify and the I/O queue pair. The
 /// state table and stop proof are those of P7-DMA-Integration.md.
-fn init(dev: pci::Device, regs: *mut u8, len: usize, pages: usize) -> Result<Nvme, Fail> {
+fn init(dev: pci::Device, bdf: Bdf, regs: *mut u8, len: usize, pages: usize) -> Result<Nvme, Fail> {
     let mut dev = dev;
     let fail = |dev, e| Err((dev, e));
     let cap = match Cap::decode(r64(regs, n::REG_CAP)) {
@@ -749,6 +780,7 @@ fn init(dev: pci::Device, regs: *mut u8, len: usize, pages: usize) -> Result<Nvm
     };
     let mut d = Nvme {
         dev,
+        bdf,
         regs,
         cap,
         mem,
@@ -784,7 +816,9 @@ fn init(dev: pci::Device, regs: *mut u8, len: usize, pages: usize) -> Result<Nvm
                 Err(e) => return Err(e),
             }
         }
-        d.cmd(true, |cid| Sqe::identify(cid, 1, n::CNS_NAMESPACE, ident))?;
+        d.cmd(true, |cid| {
+            Sqe::identify(cid, DATA_NSID, n::CNS_NAMESPACE, ident)
+        })?;
         d.ns = n::identify_ns(d.page_bytes(IDENT)).map_err(|_| "Identify Namespace refused")?;
         let (cq, sq) = (page(IOCQ), page(IOSQ));
         d.cmd(true, |cid| Sqe::create_cq(cid, 1, entries, cq))?;
@@ -952,7 +986,7 @@ impl Nvme {
     /// `cnt` blocks from `lba` to or from `buf`, in commands of at most `MAX_TRANSFER`
     /// bytes through the bounce buffer. Stops at the first failure.
     fn rw(&mut self, write: bool, lba: u64, cnt: usize, buf: *mut u8) -> Result<(), Throw> {
-        self.rw_ns(1, write, lba, cnt, buf)
+        self.rw_ns(DATA_NSID, write, lba, cnt, buf)
     }
 
     /// As [`Self::rw`] on namespace `nsid`: 1, or the SDK's, which refuses every write.
@@ -1041,7 +1075,7 @@ pub unsafe fn io(bd: *mut CBlkDev, op: Op, blk: i64, cnt: i64, buf: *mut u8) -> 
     let Some(d) = d.filter(|_| !bd.is_null() && (bd == ours || bd == sdk)) else {
         return Err(Throw::BlkDev);
     };
-    let nsid = if bd == sdk { SDK_NSID } else { 1 };
+    let nsid = if bd == sdk { SDK_NSID } else { DATA_NSID };
     match op {
         // Nothing reaches the SDK's media to flush.
         Op::Flush if nsid == SDK_NSID => Ok(()),

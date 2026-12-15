@@ -1,6 +1,6 @@
 # AD12: the Settings application (GUI29)
 
-Status: issue #380, split by page. The date and time, network and about pages are implemented. Display (`Display.TXT`, applied at the next boot), installed applications with removal and system updates and slots (AD19) follow in later pull requests. Settings loads the [GUI33 palette](AD12-Look.md#themes-gui33) on launch and on event 7. Keyboard and pointer controls (#388) are implemented. Appearance controls remain a separate follow-up. Claimed for QEMU only (D16).
+Status: issue #380, split by page. Display, date and time, network and about are implemented. Installed applications with removal and system updates and slots (AD19) follow in later pull requests. Settings loads the [GUI33 palette](AD12-Look.md#themes-gui33) on launch and on event 7. Keyboard and pointer controls (#388) are implemented. Appearance controls remain a separate follow-up. Claimed for QEMU only (D16).
 
 | File | What |
 |---|---|
@@ -15,7 +15,7 @@ The settings store of [GUI28](AD12-Shell.md#settings-gui28) accepts call 57 only
 
 ## Pages
 
-The window opens at 600 by 300 logical pixels with a minimum of 560 by 260. A list on the left selects the page: Date and time, Network, About, Appearance, Keyboard and pointer. Up and Down move through it, Tab and Shift+Tab move between the list and the active page’s controls, Esc closes the window.
+The window opens at 600 by 300 logical pixels with a minimum of 560 by 260. A list on the left selects the page: Date and time, Network, About, Appearance, Keyboard and pointer, Display. Up and Down move through it, Tab and Shift+Tab move between the list and the active page’s controls, Esc closes the window.
 
 **Date and time.** The page shows the local time, UTC and the saved time zone, for example `UTC+05:30`. Tab into the field selects the whole offset, so typing replaces it. The field accepts an optional `UTC`, a sign, one or two hour digits and optional minutes, with or without a colon: `+5:30`, `utc-3`, `0545`. Enter or Apply writes it. A value outside -12:00 to +14:00, or one that does not parse, is refused before any call and the saved value stays. A successful write updates the page, the panel clock and every window that listens for event 7. Each result has one message: saved; not allowed; refused; drive C cannot save; or interrupted, which asks for a restart. The application rereads the store after every attempt and on event 7, so the page always shows what is saved.
 
@@ -27,7 +27,17 @@ Event 7 refreshes the saved label and palette. Once the user edits the field, th
 
 **Keyboard and pointer.** Use the minus and plus buttons or Tab to a row and press Left or Right. Layout cycles through US, UK, German and US International. Repeat delay changes in 250 ms steps, repeat rate by one per second and pointer speed by five percentage points. Shift with an arrow selects the minimum or maximum delay or rate, or moves pointer speed by 50 points. Each change saves immediately. The page reads the [effective values](AD12-Shell.md#keyboard-and-pointer-gui37) after each attempt and on event 7.
 
+## Display
+
+Active shows what the current desktop uses. Saved shows the next request, or Automatic when there is no usable saved request. Edit Resolution and Scale, then press Enter or click Save. For example, `1920x1080` supports scales 1 and 2 when offered by GOP. The setting changes on disk immediately. The running screen stays at its original resolution and scale.
+
+Call 56 with `display_active` or `display` returns the corresponding `key=WIDTHxHEIGHT@SCALE` line with LF, or `E_NOENT` when absent. Call 57 accepts `display=WIDTHxHEIGHT@SCALE` only for a usable resolution recorded at boot and a scale leaving at least 640x480 logical pixels. Invalid or unsupported input returns `E_INVAL`. After checking right 4 and confinement the kernel requires a unique disk admitted by the [boot reader](AD11-Display.md#installed-request), rechecks the disk identity and commits the line without the key to `C:/Modern/Display.TXT`. Missing admission returns `E_IO` even for an unchanged request. The page reports “Display setting not saved.” and keeps the previous Saved value. A successful change sends event 7.
+
 ## Scenario
+
+The Display scenario boots a copy of the fresh installation from its own selector. It saves 1920x1080 at scale 2 from the default desktop, rejects an impossible scale, an unavailable resolution and the Term copy, then saves scale 1 for the same resolution. A third boot applies that scale. The host checks the on-disk request and the active geometry separately. A direct boot with the same disk and a launcher grant must refuse a save. With a temporary 1024x768 ESP override and the selector, saving scale 2 succeeds. Removing the override applies that choice. The test then saves scale 1 again.
+
+The AD8 commit fault stops a guest write of 1920x1080 at scale 2 after the journal header flush. The recovery boot must use the firmware default (1280x800), replay a nonempty transaction, accept a no-op save of the recovered value and leave the new request on disk with a clear journal. The next clean boot must use scale 2. The tests use only disposable QEMU images.
 
 `test_gui29_settings.py` installs the desktop image on a QEMU NVMe disk. A separate development boot uses `Run.TXT` and a test supervisor. The supervisor grants right 4 to Settings and to short-lived writers. With Apply focused and `UTC+05:30` pending, the writers switch the theme to light and the accent to green, then save 330 and −180 minutes. The supervisor waits for Settings to draw the saved value after each offset change. The draft must survive both events. Enter must save 330 minutes. With the clean field focused, a writer restores zero and the input must follow. Only the probe build reports the field, focus and saved offset to its supervisor.
 

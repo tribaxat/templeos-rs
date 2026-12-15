@@ -1,4 +1,6 @@
-"""GUI29 (#380). Change the time zone in installed Settings on a QEMU NVMe disk.
+"""GUI29 (#380). Exercise installed Settings on disposable QEMU NVMe disks.
+
+--display stops after the installed-selector boots, refusal cases and journal replay.
 
 A development boot tests a second authorized writer and composed client frames.
 Release boot 1 (scale 1) launches Settings from the launcher, refuses +15:00 in the
@@ -11,13 +13,16 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import distribution as dist
+import check_install
 import mkimage
 import run_kernel
 import test_install as install
@@ -55,6 +60,14 @@ fn main() -> u32 {
     let mut buf = [0; CHUNK];
     if args().next() == Some(b"writer") {
         let n = stdin(&mut buf);
+        assert_eq!(settings_write(b"display=bad"), E_INVAL);
+        assert_eq!(settings_write(b"display=1280x800@1\n\r\n"), E_INVAL);
+        assert_eq!(settings_write(b"display=1920x1080@3"), E_INVAL);
+        assert_eq!(settings_write(b"display=4000x3000@1"), E_INVAL);
+        assert_eq!(settings_write(b"display=1280x800@1"), E_IO); // no selector
+        assert_eq!(settings_get(b"display_active", &mut [0; 1]), E_LIMIT);
+        assert_eq!(settings_get(b"display", &mut [0; SETTINGS_MAX]), E_NOENT);
+        assert_eq!(sc(57, u64::MAX, 12, 0, 0), E_FAULT);
         return u32::from(n <= 0 || settings_write(&buf[..n as usize]) != 0);
     }
     let app = granted(2);
@@ -163,9 +176,20 @@ DATE_VALUES = {
 }
 
 
-def check_client(log, win, page, w, h, px, *, apply=False):
+# Display heading plus active and saved rows, both inputs, then status.
+# The same physical resolution can run at different logical scales.
+DISPLAY_FRAMES = {
+    'save': ('8a12982f607bd16d', '8a5b3f86e984989e', 'add5c832338e6f7d'),
+    'reboot': ('60edb7a120288e3f', 'e26f7b772049aa06', 'e235cce184222135'),
+    'scale': ('c8fe16eac0259cbe', '89c0ef808470de16', '1c60493ad5467486'),
+    'direct': ('41846462c81a3613', '8a5b3f86e984989e', '6adb7217fffef147'),
+}
+
+
+def check_client(log, win, page, w, h, px, *, apply=False, scale=None):
     assert len(px) == w * h * 3, (page, 'wrong RGB byte count', len(px), w * h * 3)
-    scale = {(1280, 800): 1, (1920, 1080): 2}[w, h]
+    if scale is None:
+        scale = {(1280, 800): 1, (1920, 1080): 2}[w, h]
     assert f'win {win} title Settings' in log
     [(x, y)] = re.findall(rf'^win {win} at (\d+),(\d+) size 600x300', log, re.M)
     left, top = int(x) + 3, int(y) + 24  # win::BORDER and TITLE
@@ -185,6 +209,10 @@ def check_client(log, win, page, w, h, px, *, apply=False):
         data = b''.join(px[at:at + width * scale * 3] for at in rows)
         return hashlib.sha256(data).hexdigest()[:16]
 
+    if page in DISPLAY_FRAMES:
+        actual = region(212, 12, 360, 84), region(348, 110, 128, 64), region(212, 182, 330, 26)
+        assert actual == DISPLAY_FRAMES[page], (page, actual)
+        return
     if page == 'input':
         # These four value columns exclude focus, the pointer and status text.
         values = tuple(hashlib.sha256(b''.join(pixel(i, j) for j in range(y, y + 26)
@@ -288,6 +316,114 @@ def check(log, boot, shots, size):
             return values
 
 
+def display_scenario(base, esp, image):
+    """Use the installed selector, slot and writable C on a disposable image."""
+    disk = OUT / 'display.img'
+    shutil.copyfile(ROOT / DISK, disk)
+    args = (f'{base} -machine q35 -smp 1 -drive file=target/gui29/display.img,format=raw,if=none,id=nv0 '
+            '-device nvme,serial=gui29disp,drive=nv0,bootindex=0')
+    quit_vm = key('esc') + '\x01\x02quit\n'
+    shot = key('print') + '\x05screenshot saved Shot\n'
+
+    def boot(name, keys, active, override=None):
+        # The debug selector can boot the installed slot with a temporary
+        # runner ESP. No change to the installation or its own ESP.
+        runner = override is not None
+        log = run_kernel.run(timeout=120, esp=runner, selector=runner,
+                             boot_display=override, boot_profile=b'modern\n' if runner else None,
+                             qemu_args=args.replace(',bootindex=0', '') if runner else args,
+                             keys=keys, ready=('proc 1: ready session', 1))
+        (OUT / f'display-{name}.log').write_text(log, encoding='utf-8', newline='\n')
+        mode, scale = active.split('@')
+        assert 'select: starting slot A' in log and 'panic' not in log
+        assert re.search(rf'^modern display: {mode} stride \d+ \w+ scale {scale},', log, re.M), log[:1800]
+        print('display', name, active, 'ok')
+        return log
+
+    def page(pid):
+        return key('down') * 5 + wait(pid, 'page 5 focus 0')
+
+    def save(pid, value, result, active, saved):
+        resolution, scale = value.split('@')
+        return (key('tab') + resolution + key('tab') + scale + key('ret')
+                + wait(pid, f'display {value} result {result} active {active} saved {saved}')
+                + wait(pid, 'page 5 focus 2'))
+
+    def storage(saved, file=None, name=None):
+        with tempfile.TemporaryDirectory(dir=OUT) as tmp:
+            subprocess.run(install.CHECK + ['check', str(disk), str(esp / 'EFI/BOOT/BOOTX64.EFI'),
+                                            image, tmp], check=True, stdout=subprocess.DEVNULL)
+            modern = Path(tmp) / 'Modern'
+            assert (modern / 'Display.TXT').read_bytes() == (saved + '\n').encode()
+            if file is None:
+                return
+            path = OUT / f'display-{name}.ppm'
+            shutil.copyfile(modern / 'Files' / file, path)
+            return path
+
+    def verify(log, name, active, saved):
+        [file] = re.findall(r'^screenshot saved (Shot\d{4}\.PPM)', log, re.M)
+        w, h, px = ppm(storage(saved, file, name))
+        mode, scale = active.split('@')
+        assert f'{w}x{h}' == mode
+        check_client(log, 2, name, w, h, px, scale=int(scale))
+
+    low, high, small = '1280x800@1', '1920x1080@2', '1920x1080@1'
+    start = launch('Settings') + page(4)
+    again = key('shift-tab') * 2
+    log = boot('save', start + save(4, high, 0, low, high) + shot
+               + again + save(4, '1920x1080@3', -8, low, high)
+               + again + save(4, '4000x3000@1', -8, low, high)
+               + key('esc') + '\x01Settings\n' + wait(5, 'stored Some(0)') + page(5)
+               + save(5, low, -4, low, high) + quit_vm, low)
+    verify(log, 'save', low, high)
+    log = boot('reboot', start + save(4, small, 0, high, small) + shot + quit_vm, high)
+    verify(log, 'reboot', high, small)
+    log = boot('scale', start + shot + quit_vm, small)
+    verify(log, 'scale', small, small)
+
+    # A mounted, writable installation alone is insufficient. Boot its
+    # desktop directly without the selector. Refuse both an unchanged
+    # request and a change under the same lock, preserving the Saved row.
+    direct = run_kernel.run(timeout=120, image=image, boot_profile=b'modern\n',
+                            qemu_args=args.replace(',bootindex=0', '').replace('-machine q35 ', ''),
+                            keys=start + save(4, small, -10, low, small)
+                            + again + save(4, high, -10, low, small) + shot + quit_vm,
+                            ready=('proc 1: ready session', 1))
+    (OUT / 'display-direct.log').write_text(direct, encoding='utf-8', newline='\n')
+    assert 'select: starting' not in direct and 'launch Settings grant 0' in direct
+    assert 'settings set display=' not in direct
+    verify(direct, 'direct', low, small)
+
+    # Override the active mode without losing admission. The saved change
+    # must take effect when the temporary ESP goes away.
+    override = '1024x768@1'
+    with patch.dict(os.environ, TOS_RELEASE='0'):
+        boot('override', start + save(4, high, 0, override, high) + quit_vm,
+             override, b'1024x768\n')
+    storage(high)
+    boot('restored', start + save(4, small, 0, high, small) + quit_vm, high)
+    storage(small)
+
+    # Use AD8's debug power cut on a normal guest FileWrite. The old home
+    # value, new transaction and default are three distinct supported modes.
+    test = ('U8 *mode="1920x1080@2\\n";\n'
+            'FileWrite("C:/Modern/Display.TXT",mode,StrLen(mode));\n')
+    with patch.dict(os.environ, TOS_RELEASE='0', KERNEL_JOURNAL_FAULT='commit'):
+        cut = install.source_boot('target/gui29/display.img', test=test, image=image)
+    (OUT / 'display-cut.log').write_text(cut, encoding='utf-8', newline='\n')
+    assert 'journal: fault commit stops the machine' in cut
+    with disk.open('rb') as f:
+        journal = check_install.parts_ok(f, disk.stat().st_size // 512)[-1]
+        assert check_install.journal_header(f, journal[1]).startswith(b'TOSJRNL1')
+    # Replay defers the mode but an admitted disk still permits a checked
+    # no-op save of the recovered preference after mount.
+    log = boot('pending', start + save(4, high, 0, low, high) + quit_vm, low)
+    assert 'needs replay' in log and re.search(r'journal: .*replayed [1-9]\d* blocks', log)
+    storage(high)
+    boot('recovered', '\x02quit\n', high)
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     image = build()
@@ -301,6 +437,9 @@ def main():
                  'install: done', 'r=1')
     # Only this process's installation run can supply the reference EFI.
     esp = max((ROOT / run_kernel.RUNS).glob(f'*-{os.getpid()}-*')) / 'esp'
+    display_scenario(base, esp, image)
+    if sys.argv[1:] == ['--display']:
+        return
     os.environ['TOS_QEMU_ARGS'] = (f'{base} -drive file={DISK},format=raw,if=none,id=nv0 '
                                    '-device nvme,serial=gui29,drive=nv0')
     os.environ.pop('TOS_RELEASE')

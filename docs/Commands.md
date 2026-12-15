@@ -364,7 +364,7 @@ TOS_PROFILE=modern py -I tools/scripts/run_kernel.py [timeout-seconds]
 py -I tools/scripts/test_profile.py
 # Modern display (AD11, I57): TOS_DISPLAY is written to Display.TXT, the resolution the modern profile asks for.
 TOS_PROFILE=modern TOS_DISPLAY=1920x1080 py -I tools/scripts/run_kernel.py 25 target/modern.ppm
-# Six boots: five modern ones whose screen dumps must match the logged size and hash, one compatibility (about 3 minutes).
+# Eight boots, seven modern with geometry and pixel hash checks, one compatibility.
 py -I tools/scripts/test_display.py
 ```
 
@@ -520,7 +520,8 @@ py -I tools/scripts/test_gui26_procs.py
 # Check a successful write, pre-header failure and reset at scale 2. Use X4's
 # post-header home-write fault, reboot normally and verify the replayed file.
 py -I tools/scripts/test_gui28_settings.py
-# GUI29 (#380). Install on target/gui29/disk.img. A development boot checks a live
+# GUI29 (#380). Install on target/gui29/disk.img. Run only Display on a disposable
+# copy with --display. The full command also checks a live
 # palette change, a draft across two external writes, clean refresh and composed frames.
 # On three release boots (scales 1, 2, 1) the launcher copy refuses +15:00 and saves +5:30, a
 # copy typed in Term is refused E_RIGHTS, each reboot reads the last value back and

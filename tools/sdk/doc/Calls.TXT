@@ -75,10 +75,16 @@ granted the right), 47 process_grant. 41 is not assigned.
      settings_get(key, buf) the same with a key: open.<ending> gives open.<ending>=<app>
                             with LF, E_NOENT when unset. Keys theme and accent return
                             their effective key=value lines with LF, including defaults.
+                            display_active gives display_active=WIDTHxHEIGHT@SCALE and
+                            display gives display=WIDTHxHEIGHT@SCALE, each with LF.
+                            E_NOENT for no active display or no usable saved request.
                             E_INVAL for another key.
 57   settings_write(line)   unconfined holder of process_grant right 4 only (E_RIGHTS).
                             At most 64 bytes, optional LF or CRLF:
                             utc_offset_minutes=N, decimal -720 through 840,
+                            display=WIDTHxHEIGHT@SCALE on installed Eve. The resolution
+                            must be offered by GOP and the integer scale 1..8 must
+                            leave at least 640x480 logical pixels. Applies next boot.
                             theme=dark|light|high-contrast, accent=blue|green|orange|purple, or
                             open.<ending>=<app> (ending 1-8 of a-z 0-9), the application
                             for a file ending several open; open.<ending>= clears it.
