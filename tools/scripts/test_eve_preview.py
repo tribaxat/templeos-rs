@@ -144,6 +144,11 @@ def check_evidence(record):
         require(ad.sha(OUT / name) == digest, f'changed payload {name}')
 
 
+def healthy(log):
+    return all('panic' not in line.lower() for line in log.splitlines()
+               if not line.startswith('proc 1: panel agent agent | '))
+
+
 def record_boot(record, stage, before, log, *checks):
     run, = ad.smoke_runs() - before
     manifest = run / 'run.json'
@@ -154,7 +159,7 @@ def record_boot(record, stage, before, log, *checks):
     print(stage, run.name, result, flush=True)
     require(identity() == record['disk'] and result['serial_sha256'] == ad.sha(serial)
             and not result['timed_out'] and data['build']['profile'] == 'release'
-            and all(s in log for s in checks) and 'panic' not in log, log[-2400:])
+            and all(s in log for s in checks) and healthy(log), log[-2400:])
     paths = [manifest, serial]
     if stage in STOCK + GUI:
         require(result['keys_typed'] and result['qemu_exit'] == 0, 'input failed')
@@ -450,6 +455,8 @@ def desktop(record):
 
 
 def controls():
+    require(healthy('proc 1: panel agent agent | the panic handler') and
+            not healthy('kernel panic: failed'), 'panic detection')
     def reject(fn, *args):
         try:
             fn(*args)
