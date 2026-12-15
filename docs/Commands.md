@@ -119,8 +119,11 @@ cargo build -p wasirt --release --target x86_64-unknown-none
 cargo test -p wasirt --release --test host -- --ignored --nocapture
 py -I tools/scripts/test_ad17_wasi.py
 # AD26 runs project programs from Term, for example "cd demo" then "wasi run hello.wasm world".
-# The WHPX test builds C and Rust fixtures with the existing templeos-build WSL distribution
-# (wasi-sdk 34 in /work and rustup's wasm32-wasip1 target). It uses target/ad26 and no SDK drive.
+# Prepare the pinned tool cache once on the host. This step needs network access on a cache miss.
+# Use templeos-build WSL with wasi-sdk 34 in /work and rustup's wasm32-wasip1 target.
+py -I tools/scripts/test_ad26_wasi.py --fetch
+cargo test -p wasirt sqlite_snapshot -- --ignored
+# The offline WHPX scenario rebuilds from target/ad26 and boots without a NIC or SDK drive.
 py -I tools/scripts/test_ad26_wasi.py
 # T8 acceptance (docs/AD17-Build.md, "Acceptance"): two modern boots under WHPX with -nic none and the SDK image as
 # drive L; keys typed into the terminal and the editor build, fix, install and launch an application, cancel a build
