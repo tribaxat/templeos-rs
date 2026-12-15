@@ -7,6 +7,10 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-15 13:35:46 | [2026-12-15-133546-gui31-files-confirm2.png](2026-12-15-133546-gui31-files-confirm2.png) | 5c170d5600d3 | `target/gui31/confirm2.ppm` | #382 Installed Files repair at 1920x1080 after guarded folder creation and transfer |
+| 2026-12-15 13:35:40 | [2026-12-15-133540-gui31-files-browse2.png](2026-12-15-133540-gui31-files-browse2.png) | fbf350f1ac86 | `target/gui31/browse2.ppm` | #382 Installed Files repair at 1920x1080 after guarded folder creation and transfer |
+| 2026-12-15 13:33:18 | [2026-12-15-133318-gui31-files-confirm1.png](2026-12-15-133318-gui31-files-confirm1.png) | 17d3f1308efd | `target/gui31/confirm1.ppm` | #382 Installed Files repair at 1280x800 after guarded folder creation and transfer |
+| 2026-12-15 13:33:11 | [2026-12-15-133311-gui31-files-browse1.png](2026-12-15-133311-gui31-files-browse1.png) | 15be82688644 | `target/gui31/browse1.ppm` | #382 Installed Files repair at 1280x800 after guarded folder creation and transfer |
 | 2026-12-15 13:08:15 | [2026-12-15-130815-gui31-files-confirm2.png](2026-12-15-130815-gui31-files-confirm2.png) | 06c07ea94362 | `target/gui31/confirm2.ppm` | #382 Files at 1920x1080, nested Rust source and default Cancel in the delete dialog |
 | 2026-12-15 13:08:08 | [2026-12-15-130808-gui31-files-browse2.png](2026-12-15-130808-gui31-files-browse2.png) | df1736f8d233 | `target/gui31/browse2.ppm` | #382 Files at 1920x1080, nested Rust source and default Cancel in the delete dialog |
 | 2026-12-15 13:05:31 | [2026-12-15-130531-gui31-files-confirm1.png](2026-12-15-130531-gui31-files-confirm1.png) | 6d3d85ec2a9e | `target/gui31/confirm1.ppm` | #382 Files at 1280x800 after a stale selection was rejected and a folder was moved |

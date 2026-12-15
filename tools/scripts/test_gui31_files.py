@@ -3,12 +3,14 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import app_export
+import check_install as ci
 import run_kernel
 import test_ad7_services as services
 import test_distribution as images
@@ -40,24 +42,109 @@ def check_disk(disk, saved):
         assert (root.parent / 'B/temp.rs').read_bytes() == SOURCE
 
 
+def check_tree(disk, moved):
+    """Read raw RedSea dot slots as well as extracting the independent byte oracle."""
+    with tempfile.TemporaryDirectory(dir=OUT) as tmp:
+        app_export.extract(disk, tmp)
+        root = Path(tmp) / 'Modern/Files'
+        expected = {f'd{i}/note': bytes([i]) for i in range(8)}
+
+        def contents(folder):
+            return {p.relative_to(folder).as_posix(): p.read_bytes()
+                    for p in folder.rglob('*') if p.is_file()}
+
+        assert contents(root / 'Large') == {f'n{i}': bytes([i]) for i in range(32)}
+        assert contents(root / 'Wide') == expected
+        assert contents(root / ('Target/moved' if moved else 'Copy')) == expected
+        assert not (root / ('Copy' if moved else 'Target/moved')).exists()
+        assert not (root / 'Target/refused').exists()
+
+    with disk.open('rb') as f:
+        start = ci.parts_ok(f, disk.stat().st_size // 512)[4][1]
+
+        def block(clus):
+            f.seek(clus * 512)
+            return f.read(512)
+
+        def directories(clus, parent=None):
+            first = block(clus)
+            here, size = struct.unpack_from('<qq', first, 40)
+            assert here == clus and 0 < size <= 512 * 512 and size % 512 == 0
+            if parent is not None:
+                assert first[66:69] == b'..\0'
+                assert struct.unpack_from('<q', first, 104)[0] == parent
+            f.seek(clus * 512)
+            data = f.read(size)
+            result = {}
+            for pos in range(128, size, 64):
+                flags, name, child = struct.unpack_from('<H38sq', data, pos)
+                if not name[0]:
+                    break
+                if flags & 0x110 == 0x10:
+                    name = name.split(b'\0', 1)[0]
+                    assert name not in result
+                    result[name] = child
+            return result
+
+        root, = struct.unpack_from('<q', block(start), 24)
+        files = directories(directories(root)[b'Modern'])[b'Files']
+        projects = directories(files)
+        target = projects[b'Target']
+        children = directories(target, files)
+        assert set(children) == {f't{i}'.encode() for i in range(5)} | ({b'moved'} if moved else set())
+        for i in range(5):
+            assert not directories(children[f't{i}'.encode()], target)
+        for tree, parent in [(projects[b'Wide'], files),
+                             (children[b'moved'], target) if moved else (projects[b'Copy'], files)]:
+            subs = directories(tree, parent)
+            assert len(subs) == 8
+            for sub in subs.values():
+                assert not directories(sub, tree)
+        return target
+
+
 def rollback():
-    """Fail the first journal write of a cross-parent move, then read the stopped disk."""
+    """Cut a wide move before or after the durable header on independent copies."""
     disk = OUT / 'rollback.img'
     # Only the development kernel accepts the AD7 fixture's Run.TXT.
     os.environ['TOS_RELEASE'] = '0'
-    shutil.copyfile(OUT / 'files2.img', disk)
     with tempfile.TemporaryDirectory(dir=OUT) as tmp:
         services.OUT = tmp
         services.SRC = 'tools/fixtures/gui31/'
         services.IMAGES = [('Controls.ELF', 'controls.rs', '')]
         services.DISK = disk.as_posix()
         services.build()
-        log = services.boot('-accel whpx -cpu host -nic none', fault='io', timeout=180,
-                            image=services.image(), boot_profile=b'modern\n', ready=('modern', 1))
-        (OUT / 'rollback.log').write_text(log, encoding='utf-8', newline='\n')
-        need(log, 'gui31 requests passed', 'journal: fault io fails a write',
-             'drive read-only for this boot', 'gui31 commit refused', 'proc 1 exit 0')
-        check_disk(disk, True)
+
+        def boot(label, mode='', fault=None):
+            log = services.boot('-accel whpx -cpu host -nic none', fault=fault, timeout=180,
+                                image=services.image(mode), boot_profile=b'modern\n', ready=('modern', 1))
+            (OUT / f'{label}.log').write_text(log, encoding='utf-8', newline='\n')
+            need(log, 'nvme: 1 of 6 partitions mounted')
+            return log
+
+        shutil.copyfile(OUT / 'files2.img', disk)
+        need(boot('setup', 'setup'), 'gui31 wide copy and limit passed', 'proc 1 exit 0')
+        old = check_tree(disk, False)
+        baseline = Path(tmp) / 'baseline.img'
+        shutil.copyfile(disk, baseline)
+        for fault in (None, 'io', 'data', 'commit'):
+            shutil.copyfile(baseline, disk)
+            log = boot(fault or 'success', fault=fault)
+            need(log, 'gui31 requests passed')
+            if fault is None:
+                need(log, 'gui31 moved', 'proc 1 exit 0')
+            elif fault == 'io':
+                need(log, 'journal: fault io fails a write', 'drive read-only for this boot',
+                     'gui31 commit refused', 'proc 1 exit 0')
+            else:
+                need(log, f'journal: fault {fault} stops the machine')
+                replay = boot(f'replay-{fault}', 'replay')
+                need(replay, 'gui31 mounted', 'proc 1 exit 0')
+                assert ('replayed 0 blocks' in replay) == (fault == 'data')
+            moved = fault in (None, 'commit')
+            assert (check_tree(disk, moved) != old) == moved
+            check_disk(disk, True)
+            print(f'ok {fault}: source, destination, parent links and bytes')
 
 
 def scenario(directory):

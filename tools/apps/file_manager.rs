@@ -16,7 +16,7 @@ mod tos;
 #[path = "../../klib/src/ui.rs"]
 mod ui;
 use alloc::{format, vec, vec::Vec};
-use sys::{FileInfo, WORKSPACE, WS_COPY, WS_DELETE, WS_MOVE, WS_STAT};
+use sys::{FileInfo, WORKSPACE, WS_COPY, WS_DELETE, WS_MKDIR, WS_MOVE, WS_STAT};
 use tos::*;
 use ui::{Canvas, Dialog, DialogKind, Rect, Reply, TextField};
 
@@ -176,7 +176,13 @@ impl App {
             }
         }
         let result = if key == b'n' {
-            project_create(&dest)
+            sc(
+                WORKSPACE,
+                dest.as_ptr() as u64,
+                dest.len() as u64,
+                0,
+                WS_MKDIR,
+            )
         } else {
             let info = self.rows[self.sel].info.ok_or(E_NOENT)?;
             if stat(&path)? != info {
@@ -269,7 +275,8 @@ impl App {
                 E_EXIST => b"Name taken, selection changed or folder not empty. Refresh and retry.",
                 E_NOENT => b"Missing item or parent. Refresh and try again.",
                 E_RIGHTS => b"Access denied or project has checkpoints",
-                E_LIMIT => b"Transfer limit: 32 entries and 4 MiB",
+                E_NOSYS => b"Files is read-only in the live session. Use an installed system.",
+                E_LIMIT => b"Check folder entries, transfer size and journal space.",
                 _ => b"Storage error. Check drive space and refresh.",
             }
             .to_vec();
