@@ -1203,6 +1203,7 @@ pub extern "sysv64" fn syscall(f: &mut SysFrame) {
         APP_LIST => workspace::app_list(a[0], a[1]),
         SETTINGS_READ => settings_read(a[0], a[1], a[2], a[3]),
         APP_OPEN => workspace::app_open(a[0], a[1]),
+        WORKSPACE => workspace::workspace(a[0], a[1], a[2], a[3]),
         SETTINGS_WRITE => settings_write(a[0], a[1]),
         APP_PREVIOUS => workspace::app_previous(a[0], a[1]),
         APP_EXPORT => workspace::app_export(a[0], a[1], a[2], a[3]),

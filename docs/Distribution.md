@@ -25,10 +25,14 @@ The standalone [release medium](Commands.md#nvme-and-install) includes a second 
 |---|---|---|
 | compatibility | compatibility | Original environment with the port patches |
 | minimal | modern | Session, Term and shell. Term gives the shell an input stream and a window |
-| desktop | modern | Minimal plus Edit, Logs, Tasks, [Settings](AD12-Settings.md), pwd, ls, cp, mkdir, cat and grep |
+| desktop | modern | Minimal plus Edit, Files, Logs, Tasks, [Settings](AD12-Settings.md), pwd, ls, cp, mkdir, cat and grep |
 | developer | modern | Desktop plus build, wasi, Agent, AgentPanel and RBuild |
 
-Desktop and developer also emit find, mv, rm, head, tail, wc, sort, uniq and diff as optional packages beside the image. The launcher lists 16 applications. The developer set uses all 16 entries, so a user application can show only after one is removed. Tasks opens with Ctrl+Shift+Esc and takes no launcher row. The session itself runs from the image.
+Desktop and developer also emit find, mv, rm, head, tail, wc, sort, uniq and diff as optional packages beside the image. The launcher lists 17 applications. The developer set uses all 17 entries, so a user application can show only after one is removed. Tasks opens with Ctrl+Shift+Esc and takes no launcher row. The session itself runs from the image.
+
+Open **Files** from the launcher. Select a row with the pointer or arrow keys. Enter opens a directory or asks the [registered application](AD12-Shell.md#file-types-gui32) to open a file. Backspace goes up. Esc cancels input or closes Files. The toolbar shortcuts are U for Up, O for Open, N for New folder, C for Copy, M for Move, R for Rename, D for Delete, P for Properties and F for Refresh. Copy and Move take a new path including the final name, relative to this directory or starting with `/` for the workspace root. Rename takes a single name. Delete starts on Cancel and accepts only files and empty folders. See [transfer limits](AD7-Services.md#files-workspace-operations-gui31).
+
+Fresh desktop and developer installations register Edit for `rs`, `txt` and `md`. The supervisor preserves existing installed packages. An older Edit without an association stays unregistered until explicitly updated. The bundled version 1 cannot replace another version 1. For a manual upgrade, use the exported host kit's `xfile.binary("Edit", version, image, opens=("rs", "txt", "md"))` with a higher version and the Edit ELF bytes. Place the resulting package directly in a workspace project and use the [AD18 supervisor install](AD18-Packages.md) with `app_install(b"Updates/Edit.XFILE", INSTALL_PACKAGE)` for that path. Files does not install packages. On live RAM storage Files can browse, show properties and open files. Its change commands report that they require an installed system.
 
 Open **Logs** from the launcher or run `Logs fault` to start with a filter. Type to match the application name, event kind or message, ignoring ASCII case. Up and Down page through the snapshot, newest first. Esc clears the filter or closes an unfiltered window. Enter refreshes the snapshot and keeps the filter. Resizing keeps the filter and returns to the first page. The minimum content size is 616 by 228 logical pixels. The [system log](AD6-Process-Contract.md) holds up to 256 records. A confined viewer sees only its own records.
 

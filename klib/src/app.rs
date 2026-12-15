@@ -90,6 +90,24 @@ pub fn path(p: &[u8]) -> Result<(), i64> {
     Ok(())
 }
 
+/// A tree may not contain its own destination. Compare whole components.
+pub fn transfer(from: &[u8], to: &[u8], folder: bool) -> Result<(), i64> {
+    path(from)?;
+    if folder {
+        directory(to)?;
+    } else {
+        path(to)?;
+    }
+    if from == to
+        || to
+            .strip_prefix(from)
+            .is_some_and(|tail| tail.starts_with(b"/"))
+    {
+        return Err(E_INVAL);
+    }
+    Ok(())
+}
+
 /// Only top-level directories are projects.
 pub fn directory(p: &[u8]) -> Result<(), i64> {
     if p.contains(&b'/') { path(p) } else { name(p) }
@@ -684,6 +702,18 @@ mod tests {
 
     #[test]
     fn paths() {
+        for bad in [
+            b"a".as_slice(),
+            b"a/b",
+            b"../x",
+            b"/x",
+            b"f/../x",
+            b"x/y/z/a/b/c/d/e/f",
+        ] {
+            assert_eq!(transfer(b"a", bad, true), Err(E_INVAL));
+        }
+        assert_eq!(transfer(b"a", b"ab/x", true), Ok(()));
+        assert_eq!(transfer(b"a", &[b'x'; 38], false), Err(E_INVAL));
         let long = [&[b'a'; NAME_MAX][..], b"/", &[b'b'; NAME_MAX]].concat();
         assert_eq!(long.len(), PATH_MAX);
         assert_eq!(path(&[&long[..], b"/c"].concat()), Err(E_INVAL));

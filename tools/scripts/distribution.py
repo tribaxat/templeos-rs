@@ -18,8 +18,8 @@ import xfile
 # Source name -> installed commands. Each alias gets its own AD18 manifest.
 MINIMAL = {'shell': 'shell', 'term': 'Term'}
 DESKTOP = {**MINIMAL, 'edit': 'Edit', 'files': 'pwd ls cp mkdir', 'text': 'cat grep',
-           'logview': 'Logs', 'settings': 'Settings', 'tasks': 'Tasks'}
-# The developer profile fills all 16 launcher rows. Tasks uses only its shortcut.
+           'logview': 'Logs', 'settings': 'Settings', 'tasks': 'Tasks', 'file_manager': 'Files'}
+# The developer profile fills all 17 launcher rows. Tasks uses only its shortcut.
 OPTIONAL = {'files': 'find mv rm', 'text': 'head tail wc sort uniq diff'}
 DEVELOPER = {**DESKTOP, 'build': 'build', 'wasi': 'wasi', 'agent': 'Agent',
              'agentpanel': 'AgentPanel', 'rbuild': 'RBuild'}
@@ -90,7 +90,8 @@ def overlay(kit, apps, dest):
         bundled = names.split()
         for name in bundled + OPTIONAL.get(source, '').split():
             path = packages / (name + '.XFILE')
-            path.write_bytes(xfile.binary(name, 1, image, 1024 if name == 'wasi' else 16))
+            endings = ('rs', 'txt', 'md') if name == 'Edit' else ()
+            path.write_bytes(xfile.binary(name, 1, image, 1024 if name == 'wasi' else 16, opens=endings))
             if name in bundled:
                 entries.append(f'(b"{name}", include_bytes!("{path.name}"))')
     table = packages / 'packages.rs'

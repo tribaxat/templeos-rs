@@ -229,6 +229,10 @@ def boot(directory, feature=False):
 
 
 def check():
+    for endings in ['rs', '', None, b'rs', {'rs'}, [None], [[]], ('rs', 'rs'), ('TXT',),
+                    ('',), ('toolong99',), tuple('123456789')]:
+        with TestCase().assertRaises(SystemExit):
+            dist.xfile.binary('Edit', 1, b'x', opens=endings)
     for args in [('bad/name', 1, b'x'), ('bad.Z', 1, b'x'), ('Test', 0, b'x'),
                  ('Test', 1, b'x', 15), ('Test', 1, bytes(4 << 20))]:
         with TestCase().assertRaises(SystemExit):
@@ -265,11 +269,11 @@ def check():
             dest.mkdir()
             dist.produce(profile, dest, tree)
             expected = {name for names in apps.values() for name in names.split()}
-            # Settings fills the last developer row. Tasks opens by shortcut only.
+            # Tasks opens by shortcut only.
             listed = expected - {'Tasks'}
-            assert len(listed) <= 16
+            assert len(listed) <= 17
             if profile == 'developer':
-                assert len(listed) == 16 and {'Settings', 'Tasks'} <= expected
+                assert len(listed) == 17 and {'Settings', 'Tasks', 'Files'} <= expected
             if apps:
                 # Check the actual supervisor payload independently of the
                 # package directory, which also contains optional commands.
@@ -280,7 +284,7 @@ def check():
                     assert bundled == {'Term', 'shell'}
                 else:
                     assert {'Term', 'shell', 'Edit', 'pwd', 'ls', 'cp', 'mkdir', 'cat', 'grep', 'Logs',
-                            'Settings', 'Tasks'} <= bundled
+                            'Settings', 'Tasks', 'Files'} <= bundled
                 assert b'setup interrupted before install' not in session
             for app in apps:
                 expected.update(dist.OPTIONAL.get(app, '').split())
@@ -290,6 +294,14 @@ def check():
                 members = dict(app_export.unpack(path.read_bytes()))
                 assert members['App.TXT'].startswith(f'name={path.stem}\nabi=1\n'.encode())
                 assert members['App.ELF'].startswith(b'\x7fELF')
+                endings = [line for line in members['App.TXT'].splitlines() if line.startswith(b'opens=')]
+                assert endings == ([b'opens=rs,txt,md'] if path.stem == 'Edit' else [])
+                if path.stem == 'Edit':
+                    # A manual AD18 update has a higher version than the bundled package.
+                    update = dist.xfile.binary('Edit', 2, members['App.ELF'], opens=['rs', 'txt', 'md'])
+                    manifest = dict(app_export.unpack(update))['App.TXT']
+                    assert b'version=1\n' in members['App.TXT']
+                    assert manifest == members['App.TXT'].replace(b'version=1\n', b'version=2\n')
                 assert (b'memory=1024\n' in members['App.TXT']) == (path.stem == 'wasi')
             assert (dest / 'overlay/Modern/Session.ELF').exists() == bool(apps)
             for name in ('Agent', 'AgentPanel', 'wasi', 'build', 'Settings'):

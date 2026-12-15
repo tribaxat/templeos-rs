@@ -656,6 +656,24 @@ mod tests {
     }
 
     #[test]
+    fn workspace_reservation_cannot_split_a_transfer() {
+        let mut d = old();
+        let (mut j, _) = Journal::open(START, 4, HOME, ID, |r| d.io(r)).unwrap();
+        assert!(!j.begin_single(3));
+        assert!(j.begin_single(2));
+        for l in [20, 21] {
+            j.write(l, &[1; BLK], |r| d.io(r)).unwrap();
+        }
+        assert!(matches!(
+            j.write(22, &[2; BLK], |r| d.io(r)),
+            Err(Error::Outside)
+        ));
+        assert_eq!(d.reqs, 1, "only the initial read, no partial publication");
+        assert_eq!(d.durable[20 * BLK], 20);
+        assert_eq!(d.durable[21 * BLK], 21);
+    }
+
+    #[test]
     fn full_transaction_commits_first() {
         let mut d = old();
         let (mut j, _) = Journal::open(START, 4, HOME, ID, |r| d.io(r)).unwrap();
