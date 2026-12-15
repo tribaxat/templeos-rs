@@ -7,6 +7,12 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-15 13:08:15 | [2026-12-15-130815-gui31-files-confirm2.png](2026-12-15-130815-gui31-files-confirm2.png) | 06c07ea94362 | `target/gui31/confirm2.ppm` | #382 Files at 1920x1080, nested Rust source and default Cancel in the delete dialog |
+| 2026-12-15 13:08:08 | [2026-12-15-130808-gui31-files-browse2.png](2026-12-15-130808-gui31-files-browse2.png) | df1736f8d233 | `target/gui31/browse2.ppm` | #382 Files at 1920x1080, nested Rust source and default Cancel in the delete dialog |
+| 2026-12-15 13:05:31 | [2026-12-15-130531-gui31-files-confirm1.png](2026-12-15-130531-gui31-files-confirm1.png) | 6d3d85ec2a9e | `target/gui31/confirm1.ppm` | #382 Files at 1280x800 after a stale selection was rejected and a folder was moved |
+| 2026-12-15 13:05:24 | [2026-12-15-130524-gui31-files-browse1.png](2026-12-15-130524-gui31-files-browse1.png) | 3a977f335d83 | `target/gui31/browse1.ppm` | #382 Files at 1280x800 after a stale selection was rejected and a folder was moved |
+| 2026-12-15 13:03:52 | [2026-12-15-130352-gui31-files-confirm1.png](2026-12-15-130352-gui31-files-confirm1.png) | 33debe7a9b44 | `target/gui31/confirm1.ppm` | #382 Files at 1280x800 with nested source and Cancel selected before deletion |
+| 2026-12-15 13:03:45 | [2026-12-15-130345-gui31-files-browse1.png](2026-12-15-130345-gui31-files-browse1.png) | 31052b75f720 | `target/gui31/browse1.ppm` | #382 Files at 1280x800 with nested source and Cancel selected before deletion |
 | 2026-12-15 12:44:36 | [2026-12-15-124436-gui41usb-1920x1080.png](2026-12-15-124436-gui41usb-1920x1080.png) | eeed220d8937 | `target/gui41usb/1920x1080.ppm` | #378 Window placement, focus and pointer controls on 13849dff, gui41usb. |
 | 2026-12-15 12:44:35 | [2026-12-15-124435-ad11win-menu-1920x1080.png](2026-12-15-124435-ad11win-menu-1920x1080.png) | b8eb1a6c651c | `target/ad11win/menu-1920x1080.ppm` | #378 Window placement, focus and pointer controls on 13849dff, ad11win. |
 | 2026-12-15 12:44:30 | [2026-12-15-124430-ad11win-modal-1920x1080.png](2026-12-15-124430-ad11win-modal-1920x1080.png) | c23ae37e7889 | `target/ad11win/modal-1920x1080.ppm` | #378 Window placement, focus and pointer controls on 13849dff, ad11win. |

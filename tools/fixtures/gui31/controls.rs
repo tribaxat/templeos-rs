@@ -36,7 +36,7 @@ fn main() -> u32 {
     }
     record[8] ^= 1;
     debug(b"gui31 requests passed");
-    if call(WS_MOVE, n, ptr) != E_IO {
+    if call(WS_MOVE, n, record.as_mut_ptr() as u64) != E_IO {
         return 3;
     }
     debug(b"gui31 commit refused");

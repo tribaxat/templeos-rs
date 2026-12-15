@@ -229,6 +229,9 @@ def boot(directory, feature=False):
 
 
 def check():
+    for endings in [('rs', 'rs'), ('TXT',), ('',), ('toolong99',), tuple('123456789')]:
+        with TestCase().assertRaises(SystemExit):
+            dist.xfile.binary('Edit', 1, b'x', opens=endings)
     for args in [('bad/name', 1, b'x'), ('bad.Z', 1, b'x'), ('Test', 0, b'x'),
                  ('Test', 1, b'x', 15), ('Test', 1, bytes(4 << 20))]:
         with TestCase().assertRaises(SystemExit):
@@ -290,7 +293,8 @@ def check():
                 members = dict(app_export.unpack(path.read_bytes()))
                 assert members['App.TXT'].startswith(f'name={path.stem}\nabi=1\n'.encode())
                 assert members['App.ELF'].startswith(b'\x7fELF')
-                assert (b'opens=rs,txt,md\n' in members['App.TXT']) == (path.stem == 'Edit')
+                endings = [line for line in members['App.TXT'].splitlines() if line.startswith(b'opens=')]
+                assert endings == ([b'opens=rs,txt,md'] if path.stem == 'Edit' else [])
                 assert (b'memory=1024\n' in members['App.TXT']) == (path.stem == 'wasi')
             assert (dest / 'overlay/Modern/Session.ELF').exists() == bool(apps)
             for name in ('Agent', 'AgentPanel', 'wasi', 'build', 'Settings'):

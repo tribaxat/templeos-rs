@@ -1,6 +1,7 @@
 """GUI31: install a desktop/developer distribution, exercise Files and inspect stopped disks."""
 import os
 from pathlib import Path
+import re
 import shutil
 import sys
 import tempfile
@@ -42,6 +43,8 @@ def check_disk(disk, saved):
 def rollback():
     """Fail the first journal write of a cross-parent move, then read the stopped disk."""
     disk = OUT / 'rollback.img'
+    # Only the development kernel accepts the AD7 fixture's Run.TXT.
+    os.environ['TOS_RELEASE'] = '0'
     shutil.copyfile(OUT / 'files2.img', disk)
     with tempfile.TemporaryDirectory(dir=OUT) as tmp:
         services.OUT = tmp
@@ -100,6 +103,7 @@ def scenario(directory):
              'files r A/extra.rs -> A/renamed.rs 0', 'files m A/renamed.rs -> A/src/temp.rs 0',
              'files properties A/src/main.rs 13 bytes', 'files cancel A/src/temp.rs')
         assert 'files d ' not in log
+        assert re.search(r'files properties A/src/main\.rs 13 bytes \d{4}-\d{2}-\d{2}', log)
         assert log.index('files error -11') < log.index('files n A/main.rs')
         need(log, 'files c A/src -> A/backup 0', 'files m A/backup -> B 0')
         for shot in (table, confirm):
