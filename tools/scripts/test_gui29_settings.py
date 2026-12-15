@@ -11,6 +11,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tempfile
 
@@ -64,21 +65,25 @@ fn main() -> u32 {
         let frame = &buf[..n as usize];
         debug(frame);
         match (step, frame) {
-            (0, b"0 2 dark blue +5:30") => {
+            (0, b"0 2 dark blue UTC+05:30 Some(0)") => {
                 write(b"theme=light");
                 write(b"accent=green");
             }
-            (1, b"0 2 light green +5:30") => {
+            // Match the draft exactly, then move away. Wait for a redraw
+            // between the writes so the two settings events cannot coalesce.
+            (1, b"0 2 light green UTC+05:30 Some(0)") => write(b"utc_offset_minutes=330"),
+            (2, b"0 2 light green UTC+05:30 Some(330)") => write(b"utc_offset_minutes=-180"),
+            (3, b"0 2 light green UTC+05:30 Some(-180)") => {
                 debug(b"screen");
                 debug(b"live frame");
             }
-            (2, b"0 1 light green UTC+05:30") => write(b"utc_offset_minutes=0"),
-            (3, b"0 1 light green UTC+00:00") => { debug(b"clean refreshed"); }
-            (4, b"1 0 light green UTC+00:00") => {
+            (4, b"0 1 light green UTC+05:30 Some(330)") => write(b"utc_offset_minutes=0"),
+            (5, b"0 1 light green UTC+00:00 Some(0)") => { debug(b"clean refreshed"); }
+            (6, b"1 0 light green UTC+00:00 Some(0)") => {
                 debug(b"screen");
                 debug(b"network frame");
             }
-            (5, b"2 0 light green UTC+00:00") => {
+            (7, b"2 0 light green UTC+00:00 Some(0)") => {
                 debug(b"screen");
                 debug(b"about frame");
             }
@@ -139,9 +144,15 @@ def wait(pid, text):
     return f'\x05proc {pid}: settings {text}\n'
 
 
-# SHA-256 prefixes of the title glyphs in the reviewed light GUI29 captures
-# (b346d8b8). Compare logical client pixels, excluding the pointer and clock.
+# SHA-256 prefixes of stable logical client rows from the light GUI29 captures
+# (e245a621). Exclude the pointer, clock and changing system totals.
 TITLES = {'date': '113044698ab3d8c3', 'network': '55d45e7080b66c0e', 'about': '916bb273f953bbe7'}
+BODIES = {
+    'date': 'd194edf3efa07ab9',     # Saved. It stays after a restart.
+    'denied': '6447cb01c79fecdb',   # Not allowed. Open Settings from the launcher.
+    'network': 'fd73a2ec961befc1',  # No network device is running.
+    'about': 'fba13356573a3547',    # Eve, the modern profile ...
+}
 
 
 def check_client(log, win, page, w, h, px, *, apply=False):
@@ -155,11 +166,18 @@ def check_client(log, win, page, w, h, px, *, apply=False):
         at = 3 * scale * ((top + j) * w + left + i)
         return px[at:at + 3]
 
-    title = b''.join(pixel(i, j) for j in range(12, 36) for i in range(212, 359))
-    assert hashlib.sha256(title).hexdigest()[:16] == TITLES[page], (page, 'wrong title')
+    def digest(y, end, right):
+        rows = b''.join(pixel(i, j) for j in range(y, end) for i in range(212, right))
+        return hashlib.sha256(rows).hexdigest()[:16]
+
+    title = 'date' if page == 'denied' else page
+    assert digest(12, 36, 359) == TITLES[title], (page, 'wrong title')
+    if not apply:  # The live draft precedes the first status message.
+        body = digest(182, 206, 590) if title == 'date' else digest(54, 76, 590)
+        assert body == BODIES[page], (page, 'wrong body', body)
     assert pixel(570, 260) == b'\xf2\xf3\xf5', (page, 'light canvas')
     # Apply, the offset field, or the page list owns the green focus outline.
-    fx, fy = (484, 140) if apply else (350, 140) if page == 'date' else (40, 12)
+    fx, fy = (484, 140) if apply else (350, 140) if title == 'date' else (40, 12)
     assert pixel(fx, fy) == b'\x17\x80\x3f', (page, 'green focus')
 
 
@@ -167,7 +185,7 @@ def live_change():
     shots = {page: OUT / f'live-{page}.ppm' for page in TITLES}
     for shot in shots.values():
         shot.unlink(missing_ok=True)
-    keys = ('\x05proc 1: 0 0 dark blue UTC+00:00\n' + key('tab') + '+5:30' + key('tab')
+    keys = ('\x05proc 1: 0 0 dark blue UTC+00:00 Some(0)\n' + key('tab') + 'UTC+05:30' + key('tab')
             + '\x05proc 1: live frame\n' + capture(shots['date']) + key('ret')
             + wait(2, 'write 0 stored Some(330)') + key('tab') + key('tab')
             + '\x05proc 1: clean refreshed\n' + key('shift-tab') + key('down')
@@ -185,23 +203,26 @@ def live_change():
     print('ok live palette, pending Apply and focused clean refresh')
 
 
-def scenario(boot, shots):
+def scenario(boot):
+    # Print Screen captures the composed surface. Wait for the guest to commit
+    # the PPM before changing page or closing the window.
+    shot = key('print') + '\x05screenshot saved Shot\n'
     # -8 for +15:00 is the application's own refusal before any call;
     # test_gui28_settings.py covers the kernel's validation of call 57.
     if boot == 1:
         return (launch('Settings') + wait(4, 'stored Some(0)') + offset('+15:00')
                 + wait(4, 'write -8 stored Some(0)')
                 + key('ctrl-a') + '+5:30\n' + wait(4, 'write 0 stored Some(330)')
-                + wait(4, 'page 0 focus 1') + capture(shots['date']) + key('esc') + '\x01'
+                + wait(4, 'page 0 focus 1') + shot + key('esc') + '\x01'
                 + 'Settings\n' + wait(5, 'stored Some(330)') + offset('-3')
-                + wait(5, 'write -4 stored Some(330)') + wait(5, 'page 0 focus 1') + capture(shots['denied'])
+                + wait(5, 'write -4 stored Some(330)') + wait(5, 'page 0 focus 1') + shot
                 + key('esc') + '\x01\x02quit\n')
     if boot == 2:
         return (launch('Settings') + wait(4, 'stored Some(330)') + offset('-3:30')
-                + wait(4, 'write 0 stored Some(-210)') + wait(4, 'page 0 focus 1') + capture(shots['date'])
+                + wait(4, 'write 0 stored Some(-210)') + wait(4, 'page 0 focus 1') + shot
                 + key('shift-tab') + '\x01' + key('down') + wait(4, 'page 1 focus 0')
-                + capture(shots['network']) + key('down') + wait(4, 'page 2 focus 0')
-                + capture(shots['about']) + key('esc') + '\x01\x02quit\n')
+                + shot + key('down') + wait(4, 'page 2 focus 0')
+                + shot + key('esc') + '\x01\x02quit\n')
     return launch('Settings') + wait(4, 'stored Some(-210)') + key('esc') + '\x01\x02quit\n'
 
 
@@ -221,10 +242,7 @@ def check(log, boot, shots, size):
     for name, path in shots.items():
         w, h, pixels = ppm(path)
         assert (w, h) == size, path
-        if name == 'denied':
-            check_client(log, 3, 'date', w, h, pixels)
-        else:
-            check_client(log, 2, name, w, h, pixels)
+        check_client(log, 3 if name == 'denied' else 2, name, w, h, pixels)
 
 
 def main():
@@ -238,6 +256,8 @@ def main():
     install.blank(DISK, '512M')
     install.need(install.source_boot(DISK, image=image, install_profile=b'modern\n'),
                  'install: done', 'r=1')
+    # Only this process's installation run can supply the reference EFI.
+    esp = max((ROOT / run_kernel.RUNS).glob(f'*-{os.getpid()}-*')) / 'esp'
     os.environ['TOS_QEMU_ARGS'] = (f'{base} -drive file={DISK},format=raw,if=none,id=nv0 '
                                    '-device nvme,serial=gui29,drive=nv0')
     os.environ.pop('TOS_RELEASE')
@@ -249,11 +269,20 @@ def main():
         shots = {n: OUT / f'{n}{scale}.ppm' for n in names[boot]}
         for path in shots.values():
             path.unlink(missing_ok=True)
-        log = run_kernel.run(timeout=120, keys=scenario(boot, shots), ready=('session', 1),
+        log = run_kernel.run(timeout=120, keys=scenario(boot), ready=('session', 1),
                              image=image, boot_profile=b'modern\n', boot_display=display)
         (OUT / f'boot{boot}.log').write_text(log, encoding='utf-8', newline='\n')
         if 'refused: CPU lacks' in log:
             raise SystemExit(2)
+        saved = re.findall(r'^screenshot saved (\S+)', log, re.M)
+        assert len(saved) == len(shots) and 'screenshot failed' not in log, saved
+        if shots:
+            with tempfile.TemporaryDirectory(dir=OUT) as tmp:
+                subprocess.run(install.CHECK + ['check', DISK, str(esp / 'EFI/BOOT/BOOTX64.EFI'),
+                                               image, tmp], check=True, stdout=subprocess.DEVNULL)
+                for path, file in zip(shots.values(), saved, strict=True):
+                    assert re.fullmatch(r'Shot\d{4}\.PPM', file), file
+                    path.write_bytes((Path(tmp) / 'Modern/Files' / file).read_bytes())
         check(log, boot, shots, size)
         print(f'ok boot {boot} scale {scale}')
 

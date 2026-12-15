@@ -134,6 +134,7 @@ struct App {
     focus: usize,
     saved: Option<i16>,
     field: TextField,
+    dirty: bool,
     status: String,
 }
 
@@ -158,6 +159,7 @@ impl App {
         debug(format!("settings write {r} stored {:?}", self.saved).as_bytes());
         if r == 0 {
             self.field = new_field(self.saved);
+            self.dirty = false;
         }
     }
 
@@ -223,6 +225,7 @@ fn main() -> u32 {
         focus: F_LIST,
         saved,
         field: new_field(saved),
+        dirty: false,
         status: String::new(),
     };
     let mut pressed = false;
@@ -243,11 +246,12 @@ fn main() -> u32 {
                 let field = core::str::from_utf8(app.field.text()).unwrap_or("?");
                 stdout(
                     format!(
-                        "{} {} {} {} {field}",
+                        "{} {} {} {} {field} {:?}",
                         app.page,
                         app.focus,
                         theme.name(),
-                        accent.name()
+                        accent.name(),
+                        app.saved
                     )
                     .as_bytes(),
                 );
@@ -271,7 +275,7 @@ fn main() -> u32 {
             EV_SETTINGS => {
                 ui::load_theme(settings_get);
                 let current = stored();
-                if prefs::refresh_field(app.field.text(), app.saved, current) {
+                if prefs::refresh_field(app.dirty, app.saved, current) {
                     app.field = new_field(current);
                     if app.focus == F_FIELD {
                         app.field.key(u32::from(b'a'), ui::CTRL);
@@ -309,11 +313,11 @@ fn main() -> u32 {
                             list.key(code);
                             app.page = list.selected().unwrap_or(0);
                         }
-                        F_FIELD => {
-                            if app.field.key(code, mods) == Edit::Enter {
-                                app.apply();
-                            }
-                        }
+                        F_FIELD => match app.field.key(code, mods) {
+                            Edit::Changed => app.dirty = true,
+                            Edit::Enter => app.apply(),
+                            _ => {}
+                        },
                         _ if ui::activates(code) => app.apply(),
                         _ => {}
                     }

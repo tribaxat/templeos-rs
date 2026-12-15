@@ -23,10 +23,10 @@ pub fn zone(offset: i16) -> String {
     format!("UTC{sign}{:02}:{:02}", m / 60, m % 60)
 }
 
-/// Event 7 can signal an unrelated change. Replace only the previous saved
-/// label, never a draft (even an invalid one or another spelling of the offset).
-pub fn refresh_field(text: &[u8], saved: Option<i16>, current: Option<i16>) -> bool {
-    current != saved && text == saved.map(zone).unwrap_or_default().as_bytes()
+/// An external writer can match a draft and then change the offset again.
+/// Only a successful local Apply ends the edit.
+pub fn refresh_field(dirty: bool, saved: Option<i16>, current: Option<i16>) -> bool {
+    !dirty && current != saved
 }
 
 /// A typed offset: optional `UTC` (any case), an optional sign, one or two hour
@@ -113,13 +113,11 @@ mod tests {
 
     #[test]
     fn settings_event_keeps_drafts() {
-        for text in [b"+5:30".as_slice(), b"+15:00", b"+0", b""] {
-            assert!(!refresh_field(text, Some(0), Some(0)));
-            assert!(!refresh_field(text, Some(0), Some(60)));
+        for (old, new) in [(0, 0), (0, 330), (330, -180)] {
+            assert!(!refresh_field(true, Some(old), Some(new)));
+            assert_eq!(refresh_field(false, Some(old), Some(new)), old != new);
         }
-        assert!(!refresh_field(b"UTC+00:00", Some(0), Some(0)));
-        assert!(refresh_field(b"UTC+00:00", Some(0), Some(60)));
-        assert!(refresh_field(b"", None, Some(0)));
+        assert!(refresh_field(false, None, Some(0)));
     }
 
     #[test]

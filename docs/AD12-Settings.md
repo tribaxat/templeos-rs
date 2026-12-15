@@ -19,7 +19,7 @@ The window opens at 600 by 300 logical pixels with a minimum of 560 by 260. A li
 
 **Date and time.** The page shows the local time, UTC and the saved time zone, for example `UTC+05:30`. Tab into the field selects the whole offset, so typing replaces it. The field accepts an optional `UTC`, a sign, one or two hour digits and optional minutes, with or without a colon: `+5:30`, `utc-3`, `0545`. Enter or Apply writes it. A value outside -12:00 to +14:00, or one that does not parse, is refused before any call and the saved value stays. A successful write updates the page, the panel clock and every window that listens for event 7. Each result has one message: saved; not allowed; refused; drive C cannot save; or interrupted, which asks for a restart. The application rereads the store after every attempt and on event 7, so the page always shows what is saved.
 
-Event 7 refreshes the saved label and palette. It replaces the input only when the stored offset changed and the input still matches the previous saved label. A draft survives even with Apply or another page focused. When the field has focus, a refreshed label stays selected for replacement.
+Event 7 refreshes the saved label and palette. Once the user edits the field, the draft survives focus changes, refused writes and external changes, even when another writer briefly saves the same text. A successful local Apply ends the edit. A clean field follows external offset changes and stays selected for replacement if it has focus.
 
 **Network.** Whether a network device runs and its received and sent frame counts, from call 45.
 
@@ -27,7 +27,7 @@ Event 7 refreshes the saved label and palette. It replaces the input only when t
 
 ## Scenario
 
-`test_gui29_settings.py` installs the desktop image on a QEMU NVMe disk. A separate development boot uses `Run.TXT` and a test supervisor. The supervisor grants right 4 to Settings and to short-lived writers. When Settings draws Apply with `+5:30` pending, the writers switch the theme to light and the accent to green. Enter must save 330 minutes. With the clean field focused, a writer restores zero and the input must follow. Only the probe build reports the field and focus to its supervisor.
+`test_gui29_settings.py` installs the desktop image on a QEMU NVMe disk. A separate development boot uses `Run.TXT` and a test supervisor. The supervisor grants right 4 to Settings and to short-lived writers. With Apply focused and `UTC+05:30` pending, the writers switch the theme to light and the accent to green, then save 330 and −180 minutes. The supervisor waits for Settings to draw the saved value after each offset change. The draft must survive both events. Enter must save 330 minutes. With the clean field focused, a writer restores zero and the input must follow. Only the probe build reports the field, focus and saved offset to its supervisor.
 
 After the client reports each requested draw, the supervisor composes the screen and logs its hash. The paused Date, Network and About dumps must match those hashes. The host locates the Settings client from its window position and scale, checks the page heading against the reviewed captures and samples the canvas and focused control inside the client.
 
@@ -37,4 +37,4 @@ Three release desktop boots follow on the same disk with `-nic none`.
 2. Scale 2, the same disk. Settings reads `+05:30` after the reboot, saves `-3:30`, and shows the network and about pages.
 3. Scale 1. Settings reads `-3:30`.
 
-Each boot requires exactly one grant, the expected write results in order and screen dumps of the display's size where captured. The dumps must show the light Settings background. The screenshots are in [docs/screenshots](screenshots/README.md).
+Each release boot requires exactly one grant and the expected write results in order. Print Screen captures the composed surface. The host waits for each save before sending the next input and reads the PPM files from drive C after QEMU exits. It checks the display size, light canvas, green focus outline, heading and the rendered success or denial message, network state or About description. The screenshots are in [docs/screenshots](screenshots/README.md).
