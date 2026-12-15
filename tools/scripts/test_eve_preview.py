@@ -923,8 +923,9 @@ def refusal_controls():
     second = P + 'exchange 2 inference remote model fixture-model'
     lines = [
         'select: starting slot A', 'modern: session supervisor /Modern/Session.ELF',
-        'modern counts session: ' + counts, 'shell launch AgentPanel',
+        'modern counts session: ' + counts, 'proc 1 start: image 0, 46 frames of 4096', 'shell launch AgentPanel',
         *[f'app install: {name} version 1' for name in ('Agent', 'AgentPanel', 'wasi', 'build')],
+        'proc 2 start: image 2, 214 frames of 4096',
         'sup started AgentPanel', 'panel session state 1 ms 10', 'panel session state 1 ms 12',
         'panel previous failed', 'panel source restore failed', 'proc 3 start: an installed app, 20 frames of 4096',
         P + 'exchange 1 inference remote model fixture-model', P + 'tool 1 install location supervisor',
@@ -936,6 +937,20 @@ def refusal_controls():
     ]
     log = '\n'.join(lines)
     x.judge('refusal', log)
+    # Settings can start from a fixed image without an installed-child event.
+    reject(x.judge, 'refusal', log + '\nproc 4 start: image 5, 137 frames of 4096')
+    reject(x.judge, 'refusal', log.replace('proc 2 start: image 2', 'proc 2 start: image 5'))
+    reject(x.judge, 'refusal', log.replace('proc 3 start:', 'proc 4 start:'))
+    reject(x.judge, 'refusal', log.replace('proc 1 start: image 0, 46 frames of 4096\n', ''))
+    reordered = lines.copy()
+    _, panel_start, agent_start = [i for i, event in enumerate(lines) if event.startswith('proc ')]
+    reordered[panel_start], reordered[agent_start] = reordered[agent_start], reordered[panel_start]
+    reject(x.judge, 'refusal', '\n'.join(reordered))
+    for i, event in enumerate(lines):
+        if event == confirm_check:
+            wrong = lines.copy()
+            wrong[i] = 'proc 1: ' + confirm_check + 'Other'
+            reject(x.judge, 'refusal', '\n'.join(wrong))
     for extra in ('app install: Check version 1', 'proc 1: launch Check', 'sup started Check', 'sup launch Check',
                   'proc 4 start: an installed app, 20 frames of 4096', 'shell launch Check', 'app launch: Check'):
         reject(x.judge, 'refusal', log + '\n' + extra)

@@ -377,15 +377,20 @@ def judge(stage, log, *, historical_refusal=False):
             bad.append('unexpected install')
         launches = [s for s in lines if s.startswith(('shell launch ', 'sup started ', 'sup launch ',
                                                      'launch ', 'app launch:'))]
-        children = [s for s in lines if re.match(r'proc \d+ start: an installed app', s)]
-        if (launches != ['shell launch AgentPanel', 'sup started AgentPanel'] or len(children) != 1
+        # Compare kernel events before stripping the supervisor prefix. Frame
+        # counts vary between builds, but the process and image sequence is fixed.
+        starts = [s.partition(',')[0] for s in log.splitlines() if re.match(r'proc \d+ start:', s)]
+        if starts != ['proc 1 start: image 0', 'proc 2 start: image 2', 'proc 3 start: an installed app']:
+            bad.append(f'unexpected refusal process starts: {starts}')
+        if (launches != ['shell launch AgentPanel', 'sup started AgentPanel']
                 or 'panel confirmed Check' in lines or 'panel launch confirmed' in lines):
             bad.append('unexpected launch or approval')
-        if (sum(s.startswith('panel confirm? ') for s in lines) != 2
+        confirmations = [s for s in lines if s.startswith('panel confirm?')]
+        if (confirmations != ['panel confirm? Check'] * 2
                 or sum(s.startswith(P + 'exchange ') for s in lines) != 2
                 or sum(s.startswith(P + 'tool ') for s in lines) != 2
                 or sum(s.startswith(P + 'request retry') for s in lines) != int(not historical_refusal)):
-            bad.append('unexpected confirmation, exchange or retry count')
+            bad.append('unexpected confirmation, exchange or retry')
         samples = [int(m[1]) for line in lines if (m := re.fullmatch(r'panel session state 1 ms (\d+)', line))]
         if len(samples) != 2 or not 0 <= samples[1] - samples[0] < 50:
             bad.append(f'expected a blocked session across two idle seconds, got {samples}')
