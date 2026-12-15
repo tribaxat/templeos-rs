@@ -511,6 +511,13 @@ py -I tools/scripts/test_gui28_settings.py
 # the settings' choice and its clearing, two editors of the opened file and the stored settings file. Exit 2 means
 # not run. The rules alone: cargo test -p klib --lib app settings
 py -I tools/scripts/test_gui32_open.py
+# GUI33 (#384). Five boots on one installed C. Check both settings files, event 7,
+# a failed theme write, an offset change with a file choice, pixels and screen hashes.
+# To run the offset boot with the previous kernel, set GUI33_PREVIOUS_EFI to an
+# absolute path to its debug kernel.efi (GUI32 aca92cf5, KERNEL_NVME=qemu,
+# cargo build -p kernel --target x86_64-unknown-uefi --features dev-guest-events).
+# Without this variable the current kernel handles all five boots.
+py -I tools/scripts/test_gui33_themes.py
 # GUI36 (#387). Use --host for the viewer and controlled window event tests alone.
 # The full run also installs a disposable desktop with a synthetic fault fixture,
 # launches Logs from Eve and the shell, and checks its initial filter and minimum

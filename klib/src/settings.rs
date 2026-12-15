@@ -1,13 +1,24 @@
 //! GUI28. Accept the original GUI16 file at boot. New files have a header
 //! and require a final LF so no proper prefix can become another valid offset.
-//! GUI32 adds the default application chosen per file ending.
+//! GUI32 adds the application for each file ending. GUI33 adds appearance.
 use crate::app;
 use crate::sys::{E_INVAL, E_LIMIT, E_NOENT, SETTINGS_MAX};
+use crate::ui::{Accent, Theme};
 use alloc::format;
 use alloc::vec::Vec;
 
 pub const PATH: &[u8] = b"C:/Modern/Settings.TXT";
+pub const APPEARANCE: &[u8] = b"C:/Modern/Appearance.TXT";
 const HEADER: &[u8] = b"settings=1\n";
+const APPEARANCE_HEADER: &[u8] = b"appearance=1\ntheme=";
+
+/// A development build put appearance first in the shared file. Never
+/// implicitly drop those rows on a clock or file-choice write.
+pub fn combined(prefix: &[u8]) -> bool {
+    prefix
+        .strip_prefix(HEADER)
+        .is_some_and(|rest| rest.starts_with(b"theme=") || rest.starts_with(b"accent="))
+}
 pub const FILE_MAX: usize = 4096;
 const BLOCK: usize = crate::hc::BLK_SIZE as usize;
 
@@ -39,19 +50,23 @@ const OFFSET_MAX: usize = 32;
 /// which `journal_blocks` counts.
 pub const CHOICES_MAX: usize = 8;
 
-/// The desk's settings: the panel clock's offset in minutes east of UTC, and the application
+/// The desk's theme, accent, clock offset in minutes east of UTC and application
 /// chosen for each file ending that several applications open (GUI32), by lowercase ending,
 /// in byte order, each ending once.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
     pub offset: i16,
+    pub theme: Theme,
+    pub accent: Accent,
     choices: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
-/// One line of call 57: a new offset, or the application chosen for an ending (`None` clears
+/// One line of call 57: an offset, theme, accent or application for an ending (`None` clears
 /// the choice).
 #[derive(Debug, PartialEq, Eq)]
 pub enum Change {
+    Theme(Theme),
+    Accent(Accent),
     Offset(i16),
     Open(Vec<u8>, Option<Vec<u8>>),
 }
@@ -67,6 +82,8 @@ impl Settings {
     /// changes nothing.
     pub fn apply(&mut self, c: Change) -> Result<bool, i64> {
         match c {
+            Change::Theme(t) => Ok(core::mem::replace(&mut self.theme, t) != t),
+            Change::Accent(a) => Ok(core::mem::replace(&mut self.accent, a) != a),
             Change::Offset(o) => Ok(core::mem::replace(&mut self.offset, o) != o),
             Change::Open(e, app) => {
                 let at = self.choices.binary_search_by(|(k, _)| k.cmp(&e));
@@ -89,11 +106,14 @@ impl Settings {
         }
     }
 
-    /// Call 56's reply for `key`: the offset line for an empty key, the choice's line for
+    /// Call 56 returns the offset for an empty key, the effective theme or accent, or a line for
     /// `open.<ending>` (`E_NOENT` when none is made), `E_INVAL` for another key.
     pub fn read(&self, key: &[u8]) -> Result<Vec<u8>, i64> {
-        if key.is_empty() {
-            return Ok(text(self.offset).into_bytes());
+        match key {
+            b"" => return Ok(text(self.offset).into_bytes()),
+            b"theme" => return Ok(format!("theme={}\n", self.theme.name()).into_bytes()),
+            b"accent" => return Ok(format!("accent={}\n", self.accent.name()).into_bytes()),
+            _ => {}
         }
         let e = key.strip_prefix(b"open.").filter(|e| app::ending_ok(e));
         let e = e.ok_or(E_INVAL)?;
@@ -101,7 +121,7 @@ impl Settings {
         Ok(choice_line(e, a))
     }
 
-    /// The versioned file `load` reads.
+    /// Keep the shared file writable by the previous AD19 slot.
     pub fn encode(&self) -> Vec<u8> {
         let mut f = HEADER.to_vec();
         for (e, a) in &self.choices {
@@ -110,26 +130,62 @@ impl Settings {
         f.extend_from_slice(text(self.offset).as_bytes());
         f
     }
+
+    pub fn appearance(&self) -> Vec<u8> {
+        [
+            APPEARANCE_HEADER,
+            self.theme.name().as_bytes(),
+            b"\naccent=",
+            self.accent.name().as_bytes(),
+            b"\n",
+        ]
+        .concat()
+    }
+
+    /// A complete pair overrides any experimental inline values. Never
+    /// take a partial pair from a truncated or structurally invalid file.
+    pub fn load_appearance(&mut self, file: &[u8]) {
+        let Some(body) = file
+            .strip_prefix(APPEARANCE_HEADER)
+            .and_then(|b| b.strip_suffix(b"\n"))
+        else {
+            return;
+        };
+        let mut lines = body.split(|&b| b == b'\n');
+        if let (Some(t), Some(a), None) = (lines.next(), lines.next(), lines.next())
+            && let Some(a) = a.strip_prefix(b"accent=")
+        {
+            self.theme = Theme::from_name(t).unwrap_or_default();
+            self.accent = Accent::from_name(a).unwrap_or_default();
+        }
+    }
 }
 
 fn choice_line(e: &[u8], a: &[u8]) -> Vec<u8> {
     [b"open.", e, b"=", a, b"\n"].concat()
 }
 
-/// Reads call 57's line: `utc_offset_minutes=<n>` as `parse`, or `open.<ending>=<app>`, the
+/// Reads call 57's line: theme or accent by name, `utc_offset_minutes=<n>` as `parse`,
+/// or `open.<ending>=<app>`, the
 /// ending `app::ending_ok` and the application `app::name`, or empty to clear the choice. An
 /// optional LF or CRLF ends it. `E_LIMIT` past `SETTINGS_MAX` bytes, `E_INVAL` otherwise.
 pub fn change(line: &[u8]) -> Result<Change, i64> {
     if line.len() > SETTINGS_MAX {
         return Err(E_LIMIT);
     }
-    let Some(rest) = line.strip_prefix(b"open.") else {
+    let bare = line
+        .strip_suffix(b"\r\n")
+        .or_else(|| line.strip_suffix(b"\n"))
+        .unwrap_or(line);
+    if let Some(v) = bare.strip_prefix(b"theme=") {
+        return Theme::from_name(v).map(Change::Theme).ok_or(E_INVAL);
+    }
+    if let Some(v) = bare.strip_prefix(b"accent=") {
+        return Accent::from_name(v).map(Change::Accent).ok_or(E_INVAL);
+    }
+    let Some(rest) = bare.strip_prefix(b"open.") else {
         return parse(line).map(Change::Offset);
     };
-    let rest = rest
-        .strip_suffix(b"\r\n")
-        .or_else(|| rest.strip_suffix(b"\n"))
-        .unwrap_or(rest);
     let eq = rest.iter().position(|&c| c == b'=').ok_or(E_INVAL)?;
     let (e, a) = (&rest[..eq], &rest[eq + 1..]);
     if !app::ending_ok(e) {
@@ -142,9 +198,9 @@ pub fn change(line: &[u8]) -> Result<Change, i64> {
     Ok(Change::Open(e.to_vec(), Some(a.to_vec())))
 }
 
-/// The settings a file holds. A versioned file is the header, up to `CHOICES_MAX` choice lines
-/// in byte order of their endings, then the offset line, each ending in LF; anything else,
-/// and an oversized file, gives the defaults (UTC, no choice). A GUI16 file gives its offset.
+/// A versioned file has the header, up to `CHOICES_MAX`
+/// choices sorted by ending and the offset last. Each line ends in LF. Invalid structure
+/// or excess size selects all defaults. A GUI16 file supplies only the offset.
 pub fn load(file: &[u8]) -> Settings {
     if file.len() > FILE_MAX {
         return Settings::default();
@@ -154,7 +210,7 @@ pub fn load(file: &[u8]) -> Settings {
     }
     Settings {
         offset: legacy(file),
-        choices: Vec::new(),
+        ..Settings::default()
     }
 }
 
@@ -168,9 +224,19 @@ fn versioned(rest: &[u8]) -> Option<Settings> {
     };
     let mut s = Settings {
         offset: parse(last).ok()?,
-        choices: Vec::new(),
+        ..Settings::default()
     };
-    for l in choices.split_inclusive(|&b| b == b'\n') {
+    // Read-only compatibility for experimental combined files.
+    let mut lines = choices.split_inclusive(|&b| b == b'\n').peekable();
+    // Unknown names fall back independently. Duplicates or misplaced keys
+    // reach the strict choice parser below and invalidate the whole file.
+    if let Some(l) = lines.next_if(|l| l.starts_with(b"theme=")) {
+        s.theme = Theme::from_name(&l[6..l.len() - 1]).unwrap_or_default();
+    }
+    if let Some(l) = lines.next_if(|l| l.starts_with(b"accent=")) {
+        s.accent = Accent::from_name(&l[7..l.len() - 1]).unwrap_or_default();
+    }
+    for l in lines {
         let Ok(Change::Open(e, Some(a))) = change(l) else {
             return None;
         };
@@ -325,8 +391,6 @@ mod tests {
         let before = s.clone();
         assert_eq!(s.apply(open("zz", Some("Pad"))), Err(E_LIMIT));
         assert_eq!(s, before);
-        // Replacing or clearing a kept choice is no new one.
-        assert_eq!(s.apply(open("00000000", Some("Pad"))), Ok(true));
         let file = s.encode();
         assert!(file.len() <= BLOCK, "{}", file.len());
         assert_eq!(super::load(&file), s);
@@ -334,8 +398,80 @@ mod tests {
         for n in 0..file.len() {
             assert_eq!(super::load(&file[..n]), Settings::default(), "{n}");
         }
-        let extra = [HEADER, b"open.zz=Pad\n", &file[HEADER.len()..]].concat();
+        assert_eq!(s.apply(open("00000000", Some("Pad"))), Ok(true));
+        let at = file.len() - text(-720).len();
+        let extra = [&file[..at], b"open.zz=Pad\n", &file[at..]].concat();
         assert_eq!(super::load(&extra), Settings::default());
+    }
+
+    #[test]
+    fn appearance_preserves_choices_and_legacy_read() {
+        let mut s = super::load(b"settings=1\nopen.md=Edit\nutc_offset_minutes=60\n");
+        let original = s.encode();
+        for line in [&b"theme=light\r\n"[..], b"accent=green"] {
+            assert_eq!(change(line).and_then(|c| s.apply(c)), Ok(true));
+            assert_eq!(change(line).and_then(|c| s.apply(c)), Ok(false));
+        }
+        assert_eq!(s.encode(), original);
+        assert_eq!(s.appearance(), b"appearance=1\ntheme=light\naccent=green\n");
+        assert_eq!(s.read(b""), Ok(b"utc_offset_minutes=60\n".to_vec()));
+        assert_eq!(s.read(b"theme"), Ok(b"theme=light\n".to_vec()));
+        assert_eq!(s.read(b"accent"), Ok(b"accent=green\n".to_vec()));
+        assert_eq!(s.apply(Change::Theme(Theme::Dark)), Ok(true));
+        assert_eq!(s.apply(Change::Accent(Accent::Blue)), Ok(true));
+        assert_eq!(s.encode(), original);
+        let fallback = super::load(
+            b"settings=1\ntheme=unknown\naccent=green\nopen.md=Edit\nutc_offset_minutes=60\n",
+        );
+        assert_eq!(
+            fallback,
+            Settings {
+                accent: Accent::Green,
+                ..s
+            }
+        );
+        for bad in [
+            &b"accent=green\ntheme=light\n"[..],
+            b"theme=light\ntheme=dark\n",
+            b"open.md=Edit\naccent=green\n",
+        ] {
+            assert_eq!(
+                super::load(&[HEADER, bad, b"utc_offset_minutes=60\n"].concat()),
+                Settings::default()
+            );
+        }
+    }
+
+    #[test]
+    fn rollback_and_combined_file_protection() {
+        let old = b"settings=1\nopen.txt=Edit\nutc_offset_minutes=330\n";
+        let mut s = super::load(old);
+        assert!(!combined(old));
+        for t in Theme::ALL {
+            for a in Accent::ALL {
+                s.theme = t;
+                s.accent = a;
+                let appearance = s.appearance();
+                assert!(appearance.len() <= BLOCK);
+                assert_eq!(s.encode(), old);
+                for n in 0..appearance.len() {
+                    let mut partial = super::load(old);
+                    partial.load_appearance(&appearance[..n]);
+                    assert_eq!(partial, super::load(old));
+                }
+                let mut back = super::load(b"settings=1\nopen.txt=Edit\nutc_offset_minutes=-60\n");
+                back.load_appearance(&appearance);
+                assert_eq!((back.theme, back.accent, back.offset), (t, a, -60));
+                assert_eq!(back.choice(b"txt"), Some(&b"Edit"[..]));
+            }
+        }
+        for key in [&b"theme=light\n"[..], b"accent=green\n"] {
+            let file = [HEADER, key, &old[HEADER.len()..]].concat();
+            assert!(combined(&file[..18]));
+            let parsed = super::load(&file);
+            assert_eq!(parsed.offset, 330);
+            assert_eq!(parsed.choice(b"txt"), Some(&b"Edit"[..]));
+        }
     }
 
     #[test]

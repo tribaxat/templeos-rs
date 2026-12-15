@@ -7,6 +7,8 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-15 01:51:45 | [2026-12-15-015145-gui33-themes-contrast.png](2026-12-15-015145-gui33-themes-contrast.png) | cd1e19735937 | `target/gui33/contrast.ppm` | #384 contrast theme after a live change, desk, panel and windows repainted |
+| 2026-12-15 01:51:06 | [2026-12-15-015106-gui33-themes-light.png](2026-12-15-015106-gui33-themes-light.png) | 63c9c3a681dd | `target/gui33/light.ppm` | #384 light theme after a live change, desk, panel and windows repainted |
 | 2026-12-15 00:21:10 | [2026-12-15-002110-gui32-1920x1080.png](2026-12-15-002110-gui32-1920x1080.png) | 2bf06986ba60 | `target/gui32/1920x1080.ppm` | #383 w/a.txt opened by type: Edit by default, then Pad by the settings' choice |
 | 2026-12-15 00:20:35 | [2026-12-15-002035-gui32-1280x800.png](2026-12-15-002035-gui32-1280x800.png) | 8b4c38b50fcd | `target/gui32/1280x800.ppm` | #383 w/a.txt opened by type: Edit by default, then Pad by the settings' choice |
 | 2026-12-14 23:15:21 | [2026-12-14-231521-ad12-editor-1920x1080-find.png](2026-12-14-231521-ad12-editor-1920x1080-find.png) | 188705aeea70 | `target/ad12edit/1920x1080-find.ppm` | #386 find bar after replacing cat with cow, scale 1 and 2 |

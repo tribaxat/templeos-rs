@@ -15,6 +15,7 @@ use klib::handle::{self, Entry, Kind};
 use klib::kbd::{Mouse, Src};
 use klib::look::Look;
 use klib::sys::*;
+use klib::ui;
 use klib::win::{Chrome, Cursor, Desk, EVENT_SIZE, MAX_PIXELS, NOTICE_MAX, TITLE_MAX};
 
 /// Ticks of 1 ms between two compositions at most.
@@ -119,11 +120,19 @@ pub fn init(i8042: bool, live: bool) {
 }
 
 /// At boot and after a committed change.
-pub fn apply_settings(offset: i16, changed: bool) {
+pub fn apply_settings(new: &klib::settings::Settings, changed: bool) {
     if let Some(s) = svc() {
+        let offset = new.offset;
         s.utc_offset = offset;
         s.update_clock();
         log!("desk utc_offset_minutes={offset}");
+        // The desk's palette (GUI33); settings_changed repaints it.
+        ui::set_theme(new.theme, new.accent);
+        log!(
+            "desk theme={} accent={}",
+            new.theme.name(),
+            new.accent.name()
+        );
         if changed {
             s.desk.settings_changed();
         }

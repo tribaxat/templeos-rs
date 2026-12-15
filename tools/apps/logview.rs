@@ -78,6 +78,7 @@ fn main() -> u32 {
     let Ok(win) = window_create(w as u64, h as u64) else {
         return 1;
     };
+    ui::load_theme(settings_get);
     // GUI8 window_set(WS_MIN): four buttons, a 112px field and six log rows.
     if sc(50, win, 1, 616, 228) < 0 {
         return 1;
@@ -87,7 +88,7 @@ fn main() -> u32 {
         include_bytes!("../fonts/Sans.TTF"),
         include_bytes!("../fonts/Mono.TTF"),
     );
-    let mut pixels = vec![ui::BG; w * h];
+    let mut pixels = vec![ui::pal().bg; w * h];
     const BW: i64 = 116;
     let field = |width: usize| Rect::new(16, 12, width as i64 - 40 - 4 * BW, 32);
     let mut filter = TextField::new(field(w), 64);
@@ -121,7 +122,7 @@ fn main() -> u32 {
                 total.div_ceil(rows)
             ),
         };
-        pixels.fill(ui::BG);
+        pixels.fill(ui::pal().bg);
         let Some(c) = Canvas::new(&mut pixels, w) else {
             return 1;
         };
@@ -147,11 +148,11 @@ fn main() -> u32 {
                     b"Filter by app, kind or text"
                 },
                 (w.saturating_sub(56 + 4 * BW as usize)) / 8,
-                ui::DIM,
+                ui::pal().dim,
             );
         }
-        c.text(16, 56, status.as_bytes(), cols, ui::FG);
-        c.fill(Rect::new(12, 84, w as i64 - 24, h as i64 - 96), ui::FIELD);
+        c.text(16, 56, status.as_bytes(), cols, ui::pal().fg);
+        c.fill(Rect::new(12, 84, w as i64 - 24, h as i64 - 96), ui::pal().field);
         let mut row = 0;
         for l in &found {
             let end = row + 1 + l.text.len().div_ceil(cols);
@@ -172,9 +173,9 @@ fn main() -> u32 {
                 {
                     if range.contains(&(row + i)) {
                         let color = match (i, l.kind) {
-                            (0, syslog::FAULT) => 0xff9988,
-                            (0, _) => 0x90beff,
-                            _ => ui::FG,
+                            (0, syslog::FAULT) => ui::pal().fault,
+                            (0, _) => ui::pal().heading,
+                            _ => ui::pal().fg,
                         };
                         c.mono(
                             16,
@@ -208,6 +209,7 @@ fn main() -> u32 {
             };
             match ev[0] {
                 EV_CLOSE => return 0,
+                EV_SETTINGS if ui::load_theme(settings_get) => break (0, 0),
                 EV_RESIZE => {
                     (w, h) = (ev[1] as usize, ev[2] as usize);
                     // TextField scrolls on edits, not on rectangle assignment.
@@ -217,7 +219,7 @@ fn main() -> u32 {
                         resized.insert(filter.text());
                         filter = resized;
                     }
-                    pixels.resize(w * h, ui::BG);
+                    pixels.resize(w * h, ui::pal().bg);
                     index = 0;
                     break (0, 0);
                 }

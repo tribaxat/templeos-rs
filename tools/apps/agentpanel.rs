@@ -372,16 +372,23 @@ impl App {
     /// typed before the question was on the screen. A close request is no answer: it still
     /// ends the agent and the panel.
     fn arm(&mut self) {
+        let mut repaint = false;
         while let Ok(Some(ev)) = window_event(self.h) {
             match ev[0] {
                 EV_POINTER => self.buttons = ev[3],
                 EV_FOCUS => self.active = ev[1] == 1,
                 EV_RESIZE => self.resize(ev[1] as usize, ev[2] as usize),
                 EV_CLOSE => self.key(u32::from(b'q'), MOD_CTRL), // as Ctrl+Q
+                EV_SETTINGS => {
+                    repaint |= ui::load_theme(settings_get);
+                }
                 _ => {}
             }
         }
         self.armed = true;
+        if repaint {
+            self.draw();
+        }
     }
 
     /// One line of the agent's standard output.
@@ -580,17 +587,17 @@ impl App {
 
     fn draw(&mut self) {
         let (w, h) = (self.size.0.min(W), self.size.1);
-        let mut px = alloc::vec![ui::BG; w * h];
+        let mut px = alloc::vec![ui::pal().bg; w * h];
         let Some(c) = Canvas::new(&mut px, w) else { return };
         let mut c = c.styled(&mut self.look, 1);
         for (i, (label, v)) in LABELS.iter().zip(&self.view).enumerate() {
             let y = 4 + i as i64 * ui::ROW;
-            let col = if i == 0 && self.confirm { ui::FOCUS } else { ui::FG };
-            c.text(4, y, label, 7, ui::DIM);
+            let col = if i == 0 && self.confirm { ui::pal().focus } else { ui::pal().fg };
+            c.text(4, y, label, 7, ui::pal().dim);
             c.text(4 + 8 * 8, y, v, (W - 72) / 8, col);
         }
         if self.confirm {
-            c.outline(Rect::new(2, 2, W as i64 - 4, ui::ROW + 2), 2, ui::FOCUS);
+            c.outline(Rect::new(2, 2, W as i64 - 4, ui::ROW + 2), 2, ui::pal().focus);
         }
         self.term.draw(&mut c, false);
         self.field.draw(&mut c, self.active && !self.confirm);
@@ -606,6 +613,7 @@ fn main() -> u32 {
     let Ok(h) = window_create(W as u64, H as u64) else {
         return 1;
     };
+    ui::load_theme(settings_get);
     let mut app = App {
         h,
         term: Term::new(4, TOP, W as i64 - 8, H as i64 - TOP - 32),
@@ -666,6 +674,9 @@ fn main() -> u32 {
                         EV_FOCUS => app.active = ev[1] == 1,
                         EV_RESIZE => app.resize(ev[1] as usize, ev[2] as usize),
                         EV_CLOSE => app.key(u32::from(b'q'), MOD_CTRL), // as Ctrl+Q
+                        EV_SETTINGS => {
+                            ui::load_theme(settings_get);
+                        }
                         _ => {}
                     }
                     dirty = true;

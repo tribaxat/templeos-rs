@@ -23,7 +23,8 @@ pub const K_DOWN: u32 = 0x101;
 pub const K_LEFT: u32 = 0x102;
 pub const K_RIGHT: u32 = 0x103;
 
-/// The palette of docs/AD12-Look.md.
+/// The dark theme's palette of docs/AD12-Look.md. Draw with `pal()`, which follows the theme
+/// (GUI33); these stay for tests and fixtures, which run in the default dark theme.
 pub const BG: u32 = 0x23_2834;
 pub const FG: u32 = 0xE8_EAEE;
 /// Text of a disabled widget.
@@ -38,6 +39,253 @@ pub const SEL_IDLE: u32 = 0x3A_4250;
 /// 1-pixel `EDGE` outline, so the two differ in shape as well as colour.
 pub const FOCUS: u32 = 0x5B_9BFF;
 pub const EDGE: u32 = 0x3E_4553;
+
+/// The colours of the widgets and the desk (GUI33, docs/AD12-Look.md#themes): the widgets'
+/// as above, then the frames, title bars, desk gradient and panel of `win.rs`, and the lit
+/// close and title-bar buttons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Palette {
+    pub bg: u32,
+    pub fg: u32,
+    pub dim: u32,
+    pub field: u32,
+    pub sel: u32,
+    pub sel_idle: u32,
+    pub focus: u32,
+    pub edge: u32,
+    pub frame_on: u32,
+    pub bar_on: u32,
+    pub frame: u32,
+    pub idle_bar: u32,
+    pub desk_top: u32,
+    pub desk_bottom: u32,
+    pub panel_bg: u32,
+    pub close_hot: u32,
+    pub button_hot: u32,
+    /// Text on a field that marks a fault, and a heading's text there (Logs, GUI36).
+    pub fault: u32,
+    pub heading: u32,
+}
+
+/// A theme and its name in the settings store: `theme=dark`, `light` or `high-contrast`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Theme {
+    #[default]
+    Dark,
+    Light,
+    Contrast,
+}
+
+/// An accent, `accent=blue` and so on: each theme's selection and focus colours.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Accent {
+    #[default]
+    Blue,
+    Green,
+    Orange,
+    Purple,
+}
+
+impl Theme {
+    pub const ALL: [Theme; 3] = [Theme::Dark, Theme::Light, Theme::Contrast];
+    const NAMES: [&'static str; 3] = ["dark", "light", "high-contrast"];
+
+    pub fn name(self) -> &'static str {
+        Self::NAMES[self as usize]
+    }
+
+    pub fn from_name(name: &[u8]) -> Option<Theme> {
+        Self::NAMES
+            .iter()
+            .position(|n| n.as_bytes() == name)
+            .map(|i| Self::ALL[i])
+    }
+}
+
+impl Accent {
+    pub const ALL: [Accent; 4] = [Accent::Blue, Accent::Green, Accent::Orange, Accent::Purple];
+    const NAMES: [&'static str; 4] = ["blue", "green", "orange", "purple"];
+
+    pub fn name(self) -> &'static str {
+        Self::NAMES[self as usize]
+    }
+
+    pub fn from_name(name: &[u8]) -> Option<Accent> {
+        Self::NAMES
+            .iter()
+            .position(|n| n.as_bytes() == name)
+            .map(|i| Self::ALL[i])
+    }
+}
+
+/// Dark with the blue accent is the palette the desk had before themes, colour for colour.
+pub const DARK: Palette = Palette {
+    bg: BG,
+    fg: FG,
+    dim: DIM,
+    field: FIELD,
+    sel: SEL,
+    sel_idle: SEL_IDLE,
+    focus: FOCUS,
+    edge: EDGE,
+    frame_on: 0x2E_3546,
+    bar_on: 0x3B_4560,
+    frame: 0x24_2934,
+    idle_bar: 0x2A_303B,
+    desk_top: 0x33_4766,
+    desk_bottom: 0x0F_131B,
+    panel_bg: 0x16_1A22,
+    close_hot: 0xC4_2B1C,
+    button_hot: 0x55_6380,
+    fault: 0xFF_9988,
+    heading: 0x90_BEFF,
+};
+
+const LIGHT: Palette = Palette {
+    bg: 0xF2_F3F5,
+    fg: 0x1D_2129,
+    dim: 0x51_5867,
+    field: 0xFF_FFFF,
+    sel: 0xB9_D3F7,
+    sel_idle: 0xD9_DDE4,
+    focus: 0x1F_5FD1,
+    edge: 0x9A_A1AE,
+    frame_on: 0xCF_D5DF,
+    bar_on: 0xC2_CBDA,
+    frame: 0xE1_E4EA,
+    idle_bar: 0xDA_DEE5,
+    desk_top: 0x9D_B8DE,
+    desk_bottom: 0xE6_ECF4,
+    panel_bg: 0xE9_ECF0,
+    close_hot: 0xC4_2B1C,
+    button_hot: 0xB0_BBCF,
+    fault: 0xB3_261E,
+    heading: 0x1E_55B8,
+};
+
+/// Black and white with grey only for disabled text and idle frames; text on every
+/// background, selection included, keeps a contrast of at least 7:1.
+const CONTRAST: Palette = Palette {
+    bg: 0x00_0000,
+    fg: 0xFF_FFFF,
+    dim: 0xC8_C8C8,
+    field: 0x00_0000,
+    sel: 0x1A_3FBF,
+    sel_idle: 0x40_4040,
+    focus: 0x6F_B6FF,
+    edge: 0xFF_FFFF,
+    frame_on: 0xFF_FFFF,
+    bar_on: 0x00_0000,
+    frame: 0x80_8080,
+    idle_bar: 0x00_0000,
+    desk_top: 0x00_0000,
+    desk_bottom: 0x00_0000,
+    panel_bg: 0x00_0000,
+    close_hot: 0xC0_0000,
+    button_hot: 0x40_4040,
+    fault: 0xFF_8080,
+    heading: 0x9C_C8FF,
+};
+
+/// `(sel, focus)` of each accent in each theme, in the order of `Theme::ALL` and `Accent::ALL`.
+const ACCENTS: [[(u32, u32); 4]; 3] = [
+    [
+        (SEL, FOCUS),
+        (0x2A_6E4A, 0x4F_D18B),
+        (0x8A_4B1C, 0xFF_9F43),
+        (0x5B_3A9E, 0xB1_8CFF),
+    ],
+    [
+        (0xB9_D3F7, 0x1F_5FD1),
+        (0xBD_E5CD, 0x17_803F),
+        (0xF9_D3B0, 0xB0_5000),
+        (0xD8_C8F5, 0x6B_3FC6),
+    ],
+    [
+        (0x1A_3FBF, 0x6F_B6FF),
+        (0x00_5A26, 0x3C_FF7A),
+        (0x8F_3A00, 0xFF_B000),
+        (0x5A_1FA8, 0xD5_9CFF),
+    ],
+];
+
+pub fn palette(theme: Theme, accent: Accent) -> Palette {
+    let base = [DARK, LIGHT, CONTRAST][theme as usize];
+    let (sel, focus) = ACCENTS[theme as usize][accent as usize];
+    Palette { sel, focus, ..base }
+}
+
+// The process's theme, `theme << 4 | accent`. Host tests run in threads, so each keeps its own
+// and starts dark.
+#[cfg(not(test))]
+static THEME: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+#[cfg(test)]
+extern crate std;
+#[cfg(test)]
+std::thread_local!(static THEME: core::cell::Cell<u8> = const { core::cell::Cell::new(0) });
+
+fn theme_bits() -> u8 {
+    #[cfg(not(test))]
+    return THEME.load(core::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    THEME.with(core::cell::Cell::get)
+}
+
+/// The theme and accent this process draws with.
+pub fn theme() -> (Theme, Accent) {
+    let v = theme_bits();
+    let t = Theme::ALL.get(usize::from(v >> 4)).copied();
+    let a = Accent::ALL.get(usize::from(v & 15)).copied();
+    (t.unwrap_or_default(), a.unwrap_or_default())
+}
+
+/// Sets this process's theme; true when it changed, so the caller repaints.
+pub fn set_theme(theme: Theme, accent: Accent) -> bool {
+    let v = (theme as u8) << 4 | accent as u8;
+    let old = theme_bits();
+    #[cfg(not(test))]
+    THEME.store(v, core::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    THEME.with(|t| t.set(v));
+    old != v
+}
+
+/// The palette of this process's theme.
+pub fn pal() -> Palette {
+    let (t, a) = theme();
+    palette(t, a)
+}
+
+/// Read both keys before switching the palette. A missing key selects its
+/// default. Other read failures leave the previous pair intact.
+pub fn load_theme(mut read: impl FnMut(&[u8], &mut [u8]) -> i64) -> bool {
+    // ui.rs is also included by standalone applications without klib::sys.
+    const E_NOENT: i64 = -9;
+    fn value<T: Default>(
+        key: &[u8],
+        read: &mut impl FnMut(&[u8], &mut [u8]) -> i64,
+        parse: fn(&[u8]) -> Option<T>,
+    ) -> Option<T> {
+        let mut buf = [0; 64];
+        let n = read(key, &mut buf);
+        if n == E_NOENT {
+            return Some(T::default());
+        }
+        let line = buf.get(..usize::try_from(n).ok()?)?;
+        let name = line
+            .strip_prefix(key)?
+            .strip_prefix(b"=")?
+            .strip_suffix(b"\n")?;
+        Some(parse(name).unwrap_or_default())
+    }
+    let Some(t) = value(b"theme", &mut read, Theme::from_name) else {
+        return false;
+    };
+    let Some(a) = value(b"accent", &mut read, Accent::from_name) else {
+        return false;
+    };
+    set_theme(t, a)
+}
 /// Height of a list row: a line of text.
 pub const ROW: i64 = LINE;
 /// Radius of a widget's corners, and the radii `Canvas::chrome` draws: the outline's and its
@@ -190,7 +438,11 @@ impl<'a> Canvas<'a> {
     /// A widget's background and outline, its corners rounded: `FOCUS` and 2 pixels with the
     /// focus, else `EDGE` and 1.
     pub fn chrome(&mut self, r: Rect, bg: u32, focused: bool) {
-        let (t, edge) = if focused { (2, FOCUS) } else { (1, EDGE) };
+        let (t, edge) = if focused {
+            (2, pal().focus)
+        } else {
+            (1, pal().edge)
+        };
         self.round(r, RADIUS, edge);
         self.round(
             Rect::new(r.x + t, r.y + t, r.w - 2 * t, r.h - 2 * t),
@@ -202,8 +454,8 @@ impl<'a> Canvas<'a> {
 
 /// Draws a button: its text from the left, grey when disabled.
 pub fn button(c: &mut Canvas, r: Rect, text: &[u8], focused: bool, enabled: bool) {
-    c.chrome(r, BG, focused);
-    let fg = if enabled { FG } else { DIM };
+    c.chrome(r, pal().bg, focused);
+    let fg = if enabled { pal().fg } else { pal().dim };
     if r.h >= 8 {
         c.text(r.x + PAD + 2, r.y + (r.h - LINE) / 2, text, r.cols(), fg);
     }
@@ -271,20 +523,20 @@ impl CheckBox {
 const MARKED_WIDTH: i64 = 24 + CELL + PAD;
 
 fn marked_label(c: &mut Canvas, r: Rect, label: &[u8], focused: bool, selected: bool, radius: i64) {
-    c.chrome(r, BG, focused);
+    c.chrome(r, pal().bg, focused);
     let x = r.x + 6;
     let y = r.y + (r.h - 12) / 2;
-    c.round(Rect::new(x, y, 12, 12), radius, FG);
-    c.round(Rect::new(x + 1, y + 1, 10, 10), radius, FIELD);
+    c.round(Rect::new(x, y, 12, 12), radius, pal().fg);
+    c.round(Rect::new(x + 1, y + 1, 10, 10), radius, pal().field);
     if selected {
-        c.round(Rect::new(x + 3, y + 3, 6, 6), radius, FOCUS);
+        c.round(Rect::new(x + 3, y + 3, 6, 6), radius, pal().focus);
     }
     c.text(
         r.x + 24,
         r.y + (r.h - LINE) / 2,
         label,
         ((r.w - 24 - PAD) / CELL) as usize,
-        FG,
+        pal().fg,
     );
 }
 
@@ -384,10 +636,19 @@ impl<'a> Choice<'a> {
             if self.kind == ChoiceKind::Radio {
                 marked_label(c, r, label, focus, selected, RADIUS);
             } else {
-                c.chrome(r, if selected { SEL_IDLE } else { BG }, focus);
-                c.text(r.x + PAD, r.y + (r.h - LINE - 2) / 2, label, r.cols(), FG);
+                c.chrome(r, if selected { pal().sel_idle } else { pal().bg }, focus);
+                c.text(
+                    r.x + PAD,
+                    r.y + (r.h - LINE - 2) / 2,
+                    label,
+                    r.cols(),
+                    pal().fg,
+                );
                 if selected {
-                    c.fill(Rect::new(r.x + PAD, r.y + r.h - 5, r.w - 2 * PAD, 2), FG);
+                    c.fill(
+                        Rect::new(r.x + PAD, r.y + r.h - 5, r.w - 2 * PAD, 2),
+                        pal().fg,
+                    );
                 }
             }
         }
@@ -473,10 +734,10 @@ impl List {
     }
 
     pub fn draw(&self, c: &mut Canvas, focused: bool) {
-        c.chrome(self.r, FIELD, focused);
+        c.chrome(self.r, pal().field, focused);
         let (x, cols) = (self.r.x + PAD, self.r.cols());
         if self.items.is_empty() {
-            c.text(x + 2, self.r.y + PAD, b"(empty)", cols, DIM);
+            c.text(x + 2, self.r.y + PAD, b"(empty)", cols, pal().dim);
             return;
         }
         let bar = self.items.len() > self.rows();
@@ -490,10 +751,10 @@ impl List {
         for (n, i) in (self.top..end).enumerate() {
             let y = self.r.y + PAD + n as i64 * ROW;
             if i == self.sel {
-                let bg = if focused { SEL } else { SEL_IDLE };
+                let bg = if focused { pal().sel } else { pal().sel_idle };
                 c.fill(Rect::new(x, y, w, ROW), bg);
             }
-            c.text(x + 2, y, &self.items[i], cols, FG);
+            c.text(x + 2, y, &self.items[i], cols, pal().fg);
         }
         if bar {
             // The scroll bar: its thumb's place and length show the visible part.
@@ -501,7 +762,10 @@ impl List {
             let n = self.items.len() as i64;
             let y = self.r.y + PAD + track * self.top as i64 / n;
             let h = (track * self.rows() as i64 / n).max(2);
-            c.fill(Rect::new(self.r.x + self.r.w - PAD - 2, y, 2, h), EDGE);
+            c.fill(
+                Rect::new(self.r.x + self.r.w - PAD - 2, y, 2, h),
+                pal().edge,
+            );
         }
     }
 }
@@ -643,10 +907,10 @@ impl Menu {
             return;
         }
         let enabled = self.focusable();
-        c.chrome(r, BG, enabled && focused && !self.open);
+        c.chrome(r, pal().bg, enabled && focused && !self.open);
         let text = self.selected().map_or(label, |i| &self.list.items[i]);
         let y = r.y + (r.h - LINE) / 2;
-        let color = if enabled { FG } else { DIM };
+        let color = if enabled { pal().fg } else { pal().dim };
         c.text(r.x + PAD, y, text, r.cols() - 2, color);
         let x = r.x + r.w - PAD - CELL;
         if self.kind == MenuKind::Context {
@@ -723,14 +987,14 @@ impl<'a> ScrollView<'a> {
             return;
         }
         let bar = self.focusable();
-        c.chrome(r, FIELD, focused && bar);
+        c.chrome(r, pal().field, focused && bar);
         for (i, line) in self.lines[self.top..].iter().take(self.rows()).enumerate() {
             c.text(
                 r.x + PAD,
                 r.y + PAD + i as i64 * ROW,
                 line,
                 r.cols() - usize::from(bar),
-                FG,
+                pal().fg,
             );
         }
         if bar {
@@ -739,7 +1003,7 @@ impl<'a> ScrollView<'a> {
             let offset = (track - thumb) * self.top as i64 / self.last() as i64;
             c.fill(
                 Rect::new(r.x + r.w - PAD - 3, r.y + PAD + offset, 3, thumb),
-                DIM,
+                pal().dim,
             );
         }
     }
@@ -797,14 +1061,14 @@ impl Slider {
         if !self.focusable() {
             return;
         }
-        c.chrome(r, FIELD, focused);
+        c.chrome(r, pal().field, focused);
         let y = r.y + r.h / 2;
         let span = r.w - 16;
         let range = i64::from(self.max) - i64::from(self.min);
         let dx = (span * (i64::from(self.value) - i64::from(self.min)) + range / 2) / range;
-        c.fill(Rect::new(r.x + 8, y - 2, span, 4), EDGE);
-        c.fill(Rect::new(r.x + 8, y - 2, dx, 4), FOCUS);
-        c.round(Rect::new(r.x + 3 + dx, y - 7, 10, 14), 4, FG);
+        c.fill(Rect::new(r.x + 8, y - 2, span, 4), pal().edge);
+        c.fill(Rect::new(r.x + 8, y - 2, dx, 4), pal().focus);
+        c.round(Rect::new(r.x + 3 + dx, y - 7, 10, 14), 4, pal().fg);
     }
 }
 
@@ -813,10 +1077,13 @@ pub fn progress(c: &mut Canvas, r: Rect, done: i32, total: i32) {
     if r.w <= 2 * PAD || r.h <= 2 * PAD {
         return;
     }
-    c.chrome(r, FIELD, false);
+    c.chrome(r, pal().field, false);
     if total > 0 {
         let width = (r.w - 2 * PAD) * i64::from(done.clamp(0, total)) / i64::from(total);
-        c.fill(Rect::new(r.x + PAD, r.y + PAD, width, r.h - 2 * PAD), FOCUS);
+        c.fill(
+            Rect::new(r.x + PAD, r.y + PAD, width, r.h - 2 * PAD),
+            pal().focus,
+        );
     }
 }
 
@@ -870,12 +1137,12 @@ impl Tooltip {
 
     pub fn draw(&self, c: &mut Canvas, r: Rect, text: &[u8]) {
         if self.visible() && r.cols() > 0 && r.h >= 2 * PAD + LINE {
-            c.chrome(r, SEL, false);
+            c.chrome(r, pal().sel, false);
             multiline(
                 c,
                 Rect::new(r.x + PAD, r.y + PAD, r.w - 2 * PAD, r.h - 2 * PAD),
                 text,
-                FG,
+                pal().fg,
             );
         }
     }
@@ -1053,7 +1320,7 @@ impl TextField {
     }
 
     pub fn draw(&self, c: &mut Canvas, focused: bool) {
-        c.chrome(self.r, FIELD, focused);
+        c.chrome(self.r, pal().field, focused);
         if self.r.h < 8 {
             return;
         }
@@ -1067,13 +1334,13 @@ impl TextField {
             let at = self.scroll + i;
             let cx = x + i as i64 * CELL;
             if s.contains(&at) {
-                c.fill(band(cx, CELL), SEL);
+                c.fill(band(cx, CELL), pal().sel);
             }
-            c.mono(cx, y, &[b], 1, FG);
+            c.mono(cx, y, &[b], 1, pal().fg);
         }
         if focused {
             let cx = x + (self.cur - self.scroll) as i64 * CELL;
-            c.fill(band(cx, 1), FOCUS);
+            c.fill(band(cx, 1), pal().focus);
         }
     }
 }
@@ -1242,7 +1509,7 @@ impl Dialog {
                 4,
                 b"Enlarge dialog or press Esc",
                 (w / CELL) as usize,
-                FG,
+                pal().fg,
             );
             return;
         }
@@ -1250,7 +1517,7 @@ impl Dialog {
             c,
             Rect::new(12, 10, w - 24, if self.file() { 40 } else { h - 54 }),
             &self.prompt,
-            FG,
+            pal().fg,
         );
         if self.file() {
             self.list.draw(c, self.focus == 0);
@@ -1274,6 +1541,88 @@ impl Dialog {
 mod tests {
     use super::*;
     use alloc::vec;
+
+    /// WCAG 2 contrast ratio of two `0xRRGGBB` colours, times 100.
+    fn contrast(a: u32, b: u32) -> u32 {
+        fn lum(c: u32) -> f64 {
+            let ch = |s: u32| {
+                let v = f64::from(c >> s & 0xFF) / 255.0;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    std::primitive::f64::powf((v + 0.055) / 1.055, 2.4)
+                }
+            };
+            0.2126 * ch(16) + 0.7152 * ch(8) + 0.0722 * ch(0)
+        }
+        let (x, y) = (lum(a), lum(b));
+        ((x.max(y) + 0.05) / (x.min(y) + 0.05) * 100.0) as u32
+    }
+
+    #[test]
+    fn dark_blue_is_the_old_palette() {
+        assert_eq!(palette(Theme::Dark, Accent::Blue), DARK);
+        assert_eq!(pal(), DARK);
+        assert_eq!(theme(), (Theme::Dark, Accent::Blue));
+    }
+
+    #[test]
+    fn themes_keep_text_readable() {
+        for t in Theme::ALL {
+            let min = if t == Theme::Contrast { 700 } else { 450 };
+            for a in Accent::ALL {
+                let p = palette(t, a);
+                for bg in [p.bg, p.field, p.sel, p.sel_idle, p.panel_bg, p.bar_on] {
+                    assert!(contrast(p.fg, bg) >= min, "{t:?} {a:?} {bg:06X}");
+                }
+                // Dim text lies on these: disabled widgets, idle titles, panel and list labels.
+                // Dark keeps its pre-theme dim text, which meets only 3:1 on its background.
+                let (dim, under) = match t {
+                    Theme::Dark => (300, &[p.bg][..]),
+                    _ => (
+                        450,
+                        &[p.bg, p.field, p.sel, p.sel_idle, p.idle_bar, p.panel_bg][..],
+                    ),
+                };
+                for &bg in under {
+                    assert!(contrast(p.dim, bg) >= dim, "{t:?} dim on {bg:06X}");
+                }
+                for c in [p.fault, p.heading] {
+                    assert!(contrast(c, p.field) >= min, "{t:?} log text {c:06X}");
+                }
+                // The focus outline against what it surrounds (WCAG non-text, 3:1).
+                for bg in [p.bg, p.field, p.panel_bg] {
+                    assert!(contrast(p.focus, bg) >= 300, "{t:?} {a:?} focus {bg:06X}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn keyed_settings_set_theme() {
+        let read = |key: &[u8], buf: &mut [u8]| {
+            assert_eq!(buf.len(), crate::sys::SETTINGS_MAX);
+            let line: &[u8] = match key {
+                b"theme" => b"theme=light\n",
+                b"accent" => b"accent=orange\n",
+                _ => panic!("unexpected key"),
+            };
+            buf[..line.len()].copy_from_slice(line);
+            line.len() as i64
+        };
+        assert!(load_theme(read));
+        assert!(!load_theme(read));
+        assert!(!load_theme(|key, _| if key == b"theme" { -9 } else { -8 }));
+        assert!(!load_theme(|_, _| 65));
+        assert_eq!(theme(), (Theme::Light, Accent::Orange));
+        assert!(load_theme(|_, _| crate::sys::E_NOENT));
+        assert_eq!(pal(), DARK);
+        // Other threads, the other tests, still draw dark.
+        std::thread::spawn(|| assert_eq!(pal(), DARK))
+            .join()
+            .unwrap();
+        set_theme(Theme::Dark, Accent::Blue);
+    }
 
     #[test]
     fn modal_choices_are_explicit() {

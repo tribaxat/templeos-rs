@@ -57,6 +57,20 @@ Rounded corners: `tiny-skia` (D18) fills a circle of the radius into a mask, and
 
 Redraws stay damage-based: a window's damage includes its shadow, the pointer's its square, and composition redraws only the damaged area, the gradient included.
 
+## Themes (GUI33)
+
+The colours above are the dark theme with the blue accent, the default. `klib::ui::Palette` holds every colour of the widgets and of `klib::win`'s frames, title bars, desk gradient, panel and lit buttons. `ui::palette(theme, accent)` builds it, and `ui::pal()` returns the palette of the calling process's current theme. Every widget and the window service draw through `pal()`. The constants `ui::BG` to `ui::EDGE` and `ui::DARK` remain the dark palette for tests and fixtures.
+
+| Theme | Store value | Look |
+|---|---|---|
+| Dark | `dark` | The palette above, colour for colour |
+| Light | `light` | Background `0xF2F3F5`, text `0x1D2129`, white fields, a pale desk gradient and panel |
+| High contrast | `high-contrast` | Black background, desk and panel, white text and outlines, a white focused frame, grey `0xC8C8C8` disabled text |
+
+The accent (`blue`, `green`, `orange` or `purple`) sets the selection and focus colours. Each theme has its own pair per accent, so selected text stays readable. `cargo test -p klib --lib ui` checks every combination. Text on the background, fields, selections, panel and focused title bar meets 4.5:1, or 7:1 in high contrast. Dim text meets 4.5:1 on the background, fields, active and idle selections, idle title bar and panel. Dark keeps its earlier dim text, which meets only 3:1 and only on the background. The Logs fault and heading colours (`fault`, `heading`) meet the text ratio on fields. The focus outline meets 3:1 against what it surrounds. Focus colour used as text, such as the key list's keys, is held only to that 3:1.
+
+The kernel sets the desk's theme from the [settings store](AD12-Shell.md#settings-gui28) before the first frame and after each committed change, and then repaints the whole desk. Applications keep their own palette. Each one that draws with `ui` reads the store at start and on event 7 with `ui::load_theme(tos::settings_get)`, and redraws when that returns true. The terminal's scrollback, SGR colours, selection, focus and edge colours stay dark in every theme, while its tabs and fields follow it.
+
 ## Building an application with it
 
 An application that draws with the widgets includes `klib/src/font.rs`, `display.rs` (the `Surface` a canvas draws on), `look.rs` and `ui.rs` with `#[path]` and passes the guest build of `fontdue` and `tiny-skia` to `rustc`. Cargo builds them as `klib`'s dependencies:
@@ -70,7 +84,8 @@ cargo build -p klib --release --target x86_64-unknown-none --message-format=json
 ## Tests
 
 - `cargo test -p klib --lib look`: `warm_fills_the_cache`; `known_string_bounds_and_coverage` renders `Hello, desk` in both faces at scales 1 and 2 and checks the width it returns, the ink's bounding box (inside the cells, the cap height above the baseline, the comma below it), fully covered and partly covered pixels, and the 8x8 fallback drawn centred in the same line; `faces_load_and_fall_back` (missing, damaged, too large); `corrupt_fonts_do_not_panic`; `width_limit_and_cache_bound` (every printable character in both faces at scales 1 to 8 within the cache's bounds); `rounded_corners_and_shadow`.
-- `cargo test -p klib --lib win`: placement, the palette of the title bars, the accent line, the gradient and the panel, and composition by damage equal to a full composition with the faces at scales 1 and 2.
+- `cargo test -p klib --lib win`: placement, the palette of the title bars, the accent line, the gradient and the panel, and composition by damage equal to a full composition with the faces at scales 1 and 2. `theme_change_repaints_desk` switches to light at both scales and back to the unchanged dark palette.
+- `test_gui33_themes.py` checks light green, an offset change, a failed theme write, high contrast and a return to dark on one installed C at scales 1 and 2. It checks both files, event counts, desk and panel pixels and screen hashes. The [previous-kernel option](Commands.md) exercises the offset change with GUI32.
 - `test_ad11_windows.py`: the second boot has a damaged `Sans.TTF` and no `Mono.TTF`; it logs both fallbacks and passes W1 to W3.
 - `test_install.py`, step 5: an install whose boot volume has the fonts and `\EFI\TOS\PROFILE.TXT` `modern`; `check_install.py` finds both fonts on the installed ESP byte-identical to the source's, and the installed disk alone boots the modern profile with `modern font: Sans.TTF loaded, 20084 bytes` and `modern font: Mono.TTF loaded, 13480 bytes`.
 - `test_ad12_shell.py`, `test_ad12_editor.py`, `test_ad12_terminal.py` at scales 1 and 2: besides their logs and the screen hashes, the desk's gradient and the panel's colour, anti-aliased text in the panel, the editor and the terminal (white and at least eight shades), the terminal's red error line and the field's accent outline after a resize.
