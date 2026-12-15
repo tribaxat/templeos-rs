@@ -331,13 +331,16 @@ def launcher(row, name):
     return key('alt-spc') + key('down') * row + key('ret') + W('launch ' + name) + '\x01'
 
 
-def judge(stage, log):
+def judge(stage, log, *, historical_refusal=False):
     lines = [l.removeprefix('proc 1: ') for l in log.splitlines()]
     bad = []
+    retry = ['panel cancel'] if historical_refusal else [
+        P + 'work waiting request refused', P + 'request retry', P + 'exchange 2 ',
+        P + 'tool 2 install ', 'panel confirm? Check', 'panel cancel', P + 'result 2 cancelled',
+    ]
     wants = {
         'refusal': ['panel previous failed', 'panel source restore failed', 'panel refused Check',
-                    P + 'result 1 refused', P + 'work waiting request refused', P + 'request retry',
-                    'panel confirm? Check', 'panel cancel', P + 'work cancelled'],
+                    P + 'result 1 refused', *retry, P + 'work cancelled'],
         'create': [P + 'tool 4 build Find 1 location local', 'panel confirmed Find', 'sup install 0',
                    P + 'result 6 success', P + '| notes.txt:2: the needle is here', P + 'tool 9 launch Find needle',
                    P + 'result 9 success', 'panel view Status done', 'shell launch Find', 'launch Find',
@@ -368,6 +371,10 @@ def judge(stage, log):
     if stage == 'refusal' and 'sup install ' in log:
         bad.append('unexpected install')
     if stage == 'refusal':
+        if not historical_refusal and (lines.count('panel confirm? Check') != 2
+                                       or 'panel confirmed Check' in lines or 'panel launch confirmed' in lines
+                                       or any(s.startswith('shell launch ') and s != 'shell launch AgentPanel' for s in lines)):
+            bad.append('expected refusal and cancellation without an install or launch')
         samples = [int(m[1]) for line in lines if (m := re.fullmatch(r'panel session state 1 ms (\d+)', line))]
         if len(samples) != 2 or not 0 <= samples[1] - samples[0] < 50:
             bad.append(f'expected a blocked session across two idle seconds, got {samples}')
