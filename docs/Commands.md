@@ -509,7 +509,8 @@ py -I tools/scripts/test_gui28_settings.py
 # GUI29 (#380). Install the desktop image on target/gui29/disk.img and boot it three
 # times (scales 1, 2, 1). Settings from the launcher refuses +15:00 and saves +5:30, a
 # copy typed in Term is refused E_RIGHTS, each reboot reads the last value back and
-# scale 2 also saves -3:30 and shows the other pages. Logs and dumps in target/gui29/.
+# scale 2 also saves -3:30 and shows the other pages. Screen dumps must retain the
+# light theme and green accent across writes and reboot. Logs and dumps in target/gui29/.
 # Exit 2 means not run. The rules alone: cargo test -p klib --lib prefs
 py -I tools/scripts/test_gui29_settings.py
 # GUI32 (#383). Install on target/gui32/disk.img, then boot at scales 1 and 2: bad app_open and app_spawn

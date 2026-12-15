@@ -1,7 +1,7 @@
 //! GUI29 (#380, docs/AD12-Settings.md). Settings: date and time zone, network
 //! and about pages. Only the copy the session supervisor starts from its fixed
-//! image holds the write right of call 57. Appearance waits on themes (GUI33,
-//! #384) and keyboard and pointer on GUI37 (#388): their pages say so.
+//! image holds the write right of call 57. Appearance controls (GUI33,
+//! #384) and input controls (GUI37, #388) are separate follow-ups.
 #![no_std]
 #![no_main]
 extern crate alloc;
@@ -114,7 +114,7 @@ fn lines(page: usize) -> Vec<(&'static str, String)> {
         }
         (NETWORK | ABOUT, None) => say("System totals are unavailable."),
         // Hooks for GUI33 (#384) and GUI37 (#388).
-        (3, _) => say("Themes are not available yet."),
+        (3, _) => say("Theme controls are not available here yet."),
         _ => say("Keyboard and pointer settings are not available yet."),
     }
 }
@@ -124,8 +124,8 @@ fn rows(c: &mut Canvas, rows: &[(&str, String)]) {
     for (i, (label, value)) in rows.iter().enumerate() {
         let y = 56 + 24 * i as i64;
         let x = if label.is_empty() { X } else { X + 136 };
-        c.text(X, y, label.as_bytes(), 17, ui::FG);
-        c.text(x, y, value.as_bytes(), 60, ui::FG);
+        c.text(X, y, label.as_bytes(), 17, ui::pal().fg);
+        c.text(x, y, value.as_bytes(), 60, ui::pal().fg);
     }
 }
 
@@ -163,8 +163,8 @@ impl App {
 
     fn draw(&mut self, c: &mut Canvas, list: &List, h: usize) {
         list.draw(c, self.focus == F_LIST);
-        c.text(X, 16, PAGES[self.page].as_bytes(), 60, ui::FG);
-        c.fill(Rect::new(X, 38, 360, 1), ui::EDGE);
+        c.text(X, 16, PAGES[self.page].as_bytes(), 60, ui::pal().fg);
+        c.fill(Rect::new(X, 38, 360, 1), ui::pal().edge);
         if self.page != DATE {
             rows(c, &lines(self.page));
             return;
@@ -180,13 +180,19 @@ impl App {
                 ("Time zone", zone),
             ],
         );
-        c.text(X, 146, b"New offset", 14, ui::FG);
+        c.text(X, 146, b"New offset", 14, ui::pal().fg);
         self.field.draw(c, self.focus == F_FIELD);
         ui::button(c, apply_rect(), b"Apply", self.focus == F_APPLY, true);
-        c.text(X, 184, self.status.as_bytes(), 60, ui::FG);
+        c.text(X, 184, self.status.as_bytes(), 60, ui::pal().fg);
         if h > 240 {
-            c.text(X, 212, b"From -12:00 to +14:00. Applies now", 60, ui::DIM);
-            c.text(X, 232, b"and after a restart.", 60, ui::DIM);
+            c.text(
+                X,
+                212,
+                b"From -12:00 to +14:00. Applies now",
+                60,
+                ui::pal().dim,
+            );
+            c.text(X, 232, b"and after a restart.", 60, ui::pal().dim);
         }
     }
 }
@@ -201,11 +207,12 @@ fn main() -> u32 {
         return 1;
     }
     window_title(win, b"Settings");
+    ui::load_theme(settings_get);
     let mut look = look::Look::new(
         include_bytes!("../fonts/Sans.TTF"),
         include_bytes!("../fonts/Mono.TTF"),
     );
-    let mut pixels = vec![ui::BG; w * h];
+    let mut pixels = vec![ui::pal().bg; w * h];
     let list_rect = |h: usize| Rect::new(12, 12, LIST_W, h as i64 - 24);
     let names = PAGES.iter().map(|p| p.as_bytes().to_vec()).collect();
     let mut list = List::new(list_rect(h), names);
@@ -220,7 +227,7 @@ fn main() -> u32 {
     };
     let mut pressed = false;
     loop {
-        pixels.fill(ui::BG);
+        pixels.fill(ui::pal().bg);
         let Some(c) = Canvas::new(&mut pixels, w) else {
             return 1;
         };
@@ -246,6 +253,7 @@ fn main() -> u32 {
         match ev[0] {
             EV_CLOSE => return 0,
             EV_SETTINGS => {
+                ui::load_theme(settings_get);
                 // Another writer, or this one, committed. Show the stored value.
                 app.saved = stored();
                 if app.focus != F_FIELD {
@@ -254,7 +262,7 @@ fn main() -> u32 {
             }
             EV_RESIZE => {
                 (w, h) = (ev[1] as usize, ev[2] as usize);
-                pixels.resize(w * h, ui::BG);
+                pixels.resize(w * h, ui::pal().bg);
                 let sel = list.selected().unwrap_or(0);
                 list = List::new(
                     list_rect(h),

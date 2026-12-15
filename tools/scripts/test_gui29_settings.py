@@ -94,11 +94,16 @@ def check(log, boot, shots, size):
     expected = {1: [('-8', 'Some(0)'), ('0', 'Some(330)'), ('-4', 'Some(330)')],
                 2: [('0', 'Some(-210)')], 3: []}[boot]
     assert writes == expected, writes
+    themes = re.findall(r'^desk theme=(\S+) accent=(\S+)', log, re.M)
+    assert themes and set(themes) == {('light', 'green')}, themes
     if boot == 2:
         assert 'settings page 2 focus 0' in log
     for path in shots.values():
-        w, h, _ = ppm(path)
+        w, h, pixels = ppm(path)
         assert (w, h) == size, path
+        # GUI33 light canvas and green focus outline after writes and reboot.
+        assert b'\xf2\xf3\xf5' * 200 in pixels, path
+        assert b'\x17\x80\x3f' * 20 in pixels, path
 
 
 def main():
@@ -112,6 +117,11 @@ def main():
     install.blank(DISK, '512M')
     install.need(install.source_boot(DISK, image=image, install_profile=b'modern\n'),
                  'install: done', 'r=1')
+    # The slot image and writable C are separate. Seed the latter before launch.
+    seed = ('DirMk("C:/Modern");\n'
+            'U8 *appearance="appearance=1\\ntheme=light\\naccent=green\\n";\n'
+            '"seed=%d\\n",FileWrite("C:/Modern/Appearance.TXT",appearance,StrLen(appearance))>0;\n')
+    install.need(install.source_boot(DISK, test=seed, image=image), 'seed=1')
     os.environ['TOS_QEMU_ARGS'] = (f'{base} -drive file={DISK},format=raw,if=none,id=nv0 '
                                    '-device nvme,serial=gui29,drive=nv0')
     names = {1: ('date', 'denied'), 2: ('date', 'network', 'about'), 3: ()}

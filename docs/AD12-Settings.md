@@ -1,6 +1,6 @@
 # AD12: the Settings application (GUI29)
 
-Status: issue #380, split by page. The date and time, network and about pages are implemented. Display (`Display.TXT`, applied at the next boot), installed applications with removal and system updates and slots (AD19) follow in later pull requests. Appearance waits for themes (GUI33, #384) and keyboard and pointer for GUI37 (#388); their pages say that they are not available yet. Claimed for QEMU only (D16).
+Status: issue #380, split by page. The date and time, network and about pages are implemented. Display (`Display.TXT`, applied at the next boot), installed applications with removal and system updates and slots (AD19) follow in later pull requests. Settings loads the [GUI33 palette](AD12-Look.md#themes-gui33) on launch and on event 7. Appearance controls and keyboard and pointer controls (#388) remain separate follow-ups. Claimed for QEMU only (D16).
 
 | File | What |
 |---|---|
@@ -25,10 +25,10 @@ The window opens at 600 by 300 logical pixels with a minimum of 560 by 260. A li
 
 ## Scenario
 
-`test_gui29_settings.py` builds the desktop image, installs it on a QEMU NVMe disk and boots it three times with `-nic none`.
+`test_gui29_settings.py` installs the desktop image on a QEMU NVMe disk. A compatibility boot seeds `C:/Modern/Appearance.TXT` with a light theme and green accent. Three desktop boots follow with `-nic none`.
 
 1. Scale 1. Settings from the launcher reads `+00:00`. The application itself refuses `+15:00` before any call, with the store unchanged (`settings write -8 stored Some(0)`); `test_gui28_settings.py` covers the kernel's own validation of call 57. `+5:30` is saved (`Some(330)`). `Settings` typed in Term reads `+05:30`; its `-3` returns `E_RIGHTS` and the store stays at 330.
 2. Scale 2, the same disk. Settings reads `+05:30` after the reboot, saves `-3:30`, and shows the network and about pages.
 3. Scale 1. Settings reads `-3:30`.
 
-Each boot requires exactly one grant, the expected write results in order and screen dumps of the display's size. The screenshots are in [docs/screenshots](screenshots/README.md).
+Each boot requires exactly one grant, the expected write results in order and screen dumps of the display's size where captured. The dumps must show the light Settings background. The screenshots are in [docs/screenshots](screenshots/README.md).

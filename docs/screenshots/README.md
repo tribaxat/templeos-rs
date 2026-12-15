@@ -7,6 +7,11 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-15 09:07:26 | [2026-12-15-090726-gui29-settings-about2.png](2026-12-15-090726-gui29-settings-about2.png) | 6e3ba2ebcc63 | `target/gui29/about2.ppm` | #380 Settings with the GUI33 light theme and green accent across UTC writes, denied Term copy and reboot at scales 1 and 2 |
+| 2026-12-15 09:07:24 | [2026-12-15-090724-gui29-settings-network2.png](2026-12-15-090724-gui29-settings-network2.png) | f10ae3779ddb | `target/gui29/network2.ppm` | #380 Settings with the GUI33 light theme and green accent across UTC writes, denied Term copy and reboot at scales 1 and 2 |
+| 2026-12-15 09:07:19 | [2026-12-15-090719-gui29-settings-date2.png](2026-12-15-090719-gui29-settings-date2.png) | f0a979291b41 | `target/gui29/date2.ppm` | #380 Settings with the GUI33 light theme and green accent across UTC writes, denied Term copy and reboot at scales 1 and 2 |
+| 2026-12-15 09:06:45 | [2026-12-15-090645-gui29-settings-denied1.png](2026-12-15-090645-gui29-settings-denied1.png) | 738642b8d2bc | `target/gui29/denied1.ppm` | #380 Settings with the GUI33 light theme and green accent across UTC writes, denied Term copy and reboot at scales 1 and 2 |
+| 2026-12-15 09:06:37 | [2026-12-15-090637-gui29-settings-date1.png](2026-12-15-090637-gui29-settings-date1.png) | 84e33c798ae2 | `target/gui29/date1.ppm` | #380 Settings with the GUI33 light theme and green accent across UTC writes, denied Term copy and reboot at scales 1 and 2 |
 | 2026-12-15 01:51:45 | [2026-12-15-015145-gui33-themes-contrast.png](2026-12-15-015145-gui33-themes-contrast.png) | cd1e19735937 | `target/gui33/contrast.ppm` | #384 contrast theme after a live change, desk, panel and windows repainted |
 | 2026-12-15 01:51:06 | [2026-12-15-015106-gui33-themes-light.png](2026-12-15-015106-gui33-themes-light.png) | 63c9c3a681dd | `target/gui33/light.ppm` | #384 light theme after a live change, desk, panel and windows repainted |
 | 2026-12-15 00:38:32 | [2026-12-15-003832-gui29-settings-about2.png](2026-12-15-003832-gui29-settings-about2.png) | c4a0696bd033 | `target/gui29/about2.ppm` | #380 Settings: +5:30 saved at scale 1, Term copy refused, -3:30 after reboot at scale 2, network and about pages |
