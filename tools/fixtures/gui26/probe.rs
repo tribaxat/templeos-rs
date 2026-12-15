@@ -180,11 +180,16 @@ fn view() -> u32 {
         return 2;
     };
     stdout(b"drawn");
-    // Waiting on the window lets the desk idle until the host ends the run (GUI11); events are
-    // read and dropped.
+    // Echo the host's two dump acknowledgements without changing the window.
     loop {
         wait_any(&[win]);
-        while let Ok(Some(_)) = window_event(win) {}
+        while let Ok(Some(event)) = window_event(win) {
+            if let [EV_KEY, code, _, _] = event
+                && (code == u32::from(b'a') || code == u32::from(b'b'))
+            {
+                stdout(&[code as u8]);
+            }
+        }
     }
 }
 

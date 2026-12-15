@@ -13,7 +13,7 @@ Usage: py -I tools/scripts/test_gui26_procs.py
 3. Boots the modern profile at the firmware's 1280x800 (scale 1) and with Display.TXT asking for
    1920x1080 (scale 2), TOS_QEMU_ARGS_BASE default "-accel whpx -cpu host". The supervisor runs
    the rows list, totals, confine, malformed, end, force and view, then the view keeps its window
-   open while the host saves the first completed frame after the view passes. For force (GUI4) the host presses
+   open while the host saves two frames bracketed by guest hashes. For force (GUI4) the host presses
    Alt+F4 on tree's window, waits until it is marked not responding and presses it again.
 The test needs every row's `test gui26.<row> pass`, the culprit's page fault, the end of the
 spinner by the culprit logged, the kernel's counts equal before and after the rows, a screen dump
@@ -78,22 +78,34 @@ def image(probe):
     return path
 
 
-def check_frame(log, shot, size):
-    """Use the first composition after VIEW, even if more serial output arrives during shutdown."""
-    _, _, tail = ('\n' + log.replace('\r\n', '\n')).partition('\n' + VIEW + '\n')
-    frame = re.search(r'^win screen hash ([0-9a-f]{16})\n', tail, re.M)
-    if not frame:
-        return ['no screen hash after view']
-    if not os.path.exists(shot):
-        return ['no screen dump']
-    w, h, px = ppm(shot)
-    actual = f'{fnv(px):016x}'
-    if (w, h) != size or actual != frame[1]:
-        return [f'screen {w}x{h} hash {actual}, logged {size} {frame[1]}']
-    return []
+def check_frame(log, shots, size):
+    """Require a stable interval. Never let another dump excuse corrupt pixels or geometry."""
+    lines = log.replace('\r\n', '\n').split('\n')[:-1]
+    events = [x for x in lines if x == VIEW or x.startswith(('proc 1: gui26 dump ', 'proc 1: gui26 ack ',
+                                                             'win screen hash '))]
+    if VIEW not in events:
+        return ['no completed view']
+    events = events[events.index(VIEW):]
+    if (len(events) != 8 or events[2:4] != ['proc 1: gui26 dump a', 'proc 1: gui26 ack a']
+            or events[5:7] != ['proc 1: gui26 dump b', 'proc 1: gui26 ack b']
+            or not all(re.fullmatch(r'win screen hash [0-9a-f]{16}', x) for x in events[1::3])):
+        return ['missing or out-of-order screen hash or dump acknowledgement']
+    hashes = [x[-16:] for x in events[1::3]]
+    fails = []
+    if hashes[0] != hashes[1] != hashes[2]:
+        fails.append('screen changed across both dumps')
+    for shot, before, after in zip(shots, hashes[:-1], hashes[1:], strict=True):
+        if not os.path.exists(shot):
+            fails.append(f'no screen dump {shot}')
+            continue
+        w, h, px = ppm(shot)
+        actual = f'{fnv(px):016x}'
+        if (w, h) != size or actual not in (before, after):
+            fails.append(f'{shot}: screen {w}x{h} hash {actual}, expected {size} between {before} and {after}')
+    return fails
 
 
-def judge(log, shot, size):
+def judge(log, shots, size):
     """(failures, not_run)."""
     lines = log.splitlines()
     if 'refused: CPU lacks' in log:
@@ -119,15 +131,21 @@ def judge(log, shot, size):
         fails.append('every process blocked: the view does not wait on its window')
     if any(x == 'halted' or x.startswith('fault 0x') or 'panic' in x for x in lines):
         fails.append('the kernel halted, panicked or dumped a fault')
-    fails += check_frame(log, shot, size)
+    fails += check_frame(log, shots, size)
     return fails, None
 
 
-def capture(img, display, shot):
-    if os.path.exists(shot):
-        os.remove(shot)
-    return run_kernel.run(timeout=150, shot=shot, keys=KEYS, ready=('modern', 1), image=img,
-                          boot_profile=b'modern\n', boot_display=display, finish_after=VIEW)
+def capture(img, display, shots):
+    keys = KEYS
+    for key, shot in zip('ab', shots, strict=True):
+        if os.path.exists(shot):
+            os.remove(shot)
+        # The supervisor requests a dump only after hashing. Resume and acknowledge
+        # it through the view so the next hash cannot precede this monitor command.
+        keys += f'\x05proc 1: gui26 dump {key}\n' + mon('stop')
+        keys += mon('screendump ' + os.path.abspath(shot).replace(os.sep, '/')) + mon('cont') + key
+    return run_kernel.run(timeout=150, keys=keys, ready=('modern', 1), image=img,
+                          boot_profile=b'modern\n', boot_display=display, finish_after='proc 1: gui26 ack b')
 
 
 def main():
@@ -142,17 +160,15 @@ def main():
               'KERNEL_AD5'):
         os.environ.pop(k, None)
     os.environ['KERNEL_NVME'] = 'qemu'
-    # Start at a minute boundary so the panel clock doesn't roll over during capture.
-    os.environ['TOS_QEMU_ARGS'] = (f'{base} -rtc base=2024-02-29T12:00:00 '
-                                  f'-drive file={DISK},format=raw,if=none,id=nv0 -device nvme,serial=g26p0,drive=nv0')
+    os.environ['TOS_QEMU_ARGS'] = f'{base} -drive file={DISK},format=raw,if=none,id=nv0 -device nvme,serial=g26p0,drive=nv0'
     failed = False
     for name, display, size in CASES:
         shutil.copyfile(clean, os.path.join(ROOT, DISK))
-        shot = os.path.join(OUT, f'{size[0]}x{size[1]}.ppm')
-        log = capture(img, display, shot)
+        shots = [os.path.join(OUT, f'{size[0]}x{size[1]}-{key}.ppm') for key in 'ab']
+        log = capture(img, display, shots)
         with open(os.path.join(OUT, f'serial-{size[0]}.log'), 'w', newline='\n') as f:
             f.write(log)
-        fails, not_run = judge(log, shot, size)
+        fails, not_run = judge(log, shots, size)
         if not_run:
             print(f'not run: {not_run}')
             return 2
