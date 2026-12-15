@@ -7,6 +7,10 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-15 16:05:12 | [2026-12-15-160512-gui31-files-confirm2.png](2026-12-15-160512-gui31-files-confirm2.png) | 6a507cf3f27b | `target/gui31/confirm2.ppm` | #382 Installed Files and confirmation on 62854896 with cross-parent metadata checks |
+| 2026-12-15 16:05:06 | [2026-12-15-160506-gui31-files-browse2.png](2026-12-15-160506-gui31-files-browse2.png) | a3491c93ba70 | `target/gui31/browse2.ppm` | #382 Installed Files and confirmation on 62854896 with cross-parent metadata checks |
+| 2026-12-15 16:02:47 | [2026-12-15-160247-gui31-files-confirm1.png](2026-12-15-160247-gui31-files-confirm1.png) | 9a91b311defe | `target/gui31/confirm1.ppm` | #382 Installed Files and confirmation on 62854896 with cross-parent metadata checks |
+| 2026-12-15 16:02:40 | [2026-12-15-160240-gui31-files-browse1.png](2026-12-15-160240-gui31-files-browse1.png) | 2ccc5825348a | `target/gui31/browse1.ppm` | #382 Installed Files and confirmation on 62854896 with cross-parent metadata checks |
 | 2026-12-15 14:27:44 | [2026-12-15-142744-gui31-files-confirm2.png](2026-12-15-142744-gui31-files-confirm2.png) | 3a312e27f1d0 | `target/gui31/confirm2.ppm` | #382 Files nested listing and delete confirmation on the installed 72a6df1f build |
 | 2026-12-15 14:27:38 | [2026-12-15-142738-gui31-files-browse2.png](2026-12-15-142738-gui31-files-browse2.png) | fc76ab37fab8 | `target/gui31/browse2.ppm` | #382 Files nested listing and delete confirmation on the installed 72a6df1f build |
 | 2026-12-15 14:25:19 | [2026-12-15-142519-gui31-files-confirm1.png](2026-12-15-142519-gui31-files-confirm1.png) | a1e8cffe4316 | `target/gui31/confirm1.ppm` | #382 Files nested listing and delete confirmation on the installed 72a6df1f build |
