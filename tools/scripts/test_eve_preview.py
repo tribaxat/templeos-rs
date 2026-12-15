@@ -916,7 +916,43 @@ def seed_tree_controls(root):
     reject(seed_tree, run)
 
 
+def refusal_controls():
+    counts = 'free frames 10 heap 20 files 0 handles 0 channels 0 queued 0'
+    confirm_check = 'panel confirm? Check'
+    retry = P + 'request retry'
+    second = P + 'exchange 2 inference remote model fixture-model'
+    lines = [
+        'select: starting slot A', 'modern: session supervisor /Modern/Session.ELF',
+        'modern counts session: ' + counts, 'shell launch AgentPanel',
+        *[f'app install: {name} version 1' for name in ('Agent', 'AgentPanel', 'wasi', 'build')],
+        'sup started AgentPanel', 'panel session state 1 ms 10', 'panel session state 1 ms 12',
+        'panel previous failed', 'panel source restore failed', 'proc 3 start: an installed app, 20 frames of 4096',
+        P + 'exchange 1 inference remote model fixture-model', P + 'tool 1 install location supervisor',
+        P + 'install? Check 1 100', confirm_check, 'panel refused Check', P + 'result 1 refused',
+        P + 'work waiting request refused', retry, second, P + 'tool 2 install location supervisor',
+        P + 'install? Check 2 101', confirm_check, 'panel cancel', P + 'result 2 cancelled',
+        P + 'work cancelled', 'sup AgentPanel exit 0', 'modern counts idle: ' + counts,
+        'win counts idle: windows 0 pixels 0',
+    ]
+    log = '\n'.join(lines)
+    x.judge('refusal', log)
+    for extra in ('app install: Check version 1', 'proc 1: launch Check', 'sup started Check', 'sup launch Check',
+                  'proc 4 start: an installed app, 20 frames of 4096', 'shell launch Check', 'app launch: Check'):
+        reject(x.judge, 'refusal', log + '\n' + extra)
+    # Keep two confirmations but move the first one past the refusal.
+    moved = log.replace(confirm_check + '\n', '', 1).replace(retry, confirm_check + '\n' + retry)
+    reject(x.judge, 'refusal', moved)
+    for extra in (second, retry, confirm_check, P + 'tool 3 install location supervisor',
+                  P + 'exchange 3 inference remote model fixture-model'):
+        reject(x.judge, 'refusal', log.replace(retry, extra + '\n' + retry))
+    reject(x.judge, 'refusal', log.replace(retry + '\n' + second, second + '\n' + retry))
+    reject(x.judge, 'refusal', log.replace(P + 'work waiting request refused\n', ''))
+    reject(x.judge, 'refusal', log.replace(P + 'result 2 cancelled', P + 'result 2 failed'))
+    reject(x.judge, 'refusal', log.replace(confirm_check + '\npanel cancel', 'panel cancel\n' + confirm_check))
+
+
 def controls():
+    refusal_controls()
     revision, pin = PRE_GUI58
     require(historical_refusal('refusal', revision, pin), 'missing historical refusal replay')
     for rev, digest in [(revision, None), (revision, '0' * 64), ('0' * 40, pin)]:

@@ -334,13 +334,13 @@ def launcher(row, name):
 def judge(stage, log, *, historical_refusal=False):
     lines = [l.removeprefix('proc 1: ') for l in log.splitlines()]
     bad = []
-    retry = ['panel cancel'] if historical_refusal else [
-        P + 'work waiting request refused', P + 'request retry', P + 'exchange 2 ',
-        P + 'tool 2 install ', 'panel confirm? Check', 'panel cancel', P + 'result 2 cancelled',
-    ]
+    retry = [] if historical_refusal else [P + 'work waiting request refused', P + 'request retry']
     wants = {
-        'refusal': ['panel previous failed', 'panel source restore failed', 'panel refused Check',
-                    P + 'result 1 refused', *retry, P + 'work cancelled'],
+        'refusal': ['panel previous failed', 'panel source restore failed',
+                    P + 'exchange 1 ', P + 'tool 1 install ', P + 'install? Check 1 ',
+                    'panel confirm? Check', 'panel refused Check', P + 'result 1 refused',
+                    *retry, P + 'exchange 2 ', P + 'tool 2 install ', P + 'install? Check 2 ',
+                    'panel confirm? Check', 'panel cancel', P + 'result 2 cancelled', P + 'work cancelled'],
         'create': [P + 'tool 4 build Find 1 location local', 'panel confirmed Find', 'sup install 0',
                    P + 'result 6 success', P + '| notes.txt:2: the needle is here', P + 'tool 9 launch Find needle',
                    P + 'result 9 success', 'panel view Status done', 'shell launch Find', 'launch Find',
@@ -368,13 +368,24 @@ def judge(stage, log, *, historical_refusal=False):
     for app in ('Agent', 'AgentPanel', 'wasi', 'build'):
         if log.count(f'app install: {app} version ') != int(stage == 'refusal'):
             bad.append(f'unexpected provisioning count for {app}')
-    if stage == 'refusal' and 'sup install ' in log:
-        bad.append('unexpected install')
     if stage == 'refusal':
-        if not historical_refusal and (lines.count('panel confirm? Check') != 2
-                                       or 'panel confirmed Check' in lines or 'panel launch confirmed' in lines
-                                       or any(s.startswith('shell launch ') and s != 'shell launch AgentPanel' for s in lines)):
-            bad.append('expected refusal and cancellation without an install or launch')
+        # The fixture provisions four packages, starts the panel and runs Agent
+        # as its sole installed child. Check the entire boot, including teardown.
+        installs = [s for s in lines if s.startswith('app install:')]
+        expected = [f'app install: {name} version 1' for name in ('Agent', 'AgentPanel', 'wasi', 'build')]
+        if sorted(installs) != sorted(expected) or 'sup install ' in log:
+            bad.append('unexpected install')
+        launches = [s for s in lines if s.startswith(('shell launch ', 'sup started ', 'sup launch ',
+                                                     'launch ', 'app launch:'))]
+        children = [s for s in lines if re.match(r'proc \d+ start: an installed app', s)]
+        if (launches != ['shell launch AgentPanel', 'sup started AgentPanel'] or len(children) != 1
+                or 'panel confirmed Check' in lines or 'panel launch confirmed' in lines):
+            bad.append('unexpected launch or approval')
+        if (sum(s.startswith('panel confirm? ') for s in lines) != 2
+                or sum(s.startswith(P + 'exchange ') for s in lines) != 2
+                or sum(s.startswith(P + 'tool ') for s in lines) != 2
+                or sum(s.startswith(P + 'request retry') for s in lines) != int(not historical_refusal)):
+            bad.append('unexpected confirmation, exchange or retry count')
         samples = [int(m[1]) for line in lines if (m := re.fullmatch(r'panel session state 1 ms (\d+)', line))]
         if len(samples) != 2 or not 0 <= samples[1] - samples[0] < 50:
             bad.append(f'expected a blocked session across two idle seconds, got {samples}')
