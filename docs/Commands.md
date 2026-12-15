@@ -779,6 +779,10 @@ py -I tools/scripts/check_docs.py [--rev <rev>|--test]
 # Read-only Eve preview report. Run from a current checkout with gh authenticated.
 # Without a local ledger the report marks the milestone unavailable. Live approval is checked separately.
 py -I tools/scripts/preview_status.py [--ledger PATH]
+# The fleet model set (Fast path item 19). set writes the ledger under the dispatch lock; --now rolls threads
+# over at their next safe boundary instead of their next natural rollover. resolve prints the provider, model
+# and options for delegate_task and t3_thread_configure.
+py -I tools/scripts/fleet_profile.py [--ledger PATH] show|set codex|claude [--now]|resolve ROLE [--set NAME]|--self-test
 # The generated files: klib/src/hc.rs (from Kernel/KernelA.HH) and kernel/src/exports.rs (from kernel/exports.txt)
 sh tools/scripts/gen.sh
 # Which kernel symbols the HolyC code uses and the kernel does not export yet (-v prints the names)
