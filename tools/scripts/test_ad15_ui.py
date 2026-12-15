@@ -49,9 +49,11 @@ panel's lines and keeps a screen dump target/ad15ui/panel-real.ppm; it checks on
 and the credential is not in the serial log. It removes every Test.HC that held the credential
 afterwards; target/ad15ui/disk.img keeps it until deleted.
 --bridge does the same through an AD14 bridge on the user's subscription instead of an API key
-(docs/AD14-Bridge.md): by default the Codex bridge of codex_bridge.py's default directory (made once
-with `init` and signed in) with codex_bridge.native_cli() and the model gpt-6.3-astra; with any other
-model name the Claude Code bridge of claude_bridge.py's default directory with `claude` from PATH. It
+(docs/AD14-Bridge.md). The model defaults to the one of bridge_profile.py's active profile
+(claude-sonnet-5-5 unless `use codex` chose gpt-6.3-astra). For gpt-6.3-astra it starts the Codex
+bridge of codex_bridge.py's default directory (made once with `init` and signed in) with
+codex_bridge.native_cli(); for any other model name the Claude Code bridge of claude_bridge.py's
+default directory with `claude` from PATH. It
 stores that directory's Bridge.KEY and Bridge.CA, and points the agent's model line at
 claude-bridge.internal; it also wants the bridge to log `served`. --bridge --step <n> runs
 step n of the real model's ladder (#444, LADDER below) instead, on a fresh drive whose supervisor phase
@@ -70,6 +72,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
+import bridge_profile  # noqa: E402
 import build_server  # noqa: E402
 import claude_bridge  # noqa: E402
 import codex_bridge  # noqa: E402
@@ -750,7 +753,7 @@ def main():
             if not os.path.isfile(os.path.join(ROOT, SDK)):
                 raise SystemExit(f'--step needs {SDK}')
             del a[i:i + 2]
-        return real(a[0] if a else codex_bridge.MODEL, bridge=True, step=step)
+        return real(a[0] if a else bridge_profile.model(), bridge=True, step=step)
     base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
     svc = build_server.Service()
     srv = model_server.Server(script=script)

@@ -1,12 +1,23 @@
 # AD14 subscription bridges
 
-## Switch the modern agent from Opus to Codex
+## Switch the modern agent between Claude and Codex
 
-Use the Codex bridge for new subscription runs (user decision 2026-12-15). It pins `gpt-6.3-astra` at medium effort with Codex's Fast speed (service tier `priority`, twice the speed at increased subscription usage) and refuses any other model with 400. The Claude bridge remains available. Both listeners speak the same streamed Messages protocol, so the modern agent, its work record and its tool loop stay unchanged. The TLS name `claude-bridge.internal` is the existing guest selector for the pinned bridge transport. The port, certificate root, token and model select the installation. The live harnesses `test_ad15_ui.py --bridge` and `test_ad20_product.py --bridge` also default to `gpt-6.3-astra` and start the Codex bridge; `codex_bridge.pick` gives the Claude bridge for `claude-opus-5-5`.
+Two bridges serve subscription runs, and `tools/scripts/bridge_profile.py` selects the active one (I82d, user decision 2026-12-15):
 
-1. Stop the Claude listener. Keep its directory if you want to switch back. Follow [Commands.md](Commands.md) to initialize the Codex directory, sign it in with ChatGPT and start its listener. A Codex directory initialized before the Fast speed has an older `models.json`, which the bridge refuses as an isolation error; initialize a new directory and sign it in again. The bridge never needs an API key.
-2. Replace both `C:/Modern/Files/Bridge.KEY` and `C:/Modern/Files/Bridge.CA` with the Codex directory's two `guest/` files. Never copy the host's `codex/` directory. The credential and disk limits below apply to both bridges.
-3. Replace just the model line of `C:/Modern/Files/Agent.CFG` with `model 10.0.2.2 47822 claude-bridge.internal gpt-6.3-astra`. Preserve the build and limits lines. Restart the agent. To select Opus explicitly, restore the Claude pair, run its listener and use `model 10.0.2.2 47821 claude-bridge.internal claude-opus-5-5`. Neither listener starts the other.
+| Profile | Listener | Model | Port |
+|---|---|---|---|
+| `claude` (default) | `claude_bridge.py` | `claude-sonnet-5-5` at the model's default effort; the bridge passes no `--effort` | 47821 |
+| `codex` | `codex_bridge.py` | `gpt-6.3-astra` at medium effort with Codex's Fast speed (service tier `priority`, twice the speed at increased subscription usage) | 47822 |
+
+Each bridge refuses any other model with 400. Both listeners speak the same streamed Messages protocol, so the modern agent, its work record and its tool loop stay unchanged. The TLS name `claude-bridge.internal` is the existing guest selector for the pinned bridge transport. The port, certificate root, token and model select the installation.
+
+The active profile is one word in `%LOCALAPPDATA%/TempleOS/bridge-profile`, next to both bridge directories. Without that file the profile is `claude`. `bridge_profile.py show` prints the profile, its model line and whether its directory is initialized. `use claude|codex` switches. `serve` starts the active listener with that listener's defaults and passes further options through. The live harnesses `test_ad15_ui.py --bridge` and `test_ad20_product.py --bridge` default to the active profile's model, and `codex_bridge.pick` starts the matching bridge. An explicit model name still overrides the profile.
+
+To switch an installed disk:
+
+1. Initialize the target bridge's directory once, as [Commands.md](Commands.md) describes. The Codex directory must also be signed in with ChatGPT. A Codex directory initialized before the Fast speed has an older `models.json`, which the bridge refuses as an isolation error; initialize a new directory and sign it in again. Neither bridge needs an API key.
+2. Run `bridge_profile.py use codex` or `use claude`. Stop the old listener and start `bridge_profile.py serve`. Neither listener starts the other.
+3. Stop the disk's QEMU and run `bridge_profile.py guest IMAGE`. Two compatibility boots of this checkout's kernel read `C:/Modern/Files/Agent.CFG` and then write the active directory's `Bridge.KEY` and `Bridge.CA` and an `Agent.CFG` whose model line names the active profile. It keeps every other line, such as the build and limits lines. The second boot reads the three files back, and the command fails when they differ from what it wrote. It refuses an image without `Agent.CFG`, before writing anything, and an image another process holds open on Windows. Never copy a host `codex/` directory into the guest. The credential and disk limits below apply to both bridges.
 
 ## Codex isolation and stream
 
