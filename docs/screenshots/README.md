@@ -7,6 +7,10 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-15 14:27:44 | [2026-12-15-142744-gui31-files-confirm2.png](2026-12-15-142744-gui31-files-confirm2.png) | 3a312e27f1d0 | `target/gui31/confirm2.ppm` | #382 Files nested listing and delete confirmation on the installed 72a6df1f build |
+| 2026-12-15 14:27:38 | [2026-12-15-142738-gui31-files-browse2.png](2026-12-15-142738-gui31-files-browse2.png) | fc76ab37fab8 | `target/gui31/browse2.ppm` | #382 Files nested listing and delete confirmation on the installed 72a6df1f build |
+| 2026-12-15 14:25:19 | [2026-12-15-142519-gui31-files-confirm1.png](2026-12-15-142519-gui31-files-confirm1.png) | a1e8cffe4316 | `target/gui31/confirm1.ppm` | #382 Files nested listing and delete confirmation on the installed 72a6df1f build |
+| 2026-12-15 14:25:12 | [2026-12-15-142512-gui31-files-browse1.png](2026-12-15-142512-gui31-files-browse1.png) | d1db8b26000f | `target/gui31/browse1.ppm` | #382 Files nested listing and delete confirmation on the installed 72a6df1f build |
 | 2026-12-15 14:01:23 | [2026-12-15-140123-gui31-files-confirm2.png](2026-12-15-140123-gui31-files-confirm2.png) | 7ef839cfc3c0 | `target/gui31/confirm2.ppm` | #382 R3 bounded Files browsing and delete confirmation at 1920x1080 |
 | 2026-12-15 14:01:16 | [2026-12-15-140116-gui31-files-browse2.png](2026-12-15-140116-gui31-files-browse2.png) | fbda77c622a4 | `target/gui31/browse2.ppm` | #382 R3 bounded Files browsing and delete confirmation at 1920x1080 |
 | 2026-12-15 13:58:55 | [2026-12-15-135855-gui31-files-confirm1.png](2026-12-15-135855-gui31-files-confirm1.png) | f925a53cc406 | `target/gui31/confirm1.ppm` | #382 R3 bounded Files browsing and delete confirmation at 1280x800 |
