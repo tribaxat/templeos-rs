@@ -82,7 +82,7 @@ def stock(record):
                                 keys=keys + capture(stage) + '\x02quit\n')
         record_boot(record, stage, before, log, *checks)
 
-    menu = WAIT('select: waiting A, E or I')
+    menu = WAIT('select: waiting for A, E or I')
     adam = WAIT('Adam serves')
     eve = WAIT('proc 1: ready session')
     boot('live-adam', SOURCE, menu + 'a' + adam, 'boot profile: compatibility', 'hand-over: live')
@@ -90,14 +90,16 @@ def stock(record):
          'boot profile: modern', 'hand-over: live', 'launch Edit')
     require(record['digest'] == record['blank'], 'live boot wrote target')
     boot('install', SOURCE + NVME, menu + 'e' + eve + '\x01' + x.key('meta_l-spc') + x.key('down') * 2
-         + '\n' + WAIT('Select a blank NVMe disk by number.') + '1e'
-         + WAIT('Install on disk 1 with Eve as default?') + 'y' + WAIT('Installed. Remove live media and reboot.'),
+         + '\n' + WAIT('proc 4: Select a blank NVMe disk by number.') + '1e'
+         + WAIT('proc 4: Install on disk 1 with Eve as default?') + 'y'
+         + WAIT('proc 4: Installed. Remove live media and reboot.'),
          'install: done')
     ad.ci.check(DISK, OUT / 'EFI/TOS/KERNEL.EFI', RAM)
     installed = NVME + ',bootindex=0'
     own = ("the selector's own disk has the layout", 'hand-over: slot A,')
     boot('default', installed, eve, *own, 'boot profile: modern', 'modern: session supervisor /Modern/Session.ELF')
-    boot('alternate', installed, WAIT('any key opens the menu') + ' ' + WAIT('[c] Adam') + 'c' + adam,
+    boot('alternate', installed, WAIT('select: any key opens the menu') + ' '
+         + WAIT('select: menu: [r] Restart') + 'c' + adam,
          *own, 'boot profile: compatibility')
 
 
