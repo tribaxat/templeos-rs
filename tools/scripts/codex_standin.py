@@ -35,7 +35,8 @@ def main():
     replies = {
         'initialize': dict(userAgent='templeos/0.177.3 (test)' if mode != 'version' else 'templeos/0.177.4'),
         'model/list': dict(data=[dict(model=model, inputModalities=['text'],
-                                      supportedReasoningEfforts=[dict(reasoningEffort='medium')])]),
+                                      supportedReasoningEfforts=[dict(reasoningEffort='medium')],
+                                      serviceTiers=[dict(id='default' if mode == 'tier' else 'priority')])]),
         'account/read': dict(account=dict(type='apiKey' if mode == 'api' else 'chatgpt', email='secret-account')),
         'config/read': dict(layers=[dict(name=dict(type='sessionFlags'), config=cfg)]),
         'configRequirements/read': dict(requirements=dict(allowedLoginMethods=['chatgpt'], allowLocal=True)),
@@ -44,6 +45,7 @@ def main():
         'skills/list': dict(data=[dict(skills=[dict(enabled=mode == 'skills')], errors=[])]),
         'thread/start': dict(model='other' if mode == 'model' else model, modelProvider='openai',
                              reasoningEffort='low' if mode == 'effort' else 'medium',
+                             serviceTier=None if mode == 'speed' else 'priority',
                              approvalPolicy='never', sandbox=dict(type='readOnly'),
                              instructionSources=['file'] if mode == 'instructions' else [],
                              thread=dict(id='private-thread', ephemeral=True,
@@ -58,7 +60,7 @@ def main():
             assert p['allowProviderModelFallback'] is False and p['config']['model_reasoning_effort'] == 'medium'
             assert p['ephemeral'] and p['approvalPolicy'] == 'never' and p['sandbox'] == 'read-only'
         if method in ('thread/start', 'turn/start'):
-            assert p['environments'] == [] and p['model'] == model
+            assert p['environments'] == [] and p['model'] == model and p['serviceTier'] == 'priority'
         if method == 'turn/start':
             text = p['input'][0]['text']
             if text == 'early-reroute':

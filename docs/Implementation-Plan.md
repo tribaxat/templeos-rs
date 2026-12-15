@@ -16,7 +16,7 @@ The first release target, the original desktop in QEMU under UEFI, was reached i
 - [x] AD29 (#493) gives Try Eve a temporary RedSea drive C and the [desktop applications](Distribution.md#image-contents). The launcher, file round trip and clean reboot run from the release image alone.
 - [x] AD30 (#494) lets live Eve and Adam [select a blank QEMU NVMe disk and default profile](P7-Install.md). Cancellation and refusal leave the target unchanged.
 
-- [x] AD14 subscription selection (#540). The modern agent can use the [Codex bridge](AD14-Bridge.md) with Astra at medium effort. Stand-in checks cover the guest tool loop. A live subscription exchange needs separate approval.
+- [x] AD14 subscription selection (#540). The modern agent can use the [Codex bridge](AD14-Bridge.md) with Astra at medium effort and Fast speed, the default for new runs (I82c). Stand-in checks cover the guest tool loop. A live subscription exchange needs separate approval.
 
 Phases 0 to 7 and 9 to 11 are done. Phase 8 physical validation waits for Phase 14 QEMU acceptance and driver isolation for the hardware test configuration (D16, D31). The kernel boots under OVMF to the original desktop, compiles all of Adam at boot, and every program of `Apps/` reaches its first screen.
 
