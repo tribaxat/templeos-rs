@@ -860,7 +860,8 @@ enum Grab {
     /// The title bar, held at this offset from the frame's corner.
     Move {
         slot: usize,
-        at: (i64, i64),
+        origin: (i64, i64),
+        moved: bool,
         dx: i64,
         dy: i64,
     },
@@ -2421,11 +2422,14 @@ impl Desk {
     }
 
     fn snap_preview(&self) -> Option<(i64, i64, i64, i64)> {
-        let Grab::Move { slot, at, .. } = self.grab? else {
+        let Grab::Move {
+            slot, moved: true, ..
+        } = self.grab?
+        else {
             return None;
         };
         let win = self.window(slot)?;
-        if self.ptr == at || win.restore.is_some() {
+        if win.restore.is_some() {
             return None;
         }
         let (x, y) = self.ptr;
@@ -2464,9 +2468,8 @@ impl Desk {
         };
         let Some(win) = self.window(slot) else { return };
         let mut saved = win.save_geometry(frame.2 == self.w);
-        if let Some(Grab::Move { at, dx, dy, .. }) = self.grab {
-            // Restore to the start of the drag, not the last movement at the edge.
-            (saved.x, saved.y) = (at.0 - dx, at.1 - dy);
+        if let Some(Grab::Move { origin, .. }) = self.grab {
+            (saved.x, saved.y) = origin;
         }
         if self.set_size(slot, w, h) {
             self.move_to(slot, frame.0, frame.1);
@@ -2663,7 +2666,7 @@ impl Desk {
             }
             Act::Maximise => {
                 if let Some(f) = self.focus
-                    && !matches!(self.grab, Some(Grab::Move { .. }))
+                    && !matches!(self.grab, Some(Grab::Move { .. } | Grab::Resize { .. }))
                 {
                     self.toggle_max(f);
                 }
@@ -2756,6 +2759,15 @@ impl Desk {
         }
     }
 
+    /// A lost mouse cannot confirm a snap. Content still receives its button release.
+    pub fn usb_mouse_detach(&mut self) {
+        if let Some(Grab::Move { slot, .. }) = self.grab {
+            self.click = None;
+            self.cancel_grab(slot);
+        }
+        self.mouse_report(0, 0, 0, 0);
+    }
+
     /// Pointer motion by `(dx, dy)` logical pixels (y grows downwards) with `buttons` held.
     /// A left press on a frame raises and focuses its window and grabs the title bar (move),
     /// an edge (resize: every border, the title bar's top `BORDER` rows and the corner zones,
@@ -2822,6 +2834,7 @@ impl Desk {
             if let Some(win) = self.window(s) {
                 let (lx, ly) = win.local(self.ptr);
                 let (w, h, wx, wy) = (win.w, win.h, win.x, win.y);
+                let origin = win.restore.map_or((wx, wy), |r| (r.x, r.y));
                 let edges = win.edges(self.ptr);
                 let bar = ly < 0 && edges == 0;
                 let close = win.on_close(self.ptr);
@@ -2863,7 +2876,8 @@ impl Desk {
                 } else if bar {
                     Some(Grab::Move {
                         slot: s,
-                        at: self.ptr,
+                        origin,
+                        moved: false,
                         dx: self.ptr.0 - wx,
                         dy: self.ptr.1 - wy,
                     })
@@ -2878,11 +2892,12 @@ impl Desk {
         match self.grab {
             Some(Grab::Move {
                 slot,
-                at,
+                origin,
+                moved,
                 mut dx,
                 dy,
             }) => {
-                if self.ptr != at {
+                if !moved && self.ptr != old && pressed & 1 == 0 {
                     self.click = None;
                     if let Some(win) = self.window(slot)
                         && let Some(r) = win.restore
@@ -2897,8 +2912,14 @@ impl Desk {
                         if let Some(win) = &mut self.wins[slot] {
                             win.restore = None;
                         }
-                        self.grab = Some(Grab::Move { slot, at, dx, dy });
                     }
+                    self.grab = Some(Grab::Move {
+                        slot,
+                        origin,
+                        moved: true,
+                        dx,
+                        dy,
+                    });
                 }
                 // The parent can move by keyboard during a child grab. Only apply
                 // the pointer anchor on axes the pointer actually moved along.
@@ -5892,6 +5913,77 @@ mod tests {
             d.compose(&mut f).unwrap();
             assert_eq!(s.hash(), f.hash(), "scale {scale}");
         }
+    }
+
+    #[test]
+    fn snap_mouse_disconnect() {
+        let (mut d, s) = one_window();
+        to_at(&mut d, (130, 110));
+        d.mouse_report(0, 0, 1, 0);
+        d.mouse_report(-130, 0, 1, 0);
+        assert_eq!(d.snap_preview(), Some(d.side(false)));
+        d.usb_mouse_detach();
+        assert_eq!(d.snap_preview(), None);
+        assert_eq!(geometry(&d, s), (-30, 100, 100, 50));
+        d.mouse_report(60, 0, 0, 0);
+        assert_eq!(geometry(&d, s), (-30, 100, 100, 50));
+        to_at(&mut d, (20, 140));
+        events(&mut d, s);
+        d.mouse_report(0, 0, 1, 0);
+        d.usb_mouse_detach();
+        assert!(matches!(
+            events(&mut d, s).as_slice(),
+            [
+                Event::Pointer { buttons: 1, .. },
+                Event::Pointer { buttons: 0, .. }
+            ]
+        ));
+    }
+
+    #[test]
+    fn snap_return_to_press_edge() {
+        let (mut d, s) = one_window();
+        put(&mut d, s, -30, 100);
+        to_at(&mut d, (0, 110));
+        d.pointer(0, 0, 1);
+        assert_eq!(d.snap_preview(), None);
+        d.pointer(0, 0, 0);
+        assert_eq!(geometry(&d, s), (-30, 100, 100, 50));
+        d.set_time(DOUBLE_MS + 1);
+        d.pointer(0, 0, 1);
+        d.pointer(50, 0, 1);
+        d.pointer(-50, 0, 1);
+        assert_eq!(d.snap_preview(), Some(d.side(false)));
+        d.pointer(0, 0, 0);
+        assert_eq!(geometry(&d, s), (0, 0, 314, 425));
+    }
+
+    #[test]
+    fn snap_resize_owns_geometry() {
+        let (mut d, s) = one_window();
+        d.key(K_LEFT, SUPER);
+        to_at(&mut d, (319, 100));
+        d.pointer(0, 0, 1);
+        d.key(K_UP, SUPER);
+        d.pointer(0, 0, 0);
+        assert_eq!(geometry(&d, s), (0, 0, 314, 425));
+        assert!(!d.window(s).unwrap().maximised());
+        d.key(K_UP, SUPER);
+        assert_eq!(geometry(&d, s), (0, 0, 634, 425));
+        assert!(d.window(s).unwrap().maximised());
+    }
+
+    #[test]
+    fn snap_retile_preserves_floating_origin() {
+        let (mut d, s) = one_window();
+        d.key(K_RIGHT, SUPER);
+        to_at(&mut d, (480, 10));
+        d.pointer(0, 0, 1);
+        d.pointer(-160, -10, 1);
+        d.pointer(0, 0, 0);
+        assert!(d.window(s).unwrap().maximised());
+        d.key(K_UP, SUPER);
+        assert_eq!(geometry(&d, s), (100, 100, 100, 50));
     }
 
     #[test]

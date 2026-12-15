@@ -456,7 +456,9 @@ py -I tools/scripts/test_ad10_text.py
 py -I tools/scripts/test_ad11_windows.py
 # GUI41 USB input in the modern profile (#392, docs/AD11-Windows.md W6): the same two boots in a KERNEL_USB=qemu
 # build on a machine without an i8042, with usb-kbd and usb-mouse on qemu-xhci, so the monitor's keys and mouse
-# reach the desk over USB (same final frame check, 140 s deadline). Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host".
+# reach the desk over USB. Check that unplugging a mouse with a snap preview clears the outline and leaves
+# the window floating. The final frame check and 140 s deadline apply. Exit 2 means not run.
+# TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host".
 py -I tools/scripts/test_gui41_usb.py
 # AD12 desktop shell (#50, docs/AD12-Shell.md): installs onto target/ad12shell/disk.img, then two
 # modern-profile boots of a KERNEL_NVME=qemu kernel on it, at 1280x800 and 1920x1080, without a network

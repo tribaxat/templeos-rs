@@ -179,7 +179,7 @@ impl Pipe {
             let held = self.buttons;
             return match self.kind {
                 hid::Kind::Keyboard => window::usb_detach(self.base, &mut self.typist),
-                hid::Kind::Mouse if held => window::usb_pointer(0, 0, 0, 0),
+                hid::Kind::Mouse if held => window::usb_mouse_detach(),
                 hid::Kind::Mouse => {}
             };
         }

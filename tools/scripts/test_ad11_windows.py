@@ -356,22 +356,30 @@ def judge(log, shot, size, scale, fonts, *, usb=False):
     return fails, None
 
 
-def check_snap(log, size, scale):
-    path = shot_path(size, 'snap')
+def check_outline(size, scale, name, held):
+    path = shot_path(size, name)
     if not os.path.exists(path):
         return ['missing held snap preview']
     w, h, px = ppm(path)
+    if (w, h) != size or len(px) != 3 * w * h:
+        return ['wrong dimensions or truncated snap preview']
     mid, work = w // scale // 2, h // scale - 28
 
     def outlined(x, y):
         start = 3 * scale * (y * w + x)
         return px[start:start + 3].hex() == '5b9bff'  # DARK.focus
 
-    if ((w, h) != size or not outlined(mid - 1, 60) or not outlined(60, work - 1)
+    if (outlined(mid - 1, 60) != held or outlined(60, work - 1) != held
             or outlined(mid, 60) or outlined(60, work)):
-        return ['expected the left half outlined above the panel before release']
+        return [f'{name}: expected left half outline present={held}']
+    return []
+
+
+def check_snap(log, size, scale):
+    fails = check_outline(size, scale, 'snap', True)
+    mid, work = size[0] // scale // 2, size[1] // scale - 28
     half = f'{mid - 6}x{work - 27}'
-    return check_geometry(log, [
+    return fails + check_geometry(log, [
         'win 10 at -20,90 size 120x80', f'win 10 at 0,0 size {half}',
         f'win 10 at {mid},0 size {half}', f'win 10 at 0,0 size {half}',
         f'win 10 at {mid},0 size {mid - 6}x{work // 2 - 27}',

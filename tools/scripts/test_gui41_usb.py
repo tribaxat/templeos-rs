@@ -70,7 +70,10 @@ def replug(size, scale):
         '\x05busy: \n', unplug(size, 'alt-shift-tab', 'detach', 'usbkbd2', 'usbkbd3'),
         ad11.move(-4000, -4000), ad11.move(cx + 40, cy + 12), ad11.mon('mouse_button 1'), '\x01',
         ad11.move(8, 0), '\x01', ad11.move(-8, 0), '\x01',
+        ad11.move(-cx - 40, 0), f'\x05win {C_WIN} at -40,{cy} size 160x100\n',
+        '\x01', ad11.dump(ad11.shot_path(size, 'usb-held')),
         ad11.mon('device_del usbmouse'), '\x05usb: removed port=6\n', ad11.mon('mouse_button 0'),
+        '\x01', ad11.dump(ad11.shot_path(size, 'usb-cancelled')),
     ])
 
 
@@ -114,10 +117,12 @@ def judge(log, shot, size, scale, fonts):
     start, end = log.rfind('usb: hid Keyboard port=5'), log.find('usb: removed port=6')
     moves = re.findall(rf'^win {C_WIN} at [^\r\n]*', log[start:end], re.M) if 0 <= start < end else []
     home = 'win {} at {},{} size 160x100'.format(C_WIN, *ad11.placed(size, scale, 160, 100, C_WIN))
-    if home not in moves[-1:] or all(m == home for m in moves):
+    if home not in moves[1:] or not moves[-1].startswith(f'win {C_WIN} at -40,'):
         fails.append(f'the press did not register: window {C_WIN} logged {moves} before the removal, '
                      f'not a move and {home!r}')
-    if f'win {C_WIN} at ' in log[log.rfind('usb: hid Mouse port=6'):]:
+    for name, held in [('usb-held', True), ('usb-cancelled', False)]:
+        fails += ad11.check_outline(size, scale, name, held)
+    if f'win {C_WIN} at ' in log[end:]:
         fails.append(f"window {C_WIN} moved: the removed mouse's held button was not released")
     fails += [f'the log has {bad!r}' for bad in ('usb: offline', 'usb: hid failed') if bad in log]
     return fails, not_run
@@ -136,7 +141,8 @@ def main():
     for name, display, size, scale, fonts in ad11.CASES:
         shot = os.path.join(OUT, f'{size[0]}x{size[1]}.ppm')
         # The GUI8 dumps the AD11 oracle reads; a stale one must not pass.
-        for path in [shot] + [ad11.shot_path(size, what) for what in ('corner', 'text', 'detach', 'hidden', 'modal', 'menu')]:
+        for path in [shot] + [ad11.shot_path(size, what) for what in (
+                'corner', 'text', 'detach', 'hidden', 'modal', 'menu', 'usb-held', 'usb-cancelled')]:
             if os.path.exists(path):
                 os.remove(path)
         log = run_kernel.run(timeout=140, shot=shot, keys=inputs(size, scale),
