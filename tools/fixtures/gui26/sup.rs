@@ -16,7 +16,7 @@
 //!
 //! The kernel's counts before the rows and after them must be equal, its free frames counted
 //! with this process's own, whose heap keeps page tables. Then it starts the view,
-//! logs the screen's hash once the view has drawn, and waits for it, which never ends.
+//! hashes the screen around each host dump and waits for the view, which never ends.
 #![no_std]
 #![no_main]
 extern crate alloc;
@@ -255,6 +255,15 @@ fn main() -> u32 {
     };
     verdict(b"view", n == 5 && &m[..5] == b"drawn");
     debug(b"screen");
+    // A dump can straddle a panel redraw. The hash after a also starts b's interval.
+    for key in b"ab" {
+        debug(&[b"gui26 dump ", &[*key][..]].concat());
+        if recv(v[2], &mut m) != 1 || m[0] != *key {
+            return 1;
+        }
+        debug(&[b"gui26 ack ", &[*key][..]].concat());
+        debug(b"screen");
+    }
     wait(v[0]); // never returns: the view stays until the host ends the run
     0
 }

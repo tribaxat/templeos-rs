@@ -13,7 +13,7 @@ Usage: py -I tools/scripts/test_gui26_procs.py
 3. Boots the modern profile at the firmware's 1280x800 (scale 1) and with Display.TXT asking for
    1920x1080 (scale 2), TOS_QEMU_ARGS_BASE default "-accel whpx -cpu host". The supervisor runs
    the rows list, totals, confine, malformed, end, force and view, then the view keeps its window
-   open until the run's time is up and the screen is saved. For force (GUI4) the host presses
+   open while the host saves two frames bracketed by guest hashes. For force (GUI4) the host presses
    Alt+F4 on tree's window, waits until it is marked not responding and presses it again.
 The test needs every row's `test gui26.<row> pass`, the culprit's page fault, the end of the
 spinner by the culprit logged, the kernel's counts equal before and after the rows, a screen dump
@@ -42,6 +42,7 @@ OUT = os.path.join(ROOT, 'target', 'gui26procs')
 DISK = 'target/gui26procs/disk.img'
 IMAGES = [('G26Sup.ELF', 'tools/fixtures/gui26/sup.rs'), ('G26Probe.ELF', 'tools/fixtures/gui26/probe.rs')]
 ROWS = ['list', 'totals', 'confine', 'malformed', 'end', 'force', 'view']
+VIEW = 'proc 1: test gui26.view pass'
 # GUI4: once the supervisor logs `force`, tree's window has the focus; Alt+F4 asks it to close, and
 # once it is marked not responding a second Alt+F4 ends it with what it launched.
 KEYS = '\x05proc 1: force\n' + mon('sendkey alt-f4') + '\x05win not responding \n' + mon('sendkey alt-f4')
@@ -77,7 +78,34 @@ def image(probe):
     return path
 
 
-def judge(log, shot, size):
+def check_frame(log, shots, size):
+    """Require a stable interval. Never let another dump excuse corrupt pixels or geometry."""
+    lines = log.replace('\r\n', '\n').split('\n')[:-1]
+    events = [x for x in lines if x == VIEW or x.startswith(('proc 1: gui26 dump ', 'proc 1: gui26 ack ',
+                                                             'win screen hash '))]
+    if VIEW not in events:
+        return ['no completed view']
+    events = events[events.index(VIEW):]
+    if (len(events) != 8 or events[2:4] != ['proc 1: gui26 dump a', 'proc 1: gui26 ack a']
+            or events[5:7] != ['proc 1: gui26 dump b', 'proc 1: gui26 ack b']
+            or not all(re.fullmatch(r'win screen hash [0-9a-f]{16}', x) for x in events[1::3])):
+        return ['missing or out-of-order screen hash or dump acknowledgement']
+    hashes = [x[-16:] for x in events[1::3]]
+    fails = []
+    if hashes[0] != hashes[1] != hashes[2]:
+        fails.append('screen changed across both dumps')
+    for shot, before, after in zip(shots, hashes[:-1], hashes[1:], strict=True):
+        if not os.path.exists(shot):
+            fails.append(f'no screen dump {shot}')
+            continue
+        w, h, px = ppm(shot)
+        actual = f'{fnv(px):016x}'
+        if (w, h) != size or actual not in (before, after):
+            fails.append(f'{shot}: screen {w}x{h} hash {actual}, expected {size} between {before} and {after}')
+    return fails
+
+
+def judge(log, shots, size):
     """(failures, not_run)."""
     lines = log.splitlines()
     if 'refused: CPU lacks' in log:
@@ -103,16 +131,21 @@ def judge(log, shot, size):
         fails.append('every process blocked: the view does not wait on its window')
     if any(x == 'halted' or x.startswith('fault 0x') or 'panic' in x for x in lines):
         fails.append('the kernel halted, panicked or dumped a fault')
-    m = re.findall(r'^win screen hash ([0-9a-f]{16})\r?$', log, re.M)
-    if not m:
-        fails.append('no screen hash')
-    elif not os.path.exists(shot):
-        fails.append('no screen dump')
-    else:
-        w, h, px = ppm(shot)
-        if (w, h) != size or f'{fnv(px):016x}' != m[-1]:
-            fails.append(f'screen {w}x{h} hash {fnv(px):016x}, logged {size} {m[-1]}')
+    fails += check_frame(log, shots, size)
     return fails, None
+
+
+def capture(img, display, shots):
+    keys = KEYS
+    for key, shot in zip('ab', shots, strict=True):
+        if os.path.exists(shot):
+            os.remove(shot)
+        # The supervisor requests a dump only after hashing. Resume and acknowledge
+        # it through the view so the next hash cannot precede this monitor command.
+        keys += f'\x05proc 1: gui26 dump {key}\n' + mon('stop')
+        keys += mon('screendump ' + os.path.abspath(shot).replace(os.sep, '/')) + mon('cont') + key
+    return run_kernel.run(timeout=150, keys=keys, ready=('modern', 1), image=img,
+                          boot_profile=b'modern\n', boot_display=display, finish_after='proc 1: gui26 ack b')
 
 
 def main():
@@ -131,14 +164,11 @@ def main():
     failed = False
     for name, display, size in CASES:
         shutil.copyfile(clean, os.path.join(ROOT, DISK))
-        shot = os.path.join(OUT, f'{size[0]}x{size[1]}.ppm')
-        if os.path.exists(shot):
-            os.remove(shot)
-        log = run_kernel.run(timeout=150, shot=shot, keys=KEYS, ready=('modern', 1), image=img,
-                             boot_profile=b'modern\n', boot_display=display)
+        shots = [os.path.join(OUT, f'{size[0]}x{size[1]}-{key}.ppm') for key in 'ab']
+        log = capture(img, display, shots)
         with open(os.path.join(OUT, f'serial-{size[0]}.log'), 'w', newline='\n') as f:
             f.write(log)
-        fails, not_run = judge(log, shot, size)
+        fails, not_run = judge(log, shots, size)
         if not_run:
             print(f'not run: {not_run}')
             return 2
