@@ -20,10 +20,12 @@ debugger on the desktop: Dbg and G, a fault and Exit, a breakpoint, a single ste
 import os
 import re
 import sys
+from functools import partial
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I drops the script directory from sys.path
 import run_kernel   # noqa: E402
 import guest_events  # noqa: E402
+import verification  # noqa: E402
 
 # Steps 3.1 to 3.9, which every build reaches.
 BRING_UP = ['TempleOS kernel started', 'serial log ready', 'frame buffer: ', 'memory map: ', 'ACPI root pointer: 0x',
@@ -98,9 +100,9 @@ if SMP:
     MACHINES = [m for m in MACHINES if m[0] != '-smp 4']
 
 
-def boot(name, qemu_args, fault, steps=None):
-    os.environ['TOS_QEMU_ARGS'], os.environ['KERNEL_FAULT'] = (qemu_args + SMP).strip(), fault
-    log = run_kernel.run(150, keys=KEYS, batch=None if fault else plain, ps2_flow=not fault and steps is None)
+def boot(name, qemu_args, fault, steps=None, record=None):
+    log = run_kernel.run(150, keys=KEYS, batch=None if fault else plain, ps2_flow=not fault and steps is None,
+                         qemu_args=(qemu_args + SMP).strip(), record=record)
     if steps is not None:
         check(name, log, steps)
     elif fault == 'throw':
@@ -130,15 +132,47 @@ def boot(name, qemu_args, fault, steps=None):
 plain = {}
 
 
-def machine(args, steps):
-    log = boot(args, args, '', steps)
+def machine(args, steps, record=None):
+    log = boot(args, args, '', steps, record)
     if args == '-m 5120':
         number(args, log, r'data pool (\d+) MB', 2048, 4096)   # the RAM above 4 GB is in the heap
     if args == '-machine q35' and 'PCI Express Some(' not in log:
         fail(args, log, 'q35 has an MCFG table, which the kernel did not find')
 
 
+def jobs(record):
+    check('jobs', run_kernel.run(120, keys=None, test=os.path.join(run_kernel.HERE, 'test_jobs.HC'),
+                                 batch=plain, qemu_args=SMP.strip(), record=record), JOBS)
+    print('ok   jobs')
+
+
+def debugger(record):
+    log = run_kernel.run(150, keys=DBG_KEYS, batch=plain, qemu_args='-accel whpx' + SMP, record=record)
+    pos = 0
+    for step in DBG:
+        at = log.find(step, pos)
+        if at < 0:
+            fail('debugger', log, f'{step!r} is missing or out of order')
+        pos = at + len(step)
+    print('ok   debugger')
+
+
+def full(schedule):
+    lanes = verification.capacity()
+    try:
+        for fault in sorted(FAULTS) + ['throw']:
+            os.environ['KERNEL_FAULT'] = fault
+            name = f'fault {fault}'
+            schedule.run(name, partial(boot, name, '', fault, None))
+    finally:
+        os.environ['KERNEL_FAULT'] = ''
+    cases = [(args, partial(machine, args, steps)) for args, steps in MACHINES]
+    schedule.independent(cases + [('jobs', jobs), ('debugger', debugger)], lanes)
+    print('kernel boot ok')
+
+
 if __name__ == '__main__':
+    os.environ['KERNEL_FAULT'] = ''
     if sys.argv[1:] == ['--smoke']:
         boot('WHPX smoke', '-accel whpx', '')
         sys.exit(0)
@@ -157,20 +191,4 @@ if __name__ == '__main__':
     if sys.argv[1:]:
         sys.exit(__doc__)
 
-    for fault in sorted(FAULTS) + ['throw']:
-        boot(f'fault {fault}', '', fault)
-    for args, steps in MACHINES:
-        machine(args, steps)
-    os.environ['TOS_QEMU_ARGS'], os.environ['KERNEL_FAULT'] = SMP.strip(), ''
-    check('jobs', run_kernel.run(120, keys=None, test=os.path.join(run_kernel.HERE, 'test_jobs.HC'), batch=plain), JOBS)
-    print('ok   jobs')
-    os.environ['TOS_QEMU_ARGS'] = '-accel whpx' + SMP
-    log = run_kernel.run(150, keys=DBG_KEYS, batch=plain)
-    pos = 0
-    for step in DBG:
-        at = log.find(step, pos)
-        if at < 0:
-            fail('debugger', log, f'{step!r} is missing or out of order')
-        pos = at + len(step)
-    print('ok   debugger')
-    print('kernel boot ok')
+    full(verification.Schedule(run_kernel.ROOT))
