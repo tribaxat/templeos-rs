@@ -3,10 +3,10 @@ import json
 import os
 import shutil
 import subprocess
-import tempfile
-from unittest.mock import patch
-from pathlib import Path
 import sys
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_ad20_release as x
@@ -29,6 +29,8 @@ WAIT = lambda line: '\x05' + line + '\n'
 
 
 def identity():
+    require(DISK.is_file() and not DISK.is_symlink() and DISK.resolve() == ROOT / DISK,
+            'expected a local disposable NVMe file')
     st = DISK.stat()
     return [st.st_dev, st.st_ino, st.st_size]
 
@@ -38,7 +40,9 @@ def capture(name):
 
 
 def save(record):
-    (OUT / 'chain.json').write_text(json.dumps(record, indent=2) + '\n', newline='\n')
+    tmp = OUT / 'chain.tmp'
+    tmp.write_text(json.dumps(record, indent=2) + '\n', newline='\n')
+    tmp.replace(OUT / 'chain.json')
 
 
 STOCK = ['stock-' + s for s in ('live-adam', 'live-eve', 'install', 'default', 'alternate')]
@@ -52,7 +56,15 @@ def check_order(record):
     steps = record['steps']
     require([s['stage'] for s in steps] == ORDER[:len(steps)], 'missing or reordered stage')
     digest = record['blank']
-    for step in steps:
+    for i, stage in enumerate(ORDER):
+        for attempt in record.get('diagnostics', {}).get(stage, []):
+            require(attempt['before'] == digest, 'lost disk before diagnostic')
+            digest = attempt['after']
+            for path, sha in attempt['files'].items():
+                require(ad.sha(path) == sha, 'missing diagnostic')
+        if i == len(steps):
+            break
+        step = steps[i]
         require(step['before'] == digest and step['files'], 'unlinked disk or missing evidence')
         name = step['stage']
         if name in AD20 and not name.startswith('update-'):
@@ -79,7 +91,9 @@ def check_boot(stage, data, serial):
     else:
         expected = BASE + NVME
     result = data['result']
-    require(extra == expected.split() and result['serial_sha256'] == ad.sha(serial)
+    drives = [s for s in data['qemu']['args'] if s.startswith('file=') and 'id=' in s]
+    require(extra == expected.split() and drives == [s for s in extra if s.startswith('file=')]
+            and result['serial_sha256'] == ad.sha(serial)
             and not result['timed_out'] and data['build']['profile'] == 'release', f'{stage} manifest mismatch')
 
 
@@ -94,7 +108,8 @@ def check_files(row):
         manifest, serial = run / 'run.json', OUT / (stage + '.log')
         require(manifest in files and serial in files, 'missing run proof')
         data = json.loads(manifest.read_bytes())
-        require(data['id'] == run.name and data['source']['head'], 'wrong run')
+        require(data['id'] == run.name and data['source']['head']
+                and ad.sha(run / 'serial.log') == files[serial], 'wrong run')
         check_boot(stage, data, serial)
         if stage in STOCK + GUI:
             require(OUT / (stage + '.ppm') in files, 'missing screen')
@@ -102,6 +117,10 @@ def check_files(row):
             log = serial.read_text(encoding='latin-1')
             require('nvme: sdk: 1 of 1 partitions mounted read-only' in log
                     and 'location remote' not in log and 'RBuild' not in log, 'local build proof missing')
+            if stage in ('create', 'fault'):
+                screen = OUT / ('created.ppm' if stage == 'create' else 'repaired.ppm')
+                require(ppm(screen)[:2] == (1280, 800), 'missing scripted screen')
+                require('Build location: Local - rustc.wasm and wild.wasm' in log, 'missing toolchain proof')
     for path, digest in files.items():
         require(path.is_file() and ad.sha(path) == digest, f'missing or changed evidence {path}')
 
@@ -111,11 +130,18 @@ def check_disk(record):
 
 
 def verify(record):
-    check_order(record)
     check_disk(record)
-    require(ad.sha(media.OUTPUT) == record['medium'] and ad.sha(SDK) == record['sdk'], 'input changed')
+    require(ad.run_kernel.sha256(media.OUTPUT) == record['medium']
+            and ad.run_kernel.sha256(SDK) == record['sdk'], 'input changed')
+    check_evidence(record)
+
+
+def check_evidence(record):
+    check_order(record)
     for row in record['steps']:
         check_files(row)
+    for name, digest in record.get('payloads', {}).items():
+        require(ad.sha(OUT / name) == digest, f'changed payload {name}')
 
 
 def record_boot(record, stage, before, log, *checks):
@@ -368,6 +394,9 @@ def gui_keys(stage, apps):
 def desktop(record):
     if record['steps'][-1]['stage'] == 'offline':
         verify(record)
+        record['payloads'] = {name: ad.sha(OUT / name) for name in (
+            'EFI/TOS/KERNEL.EFI', 'EFI/BOOT/BOOTX64.EFI', 'TempleOS.IMG', 'Bad.IMG',
+            'created.ppm', 'repaired.ppm', 'Find.XFILE')}
         # The terminal's colour input is data, not an alternate terminal binary.
         test = OUT / 'Colour.HC'
         test.write_text('U8 *t=StrNew("![32mGREENREADY![0m plain\\n");\n'
@@ -388,17 +417,36 @@ def desktop(record):
         before = ad.smoke_runs()
         os.environ.update(x.NET)
         keys = '\x01' + gui_keys(stage, apps) + capture(stage) + x.quit_vm
-        log = ad.run_kernel.run(timeout=150, esp=False, ready=('proc 1: ready session', 1),
-                                qemu_args=BASE + NVME + ',bootindex=0', keys=keys)
-        require('shell apps: ' + ' '.join(apps) in log.splitlines(), 'unexpected launcher')
-        inspect_bytes(stage)
-        w, h, px = ppm(OUT / (stage + '.ppm'))
-        require((w, h) == (1280, 800), 'wrong desktop size')
-        if stage == 'terminal':
-            require(b'\x70\xdb\xa0' in px, 'missing green SGR output')
-        if stage == 'tasks':
-            require(log.index('tasks end 4 cancelled') < log.index('proc 4 ended by proc 5'), 'premature kill')
-        record_boot(record, stage, before, log, 'select: starting slot A', 'proc 1: ready session')
+        try:
+            log = ad.run_kernel.run(timeout=150, esp=False, ready=('proc 1: ready session', 1),
+                                    qemu_args=BASE + NVME + ',bootindex=0', keys=keys)
+            require('shell apps: ' + ' '.join(apps) in log.splitlines(), 'unexpected launcher')
+            inspect_bytes(stage)
+            w, h, px = ppm(OUT / (stage + '.ppm'))
+            require((w, h) == (1280, 800), 'wrong desktop size')
+            if stage == 'terminal':
+                require(b'\x70\xdb\xa0' in px, 'missing green SGR output')
+            if stage == 'tasks':
+                require(log.index('tasks end 4 cancelled') < log.index('proc 4 ended by proc 5'), 'premature kill')
+            record_boot(record, stage, before, log, 'select: starting slot A', 'proc 1: ready session')
+        except (SystemExit, ValueError, FileNotFoundError) as exc:
+            # A failed boot can change history or provision packages. Keep both
+            # digests and its own serial/manifest. It cannot advance the stage.
+            run, = ad.smoke_runs() - before
+            manifest = run / 'run.json'
+            data = json.loads(manifest.read_bytes())
+            require(identity() == record['disk'] and data['qemu']['extra'] ==
+                    (BASE + NVME + ',bootindex=0').split(), 'lost desktop continuity')
+            paths = [manifest, run / 'serial.log']
+            shot = OUT / (stage + '.ppm')
+            if shot.is_file():
+                paths.append(shot.rename(run / 'diagnostic.ppm'))
+            attempt = dict(run=run.name, error=str(exc), before=record['digest'], after=ad.run_kernel.sha256(DISK),
+                           files={str(p): ad.sha(p) for p in paths})
+            record.setdefault('diagnostics', {}).setdefault(stage, []).append(attempt)
+            record['digest'] = attempt['after']
+            save(record)
+            raise
 
 
 def controls():
@@ -444,16 +492,22 @@ def controls():
 def main():
     os.chdir(ROOT)
     controls()
-    if sys.argv[1:] == ['--check']:
-        return
     x.OUT = OUT
     ad.OUT = ad.ad15.OUT = str(OUT)
     ad.ad19.DISK = ad.ad15.DISK = ad.DISK = x.DISK = DISK.as_posix()
     ad.DRIVE = ad.DRIVE.replace('target/ad20/disk.img', x.DISK)
+    if sys.argv[1:] == ['--check']:
+        if (OUT / 'chain.json').is_file():
+            record = json.loads((OUT / 'chain.json').read_bytes())
+            check_evidence(record)
+            print(f"validated {len(record['steps'])} recorded steps, disk not checked")
+        return
     for name in list(os.environ):
         if name.startswith('KERNEL_'):
             del os.environ[name]
     os.environ['TOS_RELEASE'] = '1'
+    # run_kernel normally prunes after twenty boots, shorter than this chain.
+    os.environ['TOS_RUNS_KEEP'] = str(max(64, int(os.environ.get('TOS_RUNS_KEEP') or 20)))
     if sys.argv[1:] == ['--resume']:
         record = json.loads((OUT / 'chain.json').read_bytes())
         verify(record)
@@ -462,7 +516,7 @@ def main():
         OUT.mkdir()
         with DISK.open('xb') as disk:
             disk.truncate(512 << 20)
-        blank = ad.sha(DISK)
+        blank = ad.run_kernel.sha256(DISK)
         record = dict(revision=ad.git('rev-parse', 'HEAD'), disk=identity(), blank=blank, digest=blank,
                       medium=ad.sha(media.OUTPUT), sdk=ad.sha(SDK), steps=[])
         save(record)
@@ -473,6 +527,9 @@ def main():
         product(record)
     desktop(record)
     verify(record)
+    require(len(record['steps']) == len(ORDER), 'incomplete preview')
+    check_model(record)
+    inspect_bytes('read-settings')
     print('test_eve_preview: ok')
 
 
