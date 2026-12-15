@@ -80,6 +80,8 @@ One writer holds the checkout lock. An atomic journal records a pending operatio
 
 The harness trusts the local host. It checks file identity and bytes on one open handle before launch and after return. It checks again between the slot write and boot record update. Another process with host write access could ignore the lock and modify the same file during QEMU execution, or swap and restore a path between checks. The journal cannot attribute such writes or defend against a host that replaces the verifier.
 
+After the recorded run, host checks added exclusive allocation of the run directory before preparation and repeated input checks at launch, slot handoff and stage acceptance. The installer report must match the GPT layout, ESP files, slot A stamp and payloads, empty slot B, initial boot record, RedSea volume and clear journal. A disposable fixture replayed the archived installer handoff with an intact input set, a mismatched release digest and a stale capture. Separate host controls changed the medium and SDK bytes and removed individual report lines. Resume coverage at `seed` and `update-1` used committed and pending host checkpoints. The 22-boot run proceeded without intentional interruptions.
+
 The earlier run is archived under `target/preview-8c775c96/` with manifest SHA-256 `2b33f8270ebb410dffdcc75e0800292088d4138564436acd8ebe5db0c96e3131`. Its fault-stage server list was lost after the old checker misread quoted SDK documentation. The guest transcript remains diagnostic evidence only. The new run started from a separate blank image and needed no retries.
 
 ## Installed release session

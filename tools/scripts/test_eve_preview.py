@@ -1,4 +1,5 @@
 """#641. Follow one disposable NVMe from the live selector through installed Eve."""
+import datetime
 import hashlib
 import json
 import re
@@ -130,6 +131,26 @@ def run_dir(name):
     return local(RUNS / name, True)
 
 
+def unused(path):
+    require(not os.path.lexists(local(path)), f'pre-existing output {path}')
+
+
+def reserve_run(stamp=None):
+    # Reserve the run root, not just its ESP leaf. An existing root can
+    # contain redirected source.diff, run.json or serial.log destinations.
+    local(RUNS, True).mkdir(exist_ok=True)
+    stamp = stamp or datetime.datetime.now().strftime('%Y%m%d-%H%M%S')
+    for index in range(1000):
+        run = run_dir(f'{stamp}-{os.getpid()}-{index}')
+        try:
+            run.mkdir()
+        except FileExistsError:
+            continue
+        (run / 'esp/EFI/BOOT').mkdir(parents=True)
+        return run
+    raise SystemExit('no fresh preview run directory')
+
+
 def profile(port):
     require(type(port) is int and 0 < port < 65536, 'invalid port')
     return f'model 10.0.2.2 {port} tls.test {ad.ad15.MODEL}\n'
@@ -161,6 +182,17 @@ def source(revision):
 
 def inputs():
     return hashes([media.OUTPUT.relative_to(ROOT), SDK, *(OUT / p for p in STOCK_FILES)])
+
+
+def check_inputs(record, row):
+    require(inputs() == record['inputs'], 'release or SDK changed at handoff')
+    if row['stage'] in WRITES:
+        require(hashes(slot_files(row['stage'])) == row['files'], 'slot inputs changed at handoff')
+    # Later payloads reuse the network kernel built for the first slot.
+    if len(record['steps']) > ORDER.index(SLOT):
+        kernel = OUT / 'K.efi'
+        expected = record['steps'][ORDER.index(SLOT)]['files'][kernel.as_posix()]
+        require(HASH(local(kernel)) == expected, 'changed release kernel')
 
 
 def screens(stage):
@@ -289,9 +321,9 @@ def setup_env(stage):
     return env
 
 
-def check_manifest(record, stage, run, data):
+def check_prepared(record, stage, run, data):
     rk = ad.run_kernel
-    src, build, result = data['source'], data['build'], data['result']
+    src, build = data['source'], data['build']
     diff = local(run / 'source.diff')
     require(src['head'] == record['revision'] and src['dirty'] is False and src['status'] == []
             and diff.stat().st_size == 0 and src['diff_sha256'] == HASH(diff), 'unapproved source')
@@ -314,14 +346,19 @@ def check_manifest(record, stage, run, data):
                 and script.read_bytes() == b'\x01Test\n' + local(test).read_bytes(), 'wrong seed')
     else:
         require('test' not in data, 'unexpected test program')
-    keys = keys_for(stage)
+    require(data['keys'] == keys_for(stage), 'wrong input sequence')
     ready = ['select', 0] if stage in STOCK else ['prompt', 2] if stage in SEEDS else ['proc 1: ready session', 1]
     timeout = 120 if stage in TRIAL else 450 if stage in AD20 else 180
     require(data['ready'] == ready and data['timeout'] == timeout
             and data['install_selector']['sha256'] == HASH(local(run / 'esp/EFI/TOS/SELECT.EFI')),
             'wrong readiness, timeout or selector')
+
+
+def check_manifest(record, stage, run, data):
+    check_prepared(record, stage, run, data)
+    result, keys = data['result'], data['keys']
     serial = local(run / 'serial.log')
-    require(data['keys'] == keys and result['keys_typed'] is (keys is not None)
+    require(result['keys_typed'] is (keys is not None)
             and type(result['qemu_exit']) is int and result['qemu_exit'] == int(keys is None)
             and result['timed_out'] is False and 'failed_stage' not in result and 'error' not in result
             and result['serial_sha256'] == HASH(serial) and result['serial_bytes'] == serial.stat().st_size,
@@ -464,6 +501,32 @@ def readback():
         return state, slots
 
 
+def installer_report(text, stamp, slot):
+    parts = ad.ci.layout(SIZE // ad.ci.BLK)
+    _, ds, de = parts[4]
+    _, js, je = parts[5]
+    selector, kernel = OUT / STOCK_FILES[0], OUT / STOCK_FILES[1]
+    lines = text.splitlines()
+    expected = [
+        f'gpt ok: {parts}',
+        f"EFI/BOOT/BOOTX64.EFI: {selector.stat().st_size} bytes sha256={HASH(selector)}, "
+        "identical to the source's EFI/BOOT/BOOTX64.EFI",
+        'TEMPLEOS.IMG: absent',
+        *(f'{name}: {(OUT / src).stat().st_size} bytes, identical to the source {src}'
+          for name, src in zip(('PROFILE TXT', 'FONTS/SANS    TTF', 'FONTS/MONO    TTF'), STOCK_FILES[2:5])),
+        f'slot A ok: stamp {stamp:#018x}, kernel {kernel.stat().st_size} bytes {slot[0]}, '
+        f'image {RAM.stat().st_size} bytes {slot[1]}',
+        'slot B ok: no header',
+        'record ok: copy 0 sequence 1, A active and confirmed with its stamp, no trial; copy 1 zero',
+        f'journal ok: blocks {js} to {je}, header clear',
+        'install check ok',
+    ]
+    require(len(lines) == len(expected) + 1 and lines[:-3] + lines[-2:] == expected
+            and re.fullmatch(rf'data RedSea ok: drv_offset={ds} sects={de - ds + 1} '
+                             r'root=[1-9][0-9]* bitmap=[1-9][0-9]*', lines[-3]),
+            'incomplete or contradictory installer readback')
+
+
 def check_state(row, previous):
     stage, state, slots = row['stage'], row['state'], row['slots']
     if stage == 'stock-install':
@@ -472,7 +535,7 @@ def check_state(row, previous):
         manifest = ad.ci.manifest(kernel.read_bytes(), image.read_bytes())
         expected_slots = {'a': [HASH(kernel), HASH(image), hashlib.sha256(manifest).hexdigest(),
                                 hashlib.sha256(b'').hexdigest()]}
-        require('install check ok' in local(OUT / 'install-check.txt').read_text(), 'missing installer check')
+        installer_report(local(OUT / 'install-check.txt').read_text(), state['stamp_a'], expected_slots['a'])
     else:
         expected, expected_slots = previous['state'].copy(), previous['slots'].copy()
         if stage in WRITES:
@@ -568,6 +631,10 @@ def desktop_image():
 
 def prepare_slot(stage):
     kernel, image, manifest, signature = slot_files(stage)
+    if stage == SLOT:
+        unused(kernel)
+    for path in (image, manifest, signature):
+        unused(path)
     if stage == 'arm-b':
         image.write_bytes(ad.mkimage.build_image([os.environ['TOS_TREE'], str(ROOT / 'patches')]))
         with tempfile.TemporaryDirectory() as tmp:
@@ -594,11 +661,13 @@ def write_slot(record, row):
     files = slot_files(stage)
     row['files'] = hashes(files)
     safe_tree()
+    check_inputs(record, row)
     check_disk(record, row['before'])
     ad.ci.write_slot(DISK, letter, *files)
     row['written'] = after_write(record)
     save(dict(record, pending=row))
     _, nxt, _ = ad.ad19.state()
+    check_inputs(record, row)
     check_disk(record, row['written'])
     ad.ci.write_record(DISK, nxt, args + [f'stamp_{letter}=slot'])
     row['after'] = after_write(record)
@@ -639,8 +708,26 @@ def inspect_disk(stage, port):
             return actual
 
 
+def check_launch(record, row, run):
+    stage = row['stage']
+    for path in [run / 'serial.log', *screens(stage)]:
+        unused(path)
+    prepared = json.loads(local(run / 'run.json').read_bytes())
+    check_prepared(record, stage, run, prepared)
+    require(HASH(local(run / 'ovmf-vars.fd')) == prepared['firmware']['vars_sha256'], 'wrong OVMF input')
+    check_inputs(record, row)
+    check_disk(record, row['before'])
+
+
 def boot(record, row, server):
     stage = row['stage']
+    run = reserve_run()
+    for path in artifacts(stage, run):
+        unused(path)
+    local(RUNS / '.lock')
+    cache = local(Path(ad.run_kernel.IMAGE).relative_to(ROOT))
+    if stage not in STOCK and (not cache.exists() or os.environ.get('TOS_IMAGE') == 'new'):
+        unused(Path(f'{cache}.{os.getpid()}'))
     for name in list(os.environ):
         if name.startswith('KERNEL_') or name == 'TOS_DEBUGKEY_TRACE':
             del os.environ[name]
@@ -651,6 +738,7 @@ def boot(record, row, server):
     elif stage in SEEDS:
         seed_script(stage, record['port'])
         options.update(test=str(OUT / (stage.title() + '.HC')), esp=True, ready=('prompt', 2))
+        seed_digest = HASH(options['test'])
     elif stage in AD20:
         options.update(timeout=120 if stage in TRIAL else 450)
     # run_kernel builds before spawning. Guard the actual QEMU handoff, after
@@ -660,20 +748,24 @@ def boot(record, row, server):
 
     def launch(args, *a, **kw):
         if isinstance(args, list) and args and args[0] == os.path.join(ad.run_kernel.QEMU_DIR, 'qemu-system-x86_64'):
-            run = run_dir(Path(info['run']).name)
             require(info['run'] == run.as_posix() and args == qemu(stage, run) and 'run' not in row, 'wrong launch')
             row['run'] = run.name
             source(record['revision'])
             safe_tree()
-            require(all(not os.path.lexists(p) for p in screens(stage)), 'pre-existing capture')
-            check_disk(record, row['before'])
+            if stage in SEEDS:
+                require(HASH(local(options['test'])) == seed_digest, 'changed seed before launch')
+            check_launch(record, row, run)
         return popen(args, *a, **kw)
 
     start = len(server.log) if server else 0
-    with patch.object(subprocess, 'Popen', launch), patch.object(ad.run_kernel, 'retain', lambda run: None):
+    with (patch.object(ad.run_kernel, 'new_run_dir', return_value=run.as_posix()),
+          patch.object(subprocess, 'Popen', launch), patch.object(ad.run_kernel, 'retain', lambda run: None)):
         ad.run_kernel.run(record=info, qemu_args=boot_args(stage), **options)
     row['after'] = after_write(record)
-    run = run_dir(row['run'])
+    require(row.get('run') == run.name, 'missing guarded QEMU launch')
+    check_inputs(record, row)
+    if stage in SEEDS:
+        require(HASH(local(options['test'])) == seed_digest, 'changed seed during boot')
     if stage in AD20 and stage not in TRIAL:
         row['host'] = [list(event) for event in server.log[start:]]
     safe_tree()
@@ -682,6 +774,7 @@ def boot(record, row, server):
         with local(OUT / 'install-check.txt').open('x', newline='\n') as report, redirect_stdout(report):
             ad.ci.check(DISK, OUT / 'EFI/TOS/KERNEL.EFI', RAM)
     if stage == 'create':
+        unused(OUT / 'Find.XFILE')
         require(not ad.check_package(x.DISK), 'export mismatch')
     row['files'] = hashes(artifacts(stage, run))
 
@@ -712,6 +805,7 @@ def advance(record, stage, server):
         if actual:
             row['bytes'] = actual
     check_row(record, row, record['steps'][-1] if record['steps'] else None)
+    check_inputs(record, row)
     check_disk(record, row['after'])
     record['steps'].append(row)
     checkpoint(record)
@@ -721,18 +815,21 @@ def advance(record, stage, server):
 
 def fresh(revision, port):
     OUT.mkdir()
+    attached = hashes([media.OUTPUT.relative_to(ROOT), SDK])
     with local(media.OUTPUT.relative_to(ROOT)).open('rb') as f:
         find = ad.ci.fat_read(f, 2048)
         for path in STOCK_FILES:
             dest = OUT / path
             dest.parent.mkdir(exist_ok=True, parents=True)
-            dest.write_bytes(find([f'{p.stem:8}{p.suffix[1:]:3}'.encode()
-                                   for p in map(Path, path.upper().split('/'))]))
+            with local(dest).open('xb') as f_out:
+                f_out.write(find([f'{p.stem:8}{p.suffix[1:]:3}'.encode()
+                                  for p in map(Path, path.upper().split('/'))]))
     with local(DISK).open('xb') as disk:
         disk.truncate(SIZE)
     identity, digest = snapshot()
     require(digest == BLANK, 'nonblank target')
     record = dict(revision=revision, disk=identity, inputs=inputs(), port=port, steps=[])
+    require(attached.items() <= record['inputs'].items(), 'changed release or SDK during preparation')
     save(record)
     return record
 
@@ -767,6 +864,32 @@ def controls():
         reject(local, alias)
         reject(local, root / '..' / 'escape')
         reject(run_dir, '../outside')
+        with patch.dict(globals(), RUNS=root / 'runs'):
+            stamp = '20000101-000000'
+            occupied = RUNS / f'{stamp}-{os.getpid()}-0'
+            occupied.mkdir(parents=True)
+            os.link(disk, occupied / 'run.json')
+            fresh_run = reserve_run(stamp)
+            require(fresh_run.name == f'{stamp}-{os.getpid()}-1' and (fresh_run / 'esp/EFI/BOOT').is_dir(),
+                    'reused an occupied run directory')
+            require(not (occupied / 'esp').exists() and disk.read_bytes() == b'blank', 'touched occupied run')
+            unused(fresh_run / 'serial.log')
+            (fresh_run / 'serial.log').write_bytes(b'stale')
+            reject(unused, fresh_run / 'serial.log')
+            reject(unused, occupied / 'run.json')
+        medium, sdk = root / 'release.img', root / 'sdk.img'
+        with (patch.dict(globals(), SDK=sdk, OUT=root, STOCK_FILES=()),
+              patch.object(media, 'OUTPUT', ROOT / medium)):
+            medium.write_bytes(b'release')
+            sdk.write_bytes(b'sdk')
+            record = dict(inputs=inputs(), steps=[])
+            for path, stage in [(medium, 'stock-install'), (sdk, 'create')]:
+                original = path.read_bytes()
+                check_inputs(record, dict(stage=stage))
+                path.write_bytes(b'X' * len(original))
+                reject(check_inputs, record, dict(stage=stage))
+                path.write_bytes(original)
+                check_inputs(record, dict(stage=stage))
     for name in ('seed', 'update-1'):
         steps = [dict(stage=s, before=BLANK, after=BLANK) for s in ORDER[:ORDER.index(name) + 1]]
         r = dict(revision='0' * 40, disk=[1, 2, SIZE], inputs={}, steps=steps, port=1)
@@ -778,6 +901,39 @@ def controls():
         reject(checkpoint, dict(r, steps=[dict(steps[0], before='changed'), *steps[1:]]))
     require(healthy('proc 1: panel agent agent | the panic handler') and not healthy('kernel panic'), 'panic')
     print('preview controls passed')
+
+
+def handoff_control(record, row):
+    # Replay the prepared installer handoff in a private run directory.
+    # The original serial, captures, and writable NVMe are never opened here.
+    original = run_dir(row['run'])
+    with tempfile.TemporaryDirectory(dir='target') as tmp:
+        root = Path(tmp).resolve().relative_to(ROOT)
+        run = root / original.name
+        run.mkdir()
+        for name in ('source.diff', 'esp/EFI/BOOT/BOOTX64.EFI', 'esp/EFI/TOS/SELECT.EFI', 'esp/TempleOS.IMG'):
+            dest = run / name
+            dest.parent.mkdir(exist_ok=True, parents=True)
+            shutil.copyfile(local(original / name), dest)
+        shutil.copyfile(ad.run_kernel.VARS_TEMPLATE, run / 'ovmf-vars.fd')
+        data = json.loads((original / 'run.json').read_bytes())
+        data['dir'] = run.as_posix()
+        data['qemu']['args'] = qemu(row['stage'], run)
+        data.pop('result')
+        (run / 'run.json').write_text(json.dumps(data), newline='\n')
+        disk = root / 'fixture.img'
+        disk.write_bytes(b'blank')
+        screen = root / 'install.ppm'
+        with patch.dict(globals(), DISK=disk, screens=lambda stage: [screen]):
+            identity, digest = snapshot()
+            fixture = dict(record, disk=identity, steps=[])
+            step = dict(row, before=digest)
+            check_launch(fixture, step, run)
+            changed = dict(record['inputs'])
+            changed[media.OUTPUT.relative_to(ROOT).as_posix()] = '0' * 64
+            reject(check_launch, dict(fixture, inputs=changed), step, run)
+            screen.touch()
+            reject(check_launch, fixture, step, run)
 
 
 def evidence_controls(record):
@@ -811,9 +967,19 @@ def evidence_controls(record):
         truncated[field] = truncated[field][:-1]
         reject(check_row, record, dict(saved, bytes=truncated), rows['reopen'])
     reject(check_row, record, dict(saved, bytes=rows['terminal']['bytes']), rows['reopen'])
+    install = rows['stock-install']
+    handoff_control(record, install)
+    report = (OUT / 'install-check.txt').read_text()
+    args = install['state']['stamp_a'], install['slots']['a']
+    installer_report(report, *args)
+    reject(installer_report, 'install check ok\n', *args)
+    for line in report.splitlines(keepends=True):
+        reject(installer_report, report.replace(line, ''), *args)
+    reject(installer_report, report.replace('header clear', 'header dirty'), *args)
+    reject(installer_report, report, args[0] + 1, args[1])
     bad = deepcopy(record)
     bad['inputs'].pop(RAM.as_posix())
-    require(bad['inputs'] != inputs(), 'missing release image')
+    reject(check_inputs, bad, install)
     reject(outcome, record, row, 'boot profile: modern')
     for stage in ('seed', 'update-1'):
         prefix = dict(record, steps=record['steps'][:ORDER.index(stage) + 1])
