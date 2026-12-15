@@ -121,6 +121,8 @@ pub enum Act {
     Keys,
     Screenshot,
     WindowShot,
+    /// Queues a launch of the task manager `TASKS` (GUI27).
+    TaskManager,
 }
 
 impl Act {
@@ -145,6 +147,7 @@ impl Act {
             Act::Keys => b"Show or hide this list",
             Act::Screenshot => b"Save screen",
             Act::WindowShot => b"Save focused window",
+            Act::TaskManager => b"Open the task manager",
         }
     }
 }
@@ -207,6 +210,7 @@ pub const GLOBAL_KEYS: &[(u32, u32, Act)] = &[
     (SUPER, 0x6B, Act::Keys), // Super+K
     (0, K_PRINT, Act::Screenshot),
     (ALT, K_PRINT, Act::WindowShot),
+    (CTRL | SHIFT, 0x1B, Act::TaskManager),
 ];
 
 /// The panel's height at the bottom of the screen.
@@ -283,6 +287,9 @@ const HEADER: i64 = 22;
 const AGENT_BOX: (i64, i64) = (260, 92);
 /// The installed agent panel (AD15, docs/AD15-Agent.md): `Agent` queues its launch.
 pub const AGENT_PANEL: &[u8] = b"AgentPanel";
+/// The installed task manager (GUI27): Ctrl+Shift+Esc queues its launch; the launcher does not
+/// list it, so it takes none of the `APPS_MAX` rows.
+pub const TASKS: &[u8] = b"Tasks";
 /// The agent area's text while the panel is not installed (docs/AD12-Shell.md).
 pub const AGENT_TEXT: [&[u8]; 3] = [
     b"Agent: not available",
@@ -778,7 +785,9 @@ impl Keys {
     /// waiting. Composed letters outside ASCII need GUI38 (#389). With Ctrl, Alt or the
     /// Windows key held a dead key is its plain accent, so shortcuts work.
     fn character(&mut self, code: u8, mut mods: u32, other: [u32; 2]) -> Presses {
-        let shift = mods & SHIFT != 0;
+        // Shift+Esc is 0x1C in the original table. Keep the modifier but use
+        // the Escape glyph so it also cancels a pending accent (GUI27, GUI37).
+        let shift = mods & SHIFT != 0 && code != 0x01;
         let mut glyph = self.layout.glyph(code, shift, false);
         if self.layout.alt_gr() && (self.held[1] | other[1]) & ALT != 0 {
             let third = self.layout.glyph(code, shift, true);
@@ -1108,14 +1117,21 @@ impl Desk {
         self.history.front().map_or(&[], |n| n.body.as_slice())
     }
 
-    /// The installed applications the launcher lists, at most `APPS_MAX`.
-    pub fn set_apps(&mut self, mut apps: Vec<Vec<u8>>) {
+    /// Build the launcher rows. Report whether any visible application did not fit.
+    pub fn set_apps(&mut self, mut apps: Vec<Vec<u8>>, product: bool) -> bool {
+        apps.retain(|a| a != TASKS); // Ctrl+Shift+Esc opens it; it takes no launcher row
+        // Keep the product's Agent button reachable even before provisioning.
+        if product && !apps.iter().take(APPS_MAX).any(|n| n == AGENT_PANEL) {
+            apps.insert(apps.len().min(APPS_MAX - 1), AGENT_PANEL.to_vec());
+        }
+        let more = apps.len() > APPS_MAX;
         apps.truncate(APPS_MAX);
         self.damage_shell();
         self.apps = apps;
         self.launcher.r = launcher_list(self.apps.len());
         self.launcher.set_items(self.apps.clone());
         self.damage_shell();
+        more
     }
 
     pub fn set_notice(&mut self, text: &[u8]) {
@@ -1897,14 +1913,20 @@ impl Desk {
         // Centred above the panel, each next window 24 pixels lower right, eight in a cycle.
         let at = i64::from((self.next_id - 1) % 8) * 24;
         let (ow, oh) = (w as i64 + 2 * BORDER, h as i64 + TITLE + BORDER);
+        let (dx, dy) = (self.w - ow, self.h - PANEL - oh);
+        let (mut x, mut y) = ((dx / 2 + at).max(8), (dy / 2 + at).max(8));
+        if dx >= 0 && dy >= 0 {
+            x = x.min(dx);
+            y = y.min(dy);
+        }
         self.wins[slot] = Some(Window {
             id: self.next_id,
             owner,
             parent: child.map(|c| c.0),
             offset: child.map_or((0, 0), |c| c.2),
             kind: child.map_or(0, |c| c.1),
-            x: ((self.w - ow) / 2 + at).max(8),
-            y: ((self.h - PANEL - oh) / 2 + at).max(8),
+            x,
+            y,
             w,
             h,
             px,
@@ -2510,6 +2532,12 @@ impl Desk {
             Act::Launcher => self.set_chrome(Some(Chrome::Launcher)),
             Act::Keys if self.chrome == Some(Chrome::Keys) => self.set_chrome(None),
             Act::Keys => self.set_chrome(Some(Chrome::Keys)),
+            Act::TaskManager => {
+                if !self.queue_launch(TASKS.to_vec()) {
+                    self.set_notice(b"launches are waiting");
+                }
+                self.set_chrome(None);
+            }
             Act::Panel => self.set_chrome(Some(Chrome::Panel(0))),
             Act::NextWindow | Act::PrevWindow => {
                 let n = self.mru().count();
@@ -3278,6 +3306,24 @@ mod tests {
         assert_eq!((d.window(c).unwrap().x, d.window(c).unwrap().y), (8, 8));
     }
 
+    #[test]
+    fn cascade_respects_the_work_area_only_when_the_frame_fits() {
+        let mut d = Desk::new(1920, 1080, 2);
+        for _ in 0..7 {
+            let slot = d.create(1, 20, 20).unwrap();
+            d.close(slot);
+        }
+        let slot = d.create(1, 760, 420).unwrap();
+        assert_eq!(d.window(slot).unwrap().outer(), (194, 65, 766, 447));
+        d.close(slot);
+        for (w, h, x, y) in [(954, 485, 0, 0), (953, 484, 1, 1), (955, 485, 48, 48)] {
+            let slot = d.create(1, w, h).unwrap();
+            let win = d.window(slot).unwrap();
+            assert_eq!((win.x, win.y), (x, y));
+            d.close(slot);
+        }
+    }
+
     fn events(d: &mut Desk, slot: usize) -> Vec<Event> {
         core::iter::from_fn(|| d.event(slot)).collect()
     }
@@ -3427,6 +3473,10 @@ mod tests {
         assert_eq!(typed(&mut de, &[0x29, 0xA9, 0x39]).0, b"^");
         assert_eq!(typed(&mut de, &[0x29, 0x1E]).0, b"^a");
         assert_eq!(typed(&mut de, &[0x29, 0x01]).0, b"\x1b");
+        assert_eq!(
+            typed(&mut de, &[0x29, 0x1D, 0x2A, 0x01, 0x81, 0xAA, 0x9D, 0x1E]),
+            (b"\x1ba".to_vec(), vec![CTRL | SHIFT, 0])
+        );
         assert_eq!(typed(&mut de, &[0x29, 0x2A, 0x0D, 0xAA]).0, b"^`");
         assert_eq!(
             typed(&mut de, &[0x29, 0x28, 0xE0, 0x48, 0x12]).0[1..],
@@ -3566,6 +3616,11 @@ mod tests {
             [(K_RIGHT, 0)]
         );
         assert_eq!(keys(&[0x1D, 0x2E, 0x9D]), [(u32::from(b'c'), CTRL)]);
+        // GUI27: Esc stays Esc under Shift and Ctrl, unlike the original's Shift table.
+        assert_eq!(
+            keys(&[0x1D, 0x2A, 0x01, 0x81, 0xAA, 0x9D]),
+            [(0x1B, CTRL | SHIFT)]
+        );
         assert_eq!(keys(&[0x3B, 0xE0, 0x5B]), []); // F1 has no code; a Windows key is a modifier
         assert_eq!(keys(&[0x39, 0xE0, 0xDB, 0x39]), [(0x20, SUPER), (0x20, 0)]);
         // The right Windows key, with Shift; a bare 0x5B is no Windows key.
@@ -4330,7 +4385,7 @@ mod tests {
         assert!(events(&mut d, a).is_empty() && events(&mut d, b).is_empty());
         // Twelve applications in a launcher of eight rows: the wheel over it scrolls the list.
         let apps: Vec<Vec<u8>> = (0..12u8).map(|i| vec![b'A' + i]).collect();
-        d.set_apps(apps);
+        d.set_apps(apps, false);
         d.key(u32::from(b' '), ALT);
         d.pointer(-1000, -1000, 0);
         d.pointer(10, 400, 0);
@@ -4473,7 +4528,7 @@ mod tests {
     /// A desk with the launcher's three applications and windows a (owner 1) and b (owner 2).
     fn shell_desk() -> (Desk, usize, usize) {
         let mut d = desk();
-        d.set_apps(names(&[b"Gone", b"Notes", b"Pad"]));
+        d.set_apps(names(&[b"Gone", b"Notes", b"Pad"]), false);
         let a = d.create(1, 40, 20).unwrap();
         let b = d.create(2, 40, 20).unwrap();
         events(&mut d, a);
@@ -4605,13 +4660,13 @@ mod tests {
         assert_eq!(core::iter::from_fn(|| d.take_launch()).count(), LAUNCH_MAX);
         assert_eq!(d.notice(), b"launches are waiting");
         // No applications: Enter launches nothing.
-        d.set_apps(Vec::new());
+        d.set_apps(Vec::new(), false);
         d.key(u32::from(b' '), ALT);
         d.key(u32::from(b'\n'), 0);
         assert_eq!(d.take_launch(), None);
         d.set_notice(&[b'x'; 100]);
         assert_eq!(d.notice().len(), NOTICE_MAX);
-        d.set_apps(vec![b"x".to_vec(); 40]);
+        assert!(d.set_apps(vec![b"x".to_vec(); 40], false));
         assert_eq!(d.apps().len(), APPS_MAX);
     }
 
@@ -4684,7 +4739,7 @@ mod tests {
     #[test]
     fn agent_opens_the_installed_panel() {
         let (mut d, a, _) = shell_desk();
-        d.set_apps(names(&[b"AgentPanel", b"Notes"]));
+        d.set_apps(names(&[b"AgentPanel", b"Notes"]), false);
         d.set_focus(Some(a));
         // By keyboard: Left from Apps wraps to `Agent`; its launch is queued, no area opens.
         d.key(u32::from(b'p'), ALT);
@@ -4702,7 +4757,7 @@ mod tests {
             (None, Some(AGENT_PANEL))
         );
         // Removed again: the placeholder.
-        d.set_apps(names(&[b"Notes"]));
+        d.set_apps(names(&[b"Notes"]), false);
         d.key(u32::from(b'p'), ALT);
         d.key(K_LEFT, 0);
         d.key(u32::from(b'\n'), 0);
@@ -7122,6 +7177,68 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn product_launcher_reserves_agent_after_hiding_tasks() {
+        let mut d = desk();
+        let mut apps = vec![TASKS.to_vec()];
+        apps.extend((0..14).map(|i| vec![b'A' + i]));
+        apps.push(b"Settings".to_vec());
+        assert!(!d.set_apps(apps.clone(), true));
+        assert_eq!(d.apps().len(), APPS_MAX);
+        assert_eq!(&d.apps()[14..], names(&[b"Settings", AGENT_PANEL]));
+        d.launch(14);
+        assert_eq!(d.take_launch().as_deref(), Some(&b"Settings"[..]));
+        apps.insert(1, AGENT_PANEL.to_vec());
+        assert!(!d.set_apps(apps, true));
+        assert_eq!(d.apps()[0], AGENT_PANEL);
+        assert_eq!(d.apps()[15], b"Settings");
+    }
+
+    /// GUI27: Ctrl+Shift+Esc queues the task manager even when the launcher does not list it,
+    /// closes the launcher and reaches no window; other modifiers on Esc stay the window's.
+    #[test]
+    fn task_manager_key() {
+        let (mut d, a, b) = shell_desk();
+        assert_eq!(key_name(CTRL | SHIFT, 0x1B), b"Ctrl+Shift+Esc");
+        // The launcher never lists it, so sixteen others still fit.
+        let mut many: Vec<Vec<u8>> = (0..APPS_MAX).map(|i| alloc::vec![b'a' + i as u8]).collect();
+        many.insert(0, TASKS.to_vec());
+        assert!(!d.set_apps(many, false));
+        assert!(d.apps().len() == APPS_MAX && !d.apps().iter().any(|a| a == TASKS));
+        d.key(0x1B, CTRL | SHIFT);
+        assert_eq!(d.take_launch(), Some(TASKS.to_vec()));
+        d.set_apps(names(&[b"Gone", b"Notes", b"Pad"]), false);
+        d.key(u32::from(b' '), ALT);
+        d.key(0x1B, CTRL | SHIFT);
+        assert_eq!((d.chrome(), d.take_launch()), (None, Some(TASKS.to_vec())));
+        d.key(0x1B, CTRL);
+        d.key(0x1B, SHIFT | ALT);
+        assert_eq!(d.take_launch(), None);
+        assert!(events(&mut d, a).is_empty());
+        let keys: Vec<_> = events(&mut d, b)
+            .into_iter()
+            .filter(|e| matches!(e, Event::Key { .. }))
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                Event::Key {
+                    code: 0x1B,
+                    mods: CTRL
+                },
+                Event::Key {
+                    code: 0x1B,
+                    mods: SHIFT | ALT
+                }
+            ]
+        );
+        for _ in 0..=LAUNCH_MAX {
+            d.key(0x1B, CTRL | SHIFT);
+        }
+        assert_eq!(core::iter::from_fn(|| d.take_launch()).count(), LAUNCH_MAX);
+        assert_eq!(d.notice(), b"launches are waiting");
     }
 
     /// GUI23: Super+K shows the key list, which takes the keys and closes like the agent area.

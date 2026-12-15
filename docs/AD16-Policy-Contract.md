@@ -162,6 +162,12 @@ Issues #39 (AD6) and #43 (AD8) have landed, and I75 settles what this model left
   links.
 - **Names.** RedSea keeps the 37-byte names. The kernel compares the workspace prefix byte for byte
   and refuses every other spelling.
+- **Ending other processes.** The session supervisor grants `GRANT_END` (`process_end`, I111) to
+  the installed application it starts under the name `Tasks` (GUI27, I131), whether the launcher,
+  Ctrl+Shift+Esc or the start-up list asked for it. A user-installed package named `Tasks` therefore
+  gets the right; it still cannot end the supervisor or itself, and installing under that name is
+  supervisor-only like every install. A copy started from a shell or another application holds no
+  right.
 - **Cancellation and origin.** `process_cancel` ends a tool and drops a file it held open to write.
   The origin tag still comes from the channel a request arrived on, which AD15 implements.
 

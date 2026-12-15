@@ -77,8 +77,9 @@ fn poll(h: &[u64; 4]) -> bool {
     let hs = [h[2], h[0]];
     let idle = wait_poll(&hs) == 2;
     let sent = send(h[1], b"ping 9") == 0;
-    // Not a poll: it waits for the answer, which has not come yet.
-    let other = sc(24, hs.as_ptr() as u64, 2, 2, 0) == 0;
+    // Not a poll: an unassigned flag value (4; 2 is `WAIT_TIMEOUT` since GUI27) waits for the
+    // answer, which has not come yet.
+    let other = sc(24, hs.as_ptr() as u64, 2, 4, 0) == 0;
     let polled = wait_poll(&hs) == 0;
     let ready = wait_any(&hs) == 0;
     let mut m = [0u8; 16];

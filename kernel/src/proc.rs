@@ -195,6 +195,9 @@ struct Proc {
     diags: u32,
     /// What a `handle_wait` in progress watches (`Wait::Any`).
     waits: [Wait; WAIT_MAX],
+    /// When that `handle_wait` gives up, in milliseconds since the profile started
+    /// (`WAIT_TIMEOUT`, GUI27); `u64::MAX` for never.
+    until: u64,
     /// The slot and pid of the process that started it with `app_launch`: it ends with that one.
     launcher: Option<(usize, u32)>,
     /// Only the fixed image panel and its image Agent resolve Agent from the slot.
@@ -215,14 +218,17 @@ struct Proc {
 }
 
 impl Proc {
-    /// Whether input can wake it: it is blocked in a `handle_wait` that names a window, or in
-    /// `shell_take` (#508).
+    /// Whether input or the timer can wake it: it is blocked in a `handle_wait` that names a
+    /// window or has a time limit (GUI27), or in `shell_take` (#508).
     fn waits_input(&self) -> bool {
         match self.state {
             State::Blocked(Wait::Launch) => true,
-            State::Blocked(Wait::Any(n)) => self.waits[..n]
-                .iter()
-                .any(|w| matches!(w, Wait::Window(_) | Wait::Launch)),
+            State::Blocked(Wait::Any(n)) => {
+                self.until != u64::MAX
+                    || self.waits[..n]
+                        .iter()
+                        .any(|w| matches!(w, Wait::Window(_) | Wait::Launch))
+            }
             _ => false,
         }
     }
@@ -684,6 +690,7 @@ fn new_proc(
         anon: Vec::new(),
         diags: 0,
         waits: [Wait::Proc(0); WAIT_MAX],
+        until: u64::MAX,
         launcher: None,
         image_agent: false,
         confine: None,
@@ -746,9 +753,16 @@ fn runnable(k: &Kernel, s: usize) -> bool {
     match p.state {
         State::Runnable => true,
         State::Ended => false,
-        State::Blocked(Wait::Any(n)) => p.waits[..n].iter().any(|&w| ready(k, w)),
+        State::Blocked(Wait::Any(n)) => {
+            p.waits[..n].iter().any(|&w| ready(k, w)) || now_ms(k) >= p.until
+        }
         State::Blocked(w) => ready(k, w),
     }
+}
+
+/// Milliseconds since the modern profile started, as `system_totals` reports its uptime.
+fn now_ms(k: &Kernel) -> u64 {
+    (crate::timer::us_since(k.t0) / 1000) as u64
 }
 
 /// Whether a process blocked on `w` would stop waiting now.
@@ -1164,7 +1178,7 @@ pub extern "sysv64" fn syscall(f: &mut SysFrame) {
         APP_REMOVE => workspace::app_remove(a[0], a[1]),
         APP_LAUNCH => workspace::app_launch(a[0], a[1], a[2], a[3]),
         DIR_LIST => workspace::dir_list(a[0], a[1], a[2], a[3]),
-        HANDLE_WAIT => handle_wait(a[0], a[1], a[2]),
+        HANDLE_WAIT => handle_wait(a[0], a[1], a[2], a[3]),
         WINDOW_CREATE => window::create(a[0], a[1], a[2]),
         WINDOW_DRAW => window::draw(a[0], a[1], a[2], a[3]),
         WINDOW_EVENT => window::event(a[0], a[1]),
@@ -1815,12 +1829,14 @@ fn process_wait(h: u64) -> Result<i64, i64> {
 /// or its receiver is gone, a process (wait right) when it has ended, a window (read right)
 /// when an event is queued or the window is gone (GUI11). Every handle is checked
 /// before anything blocks, and again after each wake. With `flags` exactly `WAIT_POLL` it
-/// never blocks and returns `n` when no handle is ready (I73).
-fn handle_wait(ptr: u64, n: u64, flags: u64) -> Result<i64, i64> {
+/// never blocks and returns `n` when no handle is ready (I73). With `WAIT_TIMEOUT` it returns
+/// `n` once `ms` milliseconds have passed with none ready (GUI27, `sys::wait_deadline`).
+fn handle_wait(ptr: u64, n: u64, flags: u64, ms: u64) -> Result<i64, i64> {
     let n = usize::try_from(n)
         .ok()
         .filter(|n| (1..=WAIT_MAX).contains(n))
         .ok_or(E_INVAL)?;
+    let until = wait_deadline(flags, ms, now_ms(state()))?.unwrap_or(u64::MAX);
     let mut raw = [0u8; 8 * WAIT_MAX];
     copy_in(ptr, &mut raw[..8 * n])?;
     loop {
@@ -1847,10 +1863,11 @@ fn handle_wait(ptr: u64, n: u64, flags: u64) -> Result<i64, i64> {
         if let Some(i) = waits[..n].iter().position(|&w| ready(k, w)) {
             return Ok(i as i64);
         }
-        if flags == WAIT_POLL {
+        if flags == WAIT_POLL || now_ms(k) >= until {
             return Ok(n as i64);
         }
         cur(k).waits = waits;
+        cur(k).until = until;
         block(Wait::Any(n));
     }
 }
@@ -1899,9 +1916,7 @@ fn process_list(buf: u64, cap: u64) -> Result<i64, i64> {
                     State::Blocked(_) => procs::BLOCKED,
                     State::Ended => procs::ENDED,
                 },
-                // A confined process never uses a granted right, so its record does not show it.
-                flags: ((p.confine.is_some() as u32) * procs::CONFINED)
-                    | (((p.may_end && p.confine.is_none()) as u32) * procs::MAY_END),
+                flags: procs::flags(p.confine.is_some(), p.may_end, window::hung(p.pid)),
                 cpu_ms: p.ms,
                 frames: p.space.as_ref().map_or(0, Space::frames),
                 handles: p.handles.held() as u32,

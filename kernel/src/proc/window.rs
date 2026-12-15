@@ -417,6 +417,15 @@ pub fn owned(pid: u32) -> u32 {
     })
 }
 
+/// Whether a window `pid` holds is marked not responding (GUI4), for its process record.
+pub fn hung(pid: u32) -> bool {
+    svc().is_some_and(|s| {
+        s.desk
+            .stack()
+            .any(|(slot, w)| w.owner == pid && s.desk.hung(slot))
+    })
+}
+
 /// `window_create(w, h, out)`: a window of `w` by `h` logical pixels for the caller, on top
 /// and focused; its handle (read and write) goes to `out`.
 pub fn create(w: u64, h: u64, out: u64) -> Result<i64, i64> {
@@ -549,11 +558,10 @@ fn names(apps: &[Vec<u8>]) -> String {
 }
 
 /// The launcher's installed applications, from `workspace::refresh_apps`.
-pub fn set_apps(apps: Vec<Vec<u8>>) {
+pub fn set_apps(apps: Vec<Vec<u8>>, product: bool) {
     if let Some(s) = svc() {
-        log!("shell apps: {}", names(&apps));
-        let more = apps.len() > klib::win::APPS_MAX;
-        s.desk.set_apps(apps);
+        let more = s.desk.set_apps(apps, product);
+        log!("shell apps: {}", names(s.desk.apps()));
         if more {
             s.desk.set_notice(b"more apps than the launcher lists");
             log!("shell notice more apps than the launcher lists");

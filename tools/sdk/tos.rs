@@ -177,6 +177,12 @@ pub fn wait_poll(handles: &[u64]) -> i64 {
     sc(24, handles.as_ptr() as u64, handles.len() as u64, 1, 0)
 }
 
+/// [`wait_any`] that gives up after `ms` milliseconds, 1 to 60,000, and then returns
+/// `handles.len()`; `E_INVAL` for another time (GUI27).
+pub fn wait_timeout(handles: &[u64], ms: u64) -> i64 {
+    sc(24, handles.as_ptr() as u64, handles.len() as u64, 2, ms)
+}
+
 /// Supervisor only: `out` gets the process handle, its standard input's send end, its
 /// standard output's receive end and, with `SPAWN_STDERR`, its standard error's.
 pub fn spawn(index: u64, flags: u64, out: &mut [u64; 4]) -> i64 {

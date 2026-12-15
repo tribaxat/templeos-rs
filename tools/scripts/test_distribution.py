@@ -265,7 +265,11 @@ def check():
             dest.mkdir()
             dist.produce(profile, dest, tree)
             expected = {name for names in apps.values() for name in names.split()}
-            assert len(expected) <= 16
+            # Settings fills the last developer row. Tasks opens by shortcut only.
+            listed = expected - {'Tasks'}
+            assert len(listed) <= 16
+            if profile == 'developer':
+                assert len(listed) == 16 and {'Settings', 'Tasks'} <= expected
             if apps:
                 # Check the actual supervisor payload independently of the
                 # package directory, which also contains optional commands.
@@ -276,7 +280,7 @@ def check():
                     assert bundled == {'Term', 'shell'}
                 else:
                     assert {'Term', 'shell', 'Edit', 'pwd', 'ls', 'cp', 'mkdir', 'cat', 'grep', 'Logs',
-                            'Settings'} <= bundled
+                            'Settings', 'Tasks'} <= bundled
                 assert b'setup interrupted before install' not in session
             for app in apps:
                 expected.update(dist.OPTIONAL.get(app, '').split())

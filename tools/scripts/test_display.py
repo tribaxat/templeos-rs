@@ -45,7 +45,10 @@ def placed(size, scale, w, h, n=1):
     pixels at `scale`: centred above the panel, each next one 24 lower right (klib::win::Desk::create)."""
     sw, sh = size[0] // scale, size[1] // scale
     at = (n - 1) % 8 * 24
-    return max((sw - w - 2 * BORDER) // 2 + at, 8), max((sh - PANEL - h - TITLE - BORDER) // 2 + at, 8)
+    dx, dy = sw - w - 2 * BORDER, sh - PANEL - h - TITLE - BORDER
+    # Rust divides signed integers toward zero. Oversized windows keep the old cascade.
+    x, y = max(int(dx / 2) + at, 8), max(int(dy / 2) + at, 8)
+    return (min(x, dx), min(y, dy)) if min(dx, dy) >= 0 else (x, y)
 
 
 def fnv(data):

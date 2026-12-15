@@ -38,7 +38,7 @@ No.  tos.rs                 What, and its limits
 18   restore(project, n)    the project's files become those of checkpoint n
 22   launch(req, flags, out) starts an installed application with arguments
 23   dir_list(name, buf)    a kind byte (f or d), the name and a NUL per entry
-24   wait_any / wait_poll   up to 8 handles
+24   wait_any / wait_poll / wait_timeout   up to 8 handles; a time limit of 1 to 60,000 ms
 25-27 window_create, window_draw, window_event   a window of the desktop
 28-29 clip_set, clip_get    the clipboard, 64 KiB, with a focused window the user used
 32   remove(name)           removes a file, or an empty project

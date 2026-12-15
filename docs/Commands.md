@@ -537,6 +537,11 @@ py -I tools/scripts/test_gui37_input.py
 # launches Logs from Eve and the shell, and checks its initial filter and minimum
 # size at both scales. See target/gui36/ for logs and screen dumps.
 py -I tools/scripts/test_gui36_log.py
+# GUI27 (#378). Use --host for the task manager's sorting, shares, histories and end rules alone.
+# The full run installs a disposable desktop with the culprit and spinner Spin, marks it not
+# responding, opens Tasks with Ctrl+Shift+Esc, refuses two unconfirmed ends, ends it, then starts
+# Logs and the task manager again, at both scales (about 4 minutes). See target/gui27/.
+py -I tools/scripts/test_gui27_tasks.py
 ```
 
 ## Release kernel, replay and the kernel gates
