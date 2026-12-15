@@ -10,7 +10,6 @@ use super::{Wait, block, copy_in, copy_out, cur, state, supervisor, writable};
 use crate::{display, kbd, log};
 use alloc::string::String;
 use alloc::vec::Vec;
-use klib::display::ui_scale;
 use klib::handle::{self, Entry, Kind};
 use klib::kbd::{Mouse, Src};
 use klib::look::Look;
@@ -91,10 +90,10 @@ pub fn init(i8042: bool, live: bool) {
         }
     );
     let wheel = input == Some(true);
-    let Some((w, h)) = display::size() else {
+    let Some(mode) = display::active() else {
         return log!("modern windows: no screen");
     };
-    let mut desk = Desk::new(w, h, ui_scale(w, h));
+    let mut desk = Desk::new(mode.width, mode.height, mode.scale);
     desk.set_look(look());
     desk.set_live_session(live);
     // SAFETY: no process runs yet; this is the only write.

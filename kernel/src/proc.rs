@@ -246,6 +246,8 @@ struct Img {
 
 struct Kernel {
     settings: settings::Settings,
+    display_disk: Option<[u8; 16]>,
+    next_display: Option<klib::display::Request>,
     procs: [Option<Box<Proc>>; MAX_PROCS],
     chans: Chans,
     files: [Option<File>; FILES],
@@ -530,6 +532,8 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
     unsafe {
         (&raw mut K).write(Some(Kernel {
             settings: settings::Settings::default(),
+            display_disk: boot.handover.map(|h| h.disk),
+            next_display: None,
             procs: Default::default(),
             chans: Chans::default(),
             files: Default::default(),
@@ -551,6 +555,10 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
     };
     log_counts("start");
     workspace::refresh_apps();
+    state().next_display = read_file(DISPLAY_PATH, 64)
+        .ok()
+        .and_then(|bytes| klib::display::parse_display(&bytes).ok())
+        .filter(|&r| crate::display::supported(r));
     let mut s = settings::load(&read_file(settings::PATH, settings::FILE_MAX).unwrap_or_default());
     if let Ok(file) = read_file(settings::APPEARANCE, settings::FILE_MAX) {
         s.load_appearance(&file);
@@ -2020,6 +2028,12 @@ fn process_end(pid: u64) -> Result<i64, i64> {
     Ok(0)
 }
 
+const DISPLAY_PATH: &[u8] = b"C:/Modern/Display.TXT";
+
+fn display_text(r: klib::display::Request) -> String {
+    format!("{}x{}@{}\n", r.width, r.height, r.scale)
+}
+
 /// Call 56: the line of the setting `key` names (`Settings::read`), the offset line for an
 /// empty key (GUI32).
 fn settings_read(ptr: u64, cap: u64, at: u64, len: u64) -> Result<i64, i64> {
@@ -2029,7 +2043,19 @@ fn settings_read(ptr: u64, cap: u64, at: u64, len: u64) -> Result<i64, i64> {
     let mut buf = [0; SETTINGS_MAX];
     let key = &mut buf[..len as usize];
     copy_in(at, key)?;
-    let text = state().settings.read(key)?;
+    let text = match &*key {
+        b"display" => format!(
+            "display={}",
+            display_text(state().next_display.ok_or(E_NOENT)?)
+        )
+        .into_bytes(),
+        b"display_active" => format!(
+            "display_active={}",
+            display_text(crate::display::active().ok_or(E_NOENT)?)
+        )
+        .into_bytes(),
+        _ => state().settings.read(key)?,
+    };
     if cap < text.len() as u64 {
         return Err(E_LIMIT);
     }
@@ -2050,13 +2076,25 @@ fn settings_write(ptr: u64, len: u64) -> Result<i64, i64> {
     let line = &mut buf[..len as usize];
     copy_in(ptr, line)?;
     let mut new = state().settings.clone();
-    let change = settings::change(line)?;
-    let path = match change {
-        settings::Change::Theme(_) | settings::Change::Accent(_) => settings::APPEARANCE,
-        settings::Change::Offset(_) | settings::Change::Open(..) => settings::PATH,
-        _ => settings::INPUT,
+    let (path, changed, request) = if let Some(value) = line.strip_prefix(b"display=") {
+        let r = klib::display::parse_display(value).map_err(|_| E_INVAL)?;
+        if !value.contains(&b'@') || !crate::display::supported(r) {
+            return Err(E_INVAL);
+        }
+        // Bind drive C to the selector's validated QEMU namespace. This
+        // performs the same read-only identity check as AD19 status.
+        let guid = state().display_disk.ok_or(E_IO)?;
+        on_load_stack(|| crate::nvme::update_io(&guid, None, |_| ()).map_err(|_| E_IO))?;
+        (DISPLAY_PATH, state().next_display != Some(r), Some(r))
+    } else {
+        let change = settings::change(line)?;
+        let path = match change {
+            settings::Change::Theme(_) | settings::Change::Accent(_) => settings::APPEARANCE,
+            settings::Change::Offset(_) | settings::Change::Open(..) => settings::PATH,
+            _ => settings::INPUT,
+        };
+        (path, new.apply(change)?, None)
     };
-    let changed = new.apply(change)?;
     // SAFETY: disk supplies Adam's locked context. The device stays mounted
     // throughout this call and both path and data are kernel-owned.
     disk(|cx| unsafe {
@@ -2092,7 +2130,9 @@ fn settings_write(ptr: u64, len: u64) -> Result<i64, i64> {
         if dsk::is_dir(cx, path)? {
             return Err(dsk::Throw::File);
         }
-        let bytes = if path == settings::APPEARANCE {
+        let bytes = if let Some(r) = request {
+            display_text(r).into_bytes()
+        } else if path == settings::APPEARANCE {
             new.appearance()
         } else if path == settings::INPUT {
             match new.encode_input() {
@@ -2115,6 +2155,9 @@ fn settings_write(ptr: u64, len: u64) -> Result<i64, i64> {
         // `change` admitted only printable ASCII and a line end.
         let line = core::str::from_utf8(line.trim_ascii_end()).unwrap_or("?");
         log!("settings set {line}");
+        if request.is_some() {
+            state().next_display = request;
+        }
         window::apply_settings(&new, true);
         state().settings = new;
     }

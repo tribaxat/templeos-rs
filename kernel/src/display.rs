@@ -41,6 +41,8 @@ impl Line {
 
 /// The frame buffer and the back buffer once the status screen is shown.
 static mut SCREEN: Option<(FrameBuffer, &'static mut [u32])> = None;
+static mut ACTIVE: Option<kd::Request> = None;
+static mut RESOLUTIONS: [(u16, u16); crate::boot::MAX_MODES] = [(0, 0); crate::boot::MAX_MODES];
 
 /// The font files `boot` read, for the window service.
 type Fonts = [Result<Option<&'static [u8]>, &'static str>; 2];
@@ -80,7 +82,11 @@ pub fn show(d: Display) {
         pick
     );
     match d.request {
-        Ok(Some((w, h))) if (w, h) != (fb.width, fb.height) => {
+        Ok(Some(kd::Request {
+            width: w,
+            height: h,
+            ..
+        })) if (w, h) != (fb.width, fb.height) => {
             log!("modern display: Display.TXT {w}x{h} is not offered")
         }
         Err(e) => log!("modern display: Display.TXT {e}; ignored"),
@@ -90,7 +96,7 @@ pub fn show(d: Display) {
         Ok(s) => s,
         Err(e) => return log!("modern display: {e}"),
     };
-    let scale = kd::ui_scale(fb.width, fb.height);
+    let scale = d.scale;
     let geometry = line(format_args!(
         "display {}x{} stride {} {order}, text scale {scale}",
         fb.width, fb.height, fb.stride
@@ -120,6 +126,12 @@ pub fn show(d: Display) {
     // SAFETY: written once, before any process runs; one core with interrupts off reads them.
     unsafe {
         (&raw mut SCREEN).write(Some((fb, d.back)));
+        (&raw mut ACTIVE).write(Some(kd::Request {
+            width: fb.width,
+            height: fb.height,
+            scale,
+        }));
+        (&raw mut RESOLUTIONS).write(d.resolutions);
         (&raw mut FONTS).write(d.fonts);
     }
 }
@@ -130,11 +142,15 @@ pub fn fonts() -> Fonts {
     unsafe { (&raw const FONTS).read() }
 }
 
-/// The screen's width and height, once the status screen was shown.
-pub fn size() -> Option<(usize, usize)> {
-    // SAFETY: as in `compose`.
-    let screen = unsafe { (&raw const SCREEN).as_ref().and_then(Option::as_ref) };
-    screen.map(|(fb, _)| (fb.width, fb.height))
+pub fn active() -> Option<kd::Request> {
+    // SAFETY: initialized once by show before starting the desk or processes.
+    unsafe { (&raw const ACTIVE).read() }
+}
+
+pub fn supported(r: kd::Request) -> bool {
+    // SAFETY: immutable after show, which precedes the settings service.
+    let modes = unsafe { &*(&raw const RESOLUTIONS) };
+    modes.contains(&(r.width as u16, r.height as u16))
 }
 
 /// Runs `f` on the back buffer and presents the area it returns. With `hash` it returns the

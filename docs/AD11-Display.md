@@ -8,23 +8,23 @@ The compatibility profile is unchanged. It keeps the firmware's GOP mode, the 64
 
 | Path | Content |
 |---|---|
-| `klib/src/display.rs` | Everything that touches no hardware, with host tests: the mode rule (`choose`), the `Display.TXT` parser (`parse_request`), the size limits (`bytes`), `Surface` with clipped fills, a clip area, scaled copies, text and a pixel hash, `Redraw`, and the status screen. It allocates nothing; a surface draws into a buffer its caller owns. |
+| `klib/src/display.rs` | Everything that touches no hardware, with host tests: the mode rule (`choose`), the `Display.TXT` parsers (`parse_request` and `parse_display`) and bounded lookup (`installed_request`), the size limits (`bytes`), `Surface` with clipped fills, a clip area, scaled copies, text and a pixel hash, `Redraw`, and the status screen. It allocates nothing; a surface draws into a buffer its caller owns. |
 | `klib/src/font.rs` | The 8x8 font converted from `Kernel/FontStd.HC`, shared by both profiles. It moved here from `kernel/src` so that the host tests draw with it. |
 | `kernel/src/boot.rs` | `modern_display`: before `ExitBootServices`, and only when `Profile.TXT` selects the modern profile, it reads `Display.TXT`, lists the GOP modes, applies `choose`, sets the mode if it differs from the current one, checks the frame buffer against the chosen mode, and allocates the back buffer. |
 | `kernel/src/display.rs` | `show`: draws the status screen into the back buffer, presents the damaged area onto the frame buffer, and logs the result. In the modern profile it is the only writer of the frame buffer. |
-| `tools/scripts/test_display.py` | Six QEMU boots, below. |
+| `tools/scripts/test_display.py` | Eight QEMU boots, below. |
 
 ## Choosing the mode
 
 The kernel lists at most 64 GOP modes. A mode is usable when its pixel format is `PixelRedGreenBlueReserved8BitPerColor` or `PixelBlueGreenRedReserved8BitPerColor` and its width, height and stride pass the surface limits below. `PixelBitMask` and `PixelBltOnly` modes are counted but never chosen. The rule:
 
-1. If `\Display.TXT` of the boot volume names a resolution and a usable mode has it, the first such mode.
+1. If the boot-volume or [installed request](#installed-request) names a resolution and a usable mode has it, the first such mode.
 2. Otherwise the mode the firmware had set, if it is usable.
 3. Otherwise the usable mode with the most pixels, the lowest index among equals.
 
 When no mode is usable, a mode fails to set, the frame buffer differs from the chosen mode afterwards, or the back buffer does not fit in memory, the kernel logs `modern display: <reason>; no status screen` and boots the modern profile without a screen: it still logs its profile lines and starts the protected runtime. Keeping the firmware's mode by default avoids a mode switch the user did not ask for; under OVMF with QEMU's standard VGA it is 1280x800 BGR.
 
-`Display.TXT` holds `WIDTHxHEIGHT` in decimal, for example `1920x1080`, each number 1 to 8192 and at most four digits, at most 64 bytes in all. Trailing spaces, tabs, CR and LF are ignored, as in `Profile.TXT`. Unlike `Profile.TXT`, a bad request never stops the boot: a file that does not parse or cannot be read is logged as `modern display: Display.TXT <reason>; ignored`, and a resolution no usable mode has is logged as `modern display: Display.TXT <W>x<H> is not offered`; both continue with rules 2 and 3. A wrong screen size is recoverable by editing the file; a wrong profile is not, which is why the two files differ. The compatibility profile does not read `Display.TXT`.
+A legacy `Display.TXT` holds `WIDTHxHEIGHT` in decimal, for example `1920x1080`, each number 1 to 8192 and at most four digits, at most 64 bytes in all. Trailing spaces, tabs, CR and LF are ignored, as in `Profile.TXT`. Unlike `Profile.TXT`, a bad request never stops the boot: a file that does not parse or cannot be read is logged as `modern display: Display.TXT <reason>; ignored`, and a resolution no usable mode has is logged as `modern display: Display.TXT <W>x<H> is not offered`; both continue with rules 2 and 3. A wrong screen size is recoverable by editing the file; a wrong profile is not, which is why the two files differ. The compatibility profile does not read `Display.TXT`.
 
 The runner writes the file from `TOS_DISPLAY`, records it in `run.json` and checks its hash on `--replay`:
 
@@ -52,9 +52,17 @@ Every drawing call returns the area it changed (`Area`, `None` when everything w
 
 Today the modern profile has no timer or tasks (they are #38 and #39), so the kernel draws its status screen once and presents it with period 0 and tick 0. The period is the hook for the frame rate once a timer runs in the modern profile.
 
+## Installed request
+
+On an installed modern boot with `KERNEL_NVME=qemu`, a missing boot-volume file lets the kernel consult `C:/Modern/Display.TXT` (I133). An explicit boot-volume file takes precedence even if malformed, so it can override the saved choice for recovery. Live, direct and compatibility boots do not search other drives for a preference.
+
+Before `ExitBootServices`, the kernel checks up to 128 firmware block handles for a whole 512-byte QEMU NVMe namespace (PCI 1b36:0010) matching the disk GUID of the [AD19 selector](AD19-Update.md). The selector has already validated the partition layout. A read-only RedSea lookup checks the boot block, limits each of the root and Modern directories to 4096 entries and reads at most one sector for the file. Unavailable, ambiguous or invalid data falls back to the firmware mode or the largest usable mode. A nonempty journal header also defers the request. Only normal mount replays the journal. If replay succeeds, the next clean boot can apply the recovered request.
+
 ## Scale
 
-The text scale of a screen is `ui_scale(w, h)`: the number of whole 640x480 steps that fit, from 1 to 8. 640x480, 1024x768 and 1280x800 give 1, 1920x1080 gives 2, and 2560x1600 gives 3. A glyph cell is 8 by 8 pixels times the scale. Surfaces are drawn at the frame buffer's own resolution; there is no presentation scaling in the modern profile.
+`WIDTHxHEIGHT@SCALE` requests a scale from 1 to 8 with at least 640x480 logical pixels. Both the status screen and the desktop use the explicit scale only if the requested resolution was chosen. A resolution alone or a fallback mode uses automatic scaling.
+
+The automatic scale of a screen is `ui_scale(w, h)`: the number of whole 640x480 steps that fit, from 1 to 8. 640x480, 1024x768 and 1280x800 give 1, 1920x1080 gives 2, and 2560x1600 gives 3. A glyph cell is 8 by 8 pixels times the scale. Surfaces are drawn at the frame buffer's own resolution; there is no presentation scaling in the modern profile.
 
 ## Text
 
@@ -65,7 +73,7 @@ The text service is `Surface::draw_text(x, y, cols, scale, text, colour)`, with 
 - Fallback: every other Unicode scalar value, control characters and tab included, takes one cell drawn as `?`, identical to a literal `?`, and counts as one fallback. Each invalid UTF-8 sequence also takes one fallback cell. The TempleOS glyphs at codes 0x80 to 0xFF are not Unicode characters and are never used for one. There is no second font to fall back to.
 - Layout: one cell per scalar value, left to right. A line feed starts a new line at the starting column; after `cols` cells the text wraps the same way. There is no word wrapping.
 - Shaping: none. Combining marks take a cell of their own, bidirectional text is drawn in storage order, and there are no ligatures, kerning or proportional widths. UTF-8 decoding is all the service does with Unicode, so it does not support international text; that needs a font and shaping choice with its own licence and dependency approval (decision 2).
-- Accessibility: no screen-reader output and no contrast or size preference beyond the automatic scale.
+- Accessibility: the [Settings page](AD12-Settings.md#display) allows an explicit scale. There is no screen-reader output.
 
 ## The status screen
 
@@ -80,8 +88,8 @@ The hash is 64-bit FNV-1a over the visible pixels as R, G, B bytes, row by row, 
 
 ## Tests and evidence
 
-- `cargo test -p klib --lib display`: eleven tests. Limits are checked before allocation (zero sizes, 8193, `usize::MAX`, a stride below the width, 256 MiB, and 4096x4096 accepted but 4096x4097 refused); the mode rule's three steps, an unusable requested mode, an unusable current mode and no usable mode; the `Display.TXT` grammar; the scale at five resolutions; byte order in both formats; exact clipped areas at the edges and at `i64` extremes with stride padding untouched; glyph bits, scales 2 and 3, a glyph half off the surface and text far outside it; the fallback policy, including invalid UTF-8 and the fallback cell equal to `?`; wrapping; the redraw period; and the status screen at 640x480, 1280x800, 1920x1080 with a 1984-pixel stride and 2560x1600 (scales 1, 1, 2 and 3, RGB and BGR) pinned by hash with padding intact.
-- `py -I tools/scripts/test_display.py`: five modern boots, each saving the screen after the halt and comparing its size and hash with the logged ones: the firmware's mode, `1024x768` (scale 1), `1920x1080` with CR LF (scale 2), `4000x3000` (not offered) and `big` (ignored). A sixth boots the compatibility profile with `Display.TXT` asking for 1920x1080 and checks that it reaches Adam with the same frame buffer line as the first case and no modern display line.
+- `cargo test -p klib --lib display`: the tests cover explicit scale and installed reads, including missing files, invalid extents and pending replay. Limits are checked before allocation (zero sizes, 8193, `usize::MAX`, a stride below the width, 256 MiB, and 4096x4096 accepted but 4096x4097 refused); the mode rule's three steps, an unusable requested mode, an unusable current mode and no usable mode; the `Display.TXT` grammar; the scale at five resolutions; byte order in both formats; exact clipped areas at the edges and at `i64` extremes with stride padding untouched; glyph bits, scales 2 and 3, a glyph half off the surface and text far outside it; the fallback policy, including invalid UTF-8 and the fallback cell equal to `?`; wrapping; the redraw period; and the status screen at 640x480, 1280x800, 1920x1080 with a 1984-pixel stride and 2560x1600 (scales 1, 1, 2 and 3, RGB and BGR) pinned by hash with padding intact.
+- `py -I tools/scripts/test_display.py`: seven modern boots, each saving the screen after the halt and comparing its size and hash with the logged ones: the firmware's mode, `1024x768` (scale 1), `1920x1080` with CR LF (scale 2), `1920x1080@1` (explicit scale), `1280x800@2` (too small), `4000x3000` (not offered) and `big` (ignored). The last case boots the compatibility profile with `Display.TXT` asking for 1920x1080 and checks that it reaches Adam with the same frame buffer line as the first case and no modern display line.
 - `py -I tools/scripts/test_profile.py`: the five profile cases, unchanged.
 - The compatibility gates `test_kernel.py`, `test_kernel_ref.py` and `test_kernel_diff.py`.
 

@@ -36,13 +36,15 @@ use alloc::{
 use tos::*;
 use ui::{Canvas, Edit, List, Rect, TextField};
 
-const PAGES: [&str; 5] = [
+const PAGES: [&str; 6] = [
     "Date and time",
     "Network",
     "About",
     "Appearance",
     "Keyboard and pointer",
+    "Display",
 ];
+const DISPLAY: usize = 5;
 const INPUT: usize = 4;
 const INPUT_KEYS: [&str; 4] = [
     "keyboard_layout",
@@ -53,8 +55,11 @@ const INPUT_KEYS: [&str; 4] = [
 const LAYOUTS: [&str; 4] = ["us", "uk", "de", "us-intl"];
 
 fn input_value(row: usize) -> Option<String> {
+    setting(INPUT_KEYS[row])
+}
+
+fn setting(key: &str) -> Option<String> {
     let mut buf = [0; SETTINGS_MAX];
-    let key = INPUT_KEYS[row];
     let n = usize::try_from(settings_get(key.as_bytes(), &mut buf)).ok()?;
     let line = core::str::from_utf8(buf.get(..n)?).ok()?;
     Some(line.strip_prefix(key)?.strip_prefix('=')?.trim_end().into())
@@ -158,6 +163,128 @@ fn rows(c: &mut Canvas, rows: &[(&str, String)]) {
     }
 }
 
+struct DisplayPage {
+    active: String,
+    saved: Option<String>,
+    fields: [TextField; 2],
+    dirty: bool,
+    status: &'static str,
+}
+
+fn display_y(row: usize) -> i64 {
+    110 + row as i64 * 36
+}
+
+fn display_rect(row: usize) -> Rect {
+    Rect::new(X + 136, display_y(row), 128, 28)
+}
+
+fn save_rect() -> Rect {
+    Rect::new(X + 276, 146, 60, 28)
+}
+
+impl DisplayPage {
+    fn new() -> Self {
+        let active = setting("display_active").unwrap_or_default();
+        let saved = setting("display");
+        let mut fields = [
+            TextField::new(display_rect(0), 12),
+            TextField::new(display_rect(1), 3),
+        ];
+        if let Some((resolution, scale)) = saved.as_ref().unwrap_or(&active).split_once('@') {
+            fields[0].insert(resolution.as_bytes());
+            fields[1].insert(scale.as_bytes());
+        }
+        Self {
+            active,
+            saved,
+            fields,
+            dirty: false,
+            status: "",
+        }
+    }
+
+    fn refresh(&mut self) {
+        let saved = setting("display");
+        if saved != self.saved {
+            if self.dirty {
+                self.saved = saved;
+                self.status = "Saved value changed. Check before saving.";
+            } else {
+                *self = Self::new();
+            }
+        }
+    }
+
+    fn save(&mut self) {
+        let value = format!(
+            "{}@{}",
+            String::from_utf8_lossy(self.fields[0].text()),
+            String::from_utf8_lossy(self.fields[1].text())
+        );
+        let r = settings_write(format!("display={value}").as_bytes());
+        self.saved = setting("display");
+        self.status = match r {
+            0 => {
+                self.dirty = false;
+                "Saved. Restart to apply."
+            }
+            E_RIGHTS => "Not allowed. Open from the launcher.",
+            E_INVAL => "Unsupported resolution or scale.",
+            E_RECOVERY => "Interrupted. Restart and check.",
+            _ => "Cannot save. Use installed Eve.",
+        };
+        debug(
+            format!(
+                "settings display {value} result {r} active {} saved {}",
+                self.active,
+                self.saved.as_deref().unwrap_or("none")
+            )
+            .as_bytes(),
+        );
+    }
+
+    fn draw(&mut self, c: &mut Canvas, focus: usize) {
+        for (i, (label, value)) in [
+            ("Active", self.active.as_str()),
+            ("Saved", self.saved.as_deref().unwrap_or("Automatic")),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let y = 48 + 24 * i as i64;
+            c.text(X, y, label.as_bytes(), 16, ui::pal().fg);
+            c.text(
+                X + 136,
+                y,
+                value.replace('@', "  scale ").as_bytes(),
+                32,
+                ui::pal().fg,
+            );
+        }
+        for (i, label) in ["Resolution", "Scale"].iter().enumerate() {
+            c.text(X, display_y(i) + 6, label.as_bytes(), 16, ui::pal().fg);
+            self.fields[i].draw(c, focus == i + 1);
+        }
+        ui::button(c, save_rect(), b"Save", focus == 3, true);
+        c.text(X, 188, self.status.as_bytes(), 48, ui::pal().fg);
+        c.text(
+            X,
+            218,
+            b"Example: 1920x1080, scale 1 or 2.",
+            48,
+            ui::pal().dim,
+        );
+        c.text(
+            X,
+            238,
+            b"Changes apply on the next boot.",
+            48,
+            ui::pal().dim,
+        );
+    }
+}
+
 struct App {
     page: usize,
     focus: usize,
@@ -166,6 +293,7 @@ struct App {
     dirty: bool,
     status: String,
     input_status: &'static str,
+    display: DisplayPage,
 }
 
 impl App {
@@ -281,6 +409,9 @@ impl App {
         if self.page == INPUT {
             return self.draw_input(c);
         }
+        if self.page == DISPLAY {
+            return self.display.draw(c, self.focus);
+        }
         if self.page != DATE {
             rows(c, &lines(self.page));
             return;
@@ -342,6 +473,7 @@ fn main() -> u32 {
         dirty: false,
         status: String::new(),
         input_status: "",
+        display: DisplayPage::new(),
     };
     let mut pressed = false;
     loop {
@@ -386,10 +518,12 @@ fn main() -> u32 {
         };
         let date = app.page == DATE;
         let input = app.page == INPUT;
+        let display = app.page == DISPLAY;
         match ev[0] {
             EV_CLOSE => return 0,
             EV_SETTINGS => {
                 ui::load_theme(settings_get);
+                app.display.refresh();
                 let current = stored();
                 if prefs::refresh_field(app.dirty, app.saved, current) {
                     app.field = new_field(current);
@@ -417,12 +551,20 @@ fn main() -> u32 {
                 if code == u32::from(b'\t') {
                     app.focus = ui::next_focus(
                         app.focus,
-                        &[true, date || input, date || input, input, input],
+                        &[
+                            true,
+                            date || input || display,
+                            date || input || display,
+                            input || display,
+                            input,
+                        ],
                         mods & ui::SHIFT != 0,
                     );
                     if date && app.focus == F_FIELD {
                         // Typing replaces the whole offset.
                         app.field.key(u32::from(b'a'), ui::CTRL);
+                    } else if display && (1..=2).contains(&app.focus) {
+                        app.display.fields[app.focus - 1].key(u32::from(b'a'), ui::CTRL);
                     }
                 } else if code == 27 {
                     return 0;
@@ -437,6 +579,19 @@ fn main() -> u32 {
                                 app.adjust(focus - 1, code == K_RIGHT, mods & ui::SHIFT != 0);
                             }
                         }
+                        3 if display => {
+                            if ui::activates(code) {
+                                app.display.save();
+                            }
+                        }
+                        focus if display => match app.display.fields[focus - 1].key(code, mods) {
+                            Edit::Changed => {
+                                app.display.dirty = true;
+                                app.display.status = "";
+                            }
+                            Edit::Enter => app.display.save(),
+                            _ => {}
+                        },
                         F_FIELD => match app.field.key(code, mods) {
                             Edit::Changed => app.dirty = true,
                             Edit::Enter => app.apply(),
@@ -454,11 +609,25 @@ fn main() -> u32 {
                 pressed = down;
                 if date {
                     app.field.pointer(x, y, ev[3]);
+                } else if display {
+                    for field in &mut app.display.fields {
+                        field.pointer(x, y, ev[3]);
+                    }
                 }
                 if click {
                     if let Some(i) = list.click(x, y) {
                         app.page = i;
                         app.focus = F_LIST;
+                    } else if display {
+                        for i in 0..2 {
+                            if display_rect(i).contains(x, y) {
+                                app.focus = i + 1;
+                            }
+                        }
+                        if save_rect().contains(x, y) {
+                            app.focus = 3;
+                            app.display.save();
+                        }
                     } else if input {
                         for row in 0..4 {
                             for plus in [false, true] {

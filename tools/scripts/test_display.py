@@ -1,8 +1,8 @@
-"""The modern profile's display (AD11, issue #48): six boots of the debug kernel under QEMU.
+"""The modern profile's display (AD11, issue #48): eight boots of the debug kernel under QEMU.
 
 Usage: py -I tools/scripts/test_display.py
 
-Each case boots with -accel whpx unless TOS_QEMU_ARGS says otherwise. Five boot the modern profile
+Each case boots with -accel whpx unless TOS_QEMU_ARGS says otherwise. Seven boot the modern profile
 and save the screen after the kernel halts; the kernel logs the geometry it chose and the hash of the
 surface it presented, and the screen dump must have that size and that hash (FNV-1a 64 of the PPM's
 pixel bytes, klib::display::Surface::hash):
@@ -12,7 +12,9 @@ pixel bytes, klib::display::Surface::hash):
   unoffered:  Display.TXT asks for 4000x3000, which QEMU's standard VGA does not offer; the firmware's
               mode is kept and the request is logged as not offered;
   bad:        Display.TXT holds "big"; it is logged as ignored and the firmware's mode is kept.
-The sixth, compatibility, boots the compatibility profile with Display.TXT asking for 1920x1080: it
+  explicit:   the same 1920x1080 mode with scale 1;
+  bad-scale:  too little logical space for the requested scale; keep the firmware mode.
+The final case boots the compatibility profile with Display.TXT asking for 1920x1080: it
 reaches the desktop with the same frame buffer as the current case and logs no modern display line.
 Needs TOS_TREE or extracted/TempleOS. Every boot is recorded in target/runs/. Exits 1 if any case fails.
 """
@@ -31,6 +33,8 @@ CASES = [
     ('current', None, None, 'current', []),
     ('1024x768', b'1024x768', (1024, 768, 1), 'requested', []),
     ('1920x1080', b'1920x1080\r\n', (1920, 1080, 2), 'requested', []),
+    ('explicit', b'1920x1080@1\n', (1920, 1080, 1), 'requested', []),
+    ('bad-scale', b'1280x800@2\n', None, 'current', ['modern display: Display.TXT scale does not fit; ignored']),
     ('unoffered', b'4000x3000', None, 'current', ['modern display: Display.TXT 4000x3000 is not offered']),
     ('bad', b'big', None, 'current', ['modern display: Display.TXT is not WIDTHxHEIGHT; ignored']),
 ]

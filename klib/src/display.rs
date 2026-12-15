@@ -115,6 +115,129 @@ pub fn ui_scale(width: usize, height: usize) -> usize {
     (width / 640).min(height / 480).clamp(1, MAX_SCALE)
 }
 
+/// GUI29. Legacy files keep the automatic scale. An explicit scale must
+/// leave at least a 640x480 logical desktop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Request {
+    pub width: usize,
+    pub height: usize,
+    pub scale: usize,
+}
+
+pub fn parse_display(text: &[u8]) -> Result<Request, &'static str> {
+    let Some(at) = text.iter().position(|&b| b == b'@') else {
+        let (width, height) = parse_request(text)?;
+        return Ok(Request {
+            width,
+            height,
+            scale: ui_scale(width, height),
+        });
+    };
+    let (width, height) = parse_request(&text[..at])?;
+    let scale = match &text[at + 1..] {
+        [n @ b'1'..=b'8', rest @ ..] if matches!(rest, b"" | b"\n" | b"\r\n") => {
+            usize::from(n - b'0')
+        }
+        _ => return Err("invalid scale"),
+    };
+    if !text[at - 1].is_ascii_digit() || width / scale < 640 || height / scale < 480 {
+        return Err("scale does not fit");
+    }
+    Ok(Request {
+        width,
+        height,
+        scale,
+    })
+}
+
+/// Read only the two named entries of a clean installed RedSea volume before
+/// the heap and journal exist. CRedSeaBoot and CDirEntry use absolute LBAs
+/// (Kernel/KernelA.HH:2335). A dirty journal belongs to normal mount/replay.
+pub fn installed_request(
+    start: u64,
+    end: u64,
+    mut read: impl FnMut(u64, &mut [u8; 512]) -> bool,
+) -> Result<Option<Request>, &'static str> {
+    const BAD: &str = "unavailable on installed drive";
+    fn word(b: &[u8], at: usize) -> u64 {
+        let mut a = [0; 8];
+        a.copy_from_slice(&b[at..at + 8]);
+        u64::from_le_bytes(a)
+    }
+    let blocks = end.checked_sub(start).filter(|&n| n > 2).ok_or(BAD)?;
+    let mut b = [0; 512];
+    if !read(end, &mut b) || b != [0; 512] {
+        return Err("journal unavailable or needs replay");
+    }
+    if !read(start, &mut b)
+        || b[3] != 0x88
+        || b[510..] != [0x55, 0xaa]
+        || word(&b, 8) != start
+        || word(&b, 16) != blocks
+        || word(&b, 32) != blocks.div_ceil(4096)
+    {
+        return Err(BAD);
+    }
+    let first = start + 1 + word(&b, 32);
+    let mut at = word(&b, 24);
+    let mut size = None;
+    for (name, dir) in [(b"Modern".as_slice(), true), (b"Display.TXT", false)] {
+        if !(first..end).contains(&at)
+            || !read(at, &mut b)
+            || b[..2] != [0x10, 8]
+            // A newly created directory can name itself until its first growth.
+            || !(b[2..4] == *b".\0" || (!dir && b[2..9] == *b"Modern\0"))
+            || word(&b, 40) != at
+        {
+            return Err(BAD);
+        }
+        let len = word(&b, 48);
+        if size.is_some_and(|n| n != len)
+            || !(512..=512 * 512).contains(&len)
+            || len % 512 != 0
+            || len / 512 > end - at
+        {
+            return Err(BAD);
+        }
+        let mut found = None;
+        'scan: for i in 0..len / 512 {
+            if i != 0 && !read(at + i, &mut b) {
+                return Err(BAD);
+            }
+            for e in b.chunks_exact(64) {
+                if e[2] == 0 {
+                    break 'scan;
+                }
+                let attr = u16::from_le_bytes([e[0], e[1]]);
+                if attr & 0x100 != 0 || !e[2..40].starts_with(name) || e[2 + name.len()] != 0 {
+                    continue;
+                }
+                // Only contiguous, ordinary entries. Never follow links or compressed data.
+                let expected = if dir { 0x810 } else { 0x800 };
+                if attr != expected || found.is_some() {
+                    return Err(BAD);
+                }
+                found = Some((word(e, 40), word(e, 48)));
+            }
+        }
+        let Some((next, n)) = found else {
+            return Ok(None);
+        };
+        if !(first..end).contains(&next) || next == at {
+            return Err(BAD);
+        }
+        if !dir {
+            if !(1..=64).contains(&n) || !read(next, &mut b) {
+                return Err(BAD);
+            }
+            return parse_display(&b[..n as usize]).map(Some);
+        }
+        at = next;
+        size = Some(n);
+    }
+    Err(BAD)
+}
+
 /// A clipped, non-empty pixel area `[x0, x1)` by `[y0, y1)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Area {
@@ -513,6 +636,86 @@ mod tests {
         assert_eq!(choose(&modes, None, None), Some((3, Pick::Largest)));
         assert_eq!(choose(&modes[2..3], Some(0), None), None);
         assert_eq!(choose(&[], None, Some((640, 480))), None);
+    }
+
+    #[test]
+    fn display_setting() {
+        assert_eq!(parse_display(b"1920x1080\r\n").map(|r| r.scale), Ok(2));
+        assert_eq!(parse_display(b"1920x1080@1\n").map(|r| r.scale), Ok(1));
+        assert_eq!(parse_display(b"1920x1080@1\r\n").map(|r| r.scale), Ok(1));
+        for bad in [
+            b"@1".as_slice(),
+            b"0x0@1",
+            b"640x480@2",
+            b"1280x800@0",
+            b"1920x1080@3",
+            b"1920x1080@1@2",
+            b"1920x1080@1\n\r\n",
+            b"640x480 @1",
+            b"640x480@9",
+        ] {
+            assert!(parse_display(bad).is_err());
+        }
+    }
+
+    #[test]
+    fn installed_display_is_bounded_and_waits_for_replay() {
+        let mut disk = [[0u8; 512]; 10];
+        let boot = &mut disk[1];
+        boot[3] = 0x88;
+        boot[510..].copy_from_slice(&[0x55, 0xaa]);
+        boot[8] = 1;
+        boot[16] = 8;
+        boot[24] = 3;
+        boot[32] = 1;
+        let entry = |e: &mut [u8], name: &[u8], at: u8, len: u64, dir: bool| {
+            e[0] = if dir { 16 } else { 0 };
+            e[1] = 8;
+            e[2..2 + name.len()].copy_from_slice(name);
+            e[40] = at;
+            e[48..56].copy_from_slice(&len.to_le_bytes());
+        };
+        let read = |d: &[[u8; 512]; 10]| {
+            installed_request(1, 9, |lba, out| {
+                assert!((1..=9).contains(&lba));
+                *out = d[lba as usize];
+                true
+            })
+        };
+        entry(&mut disk[3], b".", 3, 512, true);
+        assert_eq!(read(&disk), Ok(None));
+        entry(&mut disk[3][64..], b"Modern", 4, 512, true);
+        entry(&mut disk[4], b".", 4, 512, true);
+        assert_eq!(read(&disk), Ok(None));
+        let line = b"1920x1080@1\n";
+        entry(
+            &mut disk[4][64..],
+            b"Display.TXT",
+            5,
+            line.len() as u64,
+            false,
+        );
+        assert!(read(&disk).is_err());
+        disk[5][..line.len()].copy_from_slice(line);
+        assert_eq!(read(&disk), parse_display(line).map(Some));
+        disk[4][2..9].copy_from_slice(b"Modern\0");
+        assert_eq!(read(&disk), parse_display(line).map(Some));
+        disk[9][0] = 1;
+        assert!(read(&disk).is_err());
+        disk[9][0] = 0;
+        assert_eq!(read(&disk), parse_display(line).map(Some));
+        for (sector, byte, val) in [
+            (1, 24, 9),
+            (3, 104, 255),
+            (4, 104, 9),
+            (4, 112, 65),
+            (4, 65, 12),
+        ] {
+            let mut bad = disk;
+            bad[sector][byte] = val;
+            assert!(read(&bad).is_err());
+        }
+        assert!(installed_request(1, 9, |_, _| false).is_err());
     }
 
     #[test]
