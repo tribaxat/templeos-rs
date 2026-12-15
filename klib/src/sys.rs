@@ -117,6 +117,7 @@ pub const WS_DELETE: u64 = 1;
 pub const WS_COPY: u64 = 2;
 pub const WS_MOVE: u64 = 3;
 pub const WS_MKDIR: u64 = 4;
+pub const WS_LIST: u64 = 5;
 /// Kind, size, raw date, first cluster and YYYYMMDD as five little-endian words.
 pub type FileInfo = [u8; 40];
 pub const GRANT_SETTINGS: u64 = 4;

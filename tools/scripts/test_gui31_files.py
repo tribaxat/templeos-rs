@@ -42,7 +42,7 @@ def check_disk(disk, saved):
         assert (root.parent / 'B/temp.rs').read_bytes() == SOURCE
 
 
-def check_tree(disk, moved):
+def check_tree(disk, moved, continued=False):
     """Read raw RedSea dot slots as well as extracting the independent byte oracle."""
     with tempfile.TemporaryDirectory(dir=OUT) as tmp:
         app_export.extract(disk, tmp)
@@ -58,6 +58,9 @@ def check_tree(disk, moved):
         assert contents(root / ('Target/moved' if moved else 'Copy')) == expected
         assert not (root / ('Copy' if moved else 'Target/moved')).exists()
         assert not (root / 'Target/refused').exists()
+        assert not (root / 'Target/t0/empty').exists()
+        assert not (root / 'LongerName').exists()
+        assert contents(root / 'Target/t0') == ({'proof': bytes([0])} if continued else {})
 
     with disk.open('rb') as f:
         start = ci.parts_ok(f, disk.stat().st_size // 512)[4][1]
@@ -77,12 +80,13 @@ def check_tree(disk, moved):
             data = f.read(size)
             result = {}
             for pos in range(128, size, 64):
-                flags, name, child = struct.unpack_from('<H38sq', data, pos)
+                flags, name, child, extent = struct.unpack_from('<H38sqq', data, pos)
                 if not name[0]:
                     break
                 if flags & 0x110 == 0x10:
                     name = name.split(b'\0', 1)[0]
                     assert name not in result
+                    assert struct.unpack_from('<qq', block(child), 40) == (child, extent)
                     result[name] = child
             return result
 
@@ -123,7 +127,8 @@ def rollback():
             return log
 
         shutil.copyfile(OUT / 'files2.img', disk)
-        need(boot('setup', 'setup'), 'gui31 wide copy and limit passed', 'proc 1 exit 0')
+        need(boot('setup', 'setup'), 'gui31 missing parents and short listing passed',
+             'gui31 wide copy and limit passed', 'proc 1 exit 0')
         old = check_tree(disk, False)
         baseline = Path(tmp) / 'baseline.img'
         shutil.copyfile(disk, baseline)
@@ -132,7 +137,7 @@ def rollback():
             log = boot(fault or 'success', fault=fault)
             need(log, 'gui31 requests passed')
             if fault is None:
-                need(log, 'gui31 moved', 'proc 1 exit 0')
+                need(log, 'gui31 moved and wrote through relocated parent', 'proc 1 exit 0')
             elif fault == 'io':
                 need(log, 'journal: fault io fails a write', 'drive read-only for this boot',
                      'gui31 commit refused', 'proc 1 exit 0')
@@ -143,7 +148,7 @@ def rollback():
                 counts = re.findall(r'replayed (\d+) blocks', replay)
                 assert len(counts) == 1 and (int(counts[0]) > 0) == (fault == 'commit')
             moved = fault in (None, 'commit')
-            assert (check_tree(disk, moved) != old) == moved
+            assert (check_tree(disk, moved, continued=fault is None) != old) == moved
             check_disk(disk, True)
             print(f'ok {fault}: source, destination, parent links and bytes')
 

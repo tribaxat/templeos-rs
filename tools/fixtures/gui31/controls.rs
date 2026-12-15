@@ -7,7 +7,7 @@ extern crate alloc;
 mod sys;
 #[path = "../../sdk/tos.rs"]
 mod tos;
-use sys::{WORKSPACE, WS_COPY, WS_DELETE, WS_MKDIR, WS_MOVE, WS_STAT};
+use sys::{WORKSPACE, WS_COPY, WS_DELETE, WS_LIST, WS_MKDIR, WS_MOVE, WS_STAT};
 use tos::*;
 
 fn mkdir(path: &[u8]) -> bool {
@@ -40,6 +40,35 @@ fn transfer(src: &[u8], dst: &[u8], op: u64) -> i64 {
 }
 
 fn setup() -> bool {
+    let missing = b"Absent/entry";
+    let mut record = [0u8; 40];
+    let absent = |op| {
+        sc(
+            WORKSPACE,
+            missing.as_ptr() as u64,
+            missing.len() as u64,
+            record.as_ptr() as u64,
+            op,
+        )
+    };
+    if absent(WS_DELETE) != E_NOENT
+        || absent(WS_LIST | (40 << 8)) != E_NOENT
+        || transfer(b"A/main.rs", missing, WS_COPY) != E_NOENT
+    {
+        return false;
+    }
+    let root = b"A";
+    if sc(
+        WORKSPACE,
+        root.as_ptr() as u64,
+        1,
+        record.as_mut_ptr() as u64,
+        WS_LIST | (1 << 8),
+    ) != E_LIMIT
+    {
+        return false;
+    }
+    debug(b"gui31 missing parents and short listing passed");
     // Five children fill the first block except for the end marker. The
     // sixth insertion must relocate Target and update all five parent links.
     if !mkdir(b"Wide") || !mkdir(b"Target") || !mkdir(b"Large") {
@@ -61,7 +90,9 @@ fn setup() -> bool {
             return false;
         }
     }
-    transfer(b"Large", b"Target/refused", WS_MOVE) == E_LIMIT
+    transfer(b"Wide", b"LongerName", WS_MOVE) == 0
+        && transfer(b"LongerName", b"Wide", WS_MOVE) == 0
+        && transfer(b"Large", b"Target/refused", WS_MOVE) == E_LIMIT
         && transfer(b"Wide", b"Copy", WS_COPY) == 0
 }
 
@@ -97,7 +128,7 @@ fn main() -> u32 {
         || call(WS_COPY, 0, ptr) != E_INVAL
         || call(WS_MOVE, 76, ptr) != E_INVAL
         || call(WS_DELETE, 1, ptr) != E_INVAL
-        || call(5, 0, ptr) != E_INVAL
+        || call(6, 0, ptr) != E_INVAL
         || call(WS_STAT, 0, 0) != E_FAULT
         || call(WS_STAT, 0, ptr) != 0
         || record[0] != 1
@@ -114,7 +145,15 @@ fn main() -> u32 {
     record[8] ^= 1;
     debug(b"gui31 requests passed");
     match call(WS_MOVE, n, record.as_mut_ptr() as u64) {
-        0 => debug(b"gui31 moved"),
+        0 => {
+            if !mkdir(b"Target/t0/empty")
+                || transfer(b"Target/t0/empty", b"", WS_DELETE) != 0
+                || transfer(b"Target/moved/d0/note", b"Target/t0/proof", WS_COPY) != 0
+            {
+                return 5;
+            }
+            debug(b"gui31 moved and wrote through relocated parent")
+        }
         E_IO => debug(b"gui31 commit refused"),
         _ => return 3,
     };

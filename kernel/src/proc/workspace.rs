@@ -1150,25 +1150,15 @@ pub(super) fn file_remove(ptr: u64, len: u64) -> Result<i64, i64> {
 }
 
 /// Snapshot the same identity AD7 compares between reads, plus the entry kind.
-fn info(cx: &dsk::Ctx, path: &[u8]) -> Result<Option<FileInfo>, dsk::Throw> {
-    // SAFETY: disk owns cx; FUF_SINGLE owns one entry until dir_tree_del.
-    let (dir, size, date, cluster) = unsafe {
-        let e = dsk::files_find(cx, path, klib::hc::FUF_SINGLE)?;
-        if e.is_null() {
-            return Ok(None);
-        }
-        let fields = (
-            (*e).attr as i64 & klib::hc::RS_ATTR_DIR != 0,
-            (*e).size,
-            (*e).datetime,
-            (*e).clus,
-        );
-        dsk::dir_tree_del(e);
-        fields
+fn info(cx: &dsk::Ctx, path: &[u8]) -> Result<Result<FileInfo, i64>, dsk::Throw> {
+    let scan = match children(cx, parent(path), DIR_ENTRIES)? {
+        Ok(scan) => scan,
+        Err(e) => return Ok(Err(e)),
     };
-    if size < 0 {
-        return Err(dsk::Throw::File);
-    }
+    let Some(entry) = scan.find(&path[parent(path).len() + 1..]) else {
+        return Ok(Err(E_NOENT));
+    };
+    let (dir, size, date, cluster) = (entry.dir, entry.size, entry.date, entry.cluster);
     let mut record = [0; 40];
     let mut day = 0;
     if date > 0 && date >> 32 < 3_652_425 {
@@ -1181,7 +1171,7 @@ fn info(cx: &dsk::Ctx, path: &[u8]) -> Result<Option<FileInfo>, dsk::Throw> {
     {
         field.copy_from_slice(&word.to_le_bytes());
     }
-    Ok(Some(record))
+    Ok(Ok(record))
 }
 
 fn parent(path: &[u8]) -> &[u8] {
@@ -1208,6 +1198,7 @@ fn reserve_change(cx: &dsk::Ctx, writes: usize) -> Result<bool, dsk::Throw> {
 fn prepare_insert(
     cx: &dsk::Ctx,
     path: &[u8],
+    plan: dsk::WorkspaceDir,
     payload: usize,
     entries: usize,
 ) -> Result<bool, dsk::Throw> {
@@ -1216,10 +1207,6 @@ fn prepare_insert(
     // share the same lock, with no writes between them.
     unsafe {
         let dv = dsk::let2drv(cx, b'C')?;
-        let clus = dsk::name2dir_clus(cx, dv, dir)?;
-        let Some(plan) = dsk::workspace_dir(cx, dv, clus, DIR_ENTRIES)? else {
-            return Ok(false);
-        };
         let needed = payload + plan.growth();
         room(cx, needed as i64)?;
         if !reserve_change(cx, needed + 2 * entries)? {
@@ -1234,13 +1221,70 @@ fn children(
     cx: &dsk::Ctx,
     path: &[u8],
     limit: usize,
-) -> Result<Option<dsk::WorkspaceDir>, dsk::Throw> {
-    // SAFETY: checked C path under disk. Raw entries are validated before joining.
-    unsafe {
-        let dv = dsk::let2drv(cx, b'C')?;
-        let clus = dsk::name2dir_clus(cx, dv, &path[2..])?;
-        dsk::workspace_dir(cx, dv, clus, limit)
+) -> Result<Result<dsk::WorkspaceDir, i64>, dsk::Throw> {
+    // SAFETY: disk owns C and the walk starts from its checked root.
+    unsafe { dsk::workspace_dir(cx, dsk::let2drv(cx, b'C')?, &path[2..], limit) }
+}
+
+/// Keep the original AD10 rename contract separate. A Files rename checks
+/// every directory on the way down, even if the old and new names are short.
+fn rename_fits(cx: &dsk::Ctx, path: &[u8], new_len: usize) -> Result<bool, dsk::Throw> {
+    let mut pending = alloc::vec![(path.to_vec(), new_len)];
+    let mut left = DIR_ENTRIES;
+    while let Some((dir, len)) = pending.pop() {
+        let Ok(scan) = children(cx, &dir, left)? else {
+            return Ok(false);
+        };
+        left -= scan.entries.len();
+        for entry in scan.entries {
+            let next = len + 1 + entry.name.len();
+            if next > FILES_DIR.len() + app::PATH_MAX {
+                return Ok(false);
+            }
+            if entry.dir {
+                let sub = [&dir[..], b"/", &entry.name].concat();
+                if app::directory(&sub[FILES_DIR.len()..]).is_err() {
+                    return Ok(false);
+                }
+                pending.push((sub, next));
+            }
+        }
     }
+    Ok(true)
+}
+
+/// Same records as dir_list, but only after validating the complete path.
+fn workspace_list(ptr: u64, len: u64, buf: u64, cap: u64) -> Result<i64, i64> {
+    let name = if len == 0 {
+        Vec::new()
+    } else {
+        directory_in(ptr, len)?
+    };
+    let path = [FILES_DIR, &name].concat();
+    let scan = match disk(|cx| children(cx, &path, DIR_ENTRIES))? {
+        Ok(scan) => scan,
+        Err(E_NOENT) if name.is_empty() => return Ok(0),
+        Err(e) => return Err(e),
+    };
+    let mut out = Vec::new();
+    let prefix = if name.is_empty() {
+        name
+    } else {
+        [&name[..], b"/"].concat()
+    };
+    for entry in scan.entries {
+        app::list_entries(
+            &mut out,
+            &prefix,
+            core::slice::from_ref(&entry.name),
+            entry.dir,
+            DIR_ENTRIES,
+            cap,
+        )?;
+    }
+    writable(state(), buf, out.len() as u64)?;
+    copy_out(buf, &out)?;
+    Ok(out.len() as i64)
 }
 
 /// Preflight both paths for every child, including hidden entries. Stage
@@ -1251,6 +1295,7 @@ fn transfer_tree(
     to: Vec<u8>,
     folder: bool,
     moving: bool,
+    plan: dsk::WorkspaceDir,
 ) -> Result<Result<i64, i64>, dsk::Throw> {
     let mut tree = alloc::vec![(from, to, folder, Vec::new())];
     let mut counts = [0; PROJECT_FILES];
@@ -1265,16 +1310,18 @@ fn transfer_tree(
             if *dir {
                 let src = [&a[..], b"/"].concat();
                 let dst = [&b[..], b"/"].concat();
-                let Some(scan) = children(cx, a, PROJECT_FILES)? else {
-                    return Ok(Err(E_LIMIT));
+                let scan = match children(cx, a, PROJECT_FILES)? {
+                    Ok(scan) => scan,
+                    Err(e) => return Ok(Err(e)),
                 };
-                if tree.len() + scan.names.len() > PROJECT_FILES {
+                if tree.len() + scan.entries.len() > PROJECT_FILES {
                     return Ok(Err(E_LIMIT));
                 }
-                counts[i] = scan.names.len();
+                counts[i] = scan.entries.len();
                 // RedSea reserves the two dot slots and an end marker.
                 payload += (counts[i] + 3).div_ceil(8);
-                for (name, sub) in scan.names {
+                for entry in scan.entries {
+                    let (name, sub) = (entry.name, entry.dir);
                     let old = [&src[..], &name].concat();
                     let new = [&dst[..], &name].concat();
                     if app::transfer(&old[FILES_DIR.len()..], &new[FILES_DIR.len()..], sub).is_err()
@@ -1293,7 +1340,7 @@ fn transfer_tree(
             }
             i += 1;
         }
-        if !prepare_insert(cx, &tree[0].1, payload, tree.len())? {
+        if !prepare_insert(cx, &tree[0].1, plan, payload, tree.len())? {
             return Ok(Err(E_LIMIT));
         }
         for (i, (_, path, dir, data)) in tree.iter().enumerate() {
@@ -1318,9 +1365,12 @@ fn transfer_tree(
 /// following the fixed record. No caller-supplied disk address is dereferenced.
 pub(super) fn workspace(ptr: u64, len: u64, buf: u64, request: u64) -> Result<i64, i64> {
     unconfined()?;
-    let a = path_in(ptr, len)?;
     let op = request & 255;
     let n = request >> 8;
+    if op == WS_LIST {
+        return workspace_list(ptr, len, buf, n);
+    }
+    let a = path_in(ptr, len)?;
     if !matches!(
         (op, n),
         (WS_STAT | WS_DELETE | WS_MKDIR, 0) | (WS_COPY | WS_MOVE, 1..=75)
@@ -1329,7 +1379,7 @@ pub(super) fn workspace(ptr: u64, len: u64, buf: u64, request: u64) -> Result<i6
     }
     if op == WS_STAT {
         writable(state(), buf, 40)?;
-        let record = disk(|cx| info(cx, &a))?.ok_or(E_NOENT)?;
+        let record = disk(|cx| info(cx, &a))??;
         copy_out(buf, &record)?;
         return Ok(0);
     }
@@ -1340,13 +1390,14 @@ pub(super) fn workspace(ptr: u64, len: u64, buf: u64, request: u64) -> Result<i6
         app::directory(&a[FILES_DIR.len()..])?;
         // SAFETY: disk owns cx. Prepare the parent before creating its child.
         return disk(|cx| unsafe {
-            if let Err(e) = writable_in(cx, &a)? {
-                return Ok(Err(e));
-            }
-            if dsk::file_find(cx, &a, null_mut(), 0)? {
+            let plan = match children(cx, parent(&a), DIR_ENTRIES)? {
+                Ok(scan) => scan,
+                Err(e) => return Ok(Err(e)),
+            };
+            if plan.find(&a[parent(&a).len() + 1..]).is_some() {
                 return Ok(Err(E_EXIST));
             }
-            if !prepare_insert(cx, &a, 1, 1)? {
+            if !prepare_insert(cx, &a, plan, 1, 1)? {
                 return Ok(Err(E_LIMIT));
             }
             if !dsk::dir_mk(cx, &a, 0)? {
@@ -1365,23 +1416,28 @@ pub(super) fn workspace(ptr: u64, len: u64, buf: u64, request: u64) -> Result<i6
     // SAFETY: disk serializes validation and publication. Paths were copied
     // once and checked; only a fresh lookup selects the entry to change.
     disk(|cx| unsafe {
-        if children(cx, parent(&a), DIR_ENTRIES)?.is_none() {
-            return Ok(Err(E_LIMIT));
-        }
-        let Some(current) = info(cx, &a)? else {
-            return Ok(Err(E_NOENT));
+        let current = match info(cx, &a)? {
+            Ok(record) => record,
+            Err(e) => return Ok(Err(e)),
         };
         if current != expected {
             return Ok(Err(E_EXIST));
         }
         let dir = current[0] == 1;
-        if dir && op != WS_COPY && has_history(cx, &a)? {
-            return Ok(Err(E_RIGHTS));
+        let rel = &a[FILES_DIR.len()..];
+        if dir && op != WS_COPY && !rel.contains(&b'/') {
+            match children(cx, HISTORY, DIR_ENTRIES)? {
+                Ok(scan) if scan.find(rel).is_some() => return Ok(Err(E_RIGHTS)),
+                Ok(_) | Err(E_NOENT) => {}
+                Err(e) => return Ok(Err(e)),
+            }
         }
         if op == WS_DELETE {
             if dir {
-                if children(cx, &a, 0)?.is_none() {
-                    return Ok(Err(E_EXIST));
+                match children(cx, &a, DIR_ENTRIES)? {
+                    Ok(scan) if !scan.entries.is_empty() => return Ok(Err(E_EXIST)),
+                    Err(e) => return Ok(Err(e)),
+                    _ => {}
                 }
             }
             if !reserve_change(cx, 1)? {
@@ -1393,27 +1449,27 @@ pub(super) fn workspace(ptr: u64, len: u64, buf: u64, request: u64) -> Result<i6
         if let Err(e) = app::transfer(&a[FILES_DIR.len()..], &b[FILES_DIR.len()..], dir) {
             return Ok(Err(e));
         }
-        if let Err(e) = writable_in(cx, &b)? {
-            return Ok(Err(e));
-        }
-        if dsk::file_find(cx, &b, null_mut(), 0)? {
+        let plan = match children(cx, parent(&b), DIR_ENTRIES)? {
+            Ok(scan) => scan,
+            Err(e) => return Ok(Err(e)),
+        };
+        if plan.find(&b[parent(&b).len() + 1..]).is_some() {
             return Ok(Err(E_EXIST));
         }
-        let split = |p: &[u8]| p.iter().rposition(|&c| c == b'/').unwrap_or(0);
-        if op == WS_MOVE && a[..split(&a)] == b[..split(&b)] {
-            if dir && b.len() > a.len() && !fits(cx, &a, b.len())? {
+        if op == WS_MOVE && parent(&a) == parent(&b) {
+            if dir && b.len() > a.len() && !rename_fits(cx, &a, b.len())? {
                 return Ok(Err(E_LIMIT));
             }
             if !reserve_change(cx, 1)? {
                 return Ok(Err(E_LIMIT));
             }
-            return Ok(if dsk::rename(cx, &a, &b[split(&b) + 1..])? {
+            return Ok(if dsk::rename(cx, &a, &b[parent(&b).len() + 1..])? {
                 Ok(0)
             } else {
                 Err(E_EXIST)
             });
         }
-        transfer_tree(cx, a, b, dir, op == WS_MOVE)
+        transfer_tree(cx, a, b, dir, op == WS_MOVE, plan)
     })?
 }
 

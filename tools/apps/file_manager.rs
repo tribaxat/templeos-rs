@@ -112,7 +112,13 @@ impl App {
     }
     fn browse(&mut self, dir: Vec<u8>, focus: &[u8]) -> Result<(), i64> {
         let mut data = vec![0; 2 * 4096 * 39];
-        let n = dir_list(&dir, &mut data);
+        let n = sc(
+            WORKSPACE,
+            dir.as_ptr() as u64,
+            dir.len() as u64,
+            data.as_mut_ptr() as u64,
+            sys::WS_LIST | ((data.len() as u64) << 8),
+        );
         if n < 0 {
             return Err(n);
         }

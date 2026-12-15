@@ -114,12 +114,24 @@ fn entries(buf: &[u8]) -> impl Iterator<Item = &[u8]> {
 /// entries. A bound on live names alone would not bound the disk reads.
 const WORKSPACE_BLOCKS: usize = 512;
 
+pub struct WorkspaceEntry {
+    pub name: Vec<u8>,
+    pub dir: bool,
+    pub cluster: i64,
+    pub size: i64,
+    pub date: i64,
+}
+
 pub struct WorkspaceDir {
-    pub names: Vec<(Vec<u8>, bool)>,
+    pub entries: Vec<WorkspaceEntry>,
     grow: Option<(i64, Vec<u8>, Vec<i64>)>,
 }
 
 impl WorkspaceDir {
+    pub fn find(&self, name: &[u8]) -> Option<&WorkspaceEntry> {
+        self.entries.iter().find(|entry| entry.name == name)
+    }
+
     /// Replacement run, up to two parent blocks (reuse a deleted slot and
     /// mark the old entry deleted), and one link per child.
     pub fn growth(&self) -> usize {
@@ -176,16 +188,16 @@ fn workspace_header(first: &[u8], clus: i64) -> Option<usize> {
 /// Reject duplicate names (even across kinds), malformed leaves, overlapping
 /// extents and missing terminators. Never use a raw leaf as a path.
 fn workspace_slots(buf: &[u8], limit: usize, data: i64, end: i64) -> Option<WorkspaceDir> {
-    let mut names: Vec<(Vec<u8>, bool)> = Vec::new();
+    let mut entries: Vec<WorkspaceEntry> = Vec::new();
     let mut children = Vec::new();
     let mut runs = Vec::new();
     let root = ent_i64(buf, CLUS);
     runs.push((root, root.checked_add((buf.len() / BLK) as i64)?));
     for (i, e) in buf.chunks_exact(CDIR).enumerate().skip(2) {
         if e[NAME] == 0 {
-            names.sort_unstable();
+            entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
             runs.sort_unstable();
-            if names.windows(2).any(|w| w[0].0 == w[1].0)
+            if entries.windows(2).any(|w| w[0].name == w[1].name)
                 || runs.windows(2).any(|w| w[0].1 > w[1].0)
             {
                 return None;
@@ -196,7 +208,7 @@ fn workspace_slots(buf: &[u8], limit: usize, data: i64, end: i64) -> Option<Work
                 return None;
             }
             let grow = full.then(|| (root, buf.to_vec(), children));
-            return Some(WorkspaceDir { names, grow });
+            return Some(WorkspaceDir { entries, grow });
         }
         let attr = ent_attr(e);
         if attr & RS_ATTR_DELETED != 0 {
@@ -206,7 +218,7 @@ fn workspace_slots(buf: &[u8], limit: usize, data: i64, end: i64) -> Option<Work
             return None;
         }
         let name = ent_name(e);
-        if names.len() >= limit || crate::app::file(name).is_err() {
+        if entries.len() >= limit || crate::app::file(name).is_err() {
             return None;
         }
         let dir = attr & RS_ATTR_DIR != 0;
@@ -227,7 +239,13 @@ fn workspace_slots(buf: &[u8], limit: usize, data: i64, end: i64) -> Option<Work
         } else if start != INVALID_CLUS {
             return None;
         }
-        names.push((name.to_vec(), dir));
+        entries.push(WorkspaceEntry {
+            name: name.to_vec(),
+            dir,
+            cluster: start,
+            size: size as i64,
+            date: ent_i64(e, 56),
+        });
     }
     None
 }
@@ -260,47 +278,139 @@ fn workspace_scan_checks_raw_slots_before_joining() {
     assert_eq!(workspace_header(&buf, 40), None);
 }
 
-/// A bounded, strict scan for a workspace mutation. No compatibility search,
-/// wildcard expansion or recursion. The stored parent pointer is never followed.
+/// Walk exact components from the drive root. Read only one block until both
+/// the directory's self entry and its parent agree on the bounded extent.
+fn workspace_walk(
+    path: &[u8],
+    root: i64,
+    data: i64,
+    end: i64,
+    limit: usize,
+    mut read: impl FnMut(i64, &mut [u8]) -> Result<(), Throw>,
+) -> Result<Result<WorkspaceDir, i64>, Throw> {
+    use crate::sys::{E_LIMIT, E_NOENT};
+    let mut parts = path.split(|&b| b == b'/').filter(|p| !p.is_empty());
+    let mut clus = root;
+    let mut expected = None;
+    let mut first = [0; BLK];
+    // Two fixed components (Modern/Files) and up to eight user components.
+    for _ in 0..=10 {
+        if clus <= data || clus >= end {
+            return Ok(Err(E_LIMIT));
+        }
+        read(clus, &mut first)?;
+        let Some(size) = workspace_header(&first, clus) else {
+            return Ok(Err(E_LIMIT));
+        };
+        if expected.is_some_and(|n| n != size as i64) || (size / BLK) as i64 > end - clus {
+            return Ok(Err(E_LIMIT));
+        }
+        let mut buf = zeroed(size)?;
+        buf[..BLK].copy_from_slice(&first);
+        if size > BLK {
+            read(clus + 1, &mut buf[BLK..])?;
+        }
+        let part = parts.next();
+        let cap = if part.is_none() {
+            limit
+        } else {
+            WORKSPACE_BLOCKS * BLK / CDIR
+        };
+        let Some(scan) = workspace_slots(&buf, cap, data, end) else {
+            return Ok(Err(E_LIMIT));
+        };
+        if let Some(name) = part {
+            let Some(entry) = scan.find(name).filter(|e| e.dir) else {
+                return Ok(Err(E_NOENT));
+            };
+            clus = entry.cluster;
+            expected = Some(entry.size);
+            continue;
+        }
+        // A mutation can free a child or rewrite its parent link even if it
+        // never descends into that child. Check every outgoing directory extent.
+        for entry in scan.entries.iter().filter(|e| e.dir) {
+            read(entry.cluster, &mut first)?;
+            if workspace_header(&first, entry.cluster) != Some(entry.size as usize) {
+                return Ok(Err(E_LIMIT));
+            }
+        }
+        return Ok(Ok(scan));
+    }
+    Ok(Err(E_LIMIT))
+}
+
+/// GUI31 only. Never call legacy name resolution before this bounded walk.
 ///
 /// # Safety
-/// The caller owns the locked RedSea drive and supplies a resolved directory.
+/// The caller holds the disk lock and owns the RedSea drive for this scan.
 pub unsafe fn workspace_dir(
     cx: &Ctx,
     dv: *mut CDrv,
-    clus: i64,
+    path: &[u8],
     limit: usize,
-) -> Result<Option<WorkspaceDir>, Throw> {
-    // SAFETY: whole-block buffers, drive range checked before every extent read.
+) -> Result<Result<WorkspaceDir, i64>, Throw> {
+    // SAFETY: the drive is checked and workspace_walk supplies whole blocks
+    // within its extent. No raw directory name is interpreted as a path.
     unsafe {
         redsea_drv(dv)?;
         let end = (*dv).drv_offset.checked_add((*dv).size).ok_or(Throw::Drv)?;
-        let data = (*dv).data_area;
-        if clus <= data || clus >= end {
-            return Ok(None);
-        }
-        let mut first = [0; BLK];
-        blk_read(cx, dv, first.as_mut_ptr(), clus, 1)?;
-        let Some(size) = workspace_header(&first, clus) else {
-            return Ok(None);
-        };
-        let blocks = (size / BLK) as i64;
-        if blocks > end - clus {
-            return Ok(None);
-        }
-        let mut buf = zeroed(size)?;
-        blk_read(cx, dv, buf.as_mut_ptr(), clus, blocks)?;
-        let plan = workspace_slots(&buf, limit, data, end);
-        if let Some((_, _, children)) = plan.as_ref().and_then(|p| p.grow.as_ref()) {
-            for &child in children {
-                blk_read(cx, dv, first.as_mut_ptr(), child, 1)?;
-                if workspace_header(&first, child).is_none() {
-                    return Ok(None);
-                }
-            }
-        }
-        Ok(plan)
+        workspace_walk(
+            path,
+            (*dv).root_clus,
+            (*dv).data_area,
+            end,
+            limit,
+            |clus, buf| {
+                blk_read(cx, dv, buf.as_mut_ptr(), clus, (buf.len() / BLK) as i64).map(|_| ())
+            },
+        )
     }
+}
+
+#[test]
+fn workspace_walk_checks_each_extent_before_descent() {
+    use crate::sys::{E_LIMIT, E_NOENT};
+    let dir = RS_ATTR_DIR | RS_ATTR_CONTIGUOUS;
+    let header = |cluster| {
+        let mut buf = [0; BLK];
+        buf[..CDIR].copy_from_slice(&ent(dir, b".", cluster, 512, 0));
+        buf[CDIR..2 * CDIR].copy_from_slice(&ent(dir, b"..", 40, 0, 0));
+        buf
+    };
+    let mut root = header(40);
+    let child = header(41);
+    let walk = |root: &[u8], child: &[u8], path: &[u8]| {
+        workspace_walk(path, 40, 20, 100, 8, |at, buf| {
+            assert_eq!(buf.len(), BLK);
+            buf.copy_from_slice(match at {
+                40 => root,
+                41 => child,
+                _ => panic!("unexpected block"),
+            });
+            Ok(())
+        })
+        .unwrap()
+        .map(|d| d.entries.len())
+    };
+    root[2 * CDIR..3 * CDIR].copy_from_slice(&ent(dir, b"src", 41, 512, 0));
+    assert_eq!(walk(&root, &child, b"/"), Ok(1));
+    assert_eq!(walk(&root, &child, b"/src"), Ok(0));
+    assert_eq!(walk(&root, &child, b"/missing"), Err(E_NOENT));
+    assert_eq!(walk(&root, &child, b"/src/missing"), Err(E_NOENT));
+    let mut bad = child;
+    for size in [1024, ((WORKSPACE_BLOCKS + 1) * BLK) as i64] {
+        ent_set(&mut bad, SIZE, size);
+        assert_eq!(walk(&root, &bad, b"/"), Err(E_LIMIT));
+        assert_eq!(walk(&root, &bad, b"/src/deeper"), Err(E_LIMIT));
+    }
+    ent_set(&mut bad, SIZE, 512);
+    ent_set(&mut bad, CLUS, 42);
+    assert_eq!(walk(&root, &bad, b"/src"), Err(E_LIMIT));
+    root[3 * CDIR..4 * CDIR].copy_from_slice(&ent(dir, b"src", 42, 512, 0));
+    assert_eq!(walk(&root, &child, b"/src"), Err(E_LIMIT));
+    ent_set(&mut root, SIZE, ((WORKSPACE_BLOCKS + 1) * BLK) as i64);
+    assert_eq!(walk(&root, &child, b"/src"), Err(E_LIMIT));
 }
 
 /// Visit live slots in disk order, stopping immediately when the visitor refuses one.
