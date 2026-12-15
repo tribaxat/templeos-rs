@@ -1234,6 +1234,27 @@ fn children(
     unsafe { dsk::workspace_dir(cx, dsk::let2drv(cx, b'C')?, &path[2..], limit, ranges) }
 }
 
+/// Finish registration while still inside the disk call. This consumes the
+/// shared range set before any payload reads, reservation or staging.
+fn verified(cx: &dsk::Ctx, ranges: dsk::WorkspaceRanges) -> Result<bool, dsk::Throw> {
+    // SAFETY: all children scans used C under this same disk lock.
+    unsafe { ranges.verify(cx, dsk::let2drv(cx, b'C')?) }
+}
+
+/// Listing and stat finish their only scan before returning data to the caller.
+fn workspace_read<T>(
+    read: impl FnOnce(&dsk::Ctx, &mut dsk::WorkspaceRanges) -> Result<Result<T, i64>, dsk::Throw>,
+) -> Result<T, i64> {
+    disk(|cx| {
+        let mut ranges = dsk::WorkspaceRanges::default();
+        let result = read(cx, &mut ranges)?;
+        if result.is_ok() && !verified(cx, ranges)? {
+            return Ok(Err(E_LIMIT));
+        }
+        Ok(result)
+    })?
+}
+
 /// Keep the original AD10 rename contract separate. A Files rename checks
 /// every directory on the way down, even if the old and new names are short.
 fn rename_fits(
@@ -1274,12 +1295,11 @@ fn workspace_list(ptr: u64, len: u64, buf: u64, cap: u64) -> Result<i64, i64> {
         directory_in(ptr, len)?
     };
     let path = [FILES_DIR, &name].concat();
-    let scan =
-        match disk(|cx| children(cx, &path, DIR_ENTRIES, &mut dsk::WorkspaceRanges::default()))? {
-            Ok(scan) => scan,
-            Err(E_NOENT) if name.is_empty() => return Ok(0),
-            Err(e) => return Err(e),
-        };
+    let scan = match workspace_read(|cx, ranges| children(cx, &path, DIR_ENTRIES, ranges)) {
+        Ok(scan) => scan,
+        Err(E_NOENT) if name.is_empty() => return Ok(0),
+        Err(e) => return Err(e),
+    };
     let mut out = Vec::new();
     let prefix = if name.is_empty() {
         name
@@ -1310,7 +1330,7 @@ fn transfer_tree(
     folder: bool,
     moving: bool,
     plan: dsk::WorkspaceDir,
-    ranges: &mut dsk::WorkspaceRanges,
+    mut ranges: dsk::WorkspaceRanges,
 ) -> Result<Result<i64, i64>, dsk::Throw> {
     let mut tree = alloc::vec![(from, to, folder, Vec::new())];
     let mut counts = [0; PROJECT_FILES];
@@ -1325,7 +1345,7 @@ fn transfer_tree(
             if *dir {
                 let src = [&a[..], b"/"].concat();
                 let dst = [&b[..], b"/"].concat();
-                let scan = match children(cx, a, PROJECT_FILES, ranges)? {
+                let scan = match children(cx, a, PROJECT_FILES, &mut ranges)? {
                     Ok(scan) => scan,
                     Err(e) => return Ok(Err(e)),
                 };
@@ -1350,7 +1370,7 @@ fn transfer_tree(
         }
         // All source metadata and the destination's relocation writes
         // now share one validated range set. Only now read file contents.
-        if plan.growth().is_none() {
+        if plan.growth().is_none() || !verified(cx, ranges)? {
             return Ok(Err(E_LIMIT));
         }
         for (a, _, dir, bytes) in &mut tree {
@@ -1402,7 +1422,7 @@ pub(super) fn workspace(ptr: u64, len: u64, buf: u64, request: u64) -> Result<i6
     }
     if op == WS_STAT {
         writable(state(), buf, 40)?;
-        let record = disk(|cx| info(cx, &a, &mut dsk::WorkspaceRanges::default()))??;
+        let record = workspace_read(|cx, ranges| info(cx, &a, ranges))?;
         copy_out(buf, &record)?;
         return Ok(0);
     }
@@ -1413,19 +1433,15 @@ pub(super) fn workspace(ptr: u64, len: u64, buf: u64, request: u64) -> Result<i6
         app::directory(&a[FILES_DIR.len()..])?;
         // SAFETY: disk owns cx. Prepare the parent before creating its child.
         return disk(|cx| unsafe {
-            let plan = match children(
-                cx,
-                parent(&a),
-                DIR_ENTRIES,
-                &mut dsk::WorkspaceRanges::default(),
-            )? {
+            let mut ranges = dsk::WorkspaceRanges::default();
+            let plan = match children(cx, parent(&a), DIR_ENTRIES, &mut ranges)? {
                 Ok(scan) => scan,
                 Err(e) => return Ok(Err(e)),
             };
             if plan.find(&a[parent(&a).len() + 1..]).is_some() {
                 return Ok(Err(E_EXIST));
             }
-            if !prepare_insert(cx, &a, plan, 1, 1)? {
+            if !verified(cx, ranges)? || !prepare_insert(cx, &a, plan, 1, 1)? {
                 return Ok(Err(E_LIMIT));
             }
             if !dsk::dir_mk(cx, &a, 0)? {
@@ -1469,7 +1485,7 @@ pub(super) fn workspace(ptr: u64, len: u64, buf: u64, request: u64) -> Result<i6
                     _ => {}
                 }
             }
-            if !reserve_change(cx, 1)? {
+            if !verified(cx, ranges)? || !reserve_change(cx, 1)? {
                 return Ok(Err(E_LIMIT));
             }
             dsk::del(cx, &a, false, dir)?;
@@ -1490,7 +1506,7 @@ pub(super) fn workspace(ptr: u64, len: u64, buf: u64, request: u64) -> Result<i6
             if dir && b.len() > a.len() && !rename_fits(cx, &a, b.len(), &mut ranges)? {
                 return Ok(Err(E_LIMIT));
             }
-            if !reserve_change(cx, 1)? {
+            if !verified(cx, ranges)? || !reserve_change(cx, 1)? {
                 return Ok(Err(E_LIMIT));
             }
             return Ok(if dsk::rename(cx, &a, &b[parent(&b).len() + 1..])? {
@@ -1499,7 +1515,7 @@ pub(super) fn workspace(ptr: u64, len: u64, buf: u64, request: u64) -> Result<i6
                 Err(E_EXIST)
             });
         }
-        transfer_tree(cx, a, b, dir, op == WS_MOVE, plan, &mut ranges)
+        transfer_tree(cx, a, b, dir, op == WS_MOVE, plan, ranges)
     })?
 }
 

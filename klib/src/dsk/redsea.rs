@@ -146,6 +146,9 @@ fn disjoint(run: &WorkspaceRun, others: &[WorkspaceRun]) -> bool {
 pub struct WorkspaceRanges {
     // Start -> (exclusive end, owning directory, sorted entry index).
     runs: alloc::collections::BTreeMap<i64, (i64, i64, usize)>,
+    // Outgoing directory links of completed scans. These are not needed
+    // for descent and must wait for the last source and destination claims.
+    headers: alloc::collections::BTreeMap<i64, usize>,
 }
 
 impl WorkspaceRanges {
@@ -167,6 +170,34 @@ impl WorkspaceRanges {
             .iter()
             .enumerate()
             .all(|(i, entry)| self.claim(entry.run(), cluster, i))
+    }
+
+    fn verify_with(
+        self,
+        mut read: impl FnMut(i64, &mut [u8]) -> Result<(), Throw>,
+    ) -> Result<bool, Throw> {
+        let mut first = [0; BLK];
+        for (cluster, size) in self.headers {
+            read(cluster, &mut first)?;
+            if workspace_header(&first, cluster) != Some(size) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// End registration. No new claim can follow verification.
+    ///
+    /// # Safety
+    /// Same drive and uninterrupted disk lock as every workspace_dir call.
+    pub unsafe fn verify(self, cx: &Ctx, dv: *mut CDrv) -> Result<bool, Throw> {
+        // SAFETY: all queued extents passed the drive bounds and ownership
+        // checks. The reader fills exactly one block of each.
+        unsafe {
+            self.verify_with(|cluster, buf| {
+                blk_read(cx, dv, buf.as_mut_ptr(), cluster, 1).map(|_| ())
+            })
+        }
     }
 }
 
@@ -199,7 +230,8 @@ impl WorkspaceDir {
     /// parent. Compatibility callers keep the original dir_grow behaviour.
     ///
     /// # Safety
-    /// Same locked drive, path and transaction as workspace_dir, no intervening writes.
+    /// Same locked drive, path and transaction as workspace_dir. The full
+    /// range set passed verify and there have been no intervening writes.
     pub unsafe fn prepare(self, cx: &Ctx, dv: *mut CDrv, path: &[u8]) -> Result<(), Throw> {
         let Some((old, buf, children)) = self.grow else {
             return Ok(());
@@ -409,20 +441,18 @@ fn workspace_walk(
             expected = Some(entry.size);
             continue;
         }
-        // A mutation can free a child or rewrite its parent link even if it
-        // never descends into that child. Check every outgoing directory extent.
+        // Queue even children we never enter, since relocation may rewrite
+        // their parent links. Only verify them once all branches are known.
         for entry in scan.entries.iter().filter(|e| e.dir) {
-            read(entry.cluster, &mut first)?;
-            if workspace_header(&first, entry.cluster) != Some(entry.size as usize) {
-                return Ok(Err(E_LIMIT));
-            }
+            ranges.headers.insert(entry.cluster, entry.size as usize);
         }
         return Ok(Ok(scan));
     }
     Ok(Err(E_LIMIT))
 }
 
-/// GUI31 only. Never call legacy name resolution before this bounded walk.
+/// GUI31 only. Finish all walks with WorkspaceRanges::verify before using
+/// the collected entries for output, payload reads or disk changes.
 ///
 /// # Safety
 /// The caller holds the disk lock and owns the RedSea drive for this scan.
@@ -539,6 +569,28 @@ fn workspace_walk_checks_relocation_headers_before_reading_them() {
     assert_eq!(walk(b"/a/a", &mut ranges, &mut reads), Ok(Some(0)));
     assert_eq!(walk(b"/b", &mut ranges, &mut reads), Ok(Some(9)));
     assert_eq!(walk(b"/b/a", &mut ranges, &mut reads), Ok(Some(0)));
+    assert_eq!(reads, [20, 30, 20, 30, 50, 20, 40, 20, 40, 60]);
+    reads.clear();
+    assert!(
+        ranges
+            .verify_with(|at, out| {
+                reads.push(at);
+                out.copy_from_slice(&directory(at, if at == 50 { 30 } else { 40 }, &[]));
+                Ok(())
+            })
+            .unwrap()
+    );
+    assert_eq!(reads, [50, 60, 61, 62, 63, 64]);
+
+    // Destination registration succeeds first. A later source claim can
+    // still refuse the operation without any relocation header reads.
+    reads.clear();
+    let mut late = WorkspaceRanges::default();
+    assert_eq!(walk(b"/b", &mut late, &mut reads), Ok(Some(9)));
+    assert_eq!(walk(b"/a", &mut late, &mut reads), Ok(Some(0)));
+    assert_eq!(walk(b"/a/a", &mut late, &mut reads), Ok(Some(0)));
+    assert!(!late.claim(64..66, 50, 0));
+    assert_eq!(reads, [20, 40, 20, 30, 20, 30, 50]);
 
     // Simulate an existing reservation, without altering the directory
     // input. Even a conflict at the last link must stop before the first.
@@ -589,25 +641,21 @@ fn workspace_walk_checks_each_extent_before_descent() {
     let mut root = header(40);
     let child = header(41);
     let walk = |root: &[u8], child: &[u8], path: &[u8]| {
-        workspace_walk(
-            path,
-            40,
-            20,
-            100,
-            8,
-            &mut WorkspaceRanges::default(),
-            |at, buf| {
-                assert_eq!(buf.len(), BLK);
-                buf.copy_from_slice(match at {
-                    40 => root,
-                    41 => child,
-                    _ => panic!("unexpected block"),
-                });
-                Ok(())
-            },
-        )
-        .unwrap()
-        .map(|d| d.entries.len())
+        let mut ranges = WorkspaceRanges::default();
+        let read = |at, buf: &mut [u8]| {
+            assert_eq!(buf.len(), BLK);
+            buf.copy_from_slice(match at {
+                40 => root,
+                41 => child,
+                _ => panic!("unexpected block"),
+            });
+            Ok(())
+        };
+        let scan = workspace_walk(path, 40, 20, 100, 8, &mut ranges, read).unwrap()?;
+        if !ranges.verify_with(read).unwrap() {
+            return Err(E_LIMIT);
+        }
+        Ok(scan.entries.len())
     };
     root[2 * CDIR..3 * CDIR].copy_from_slice(&ent(dir, b"src", 41, 512, 0));
     assert_eq!(walk(&root, &child, b"/"), Ok(1));
