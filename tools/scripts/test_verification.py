@@ -36,7 +36,28 @@ class Grants(unittest.TestCase):
             self.assertIs(self.lanes['lane2'], lane)
         self.ledger['maxVmInstances'] = 1
         self.lanes['lane2'] = dict(state='free')
-        self.assertIsNone(v.spare(self.ledger, 'lane1', 'r'))
+        with self.assertRaises(ValueError):
+            v.spare(self.ledger, 'lane1', 'r')
+
+    def test_bounded_history_and_invalid_regrant(self):
+        for _ in range(100):
+            self.assertEqual(v.spare(self.ledger, 'lane1', 'r'), 'lane2')
+            v.spare(self.ledger, 'lane1', 'r', release=True)
+        self.assertNotIn('previousOwner', self.lanes['lane2']['previousOwner'])
+        v.spare(self.ledger, 'lane1', 'r')
+        self.ledger['maxVmInstances'] = 3
+        with self.assertRaises(ValueError):
+            v.spare(self.ledger, 'lane1', 'r')
+        self.lanes['lane3'] = self.lanes['lane2'].copy()
+        with self.assertRaises(ValueError):
+            v.spare(self.ledger, 'lane1', 'r', release=True)
+        self.assertEqual(self.lanes['lane2']['state'], 'granted')
+        del self.lanes['lane3']
+        self.ledger['maxVmInstances'] = 2
+        self.lanes['lane1']['secondaryOf'] = 'lane1'
+        with self.assertRaises(ValueError):
+            v.spare(self.ledger, 'lane1', 'r', release=True)
+        self.assertEqual(self.lanes['lane1']['state'], 'granted')
 
     def test_capacity(self):
         with mock.patch.dict(os.environ, {}, clear=True):

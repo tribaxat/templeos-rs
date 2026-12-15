@@ -12,28 +12,40 @@ def spare(ledger, primary, request, *, release=False):
     """Mutate only the locked dispatch snapshot. The coordinator persists both grants together."""
     lanes = ledger['vmLanes']
     owner = lanes[primary]
-    if (owner['state'] != 'granted' or not request or owner['requestId'] != request
-            or not owner['issue'] or not owner['threadId']):
+    if (owner.get('secondaryOf') is not None or owner['state'] != 'granted' or not request
+            or owner['requestId'] != request or not owner['issue'] or not owner['threadId']):
         raise ValueError('stale primary grant')
-    for name, lane in lanes.items():
-        if lane.get('secondaryOf') == primary:
-            if lane['state'] != 'granted' or any(lane[k] != owner[k] for k in ('issue', 'threadId', 'requestId')):
-                raise ValueError('stale secondary grant')
-            if release:
-                lanes[name] = dict(state='free', issue=None, threadId=None, requestId=None,
-                                   releasedAtUtc=datetime.now(timezone.utc).isoformat(), previousOwner=lane)
+    if len(lanes) != ledger['maxVmInstances'] or len(lanes) > 6:
+        raise ValueError('invalid VM capacity')
+    attached = [n for n, lane in lanes.items() if lane.get('secondaryOf') == primary]
+    if len(attached) > 1:
+        raise ValueError('duplicate secondary grant')
+    identity = ('issue', 'threadId', 'requestId')
+    if attached:
+        name = attached[0]
+        lane = lanes[name]
+        if lane['state'] != 'granted' or any(lane.get(k) != owner[k] for k in identity):
+            raise ValueError('stale secondary grant')
+        if release:
+            lanes[name] = dict(state='free', issue=None, threadId=None, requestId=None,
+                               releasedAtUtc=datetime.now(timezone.utc).isoformat(),
+                               previousOwner={k: v for k, v in lane.items() if k != 'previousOwner'})
             return name
-    if release:
-        return None
-    if (len(lanes) != ledger['maxVmInstances'] or len(lanes) > 6
-            or any(l['state'] not in ('free', 'granted') for l in lanes.values())
-            or any(n != primary and (l.get('threadId') == owner['threadId'] or l.get('issue') == owner['issue'])
-                   for n, l in lanes.items())):
+    elif release:
         return None
     for name, lane in lanes.items():
-        if lane['state'] == 'free' and not any(lane.get(k) for k in ('issue', 'threadId', 'requestId')):
+        if name == primary or name in attached:
+            continue
+        if (lane['state'] not in ('free', 'granted')
+                or any(lane.get(k) == owner[k] for k in identity)):
+            return None
+    if attached:
+        return attached[0]
+    for name, lane in lanes.items():
+        if (lane['state'] == 'free' and lane.get('secondaryOf') is None
+                and not any(lane.get(k) for k in identity)):
             lanes[name] = dict(state='granted', issue=owner['issue'], threadId=owner['threadId'],
-                               requestId=request, secondaryOf=primary, previousOwner=lane,
+                               requestId=request, secondaryOf=primary,
                                grantedAtUtc=datetime.now(timezone.utc).isoformat())
             return name
     return None
