@@ -209,6 +209,124 @@ pub fn kbd_build_sc(
     set_leds
 }
 
+/// What a key gives in a layout (GUI37): a character, a dead key's ASCII accent, or nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Glyph {
+    None,
+    Char(u8),
+    Dead(u8),
+}
+
+/// The modern profile's keyboard layouts (GUI37). The compatibility profile keeps the
+/// fixed US table of `scan_code2char`. Keys whose letter lies outside ASCII give nothing
+/// until GUI38 (#389), and a dead key followed by a letter gives the accent and the letter.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Layout {
+    #[default]
+    Us,
+    Uk,
+    De,
+    UsIntl,
+}
+
+use Glyph::{Char as C, Dead as D, None as N};
+
+/// (set 1 code, unshifted, shifted, AltGr) entries that differ from the US table.
+type Keys = &'static [(u8, Glyph, Glyph, Glyph)];
+const UK: Keys = &[
+    (0x03, C(b'2'), C(b'"'), N),
+    (0x04, C(b'3'), N, N), // the pound sign
+    (0x28, C(b'\''), C(b'@'), N),
+    (0x29, C(b'`'), N, N), // the not sign
+    (0x2B, C(b'#'), C(b'~'), N),
+    (0x56, C(b'\\'), C(b'|'), N),
+];
+const DE: Keys = &[
+    (0x03, C(b'2'), C(b'"'), N),
+    (0x04, C(b'3'), N, N),
+    (0x07, C(b'6'), C(b'&'), N),
+    (0x08, C(b'7'), C(b'/'), C(b'{')),
+    (0x09, C(b'8'), C(b'('), C(b'[')),
+    (0x0A, C(b'9'), C(b')'), C(b']')),
+    (0x0B, C(b'0'), C(b'='), C(b'}')),
+    (0x0C, N, C(b'?'), C(b'\\')), // sharp s
+    (0x0D, N, D(b'`'), N),        // the acute accent, then the grave one
+    (0x10, C(b'q'), C(b'Q'), C(b'@')),
+    (0x15, C(b'z'), C(b'Z'), N),
+    (0x1A, N, N, N), // u umlaut
+    (0x1B, C(b'+'), C(b'*'), C(b'~')),
+    (0x27, N, N, N), // o umlaut
+    (0x28, N, N, N), // a umlaut
+    (0x29, D(b'^'), N, N),
+    (0x2B, C(b'#'), C(b'\''), N),
+    (0x2C, C(b'y'), C(b'Y'), N),
+    (0x33, C(b','), C(b';'), N),
+    (0x34, C(b'.'), C(b':'), N),
+    (0x35, C(b'-'), C(b'_'), N),
+    (0x56, C(b'<'), C(b'>'), C(b'|')),
+];
+/// US-International's ASCII dead keys; its AltGr letters all lie outside ASCII.
+const US_INTL: Keys = &[
+    (0x07, C(b'6'), D(b'^'), N),
+    (0x28, D(b'\''), D(b'"'), N),
+    (0x29, D(b'`'), D(b'~'), N),
+];
+
+impl Layout {
+    /// The settings' names (`keyboard_layout`), in this order.
+    pub const NAMES: [(&'static str, Layout); 4] = [
+        ("us", Layout::Us),
+        ("uk", Layout::Uk),
+        ("de", Layout::De),
+        ("us-intl", Layout::UsIntl),
+    ];
+
+    pub fn name(self) -> &'static str {
+        Self::NAMES
+            .iter()
+            .find(|n| n.1 == self)
+            .map_or("us", |n| n.0)
+    }
+
+    pub fn from_name(name: &[u8]) -> Option<Self> {
+        Self::NAMES
+            .iter()
+            .find(|n| n.0.as_bytes() == name)
+            .map(|n| n.1)
+    }
+
+    /// Whether the right Alt key is AltGr.
+    pub fn alt_gr(self) -> bool {
+        self == Layout::De
+    }
+
+    /// What set 1 code `code` (without the E0 prefix) gives with Shift and AltGr. AltGr
+    /// gives `Glyph::None` for a key that has no third level.
+    pub fn glyph(self, code: u8, shift: bool, alt_gr: bool) -> Glyph {
+        let keys = match self {
+            Layout::Us => &[][..],
+            Layout::Uk => UK,
+            Layout::De => DE,
+            Layout::UsIntl => US_INTL,
+        };
+        match keys.iter().find(|k| k.0 == code) {
+            Some(&(_, _, _, g)) if alt_gr => g,
+            Some(&(_, normal, shifted, _)) => {
+                if shift {
+                    shifted
+                } else {
+                    normal
+                }
+            }
+            None if alt_gr => N,
+            None => match scan_code2char(i64::from(code) | if shift { SCF_SHIFT } else { 0 }) {
+                0 => N,
+                c => C(c),
+            },
+        }
+    }
+}
+
 /// Where a byte of the input ring came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Src {
@@ -687,5 +805,41 @@ mod tests {
         // A gap mid-packet whose next byte is not a first byte waits for one.
         let p = packets(&mut w, &[0x08, 1, 0, 0x08, 0, 5, 0, 0], 2);
         assert_eq!(p, [(0, -5, 0, 0)]);
+    }
+
+    #[test]
+    fn layouts() {
+        use super::{Glyph, Layout};
+        // US keeps every character of the compatibility table and has no AltGr level.
+        for code in 0..0x80u8 {
+            for shift in [false, true] {
+                let c = scan_code2char(i64::from(code) | if shift { SCF_SHIFT } else { 0 });
+                let want = if c == 0 { Glyph::None } else { Glyph::Char(c) };
+                assert_eq!(Layout::Us.glyph(code, shift, false), want);
+                assert_eq!(Layout::Us.glyph(code, shift, true), Glyph::None);
+            }
+        }
+        let g = |l: Layout, code, shift, alt| l.glyph(code, shift, alt);
+        assert_eq!(g(Layout::De, 0x15, false, false), Glyph::Char(b'z'));
+        assert_eq!(g(Layout::De, 0x2C, true, false), Glyph::Char(b'Y'));
+        assert_eq!(g(Layout::De, 0x10, false, true), Glyph::Char(b'@'));
+        assert_eq!(g(Layout::De, 0x1E, false, true), Glyph::None); // AltGr+a has nothing
+        assert_eq!(g(Layout::De, 0x29, false, false), Glyph::Dead(b'^'));
+        assert_eq!(g(Layout::De, 0x28, false, false), Glyph::None); // a umlaut: GUI38
+        assert_eq!(g(Layout::De, 0x1C, false, false), Glyph::Char(b'\n'));
+        assert_eq!(g(Layout::Uk, 0x03, true, false), Glyph::Char(b'"'));
+        assert_eq!(g(Layout::Uk, 0x2B, true, false), Glyph::Char(b'~'));
+        assert_eq!(g(Layout::UsIntl, 0x28, true, false), Glyph::Dead(b'"'));
+        assert_eq!(g(Layout::UsIntl, 0x07, false, false), Glyph::Char(b'6'));
+        assert_eq!(g(Layout::UsIntl, 0x10, false, false), Glyph::Char(b'q'));
+        assert!(Layout::De.alt_gr() && !Layout::UsIntl.alt_gr());
+        for (name, l) in Layout::NAMES {
+            assert_eq!(
+                (l.name(), Layout::from_name(name.as_bytes())),
+                (name, Some(l))
+            );
+        }
+        assert_eq!(Layout::from_name(b"US"), None);
+        assert_eq!(Layout::from_name(b""), None);
     }
 }

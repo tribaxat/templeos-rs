@@ -126,6 +126,17 @@ pub fn apply_settings(new: &klib::settings::Settings, changed: bool) {
         s.utc_offset = offset;
         s.update_clock();
         log!("desk utc_offset_minutes={offset}");
+        let input = new.input;
+        s.desk.set_input(input.layout, input.pointer_speed);
+        let typematic = klib::hid::typematic_byte(input.repeat_delay, input.repeat_rate);
+        if typematic != kbd::typematic() {
+            kbd::type_matic(typematic);
+        }
+        log!(
+            "desk input keyboard_layout={} typematic={typematic:#04x} pointer_speed_percent={}",
+            input.layout.name(),
+            input.pointer_speed
+        );
         // The desk's palette (GUI33); settings_changed repaints it.
         ui::set_theme(new.theme, new.accent);
         log!(
@@ -325,16 +336,16 @@ pub fn tick() {
 
 /// A USB keyboard's PS/2 set 1 byte (GUI41), from `usb::step` in the scheduler, which no tick
 /// interrupts with this service.
-pub fn usb_key(b: u8) {
+pub fn usb_key(source: u64, b: u8) {
     if let Some(s) = svc() {
-        s.desk.usb_scan(b);
+        s.desk.usb_scan_from(source, b);
     }
 }
 
 /// Release just the departing pipe's keys (GUI10).
-pub fn usb_detach(keyboard: &mut klib::hid::Typist) {
+pub fn usb_detach(source: u64, keyboard: &mut klib::hid::Typist) {
     if let Some(s) = svc() {
-        s.desk.usb_detach(keyboard);
+        s.desk.usb_detach(source, keyboard);
     }
 }
 

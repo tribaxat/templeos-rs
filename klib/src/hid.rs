@@ -242,6 +242,17 @@ pub fn typematic(byte: u8) -> (i64, i64) {
     (delay, period)
 }
 
+/// The typematic byte for a delay of 250, 500, 750 or 1000 ms (others round down, at
+/// least 250) and `rate` repeats a second (GUI37): the period nearest to 1000 / rate.
+pub fn typematic_byte(delay_ms: u16, rate: u8) -> u8 {
+    let delay = (delay_ms / 250).clamp(1, 4) as u8 - 1;
+    let want = 1000 / i64::from(rate.max(1));
+    let code = (0..32u8)
+        .min_by_key(|&c| (typematic(c).1 - want).abs())
+        .unwrap_or(0x0B);
+    delay << 5 | code
+}
+
 /// A keyboard with the key repeat a PS/2 keyboard does itself, timed in milliseconds: the
 /// modern profile's USB keyboards (GUI41), whose bytes go straight to the desk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -263,6 +274,23 @@ impl Typist {
             held: 0,
             at: 0,
         }
+    }
+
+    /// A new typematic byte from the settings (GUI37); the next repeat keeps its time.
+    pub fn set_typematic(&mut self, byte: u8) {
+        self.rate = typematic(byte);
+    }
+
+    /// Reports can arrive during port service, before this tick's repeat poll.
+    pub fn report_with_timing(
+        &mut self,
+        r: &[u8],
+        now: i64,
+        byte: u8,
+        emit: &mut impl FnMut(u8),
+    ) -> Result<(), Error> {
+        self.set_typematic(byte);
+        self.report(r, now, emit)
     }
 
     /// One report at `now`, as `Keyboard::report`; a newly held key repeats after the delay.
@@ -537,6 +565,19 @@ mod tests {
 
     #[test]
     fn typematic_bytes() {
+        // GUI37: the defaults give the keyboard's own byte, and the extremes its limits.
+        assert_eq!(typematic_byte(500, 11), 0x2B);
+        assert_eq!(typematic_byte(250, 30), 0);
+        assert_eq!(typematic_byte(1000, 2), 0x7F);
+        assert_eq!(typematic_byte(0, 0), 0x1F);
+        for delay in [250, 500, 750, 1000] {
+            for rate in 2..=30u8 {
+                let (d, period) = typematic(typematic_byte(delay, rate));
+                let want = 1000 / i64::from(rate);
+                assert_eq!(d, i64::from(delay));
+                assert!((0..32).all(|c| (typematic(c).1 - want).abs() >= (period - want).abs()));
+            }
+        }
         assert_eq!(typematic(0x2B), (500, 91));
         assert_eq!(typematic(0), (250, 33));
         assert_eq!(typematic(0x7F), (1000, 500));
@@ -579,6 +620,26 @@ mod tests {
 
     /// The modern profile's repeat (GUI41): after the delay, then each period; a late poll
     /// gives one repeat; a release, a new modifier and a detach stop it.
+    #[test]
+    fn gui37_first_report_uses_current_delay() {
+        let mut t = Typist::new(0x2b);
+        let mut out = Vec::new();
+        for (key, now, byte, delay) in [(4, 0, 0x7f, 1000), (5, 2000, 0x2b, 500)] {
+            let report = [0, 0, key, 0, 0, 0, 0, 0];
+            t.report_with_timing(&report, now, byte, &mut |_| {})
+                .unwrap();
+            t.report_with_timing(&report, now + 1, 0, &mut |_| {})
+                .unwrap();
+            out.clear();
+            t.poll(now + delay - 1, &mut |b| out.push(b));
+            assert!(out.is_empty());
+            t.poll(now + delay, &mut |b| out.push(b));
+            assert_eq!(out.len(), 1);
+            t.poll(now + delay + 33, &mut |b| out.push(b));
+            assert_eq!(out.len(), 2);
+        }
+    }
+
     #[test]
     fn typist_repeats() {
         let mut t = Typist::new(0x2B); // 500 ms, then 11 * 2 * 1000 / 240 = 91 ms

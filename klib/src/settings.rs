@@ -2,12 +2,40 @@
 //! and require a final LF so no proper prefix can become another valid offset.
 //! GUI32 adds the application for each file ending. GUI33 adds appearance.
 use crate::app;
+use crate::kbd::Layout;
 use crate::sys::{E_INVAL, E_LIMIT, E_NOENT, SETTINGS_MAX};
 use crate::ui::{Accent, Theme};
 use alloc::format;
 use alloc::vec::Vec;
 
 pub const PATH: &[u8] = b"C:/Modern/Settings.TXT";
+pub const INPUT: &[u8] = b"C:/Modern/Input.TXT";
+const INPUT_HEADER: &[u8] = b"input=1\n";
+const INPUT_KEYS: [&[u8]; 4] = [
+    b"keyboard_layout",
+    b"key_repeat_delay_ms",
+    b"key_repeat_rate",
+    b"pointer_speed_percent",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Input {
+    pub layout: Layout,
+    pub repeat_delay: u16,
+    pub repeat_rate: u8,
+    pub pointer_speed: u16,
+}
+
+impl Default for Input {
+    fn default() -> Self {
+        Self {
+            layout: Layout::Us,
+            repeat_delay: 500,
+            repeat_rate: 11,
+            pointer_speed: 100,
+        }
+    }
+}
 pub const APPEARANCE: &[u8] = b"C:/Modern/Appearance.TXT";
 const HEADER: &[u8] = b"settings=1\n";
 const APPEARANCE_HEADER: &[u8] = b"appearance=1\ntheme=";
@@ -55,16 +83,21 @@ pub const CHOICES_MAX: usize = 8;
 /// in byte order, each ending once.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
+    pub input: Input,
     pub offset: i16,
     pub theme: Theme,
     pub accent: Accent,
     choices: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
-/// One line of call 57: an offset, theme, accent or application for an ending (`None` clears
+/// One line of call 57: an input value, offset, theme, accent or application for an ending (`None` clears
 /// the choice).
 #[derive(Debug, PartialEq, Eq)]
 pub enum Change {
+    Layout(Layout),
+    RepeatDelay(u16),
+    RepeatRate(u8),
+    PointerSpeed(u16),
     Theme(Theme),
     Accent(Accent),
     Offset(i16),
@@ -82,6 +115,12 @@ impl Settings {
     /// changes nothing.
     pub fn apply(&mut self, c: Change) -> Result<bool, i64> {
         match c {
+            Change::Layout(v) => Ok(core::mem::replace(&mut self.input.layout, v) != v),
+            Change::RepeatDelay(v) => Ok(core::mem::replace(&mut self.input.repeat_delay, v) != v),
+            Change::RepeatRate(v) => Ok(core::mem::replace(&mut self.input.repeat_rate, v) != v),
+            Change::PointerSpeed(v) => {
+                Ok(core::mem::replace(&mut self.input.pointer_speed, v) != v)
+            }
             Change::Theme(t) => Ok(core::mem::replace(&mut self.theme, t) != t),
             Change::Accent(a) => Ok(core::mem::replace(&mut self.accent, a) != a),
             Change::Offset(o) => Ok(core::mem::replace(&mut self.offset, o) != o),
@@ -106,10 +145,26 @@ impl Settings {
         }
     }
 
-    /// Call 56 returns the offset for an empty key, the effective theme or accent, or a line for
+    /// Call 56 returns the offset for an empty key, a named input or appearance value, or a line for
     /// `open.<ending>` (`E_NOENT` when none is made), `E_INVAL` for another key.
     pub fn read(&self, key: &[u8]) -> Result<Vec<u8>, i64> {
         match key {
+            b"keyboard_layout" => {
+                return Ok(format!("keyboard_layout={}\n", self.input.layout.name()).into_bytes());
+            }
+            b"key_repeat_delay_ms" => {
+                return Ok(
+                    format!("key_repeat_delay_ms={}\n", self.input.repeat_delay).into_bytes()
+                );
+            }
+            b"key_repeat_rate" => {
+                return Ok(format!("key_repeat_rate={}\n", self.input.repeat_rate).into_bytes());
+            }
+            b"pointer_speed_percent" => {
+                return Ok(
+                    format!("pointer_speed_percent={}\n", self.input.pointer_speed).into_bytes(),
+                );
+            }
             b"" => return Ok(text(self.offset).into_bytes()),
             b"theme" => return Ok(format!("theme={}\n", self.theme.name()).into_bytes()),
             b"accent" => return Ok(format!("accent={}\n", self.accent.name()).into_bytes()),
@@ -142,6 +197,37 @@ impl Settings {
         .concat()
     }
 
+    pub fn encode_input(&self) -> Result<Vec<u8>, i64> {
+        let mut file = INPUT_HEADER.to_vec();
+        for key in INPUT_KEYS {
+            file.extend(self.read(key)?);
+        }
+        Ok(file)
+    }
+
+    /// Require all four rows in order before publishing any input value.
+    pub fn load_input(&mut self, file: &[u8]) {
+        let Some(body) = file.strip_prefix(INPUT_HEADER) else {
+            return;
+        };
+        let mut lines = body.split_inclusive(|&b| b == b'\n');
+        let mut next = Settings::default();
+        for key in INPUT_KEYS {
+            let Some(line) = lines.next() else { return };
+            if !line.ends_with(b"\n")
+                || !line.strip_prefix(key).is_some_and(|v| v.starts_with(b"="))
+            {
+                return;
+            }
+            if change(line).and_then(|c| next.apply(c)).is_err() {
+                return;
+            }
+        }
+        if lines.next().is_none() {
+            self.input = next.input;
+        }
+    }
+
     /// A complete pair overrides any experimental inline values. Never
     /// take a partial pair from a truncated or structurally invalid file.
     pub fn load_appearance(&mut self, file: &[u8]) {
@@ -165,7 +251,7 @@ fn choice_line(e: &[u8], a: &[u8]) -> Vec<u8> {
     [b"open.", e, b"=", a, b"\n"].concat()
 }
 
-/// Reads call 57's line: theme or accent by name, `utc_offset_minutes=<n>` as `parse`,
+/// Reads call 57's line: input, theme or accent by name, `utc_offset_minutes=<n>` as `parse`,
 /// or `open.<ending>=<app>`, the
 /// ending `app::ending_ok` and the application `app::name`, or empty to clear the choice. An
 /// optional LF or CRLF ends it. `E_LIMIT` past `SETTINGS_MAX` bytes, `E_INVAL` otherwise.
@@ -182,6 +268,28 @@ pub fn change(line: &[u8]) -> Result<Change, i64> {
     }
     if let Some(v) = bare.strip_prefix(b"accent=") {
         return Accent::from_name(v).map(Change::Accent).ok_or(E_INVAL);
+    }
+    if let Some(v) = bare.strip_prefix(b"keyboard_layout=") {
+        return Layout::from_name(v).map(Change::Layout).ok_or(E_INVAL);
+    }
+    let number = |v: &[u8]| core::str::from_utf8(v).ok()?.parse::<u16>().ok();
+    if let Some(v) = bare.strip_prefix(b"key_repeat_delay_ms=") {
+        return number(v)
+            .filter(|n| matches!(n, 250 | 500 | 750 | 1000))
+            .map(Change::RepeatDelay)
+            .ok_or(E_INVAL);
+    }
+    if let Some(v) = bare.strip_prefix(b"key_repeat_rate=") {
+        return number(v)
+            .filter(|n| (2..=30).contains(n))
+            .map(|n| Change::RepeatRate(n as u8))
+            .ok_or(E_INVAL);
+    }
+    if let Some(v) = bare.strip_prefix(b"pointer_speed_percent=") {
+        return number(v)
+            .filter(|n| (25..=400).contains(n))
+            .map(Change::PointerSpeed)
+            .ok_or(E_INVAL);
     }
     let Some(rest) = bare.strip_prefix(b"open.") else {
         return parse(line).map(Change::Offset);
@@ -394,6 +502,40 @@ mod tests {
         let file = s.encode();
         assert!(file.len() <= BLOCK, "{}", file.len());
         assert_eq!(super::load(&file), s);
+        let mut full = s.clone();
+        for line in [
+            &b"keyboard_layout=us-intl\n"[..],
+            b"key_repeat_delay_ms=1000\n",
+            b"key_repeat_rate=30\n",
+            b"pointer_speed_percent=400\n",
+            b"theme=high-contrast\n",
+            b"accent=purple\n",
+        ] {
+            let key = line.split(|&b| b == b'=').next().unwrap();
+            assert_eq!(full.apply(change(line).unwrap()), Ok(true));
+            assert_eq!(full.apply(change(line).unwrap()), Ok(false));
+            assert_eq!(full.read(key).unwrap(), line);
+        }
+        assert_eq!(full.read(b"").unwrap(), b"utc_offset_minutes=-720\n");
+        assert_eq!(full.read(b"utc_offset_minutes"), Err(E_INVAL));
+        assert_eq!(full.encode(), file);
+        let input = full.encode_input().unwrap();
+        assert!(input.len() <= BLOCK && full.appearance().len() <= BLOCK);
+        assert!(file.len() + input.len() - INPUT_HEADER.len() > BLOCK);
+        let mut restored = super::load(&file);
+        restored.load_appearance(&full.appearance());
+        let baseline = restored.clone();
+        for n in 0..input.len() {
+            restored.load_input(&input[..n]);
+            assert_eq!(restored, baseline, "{n}");
+        }
+        restored.load_input(&[&input[..], b"keyboard_layout=de\n"].concat());
+        assert_eq!(restored, baseline);
+        restored.load_input(&input);
+        assert_eq!(restored, full);
+        assert_eq!(restored.apply(Change::Offset(330)), Ok(true));
+        assert_eq!(restored.encode_input().unwrap(), input);
+        assert_eq!(restored.appearance(), full.appearance());
         // No proper prefix of the file is settings, nor one with a choice too many.
         for n in 0..file.len() {
             assert_eq!(super::load(&file[..n]), Settings::default(), "{n}");

@@ -10,8 +10,7 @@
 //! installed applications; a window here is a slot index and an owner id.
 use crate::date::Calendar;
 use crate::display::{self, Area, Surface};
-use crate::hc::SCF_SHIFT;
-use crate::kbd::scan_code2char;
+use crate::kbd::{Glyph, Layout};
 use crate::look::{self, Face, LINE, Look};
 use crate::sys::{E_INVAL, E_LIMIT, WS_CHILD, WS_MENU, WS_MODAL};
 use crate::ui::{self, Canvas, List, Rect};
@@ -673,40 +672,57 @@ pub struct Keys {
     /// The modifiers held by the left keys and by the right ones, so releasing one of a pair
     /// keeps the other's bit.
     held: [u32; 2],
+    /// The layout of the characters (GUI37), and a dead key's accent waiting for the next key.
+    layout: Layout,
+    dead: Option<u8>,
 }
 
+/// A byte's presses: a dead key's accent the byte released, then its own key.
+type Presses = [Option<(u32, u32)>; 2];
+
 impl Keys {
-    /// A key press, or `None` for a release, a modifier or a key without a code.
-    pub fn scan(&mut self, b: u8) -> Option<(u32, u32)> {
-        self.scan_with(b, 0, None)
+    /// A decoder for `layout`.
+    pub fn new(layout: Layout) -> Self {
+        Keys {
+            layout,
+            ..Keys::default()
+        }
+    }
+
+    /// The key presses of byte `b`: none for a release, a modifier, a key without a code or
+    /// a dead key; two when a dead key's accent comes out before the key.
+    pub fn scan(&mut self, b: u8) -> impl Iterator<Item = (u32, u32)> + use<> {
+        self.scan_with(b, [0; 2], None).into_iter().flatten()
+    }
+
+    /// A new layout drops a waiting accent, which the old layout gave.
+    fn set_layout(&mut self, layout: Layout) {
+        if layout != self.layout {
+            (self.layout, self.dead) = (layout, None);
+        }
     }
 
     fn mods(&self) -> u32 {
         self.held[0] | self.held[1]
     }
 
-    fn scan_with(
-        &mut self,
-        b: u8,
-        other: u32,
-        owners: Option<&mut [[u8; 4]; 2]>,
-    ) -> Option<(u32, u32)> {
+    fn scan_with(&mut self, b: u8, other: [u32; 2], owners: Option<&mut [[u8; 4]; 2]>) -> Presses {
         if b == 0xFF {
             // The keyboard's overrun code: a release may be lost, so no modifier stays held.
-            *self = Keys::default();
+            *self = Keys::new(self.layout);
             if let Some(counts) = owners {
                 *counts = Default::default();
             }
-            return None;
+            return [None; 2];
         }
         if b == 0xE0 {
             self.e0 = true;
-            return None;
+            return [None; 2];
         }
         let e0 = core::mem::take(&mut self.e0);
         let (code, up) = (b & 0x7F, b & 0x80 != 0);
         let m = match code {
-            0x2A | 0x36 if e0 => return None, // the fake shifts around an extended key
+            0x2A | 0x36 if e0 => return [None; 2], // the fake shifts around an extended key
             0x2A | 0x36 => SHIFT,
             0x1D => CTRL,
             0x38 => ALT,
@@ -726,39 +742,74 @@ impl Keys {
                     n.saturating_add(1)
                 };
                 if up && *n != 0 {
-                    return None;
+                    return [None; 2];
                 }
             }
             let h = &mut self.held[side];
             *h = if up { *h & !m } else { *h | m };
-            return None;
+            return [None; 2];
         }
-        let mods = self.mods() | other;
+        let mods = self.mods() | other[0] | other[1];
         // Extended Print Screen, or SysRq with Alt. Leave keypad * alone.
         if (e0 && code == 0x37) || (!e0 && code == 0x54) {
             // USB Typists supply independent edges. Only PS/2 repeats makes.
             let held = owners.is_none() && core::mem::replace(&mut self.print, !up);
-            return (!up && !held).then_some((K_PRINT, mods));
+            return [None, (!up && !held).then_some((K_PRINT, mods))];
         }
         if up {
-            return None;
+            return [None; 2];
         }
         let key = match (e0, code) {
             (true, 0x48) => K_UP,
             (true, 0x50) => K_DOWN,
             (true, 0x4B) => K_LEFT,
             (true, 0x4D) => K_RIGHT,
-            (true, _) => return None,
+            (true, _) => return [None; 2],
             (false, 0x3E) => K_F4,
-            _ => {
-                let shift = if mods & SHIFT != 0 { SCF_SHIFT } else { 0 };
-                match scan_code2char(i64::from(code) | shift) {
-                    c @ (0x20..=0x7E | b'\t' | b'\n' | 8 | 0x1B) => u32::from(c),
-                    _ => return None,
-                }
-            }
+            _ => return self.character(code, mods, other),
         };
-        Some((key, mods))
+        [None, Some((key, mods))]
+    }
+
+    /// A character key of the layout (GUI37). AltGr is either source’s right Alt in a layout
+    /// that has it; on a key with no AltGr character it stays Alt. A dead key waits for the
+    /// next character: Space gives the accent alone, Escape drops it, any other character
+    /// follows it, and a key without a character (an arrow, an ASCII-less letter) keeps it
+    /// waiting. Composed letters outside ASCII need GUI38 (#389). With Ctrl, Alt or the
+    /// Windows key held a dead key is its plain accent, so shortcuts work.
+    fn character(&mut self, code: u8, mut mods: u32, other: [u32; 2]) -> Presses {
+        let shift = mods & SHIFT != 0;
+        let mut glyph = self.layout.glyph(code, shift, false);
+        if self.layout.alt_gr() && (self.held[1] | other[1]) & ALT != 0 {
+            let third = self.layout.glyph(code, shift, true);
+            if third != Glyph::None {
+                (glyph, mods) = (third, mods & !ALT | (self.held[0] | other[0]) & ALT);
+            }
+        }
+        let shortcut = mods & (CTRL | ALT | SUPER) != 0;
+        let c = match glyph {
+            Glyph::Char(c) | Glyph::Dead(c) if shortcut => c,
+            Glyph::Char(c) => c,
+            Glyph::Dead(a) => {
+                return match self.dead.take() {
+                    Some(p) => [Some((u32::from(p), 0)), Some((u32::from(a), 0))],
+                    None => {
+                        self.dead = Some(a);
+                        [None; 2]
+                    }
+                };
+            }
+            Glyph::None => return [None; 2],
+        };
+        if !matches!(c, 0x20..=0x7E | b'\t' | b'\n' | 8 | 0x1B) {
+            return [None; 2];
+        }
+        let accent = match self.dead.take() {
+            Some(_) if c == 0x1B => None,
+            Some(p) if c == b' ' && !shortcut => return [Some((u32::from(p), 0)), None],
+            p => p.map(|p| (u32::from(p), 0)),
+        };
+        [accent, Some((u32::from(c), mods))]
     }
 }
 
@@ -811,6 +862,8 @@ pub struct Desk {
     ps2: Keys,
     capture: Option<Capture>,
     usb: Keys,
+    // Transfer ring base, unique among live keyboard pipes.
+    usb_accent_source: u64,
     usb_owners: [[u8; 4]; 2],
     /// See `engaged`.
     engaged: bool,
@@ -844,6 +897,39 @@ pub struct Desk {
     /// Owners to end, each of a window marked not responding that was asked again to close
     /// (GUI4); the kernel takes them with `take_end`.
     ends: Vec<u32>,
+    /// Pointer motion in percent of the mouse's (GUI37), and the hundredths each axis carries.
+    speed: Speed,
+}
+
+/// Mouse motion scaled by a percentage (GUI37). The remainder of each axis carries to the
+/// next report, so slow motion is not lost and a move and its reverse return home.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Speed {
+    percent: i64,
+    rest: (i64, i64),
+}
+
+impl Speed {
+    pub fn new(percent: u16) -> Self {
+        Speed {
+            percent: i64::from(percent),
+            rest: (0, 0),
+        }
+    }
+
+    fn axis(percent: i64, d: i64, rest: &mut i64) -> i64 {
+        let total = d.saturating_mul(percent).saturating_add(*rest);
+        *rest = total % 100;
+        total / 100
+    }
+
+    pub fn scale(&mut self, dx: i64, dy: i64) -> (i64, i64) {
+        let p = self.percent;
+        (
+            Self::axis(p, dx, &mut self.rest.0),
+            Self::axis(p, dy, &mut self.rest.1),
+        )
+    }
 }
 
 impl Desk {
@@ -870,6 +956,8 @@ impl Desk {
             ps2: Keys::default(),
             capture: None,
             usb: Keys::default(),
+            speed: Speed::new(100),
+            usb_accent_source: 0,
             usb_owners: Default::default(),
             engaged: false,
             chrome: None,
@@ -1980,6 +2068,16 @@ impl Desk {
         Ok(())
     }
 
+    /// The settings' keyboard layout and pointer speed (GUI37). An unchanged speed keeps the
+    /// remainders it carries.
+    pub fn set_input(&mut self, layout: Layout, pointer_percent: u16) {
+        self.ps2.set_layout(layout);
+        self.usb.set_layout(layout);
+        if self.speed.percent != i64::from(pointer_percent) {
+            self.speed = Speed::new(pointer_percent);
+        }
+    }
+
     /// One coalesced wakeup per window, independent of the input queue's
     /// reservations for button releases, focus, resize and close. The whole desk repaints, in
     /// case the theme changed (GUI33).
@@ -2317,27 +2415,41 @@ impl Desk {
 
     /// A key byte from the controller.
     pub fn scan(&mut self, b: u8) {
-        let press = self.ps2.scan_with(b, self.usb.mods(), None);
+        let press = self.ps2.scan_with(b, self.usb.held, None);
         self.scanned(b, press);
     }
 
     /// USB owns its prefix and both sides of each modifier, even with an i8042 present.
-    pub fn usb_scan(&mut self, b: u8) {
+    #[cfg(test)]
+    fn usb_scan(&mut self, b: u8) {
+        self.usb_scan_from(0, b);
+    }
+
+    pub fn usb_scan_from(&mut self, source: u64, b: u8) {
+        let pending = self.usb.dead.is_some();
         let press = self
             .usb
-            .scan_with(b, self.ps2.mods(), Some(&mut self.usb_owners));
+            .scan_with(b, self.ps2.held, Some(&mut self.usb_owners));
+        if !pending && self.usb.dead.is_some() {
+            self.usb_accent_source = source;
+        }
         self.scanned(b, press);
     }
 
     /// Cancel before any synthetic Alt release. An idle pipe emits no bytes.
-    pub fn usb_detach(&mut self, keyboard: &mut crate::hid::Typist) {
+    pub fn usb_detach(&mut self, source: u64, keyboard: &mut crate::hid::Typist) {
         self.dismiss_switcher();
-        keyboard.release_all(&mut |b| self.usb_scan(b));
+        if self.usb_accent_source == source {
+            self.usb.dead = None;
+        }
+        keyboard.release_all(&mut |b| self.usb_scan_from(source, b));
     }
 
-    fn scanned(&mut self, b: u8, press: Option<(u32, u32)>) {
-        if let Some((code, mods)) = press {
-            self.key(code, mods);
+    fn scanned(&mut self, b: u8, presses: Presses) {
+        if presses.iter().any(Option::is_some) {
+            for (code, mods) in presses.into_iter().flatten() {
+                self.key(code, mods);
+            }
         } else if b == 0xFF {
             self.dismiss_switcher();
         } else if b == 0xB8
@@ -2504,6 +2616,7 @@ impl Desk {
     /// Only the report that dismisses the preview loses its accompanying wheel steps.
     pub fn mouse_report(&mut self, dx: i64, dy: i64, buttons: u32, dz: i32) {
         let preview = self.switching.is_some();
+        let (dx, dy) = self.speed.scale(dx, dy);
         self.pointer(dx, dy, buttons);
         if !preview {
             self.wheel(dz);
@@ -3286,10 +3399,161 @@ mod tests {
         );
     }
 
+    /// The characters typed with `bytes`, and every press's modifiers.
+    fn typed(k: &mut Keys, bytes: &[u8]) -> (Vec<u8>, Vec<u32>) {
+        bytes
+            .iter()
+            .flat_map(|&b| k.scan(b))
+            .map(|(c, m)| (c as u8, m))
+            .unzip()
+    }
+
+    #[test]
+    fn gui37_layouts_and_dead_keys() {
+        use crate::kbd::Layout;
+        let mut de = Keys::new(Layout::De);
+        // y and z swap; Shift+2 is a quote; AltGr+Q is @ without Alt; AltGr+A stays Alt+a.
+        let (text, mods) = typed(&mut de, &[0x15, 0x2C, 0x2A, 0x03, 0xAA]);
+        assert_eq!((&text[..], &mods[..]), (&b"zy\""[..], &[0, 0, SHIFT][..]));
+        let (text, mods) = typed(&mut de, &[0xE0, 0x38, 0x10, 0x1E, 0xE0, 0xB8]);
+        assert_eq!((&text[..], &mods[..]), (&b"@a"[..], &[0, ALT][..]));
+        // Left Alt is never AltGr.
+        assert_eq!(
+            typed(&mut de, &[0x38, 0x10, 0xB8]),
+            (b"q".to_vec(), vec![ALT])
+        );
+        // Dead ^: Space gives it alone, a letter follows it, Escape drops it, a second dead
+        // key gives both, and a key without an ASCII character keeps it waiting.
+        assert_eq!(typed(&mut de, &[0x29, 0xA9, 0x39]).0, b"^");
+        assert_eq!(typed(&mut de, &[0x29, 0x1E]).0, b"^a");
+        assert_eq!(typed(&mut de, &[0x29, 0x01]).0, b"\x1b");
+        assert_eq!(typed(&mut de, &[0x29, 0x2A, 0x0D, 0xAA]).0, b"^`");
+        assert_eq!(
+            typed(&mut de, &[0x29, 0x28, 0xE0, 0x48, 0x12]).0[1..],
+            *b"^e"
+        );
+        // With Ctrl the dead key is its accent at once, for shortcuts.
+        assert_eq!(
+            typed(&mut de, &[0x1D, 0x29, 0x9D]),
+            (b"^".to_vec(), vec![CTRL])
+        );
+        // A waiting accent survives modifiers and an overrun keeps the layout.
+        assert_eq!(typed(&mut de, &[0x29, 0x2A, 0x12, 0xAA]).0, b"^E");
+        assert_eq!(typed(&mut de, &[0xFF, 0x15]).0, b"z");
+        let mut intl = Keys::new(Layout::UsIntl);
+        assert_eq!(
+            typed(&mut intl, &[0x28, 0x39, 0x2A, 0x28, 0xAA, 0x1E]).0,
+            b"'\"a"
+        );
+        assert_eq!(
+            typed(&mut intl, &[0x29, 0x29, 0x2A, 0x07, 0xAA, 0x39]).0,
+            b"``^"
+        );
+        // US-International has no AltGr: right Alt stays Alt.
+        assert_eq!(
+            typed(&mut intl, &[0xE0, 0x38, 0x10, 0xE0, 0xB8]),
+            (b"q".to_vec(), vec![ALT])
+        );
+        // A desk's layout reaches both decoders and drops a waiting accent.
+        let mut d = desk();
+        let a = d.create(1, 10, 10).unwrap();
+        events(&mut d, a);
+        d.set_input(Layout::De, 100);
+        for b in [0x15, 0x95, 0x29, 0xA9] {
+            d.scan(b);
+        }
+        d.set_input(Layout::Us, 100);
+        d.usb_scan(0x15);
+        d.scan(0x29);
+        let keys: Vec<_> = events(&mut d, a)
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::Key { code, .. } => Some(code as u8),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(keys, b"zy`");
+    }
+
+    #[test]
+    fn gui37_usb_accent_detach_and_altgr() {
+        let mut d = desk();
+        let a = d.create(1, 10, 10).unwrap();
+        events(&mut d, a);
+        d.set_input(Layout::De, 100);
+        let mut keyboard = crate::hid::Typist::new(0x2b);
+        for departing in [2, 1] {
+            d.usb_scan_from(1, 0x29);
+            d.usb_scan_from(1, 0xa9);
+            d.usb_detach(departing, &mut keyboard);
+            d.usb_scan_from(1, 0x1e);
+            d.usb_scan_from(1, 0x9e);
+        }
+        for (modifier, letter) in SOURCES {
+            for right in [true, false] {
+                if right {
+                    modifier(&mut d, 0xe0);
+                }
+                modifier(&mut d, 0x38);
+                letter(&mut d, 0x10);
+                letter(&mut d, 0x90);
+                if right {
+                    modifier(&mut d, 0xe0);
+                }
+                modifier(&mut d, 0xb8);
+            }
+        }
+        let keys: Vec<_> = events(&mut d, a)
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::Key { code, mods } => Some((code as u8, mods)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                (b'^', 0),
+                (b'a', 0),
+                (b'a', 0),
+                (b'@', 0),
+                (b'q', ALT),
+                (b'@', 0),
+                (b'q', ALT)
+            ]
+        );
+    }
+
+    #[test]
+    fn gui37_pointer_speed() {
+        let mut s = Speed::new(50);
+        // Odd steps carry their half; a move and its reverse come home.
+        let steps: Vec<_> = [1, 1, 1, -3, 127]
+            .iter()
+            .map(|&d| s.scale(d, -d).0)
+            .collect();
+        assert_eq!(steps, [0, 1, 0, -1, 63]);
+        assert_eq!(s.scale(1, 0).0, 1);
+        let mut fast = Speed::new(400);
+        assert_eq!(fast.scale(-127, 3), (-508, 12));
+        let mut s = Speed::new(25);
+        assert_eq!((0..8).map(|_| s.scale(1, 1).1).sum::<i64>(), 2);
+        assert_eq!(Speed::new(400).scale(i64::MAX, i64::MIN).0, i64::MAX / 100);
+        let mut d = desk();
+        d.mouse_report(-10_000, -10_000, 0, 0);
+        d.set_input(crate::kbd::Layout::Us, 200);
+        d.mouse_report(10, 7, 0, 0);
+        assert_eq!(d.ptr, (20, 14));
+        d.set_input(crate::kbd::Layout::Us, 50);
+        d.mouse_report(5, 5, 0, 0);
+        d.mouse_report(5, 5, 0, 0);
+        assert_eq!(d.ptr, (25, 19));
+    }
+
     #[test]
     fn scan_codes() {
         let mut k = Keys::default();
-        let mut keys = |bytes: &[u8]| bytes.iter().filter_map(|&b| k.scan(b)).collect::<Vec<_>>();
+        let mut keys = |bytes: &[u8]| bytes.iter().flat_map(|&b| k.scan(b)).collect::<Vec<_>>();
         assert_eq!(keys(&[0x1E, 0x9E]), [(u32::from(b'a'), 0)]);
         assert_eq!(
             keys(&[0x2A, 0x1E, 0x9E, 0xAA, 0x1E]),
@@ -3381,7 +3645,7 @@ mod tests {
             .unwrap();
         assert!(matches!(d.capture.take(), Some(Capture::Window(_))));
         usb.poll(1000, &mut |b| d.usb_scan(b));
-        d.usb_detach(&mut usb);
+        d.usb_detach(0, &mut usb);
         d.scan(0xb8);
         assert!(d.capture.is_none());
         assert_eq!(d.usb.mods() | d.ps2.mods(), 0);
@@ -3428,7 +3692,7 @@ mod tests {
         b.report(&[0; 8], 1, &mut |byte| d.usb_scan(byte)).unwrap();
         a.poll(1000, &mut |byte| d.usb_scan(byte));
         a.report(&down, 1001, &mut |byte| d.usb_scan(byte)).unwrap();
-        d.usb_detach(&mut a);
+        d.usb_detach(0, &mut a);
         assert!(d.capture.is_none());
         a.report(&down, 1002, &mut |byte| d.usb_scan(byte)).unwrap();
         assert!(matches!(d.capture, Some(Capture::Screen)));
@@ -5225,7 +5489,7 @@ mod tests {
         let mut k = Keys::default();
         let got: Vec<_> = [0x38, 0x3E, 0xBE, 0xB8, 0xE0, 0x3E, 0x3E]
             .iter()
-            .filter_map(|&b| k.scan(b))
+            .flat_map(|&b| k.scan(b))
             .collect();
         assert_eq!(got, [(K_F4, ALT), (K_F4, 0)]); // an extended 0x3E is no F4
         let (mut d, a, b) = shell_desk();
@@ -5689,7 +5953,7 @@ mod tests {
         let mut idle = Typist::new(0x2B);
         report(&mut d, &mut first, 4, 43);
         assert_eq!(d.switching, Some(b));
-        d.usb_detach(&mut idle);
+        d.usb_detach(0, &mut idle);
         assert_eq!((d.switching, d.focus()), (None, Some(a)));
         assert!(d.window(b).unwrap().minimised());
         report(&mut d, &mut first, 4, 0);
@@ -5705,7 +5969,7 @@ mod tests {
         let mut first = Typist::new(0x2B);
         let mut second = Typist::new(0x2B);
         report(&mut d, &mut first, 2, 0); // left Shift
-        d.usb_detach(&mut second); // idle
+        d.usb_detach(0, &mut second); // idle
         report(&mut d, &mut first, 2, 4);
         report(&mut d, &mut first, 0, 0);
         report(&mut d, &mut first, 0, 4);
@@ -5723,11 +5987,11 @@ mod tests {
         for alt in [4, 64] {
             // both keyboards use the same left or right Alt
             report(&mut d, &mut first, alt, 0);
-            d.usb_detach(&mut second);
+            d.usb_detach(0, &mut second);
             report(&mut d, &mut second, alt, 43); // Tab
             report(&mut d, &mut second, alt, 43); // duplicate report
             assert_eq!(d.switching, Some(b));
-            d.usb_detach(&mut second);
+            d.usb_detach(0, &mut second);
             assert_eq!((d.switching, d.focus()), (None, Some(a)));
             assert!(d.window(b).unwrap().minimised());
             report(&mut d, &mut second, 0, 43); // first Alt survived the detach

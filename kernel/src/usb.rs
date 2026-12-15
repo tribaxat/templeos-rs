@@ -38,8 +38,6 @@ static mut ATTACHED: Option<(pci::Device, *mut u8, Bar)> = None;
 static MODERN: AtomicBool = AtomicBool::new(false);
 /// The modern profile's controller, which only the scheduler's `step` uses.
 static mut STEPPED: Option<(Box<Usb>, i64)> = None;
-/// A PS/2 keyboard's default typematic byte: the modern profile never sets another.
-const TYPEMATIC: u8 = 0x2B;
 /// HID resets in a row after which a port is left alone until its status changes.
 const HID_RESETS: u8 = 3;
 
@@ -180,7 +178,7 @@ impl Pipe {
         if modern() {
             let held = self.buttons;
             return match self.kind {
-                hid::Kind::Keyboard => window::usb_detach(&mut self.typist),
+                hid::Kind::Keyboard => window::usb_detach(self.base, &mut self.typist),
                 hid::Kind::Mouse if held => window::usb_pointer(0, 0, 0, 0),
                 hid::Kind::Mouse => {}
             };
@@ -197,7 +195,11 @@ impl Pipe {
         match self.kind {
             // A short report is refused and emits nothing.
             hid::Kind::Keyboard => {
-                let _ = self.typist.report(report, now_ms(), &mut window::usb_key);
+                let _ =
+                    self.typist
+                        .report_with_timing(report, now_ms(), kbd::typematic(), &mut |b| {
+                            window::usb_key(self.base, b)
+                        });
             }
             hid::Kind::Mouse => {
                 if let Ok(p) = hid::mouse(report) {
@@ -289,8 +291,10 @@ pub fn step() {
     *next = timer::hpet_after(if hid { 1000 } else { 10_000 });
     let now = now_ms();
     let pipes = d.devices.iter_mut().flatten().flat_map(|d| &mut d.pipes);
+    let typematic = crate::kbd::typematic(); // the settings' repeat (GUI37)
     for p in pipes.filter(|p| p.live && p.kind == hid::Kind::Keyboard) {
-        p.typist.poll(now, &mut window::usb_key);
+        p.typist.set_typematic(typematic);
+        p.typist.poll(now, &mut |b| window::usb_key(p.base, b));
     }
 }
 
@@ -1283,7 +1287,7 @@ impl Usb {
                 ring,
                 pending: None,
                 user: 0,
-                typist: hid::Typist::new(TYPEMATIC),
+                typist: hid::Typist::new(crate::kbd::typematic()),
                 live: false,
                 buttons: false,
             });

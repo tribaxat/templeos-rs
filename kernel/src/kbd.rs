@@ -319,6 +319,11 @@ static USB_KBD_LIVE: AtomicBool = AtomicBool::new(false);
 /// The last `KbdTypeMatic` byte; 0x2B is a PS/2 keyboard's default.
 static TYPEMATIC: AtomicU8 = AtomicU8::new(0x2B);
 
+/// The last typematic byte, of `KbdTypeMatic` or the modern settings (GUI37).
+pub fn typematic() -> u8 {
+    TYPEMATIC.load(Ordering::Relaxed)
+}
+
 /// A new USB keyboard's queue, or None when all are in use.
 pub fn usb_attach() -> Option<usize> {
     without_interrupts(|| {

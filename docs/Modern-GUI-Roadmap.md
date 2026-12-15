@@ -107,7 +107,7 @@ The user chose these on 2026-12-11 (D23).
 
 | ID | Issue | Scope and done-when | Depends | Size |
 |---|---|---|---|---|
-| GUI37 (#388) | Keyboard layouts, repeat and pointer speed | A layout table chosen in the settings replaces the fixed US table of `klib::kbd` for the modern profile, with dead keys; key repeat rate and pointer speed are settings | GUI28; GUI38 for letters outside ASCII | M |
+| GUI37 (#388) | [Keyboard layouts, repeat and pointer speed](AD12-Shell.md#keyboard-and-pointer-gui37) (implemented) | A layout table chosen in the settings replaces the fixed US table of `klib::kbd` for the modern profile, with dead keys; key repeat rate and pointer speed are settings | GUI28; GUI38 for letters outside ASCII | M |
 | GUI38 (#389) | Text beyond ASCII | UTF-8 in the text service, the widgets, the editor and the terminal, with the coverage the two DejaVu faces have before they are cut and `?` for the rest; no shaping. This is the item that keeps AD11 open | none | L |
 | GUI39 (#390) | Window contents at the screen's resolution | A window may ask for its content in screen pixels and learns the scale, so application text is as sharp at scale 2 as the frames. AD12-Look lists the soft text as a limitation. Old applications keep logical pixels | none | M |
 | GUI40 (#391) | Composition off the timer tick | Composition moves from the tick of core 0 to its own kernel context with a frame pace, so a large damage does not delay scheduling, and its time per frame is counted and logged. Measure first: dragging the 640 by 400 terminal at 1920x1080 | measurement | M |

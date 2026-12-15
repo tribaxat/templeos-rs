@@ -2168,8 +2168,8 @@ mod tests {
     fn ctrl_keys_as_the_window_service_decodes_them() {
         // Ctrl down, C, Ctrl up, as klib::win's decoder queues them: the letter with CTRL.
         let mut k = crate::win::Keys::default();
-        assert_eq!(k.scan(0x1D), None);
-        let (code, mods) = k.scan(0x2E).unwrap();
+        assert_eq!(k.scan(0x1D).next(), None);
+        let (code, mods) = k.scan(0x2E).next().unwrap();
         let mut f = TextField::new(Rect::new(0, 0, 60, 14), 8);
         f.insert(b"ab");
         f.key(u32::from(b'a'), CTRL);
