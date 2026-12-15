@@ -6,7 +6,7 @@ Usage: py -I tools/scripts/test_ad20_product.py [--from STAGE] [SDK image]
 
 --bridge runs only the stage `create`, with the real model (default: bridge_profile.py's active profile) through an AD14
 bridge on the user's subscription, as test_ad15_ui.py --bridge does: it starts the bridge that
-codex_bridge.pick chooses for the model (Codex for gpt-6.3-astra, otherwise the Claude Code bridge)
+codex_bridge.pick chooses for the model (Codex for gpt-6.2-sol, otherwise the Claude Code bridge)
 from that bridge's default directory, and stores a per-run Bridge.KEY and Bridge.CA.
 It judges the outcome (a local build of Find, its install, `work done`, the launcher's Find, the
 package) rather than the scripted steps, keeps target/ad20/real.log and real-*.ppm, and saves no

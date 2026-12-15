@@ -50,7 +50,7 @@ and the credential is not in the serial log. It removes every Test.HC that held 
 afterwards; target/ad15ui/disk.img keeps it until deleted.
 --bridge does the same through an AD14 bridge on the user's subscription instead of an API key
 (docs/AD14-Bridge.md). The model defaults to the one of bridge_profile.py's active profile
-(claude-sonnet-5-5 unless `use codex` chose gpt-6.3-astra). For gpt-6.3-astra it starts the Codex
+(claude-sonnet-5-5 unless `use codex` chose gpt-6.2-sol). For gpt-6.2-sol it starts the Codex
 bridge of codex_bridge.py's default directory (made once with `init` and signed in) with
 codex_bridge.native_cli(); for any other model name the Claude Code bridge of claude_bridge.py's
 default directory with `claude` from PATH. It
