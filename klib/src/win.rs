@@ -859,6 +859,12 @@ enum Capture {
 const POINTER_SOURCES: usize = 1 + 4 * 7;
 type PointerSource = Option<(u64, u8)>;
 
+struct MouseButtons {
+    source: PointerSource,
+    physical: u32,
+    routed: u32,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Grab {
     /// The title bar, held at this offset from the frame's corner.
@@ -896,8 +902,8 @@ pub struct Desk {
     ptr: (i64, i64),
     buttons: u32,
     grab: Option<Grab>,
-    /// Buttons pressed during another mouse's title drag, until their own release.
-    suppressed: Vec<(PointerSource, u32)>,
+    /// One entry per mouse with any physical button down.
+    mice: Vec<MouseButtons>,
     /// Only buttons whose presses the current content grab actually queued.
     owned_buttons: u32,
     /// Content pixels held by all windows.
@@ -996,7 +1002,7 @@ impl Desk {
             ptr: (w / 2, h / 2),
             buttons: 0,
             grab: None,
-            suppressed: Vec::with_capacity(POINTER_SOURCES),
+            mice: Vec::with_capacity(POINTER_SOURCES),
             owned_buttons: 0,
             pixels: 0,
             next_id: 1,
@@ -2765,24 +2771,40 @@ impl Desk {
     fn pointer_buttons(&mut self, source: PointerSource, buttons: u32) -> Option<u32> {
         let foreign =
             matches!(self.grab, Some(Grab::Move { source: owner, .. }) if owner != source);
-        let held = self.suppressed.iter().position(|&(id, _)| id == source);
-        if let Some(i) = held {
-            let mask = if foreign {
-                buttons
-            } else {
-                self.suppressed[i].1 & buttons
-            };
-            if mask == 0 {
-                self.suppressed.swap_remove(i);
-            } else {
-                self.suppressed[i].1 = mask;
+        let (physical, routed) =
+            self.mice
+                .iter()
+                .position(|m| m.source == source)
+                .map_or((0, 0), |i| {
+                    let old = self.mice.swap_remove(i);
+                    (old.physical, old.routed)
+                });
+        // A press on wallpaper owns no grab. Another mouse may start a drag
+        // there or elsewhere, but the original hold must never become a press.
+        if self.grab.is_none() && !self.swallow && self.dismissed == 0 {
+            for m in &mut self.mice {
+                m.routed = 0;
             }
-            return (!foreign).then_some(buttons & !mask);
+            self.buttons &= routed;
         }
-        if foreign && buttons != 0 && self.suppressed.len() < POINTER_SOURCES {
-            self.suppressed.push((source, buttons));
+        let others = self.mice.iter().fold(0, |bits, m| bits | m.routed);
+        let fresh = if foreign {
+            0
+        } else {
+            buttons & !physical & !others
+        };
+        let routed = (routed & buttons) | fresh;
+        if buttons != 0 {
+            if self.mice.len() == POINTER_SOURCES {
+                return None;
+            }
+            self.mice.push(MouseButtons {
+                source,
+                physical: buttons,
+                routed,
+            });
         }
-        (!foreign).then_some(buttons)
+        (!foreign).then_some(others | routed)
     }
 
     /// PS/2 uses None. USB identifies one endpoint of one device generation.
@@ -5977,6 +5999,116 @@ mod tests {
     }
 
     #[test]
+    fn snap_silent_hold_before_title_drag() {
+        let usb = Some((2, 3));
+        for (owner, other, detach) in [
+            (None, usb, false),
+            (usb, None, false),
+            (usb, None, true),
+            (usb, Some((3, 3)), true),
+        ] {
+            let (mut d, s) = one_window();
+            to_at(&mut d, (40, 110));
+            d.mouse_report_from(other, 0, 0, 1, 0); // held on wallpaper
+            d.mouse_report_from(owner, 90, 0, 0, 0);
+            d.mouse_report_from(owner, 0, 0, 1, 0);
+            d.mouse_report_from(owner, 20, 0, 1, 0);
+            assert_eq!(geometry(&d, s), (120, 100, 100, 50));
+            if detach {
+                d.usb_mouse_detach(owner.unwrap());
+            } else {
+                d.mouse_report_from(owner, 0, 0, 0, 0);
+            }
+            // No report from the wallpaper mouse since before the title press.
+            d.mouse_report_from(other, 1, 0, 1, 0);
+            assert!(d.grab.is_none(), "{owner:?} {other:?} {detach}");
+            d.mouse_report_from(other, -151, 0, 1, 0);
+            assert_eq!(d.snap_preview(), None);
+            d.mouse_report_from(other, 0, 0, 0, 0);
+            assert_eq!(geometry(&d, s), (120, 100, 100, 50));
+            d.mouse_report_from(other, 150, 0, 1, 0);
+            d.mouse_report_from(other, -150, 0, 1, 0);
+            d.mouse_report_from(other, 0, 0, 0, 0);
+            assert_eq!(geometry(&d, s), (0, 0, 314, 425));
+        }
+    }
+
+    #[test]
+    fn snap_masked_motion_preserves_content_release() {
+        let usb = Some((2, 3));
+        for (owner, other, detach) in [
+            (None, usb, false),
+            (usb, None, false),
+            (usb, None, true),
+            (usb, Some((3, 3)), true),
+        ] {
+            let (mut d, s) = one_window();
+            to_at(&mut d, (130, 110));
+            d.mouse_report_from(owner, 0, 0, 1, 0);
+            d.mouse_report_from(other, 0, 0, 1, 0);
+            d.mouse_report_from(owner, 10, 0, 0, 0);
+            d.mouse_report_from(owner, 0, 30, 1, 0);
+            assert!(matches!(d.grab, Some(Grab::Content(_))));
+            events(&mut d, s);
+            d.mouse_report_from(other, 5, 0, 1, 0);
+            assert_eq!(d.owned_buttons, 1, "{owner:?} {other:?} {detach}");
+            assert_eq!(
+                events(&mut d, s),
+                [Event::Pointer {
+                    x: 32,
+                    y: 16,
+                    buttons: 1
+                }]
+            );
+            if detach {
+                d.usb_mouse_detach(owner.unwrap());
+            } else {
+                d.mouse_report_from(owner, 0, 0, 0, 0);
+            }
+            assert_eq!(
+                events(&mut d, s),
+                [Event::Pointer {
+                    x: 32,
+                    y: 16,
+                    buttons: 0
+                }]
+            );
+            assert!(d.grab.is_none());
+        }
+    }
+
+    #[test]
+    fn snap_content_chord_keeps_each_sources_buttons() {
+        let (mut d, s) = one_window();
+        let usb = (2, 3);
+        to_at(&mut d, (130, 110));
+        d.mouse_report(0, 0, 1, 0);
+        d.mouse_report_from(Some(usb), 0, 0, 1, 0);
+        d.mouse_report(10, 0, 0, 0);
+        d.mouse_report(0, 30, 1, 0);
+        events(&mut d, s);
+        // USB left is still masked. Its fresh right joins the PS/2 content press.
+        d.mouse_report_from(Some(usb), 0, 0, 3, 0);
+        d.mouse_report_from(Some(usb), 0, 0, 2, 0);
+        d.mouse_report(0, 0, 0, 0);
+        assert_eq!(d.owned_buttons, 2);
+        d.usb_mouse_detach(usb);
+        assert_eq!(d.owned_buttons, 0);
+        assert!(d.mice.is_empty());
+        assert!(matches!(
+            events(&mut d, s).as_slice(),
+            [
+                Event::Pointer { buttons: 3, .. },
+                Event::Pointer { buttons: 3, .. },
+                Event::Pointer { buttons: 2, .. },
+                Event::Pointer { buttons: 0, .. },
+            ]
+        ));
+        d.mouse_report_from(Some((3, 3)), 0, 0, 1, 0);
+        assert_eq!(d.owned_buttons, 1);
+    }
+
+    #[test]
     fn snap_foreign_hold_needs_its_own_release() {
         let usb = Some((2, 3));
         let second = Some((3, 3));
@@ -6034,7 +6166,7 @@ mod tests {
         d.mouse_report_from(other, 0, 0, 2, 0);
         assert_eq!(geometry(&d, s), (320, 0, 314, 425));
         d.mouse_report_from(other, 0, 0, 0, 0);
-        assert!(d.suppressed.is_empty());
+        assert!(d.mice.is_empty());
     }
 
     #[test]
@@ -6047,7 +6179,7 @@ mod tests {
         for generation in 2..66 {
             d.mouse_report_from(Some((generation, 3)), 0, 0, 1, 0);
             d.usb_mouse_detach((generation, 3));
-            assert!(d.suppressed.is_empty());
+            assert_eq!(d.mice.len(), 1); // Only the PS/2 owner remains.
         }
         let other = Some((66, 5));
         d.mouse_report_from(other, 0, 0, 1, 0);

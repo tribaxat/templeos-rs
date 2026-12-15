@@ -63,7 +63,9 @@ Snapping (GUI21, #372) uses the outer frame above the panel. Drag a top-level ti
 
 Switching tiles preserves the original floating position and size. Pressing a title alone leaves the tile in place. The first motion restores the saved size under the pointer, keeping its horizontal fraction of the title bar. Returning to the press pixel still counts as a drag. If allocation fails the window retains its tile. Super+Up waits for a new key press after a move or resize ends. Transient children follow their parent's placement rules.
 
-Only the mouse that began a title drag can move or release it. The desk identifies the owner by PS/2 or by USB device generation and endpoint. During the drag, another mouse cannot move the pointer or confirm the preview. Each button held on that mouse stays suppressed even after the drag ends, until that mouse reports the button up or disconnects. The desk reserves space for PS/2 and up to seven endpoints on each of four USB slots. A replacement on the same port gets a new generation.
+Only the mouse that began a title drag can move or release it. The desk tracks physical buttons separately for PS/2 and each USB device generation and endpoint. A button held on another mouse before or during the drag cannot start a new press until its own release. This applies even if that mouse sends no reports during the drag.
+
+The desk combines the buttons routed by each mouse for an application grab. A masked button or an idle report cannot release another mouse's button. A fresh press of a different button can join the grab. The desk drops each mouse's record on its last release or disconnect. It reserves space for PS/2 and up to seven endpoints on each of four USB slots. A replacement on the same port gets a new generation.
 
 Closing, minimising or disconnecting the owning mouse clears the preview without snapping. Disconnecting during a press in application content still delivers the button release.
 
