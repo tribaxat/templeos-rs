@@ -855,12 +855,16 @@ enum Capture {
     Window(u32),
 }
 
+// PS/2 plus the modern USB driver's four slots of up to seven endpoints each.
+const POINTER_SOURCES: usize = 1 + 4 * 7;
+type PointerSource = Option<(u64, u8)>;
+
 #[derive(Clone, Copy, PartialEq)]
 enum Grab {
     /// The title bar, held at this offset from the frame's corner.
     Move {
         slot: usize,
-        source: Option<(u64, u8)>,
+        source: PointerSource,
         origin: (i64, i64),
         moved: bool,
         dx: i64,
@@ -892,6 +896,8 @@ pub struct Desk {
     ptr: (i64, i64),
     buttons: u32,
     grab: Option<Grab>,
+    /// Buttons pressed during another mouse's title drag, until their own release.
+    suppressed: Vec<(PointerSource, u32)>,
     /// Only buttons whose presses the current content grab actually queued.
     owned_buttons: u32,
     /// Content pixels held by all windows.
@@ -990,6 +996,7 @@ impl Desk {
             ptr: (w / 2, h / 2),
             buttons: 0,
             grab: None,
+            suppressed: Vec::with_capacity(POINTER_SOURCES),
             owned_buttons: 0,
             pixels: 0,
             next_id: 1,
@@ -2755,22 +2762,41 @@ impl Desk {
         self.mouse_report_from(None, dx, dy, buttons, dz);
     }
 
-    fn accepts_pointer(&self, source: Option<(u64, u8)>) -> bool {
-        !matches!(self.grab, Some(Grab::Move { source: owner, .. }) if owner != source)
+    fn pointer_buttons(&mut self, source: PointerSource, buttons: u32) -> Option<u32> {
+        let foreign =
+            matches!(self.grab, Some(Grab::Move { source: owner, .. }) if owner != source);
+        let held = self.suppressed.iter().position(|&(id, _)| id == source);
+        if let Some(i) = held {
+            let mask = if foreign {
+                buttons
+            } else {
+                self.suppressed[i].1 & buttons
+            };
+            if mask == 0 {
+                self.suppressed.swap_remove(i);
+            } else {
+                self.suppressed[i].1 = mask;
+            }
+            return (!foreign).then_some(buttons & !mask);
+        }
+        if foreign && buttons != 0 && self.suppressed.len() < POINTER_SOURCES {
+            self.suppressed.push((source, buttons));
+        }
+        (!foreign).then_some(buttons)
     }
 
     /// PS/2 uses None. USB identifies one endpoint of one device generation.
     pub fn mouse_report_from(
         &mut self,
-        source: Option<(u64, u8)>,
+        source: PointerSource,
         dx: i64,
         dy: i64,
         buttons: u32,
         dz: i32,
     ) {
-        if !self.accepts_pointer(source) {
+        let Some(buttons) = self.pointer_buttons(source, buttons) else {
             return;
-        }
+        };
         let preview = self.switching.is_some();
         let (dx, dy) = self.speed.scale(dx, dy);
         self.pointer_from(source, dx, dy, buttons);
@@ -2801,12 +2827,12 @@ impl Desk {
     /// that dismiss a menu or the switcher never reach the grab owner.
     /// Without a grab the window whose content is under the pointer gets the events.
     pub fn pointer(&mut self, dx: i64, dy: i64, buttons: u32) {
-        if self.accepts_pointer(None) {
+        if let Some(buttons) = self.pointer_buttons(None, buttons) {
             self.pointer_from(None, dx, dy, buttons);
         }
     }
 
-    fn pointer_from(&mut self, source: Option<(u64, u8)>, dx: i64, dy: i64, buttons: u32) {
+    fn pointer_from(&mut self, source: PointerSource, dx: i64, dy: i64, buttons: u32) {
         let old = self.ptr;
         self.ptr = (
             old.0.saturating_add(dx).clamp(0, (self.w - 1).max(0)),
@@ -5948,6 +5974,94 @@ mod tests {
             d.compose(&mut f).unwrap();
             assert_eq!(s.hash(), f.hash(), "scale {scale}");
         }
+    }
+
+    #[test]
+    fn snap_foreign_hold_needs_its_own_release() {
+        let usb = Some((2, 3));
+        let second = Some((3, 3));
+        for (owner, other, detach) in [
+            (None, usb, false),
+            (usb, None, false),
+            (usb, None, true),
+            (usb, second, false),
+            (usb, second, true),
+        ] {
+            let (mut d, s) = one_window();
+            to_at(&mut d, (130, 110));
+            d.mouse_report_from(owner, 0, 0, 1, 0);
+            d.mouse_report_from(owner, 20, 0, 1, 0);
+            d.mouse_report_from(other, 0, 0, 1, 0);
+            if detach {
+                d.usb_mouse_detach(owner.unwrap());
+            } else {
+                d.mouse_report_from(owner, 0, 0, 0, 0);
+            }
+            // Still held over the title, then moved to the edge and released.
+            d.mouse_report_from(other, 1, 0, 1, 0);
+            assert!(d.grab.is_none(), "{owner:?} {other:?} {detach}");
+            d.mouse_report_from(other, -1000, 0, 1, 0);
+            assert_eq!(d.snap_preview(), None);
+            d.mouse_report_from(other, 0, 0, 0, 0);
+            assert_eq!(geometry(&d, s), (120, 100, 100, 50));
+            to_at(&mut d, (150, 110));
+            d.mouse_report_from(other, 0, 0, 1, 0);
+            d.mouse_report_from(other, -150, 0, 1, 0);
+            assert_eq!(d.snap_preview(), Some(d.side(false)));
+            d.mouse_report_from(other, 0, 0, 0, 0);
+            assert_eq!(geometry(&d, s), (0, 0, 314, 425));
+        }
+    }
+
+    #[test]
+    fn snap_suppresses_only_buttons_seen_during_drag() {
+        let (mut d, s) = one_window();
+        let other = Some((2, 3));
+        to_at(&mut d, (130, 110));
+        d.mouse_report(0, 0, 1, 0);
+        d.mouse_report(-130, 0, 1, 0);
+        d.mouse_report_from(other, 0, 0, 3, 0);
+        d.mouse_report(0, 0, 0, 0);
+        assert_eq!(geometry(&d, s), (0, 0, 314, 425));
+        d.mouse_report_from(other, 120, -100, 3, 0);
+        assert!(d.grab.is_none());
+        // Releasing left alone makes a new left drag eligible while right stays masked.
+        d.mouse_report_from(other, 0, 0, 2, 0);
+        d.mouse_report_from(other, 0, 0, 3, 0);
+        assert_eq!(d.buttons, 1);
+        d.mouse_report_from(other, 520, 100, 3, 0);
+        assert_eq!(d.snap_preview(), Some(d.side(true)));
+        d.mouse_report_from(other, 0, 0, 2, 0);
+        assert_eq!(geometry(&d, s), (320, 0, 314, 425));
+        d.mouse_report_from(other, 0, 0, 0, 0);
+        assert!(d.suppressed.is_empty());
+    }
+
+    #[test]
+    fn snap_foreign_detach_and_replacement() {
+        let (mut d, s) = one_window();
+        to_at(&mut d, (130, 110));
+        d.mouse_report(0, 0, 1, 0);
+        d.mouse_report(20, 0, 1, 0);
+        // Repeated replacements on one endpoint cannot exhaust suppression slots.
+        for generation in 2..66 {
+            d.mouse_report_from(Some((generation, 3)), 0, 0, 1, 0);
+            d.usb_mouse_detach((generation, 3));
+            assert!(d.suppressed.is_empty());
+        }
+        let other = Some((66, 5));
+        d.mouse_report_from(other, 0, 0, 1, 0);
+        d.mouse_report_from(Some((66, 3)), 0, 0, 1, 0);
+        d.usb_mouse_detach((66, 3));
+        d.mouse_report(0, 0, 0, 0);
+        d.mouse_report_from(other, 0, 0, 1, 0);
+        assert!(d.grab.is_none());
+        let replacement = Some((67, 3));
+        d.mouse_report_from(replacement, 0, 0, 1, 0);
+        d.mouse_report_from(other, 0, 0, 0, 0);
+        d.mouse_report_from(replacement, -150, 0, 1, 0);
+        d.mouse_report_from(replacement, 0, 0, 0, 0);
+        assert_eq!(geometry(&d, s), (0, 0, 314, 425));
     }
 
     #[test]
