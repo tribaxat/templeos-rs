@@ -449,7 +449,7 @@ py -I tools/scripts/test_ad10_text.py
 # AD11 windows, focus and input (#49, docs/AD11-Windows.md): two wheel boots, at 1280x800 and
 # 1920x1080, in which a culprit makes malformed window calls and faults, and the host types keys and moves and
 # clicks the PS/2 mouse and turns its wheel (GUI9) through the QEMU monitor. The test checks the Alt+Tab
-# preview and restore (GUI10). After force close, check modal routing and menu dismissal (GUI13), then the
+# preview and restore (GUI10), snap preview, tiling and drag-away restore (GUI21). After force close, check modal routing and menu dismissal (GUI13), then the
 # final frame against the logged hash. A third boot drops the wheel ID and checks a three-byte mouse drag
 # and a keyboard move after reset (130 s deadline per boot). Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides
 # "-accel whpx -cpu host".

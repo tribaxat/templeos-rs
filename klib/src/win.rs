@@ -115,6 +115,8 @@ pub enum Act {
     Close,
     /// Maximises the focused window, or restores it when maximised (GUI5).
     Maximise,
+    SnapLeft,
+    SnapRight,
     /// Minimises the focused window; the focus passes to the next window (GUI6).
     Minimise,
     /// Shows the list of these keys, or hides it when shown (GUI23).
@@ -143,6 +145,8 @@ impl Act {
             Act::Grow(..) => b"Make window taller",
             Act::Close => b"Ask window to close",
             Act::Maximise => b"Maximise or restore window",
+            Act::SnapLeft => b"Snap window left",
+            Act::SnapRight => b"Snap window right",
             Act::Minimise => b"Minimise window",
             Act::Keys => b"Show or hide this list",
             Act::Screenshot => b"Save screen",
@@ -206,6 +210,8 @@ pub const GLOBAL_KEYS: &[(u32, u32, Act)] = &[
     (SUPER, 0x77, Act::Close), // Super+W
     (ALT, K_F4, Act::Close),
     (SUPER, K_UP, Act::Maximise),
+    (SUPER, K_LEFT, Act::SnapLeft),
+    (SUPER, K_RIGHT, Act::SnapRight),
     (SUPER, K_DOWN, Act::Minimise),
     (SUPER, 0x6B, Act::Keys), // Super+K
     (0, K_PRINT, Act::Screenshot),
@@ -419,6 +425,15 @@ enum QueueKind {
     Other,
 }
 
+#[derive(Clone, Copy)]
+struct Restore {
+    x: i64,
+    y: i64,
+    w: usize,
+    h: usize,
+    maximised: bool,
+}
+
 pub struct Window {
     /// Numbered from 1 in creation order; shown in the title bar and the kernel's log.
     pub id: u32,
@@ -441,8 +456,8 @@ pub struct Window {
     dropped: u32,
     /// Shown in the title bar and the task button; empty until `Desk::set_title`.
     title: Vec<u8>,
-    /// While maximised: the frame's place and the content's size to restore (GUI5).
-    restore: Option<(i64, i64, i64, i64)>,
+    /// Floating geometry before the first snap or maximise.
+    restore: Option<Restore>,
     /// Hidden: not composed and no input, until it takes the focus again (GUI6).
     minimised: bool,
     /// The smallest content a resize leaves, `MIN_W` by `MIN_H` unless the application set
@@ -517,7 +532,20 @@ impl Window {
     /// Whether the window fills the area above the panel (GUI5), with its earlier geometry
     /// kept to restore.
     pub fn maximised(&self) -> bool {
-        self.restore.is_some()
+        self.restore.is_some_and(|r| r.maximised)
+    }
+
+    fn save_geometry(&self, maximised: bool) -> Restore {
+        if let Some(saved) = self.restore {
+            return Restore { maximised, ..saved };
+        }
+        Restore {
+            x: self.x,
+            y: self.y,
+            w: self.w,
+            h: self.h,
+            maximised,
+        }
     }
 
     /// The minimise button left of the maximise button (GUI6); none on a frame under five
@@ -832,6 +860,7 @@ enum Grab {
     /// The title bar, held at this offset from the frame's corner.
     Move {
         slot: usize,
+        at: (i64, i64),
         dx: i64,
         dy: i64,
     },
@@ -903,6 +932,7 @@ pub struct Desk {
     dismissed: u32,
     /// The pointer's shape as last drawn.
     drawn_cursor: Cursor,
+    drawn_snap: Option<(i64, i64, i64, i64)>,
     /// Owners to end, each of a window marked not responding that was asked again to close
     /// (GUI4); the kernel takes them with `take_end`.
     ends: Vec<u32>,
@@ -988,6 +1018,7 @@ impl Desk {
             swallow: false,
             dismissed: 0,
             drawn_cursor: Cursor::Arrow,
+            drawn_snap: None,
             ends: Vec::new(),
         }
     }
@@ -2379,17 +2410,82 @@ impl Desk {
         }
     }
 
+    /// Split the outer frame, giving odd pixels to the right and bottom.
+    fn side(&self, right: bool) -> (i64, i64, i64, i64) {
+        let mid = self.w / 2;
+        if right {
+            (mid, 0, self.w - mid, self.h - PANEL)
+        } else {
+            (0, 0, mid, self.h - PANEL)
+        }
+    }
+
+    fn snap_preview(&self) -> Option<(i64, i64, i64, i64)> {
+        let Grab::Move { slot, at, .. } = self.grab? else {
+            return None;
+        };
+        let win = self.window(slot)?;
+        if self.ptr == at || win.restore.is_some() {
+            return None;
+        }
+        let (x, y) = self.ptr;
+        let work = self.h - PANEL;
+        let frame = if x == 0 || x == self.w - 1 {
+            let (left, _, width, _) = self.side(x != 0);
+            if y == 0 {
+                (left, 0, width, work / 2)
+            } else if y >= work - 1 {
+                (left, work / 2, width, work - work / 2)
+            } else {
+                (left, 0, width, work)
+            }
+        } else if y == 0 {
+            (0, 0, self.w, work)
+        } else {
+            return None;
+        };
+        self.snap_size(slot, frame).map(|_| frame)
+    }
+
+    // A clamped resize would disagree with the outline.
+    fn snap_size(&self, slot: usize, (_, _, w, h): (i64, i64, i64, i64)) -> Option<(usize, usize)> {
+        let win = self.window(slot)?;
+        let (w, h) = ((w - 2 * BORDER) as usize, (h - TITLE - BORDER) as usize);
+        (win.parent.is_none()
+            && (win.min.0.min(win.w)..=MAX_SIDE).contains(&w)
+            && (win.min.1.min(win.h)..=MAX_SIDE).contains(&h)
+            && self.pixels - win.w * win.h + w * h <= MAX_PIXELS)
+            .then_some((w, h))
+    }
+
+    fn snap(&mut self, slot: usize, frame: (i64, i64, i64, i64)) {
+        let Some((w, h)) = self.snap_size(slot, frame) else {
+            return;
+        };
+        let Some(win) = self.window(slot) else { return };
+        let mut saved = win.save_geometry(frame.2 == self.w);
+        if let Some(Grab::Move { at, dx, dy, .. }) = self.grab {
+            // Restore to the start of the drag, not the last movement at the edge.
+            (saved.x, saved.y) = (at.0 - dx, at.1 - dy);
+        }
+        if self.set_size(slot, w, h) {
+            self.move_to(slot, frame.0, frame.1);
+            if let Some(win) = &mut self.wins[slot] {
+                win.restore = Some(saved);
+            }
+        }
+    }
+
     /// Maximises `slot` to fill the area above the panel, keeping its geometry, or restores
     /// that geometry when it is maximised (GUI5), also a size under the minimum. A size the
     /// pixel bound or the heap refuses changes nothing.
     fn toggle_max(&mut self, slot: usize) {
         let Some(win) = self.window(slot) else { return };
-        let (keep, (x, y, w, h)) = match win.restore {
-            Some(r) => (None, r),
+        let (keep, (x, y, w, h)) = match win.restore.filter(|r| r.maximised) {
+            Some(r) => (None, (r.x, r.y, r.w as i64, r.h as i64)),
             None => {
                 let full = (self.w - 2 * BORDER, self.h - PANEL - TITLE - BORDER);
-                let was = (win.x, win.y, win.w as i64, win.h as i64);
-                (Some(was), (0, 0, full.0, full.1))
+                (Some(win.save_geometry(true)), (0, 0, full.0, full.1))
             }
         };
         let done = if keep.is_some() {
@@ -2566,8 +2662,17 @@ impl Desk {
                 }
             }
             Act::Maximise => {
-                if let Some(f) = self.focus {
+                if let Some(f) = self.focus
+                    && !matches!(self.grab, Some(Grab::Move { .. }))
+                {
                     self.toggle_max(f);
+                }
+            }
+            Act::SnapLeft | Act::SnapRight => {
+                if let Some(f) = self.focus
+                    && self.grab.is_none()
+                {
+                    self.snap(f, self.side(act == Act::SnapRight));
                 }
             }
             Act::Minimise => {
@@ -2758,6 +2863,7 @@ impl Desk {
                 } else if bar {
                     Some(Grab::Move {
                         slot: s,
+                        at: self.ptr,
                         dx: self.ptr.0 - wx,
                         dy: self.ptr.1 - wy,
                     })
@@ -2770,7 +2876,30 @@ impl Desk {
             return;
         }
         match self.grab {
-            Some(Grab::Move { slot, dx, dy }) => {
+            Some(Grab::Move {
+                slot,
+                at,
+                mut dx,
+                dy,
+            }) => {
+                if self.ptr != at {
+                    self.click = None;
+                    if let Some(win) = self.window(slot)
+                        && let Some(r) = win.restore
+                    {
+                        // Keep the same fraction of the title bar beneath the pointer.
+                        dx = dx * (r.w as i64 + 2 * BORDER) / win.outer().2;
+                        if !self.set_size(slot, r.w, r.h) {
+                            self.cancel_grab(slot);
+                            self.swallow = buttons != 0;
+                            return;
+                        }
+                        if let Some(win) = &mut self.wins[slot] {
+                            win.restore = None;
+                        }
+                        self.grab = Some(Grab::Move { slot, at, dx, dy });
+                    }
+                }
                 // The parent can move by keyboard during a child grab. Only apply
                 // the pointer anchor on axes the pointer actually moved along.
                 let (mut x, mut y) = (self.ptr.0 - dx, self.ptr.1 - dy);
@@ -2783,6 +2912,11 @@ impl Desk {
                     }
                 }
                 self.move_to(slot, x, y);
+                if buttons & 1 == 0
+                    && let Some(frame) = self.snap_preview()
+                {
+                    self.snap(slot, frame);
+                }
             }
             Some(Grab::Resize {
                 slot,
@@ -2930,6 +3064,13 @@ impl Desk {
     /// windows from the bottom up with their frames and contents, then the pointer. Returns the
     /// area changed, `None` when nothing was damaged.
     pub fn compose(&mut self, s: &mut Surface) -> Option<Area> {
+        let snap = self.snap_preview();
+        if snap != self.drawn_snap {
+            for frame in [snap, self.drawn_snap].into_iter().flatten() {
+                self.damage(frame);
+            }
+            self.drawn_snap = snap;
+        }
         let hot = self.hot();
         if hot != self.drawn_hot {
             for (_, b) in [hot, self.drawn_hot].into_iter().flatten() {
@@ -2978,6 +3119,13 @@ impl Desk {
         }
         let mut look = core::mem::take(&mut self.look);
         self.draw_windows(s, &mut look, a);
+        if let Some((x, y, w, h)) = snap {
+            let (x, y, w, h, t) = (x * k, y * k, w * k, h * k, 3 * k);
+            s.fill(x, y, w, t, pal.focus);
+            s.fill(x, y + h - t, w, t, pal.focus);
+            s.fill(x, y, t, h, pal.focus);
+            s.fill(x + w - t, y, t, h, pal.focus);
+        }
         self.draw_shell(s, &mut look);
         self.look = look;
         // The pointer: white, black edged, its hot spot on the pointer.
@@ -5743,6 +5891,133 @@ mod tests {
             d.damage((0, 0, d.w, d.h));
             d.compose(&mut f).unwrap();
             assert_eq!(s.hash(), f.hash(), "scale {scale}");
+        }
+    }
+
+    #[test]
+    fn snap_edges_and_corners() {
+        for scale in [1, 2] {
+            for (edge, frame) in [
+                ((0, 1), (0, 0, 320, 453)),
+                ((640, 451), (320, 0, 321, 453)),
+                ((0, 0), (0, 0, 320, 226)),
+                ((640, 0), (320, 0, 321, 226)),
+                ((0, 452), (0, 226, 320, 227)),
+                ((640, 480), (320, 226, 321, 227)),
+                ((1, 0), (0, 0, 641, 453)),
+            ] {
+                let mut d = Desk::new(641 * scale, 481 * scale, scale);
+                let s = d.create(1, 100, 50).unwrap();
+                put(&mut d, s, 100, 100);
+                to_at(&mut d, (130, 110));
+                d.pointer(0, 0, 1);
+                events(&mut d, s);
+                to_at(&mut d, edge);
+                assert_eq!(d.snap_preview(), Some(frame));
+                assert_eq!(d.window(s).unwrap().outer().2, 106);
+                assert!(events(&mut d, s).is_empty());
+                d.pointer(0, 0, 0);
+                let win = d.window(s).unwrap();
+                assert_eq!(win.outer(), frame);
+                assert_eq!(win.maximised(), frame.2 == 641);
+                assert_eq!(d.snap_preview(), None);
+                assert_eq!(
+                    events(&mut d, s),
+                    [Event::Resize {
+                        w: (frame.2 - 6) as u32,
+                        h: (frame.3 - 27) as u32,
+                    }]
+                );
+                to_at(&mut d, (frame.0 + 30, frame.1 + 10));
+                d.pointer(0, 0, 1);
+                assert_eq!(d.window(s).unwrap().outer(), frame);
+                to_at(&mut d, (220, 170));
+                d.pointer(0, 0, 0);
+                assert_eq!(geometry(&d, s), (220 - 30 * 106 / frame.2, 160, 100, 50));
+            }
+        }
+    }
+
+    #[test]
+    fn snap_keys_and_refusals() {
+        let (mut d, s) = one_window();
+        to_at(&mut d, (130, 110));
+        d.pointer(0, 0, 1);
+        d.pointer(100, -110, 0);
+        assert!(d.window(s).unwrap().maximised());
+        d.key(K_UP, SUPER);
+        assert_eq!(geometry(&d, s), (100, 100, 100, 50));
+        events(&mut d, s);
+        d.key(K_LEFT, SUPER);
+        assert_eq!(geometry(&d, s), (0, 0, 314, 425));
+        d.key(K_RIGHT, SUPER);
+        d.key(K_RIGHT, SUPER);
+        assert_eq!(geometry(&d, s), (320, 0, 314, 425));
+        assert_eq!(events(&mut d, s), [Event::Resize { w: 314, h: 425 }]);
+        d.set_min(s, 400, 300).unwrap();
+        d.key(K_UP, SUPER);
+        d.key(K_LEFT, SUPER);
+        assert_eq!(geometry(&d, s), (0, 0, 634, 425));
+        d.key(K_UP, SUPER);
+        assert_eq!(geometry(&d, s), (100, 100, 100, 50));
+        let mut d = Desk::new(2048, 2048, 1);
+        let big = d.create(1, 2048, 1500).unwrap();
+        let s = d.create(2, 100, 50).unwrap();
+        let start = geometry(&d, s);
+        events(&mut d, s);
+        d.key(K_RIGHT, SUPER);
+        assert_eq!(geometry(&d, s), start);
+        assert!(events(&mut d, s).is_empty());
+        d.close(big);
+        d.key(K_RIGHT, SUPER);
+        assert_eq!(geometry(&d, s), (1024, 0, 1018, 1993));
+    }
+
+    #[test]
+    fn snap_restore_retries_after_pixel_pressure() {
+        let mut d = desk();
+        let s = d.create(1, 1600, 1400).unwrap();
+        d.key(K_LEFT, SUPER);
+        let big = d.create(2, 1600, 1400).unwrap();
+        // The second window covers the desk below y=8.
+        to_at(&mut d, (80, 6));
+        d.pointer(0, 0, 1);
+        events(&mut d, s);
+        d.pointer(30, 60, 1);
+        d.pointer(0, 0, 0);
+        assert_eq!(geometry(&d, s), (0, 0, 314, 425));
+        assert!(events(&mut d, s).is_empty());
+        d.close(big);
+        to_at(&mut d, (80, 10));
+        d.pointer(0, 0, 1);
+        d.pointer(30, 60, 0);
+        assert_eq!(geometry(&d, s), (-291, 60, 1600, 1400));
+    }
+
+    #[test]
+    fn snap_preview_damage_and_cancellation() {
+        let (mut d, s) = one_window();
+        let mut px = vec![0; 640 * 480];
+        let mut surface = Surface::new(640, 480, 640, true, &mut px).unwrap();
+        for close in [false, true] {
+            to_at(&mut d, (130, 110));
+            d.pointer(0, 0, 1);
+            to_at(&mut d, (0, 150));
+            d.compose(&mut surface).unwrap();
+            assert_eq!(surface.get(319, 350), ui::pal().focus);
+            d.key(K_RIGHT, SUPER);
+            assert_eq!(d.snap_preview(), Some((0, 0, 320, 452)));
+            if close {
+                d.close(s);
+            } else {
+                d.pointer(130, -40, 0);
+                assert_eq!(geometry(&d, s), (100, 100, 100, 50));
+            }
+            d.compose(&mut surface).unwrap();
+            let partial = surface.hash();
+            d.damage((0, 0, d.w, d.h));
+            d.compose(&mut surface).unwrap();
+            assert_eq!(partial, surface.hash());
         }
     }
 
