@@ -1149,6 +1149,178 @@ pub(super) fn file_remove(ptr: u64, len: u64) -> Result<i64, i64> {
     })?
 }
 
+/// Snapshot the same identity AD7 compares between reads, plus the entry kind.
+fn info(cx: &dsk::Ctx, path: &[u8]) -> Result<Option<FileInfo>, dsk::Throw> {
+    // SAFETY: disk owns cx; FUF_SINGLE owns one entry until dir_tree_del.
+    let (dir, size, date, cluster) = unsafe {
+        let e = dsk::files_find(cx, path, klib::hc::FUF_SINGLE)?;
+        if e.is_null() {
+            return Ok(None);
+        }
+        let fields = (
+            (*e).attr as i64 & klib::hc::RS_ATTR_DIR != 0,
+            (*e).size,
+            (*e).datetime,
+            (*e).clus,
+        );
+        dsk::dir_tree_del(e);
+        fields
+    };
+    if size < 0 {
+        return Err(dsk::Throw::File);
+    }
+    let mut record = [0; 40];
+    let mut day = 0;
+    if date > 0 && date >> 32 < 3_652_425 {
+        let d = klib::date::date2struct(date);
+        day = i64::from(d.year) * 10000 + i64::from(d.mon) * 100 + i64::from(d.day_of_mon);
+    }
+    for (field, word) in record
+        .chunks_exact_mut(8)
+        .zip([i64::from(dir), size, date, cluster, day])
+    {
+        field.copy_from_slice(&word.to_le_bytes());
+    }
+    Ok(Some(record))
+}
+
+/// Preflight both paths for every child, including hidden entries. Stage
+/// parents first, then remove sources in reverse order in the same journal.
+fn transfer_tree(
+    cx: &dsk::Ctx,
+    from: Vec<u8>,
+    to: Vec<u8>,
+    folder: bool,
+    moving: bool,
+) -> Result<Result<i64, i64>, dsk::Throw> {
+    let mut tree = alloc::vec![(from, to, folder, Vec::new())];
+    let mut left = FILE_MAX;
+    let mut i = 0;
+    // SAFETY: disk owns cx throughout. Paths stay in the validated workspace.
+    // After staging starts every failure must reach disk as Throw.
+    unsafe {
+        while i < tree.len() {
+            let (a, b, dir, bytes) = &mut tree[i];
+            if *dir {
+                let src = [&a[..], b"/"].concat();
+                let dst = [&b[..], b"/"].concat();
+                for sub in [true, false] {
+                    for name in list(cx, &src, sub, PROJECT_FILES)? {
+                        if tree.len() >= PROJECT_FILES {
+                            return Ok(Err(E_LIMIT));
+                        }
+                        let old = [&src[..], &name].concat();
+                        let new = [&dst[..], &name].concat();
+                        if app::transfer(&old[FILES_DIR.len()..], &new[FILES_DIR.len()..], sub)
+                            .is_err()
+                        {
+                            return Ok(Err(E_INVAL));
+                        }
+                        tree.push((old, new, sub, Vec::new()));
+                    }
+                }
+            } else {
+                *bytes = match read_exact(cx, a, left)? {
+                    Ok(data) => data,
+                    Err(e) => return Ok(Err(e)),
+                };
+                left -= bytes.len();
+            }
+            i += 1;
+        }
+        room(
+            cx,
+            blocks(FILE_MAX - left) + 2 * tree.len() as i64 + DIR_SLACK,
+        )?;
+        for (_, path, dir, data) in &tree {
+            if *dir {
+                mkdirs(cx, &[&path[..], b"/"].concat())?;
+            } else if dsk::file_write(cx, path, data, 0, 0)? == 0 {
+                return Err(dsk::Throw::File);
+            }
+        }
+        if moving {
+            for (path, _, dir, _) in tree.iter().rev() {
+                dsk::del(cx, path, false, *dir)?;
+            }
+        }
+    }
+    Ok(Ok(0))
+}
+
+/// Call 59. Low byte selects operation; upper bytes count destination bytes
+/// following the fixed record. No caller-supplied disk address is dereferenced.
+pub(super) fn workspace(ptr: u64, len: u64, buf: u64, request: u64) -> Result<i64, i64> {
+    unconfined()?;
+    let a = path_in(ptr, len)?;
+    let op = request & 255;
+    let n = request >> 8;
+    if !matches!(
+        (op, n),
+        (WS_STAT | WS_DELETE, 0) | (WS_COPY | WS_MOVE, 1..=75)
+    ) {
+        return Err(E_INVAL);
+    }
+    if op == WS_STAT {
+        writable(state(), buf, 40)?;
+        let record = disk(|cx| info(cx, &a))?.ok_or(E_NOENT)?;
+        copy_out(buf, &record)?;
+        return Ok(0);
+    }
+    let mut expected = [0; 40];
+    copy_in(buf, &mut expected)?;
+    let b = if n == 0 {
+        Vec::new()
+    } else {
+        path_in(buf.checked_add(40).ok_or(E_FAULT)?, n)?
+    };
+    // SAFETY: disk serializes validation and publication. Paths were copied
+    // once and checked; only a fresh lookup selects the entry to change.
+    disk(|cx| unsafe {
+        let Some(current) = info(cx, &a)? else {
+            return Ok(Err(E_NOENT));
+        };
+        if current != expected {
+            return Ok(Err(E_EXIST));
+        }
+        let dir = current[0] == 1;
+        if dir && op != WS_COPY && has_history(cx, &a)? {
+            return Ok(Err(E_RIGHTS));
+        }
+        if op == WS_DELETE {
+            if dir {
+                let root = [&a[..], b"/"].concat();
+                if !list(cx, &root, true, 0)?.is_empty() || !list(cx, &root, false, 0)?.is_empty() {
+                    return Ok(Err(E_EXIST));
+                }
+            }
+            dsk::del(cx, &a, false, dir)?;
+            return Ok(Ok(0));
+        }
+        if let Err(e) = app::transfer(&a[FILES_DIR.len()..], &b[FILES_DIR.len()..], dir) {
+            return Ok(Err(e));
+        }
+        if let Err(e) = writable_in(cx, &b)? {
+            return Ok(Err(e));
+        }
+        if dsk::file_find(cx, &b, null_mut(), 0)? {
+            return Ok(Err(E_EXIST));
+        }
+        let split = |p: &[u8]| p.iter().rposition(|&c| c == b'/').unwrap_or(0);
+        if op == WS_MOVE && a[..split(&a)] == b[..split(&b)] {
+            if dir && b.len() > a.len() && !fits(cx, &a, b.len())? {
+                return Ok(Err(E_LIMIT));
+            }
+            return Ok(if dsk::rename(cx, &a, &b[split(&b) + 1..])? {
+                Ok(0)
+            } else {
+                Err(E_EXIST)
+            });
+        }
+        transfer_tree(cx, a, b, dir, op == WS_MOVE)
+    })?
+}
+
 /// A longer directory name must not put descendants beyond the service path limit.
 /// One budget covers files and directories across the whole subtree.
 ///

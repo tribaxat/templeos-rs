@@ -110,6 +110,14 @@ pub const SETTINGS_MAX: usize = 64;
 /// Queues a file for the launcher with the application that opens its ending (GUI32):
 /// `app_open(path, len)`.
 pub const APP_OPEN: u64 = 58;
+/// GUI31: workspace(path, len, record, operation). See AD7-Services.
+pub const WORKSPACE: u64 = 59;
+pub const WS_STAT: u64 = 0;
+pub const WS_DELETE: u64 = 1;
+pub const WS_COPY: u64 = 2;
+pub const WS_MOVE: u64 = 3;
+/// Kind, size, raw date, first cluster and YYYYMMDD as five little-endian words.
+pub type FileInfo = [u8; 40];
 pub const GRANT_SETTINGS: u64 = 4;
 pub const INSTALL_PACKAGE: u64 = 1 << 62;
 /// DNS from applications (AD13, #54, docs/AD13-IP-Stack.md), appended to version 1:
@@ -423,6 +431,7 @@ mod tests {
         assert_eq!(APP_LIST, 55);
         assert_eq!((SETTINGS_READ, SETTINGS_WRITE, GRANT_SETTINGS), (56, 57, 4));
         assert_eq!(APP_OPEN, 58);
+        assert_eq!(WORKSPACE, 59);
     }
 
     #[test]
