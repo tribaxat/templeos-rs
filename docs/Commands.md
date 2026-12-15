@@ -315,6 +315,18 @@ py -I tools/scripts/test_ad20_product.py [--from create|reboot|update|fault|offl
 py -I tools/scripts/test_ad20_release.py [partial|retained|refusal|create|launch|restart|reboot|update|fault|offline]
 # X3 separately checks the scripted model and remote builder in target/ad20x3 with the SDK detached.
 py -I tools/scripts/test_ad20_release.py x3
+# #641 uses WHPX, the extracted tree (TOS_TREE), openssl and one new target/preview directory.
+# Keep the release medium and SDK unchanged for the entire chain. Run from the checkout root.
+py -I tools/scripts/test_eve_preview.py --check
+py -I tools/scripts/gate_overlap.py --sdk
+py -I tools/scripts/mkrelease.py
+py -I tools/scripts/test_eve_preview.py
+# Resume only at a committed boundary on the original clean revision. Keep target/runs,
+# target/preview and the same disk file. Archive pending or failed runs before starting fresh.
+py -I tools/scripts/test_eve_preview.py --resume
+# With an existing complete chain, --check verifies disk, evidence and negative controls.
+# After a rebase supply the SHA-256 recorded independently for that completed chain.
+py -I tools/scripts/test_eve_preview.py --check [chain-sha256]
 rustc --edition 2024 --test tools/apps/session_requests.rs -o target/session_requests.exe
 target/session_requests.exe
 # Historical debug fixture bridge checks are outside AD20 acceptance. No live smoke is required.
