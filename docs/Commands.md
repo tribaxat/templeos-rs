@@ -253,12 +253,16 @@ py -I tools/scripts/test_ad14_build.py
 # scripted model fixture and the build service, then the resume after the reboot. Logs in target/ad15agent/first.log and second.log.
 cargo test -p klib --lib -- agent::
 py -I tools/scripts/test_ad15_agent.py
+# Repeat both modern boots at 1920x1080, retaining separate logs in target/ad15agent-2/.
+py -I tools/scripts/test_ad15_agent.py --scale 2
 # AD15 desktop panel and the phase 11 scenario (#60, WHPX, about 15 minutes; with target/sdk/sdk.img also a boot
 # that builds in the guest with the agent through `build`, T7, and a boot of supervisor phase `real` on a fresh drive
 # where the scripted model builds, installs without `RBuild check`, tests and launches Hello's App, #464): drive C as above, the panel and its
 # session supervisor, and two modern boots driven by keys through the QEMU monitor, each key after the log line
 # it waits for (run_kernel.py's byte 0x05). Logs and the confirmation's screen dump in target/ad15ui/.
 py -I tools/scripts/test_ad15_ui.py
+# Repeat the scripted panel scenario at 1920x1080. The second set of logs and captures goes to target/ad15ui-2/.
+py -I tools/scripts/test_ad15_ui.py --scale 2
 # GUI14 choices use the same fixture in standalone mode without networking or an SDK volume.
 # Run this explicitly during focused and final validation. Both WHPX boots try to shrink below
 # 384x172 before checking keyboard selection and focus at scales 1 and 2. See target/ad15ui/choices-*.ppm.

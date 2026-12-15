@@ -336,7 +336,8 @@ def judge(stage, log):
     bad = []
     wants = {
         'refusal': ['panel previous failed', 'panel source restore failed', 'panel refused Check',
-                    P + 'result 1 refused', 'panel cancel', P + 'work cancelled'],
+                    P + 'result 1 refused', P + 'work waiting request refused', P + 'request retry',
+                    'panel confirm? Check', 'panel cancel', P + 'work cancelled'],
         'create': [P + 'tool 4 build Find 1 location local', 'panel confirmed Find', 'sup install 0',
                    P + 'result 6 success', P + '| notes.txt:2: the needle is here', P + 'tool 9 launch Find needle',
                    P + 'result 9 success', 'panel view Status done', 'shell launch Find', 'launch Find',
@@ -674,7 +675,8 @@ def main():
                    + key('ctrl-i') + W('panel session state') + 'previous Missing\n' + W('panel previous failed')
                    + 'restore Missing\n' + W('panel source restore failed')
                    + 'new Check\n' + W(P + 'work waiting no task yet') + REFUSE + '\n' + W('panel confirm? Check') + '\x01n'
-                   + W(P + 'result 1 refused') + W('panel confirm? Check') + key('ctrl-c')
+                   + W(P + 'result 1 refused') + W(P + 'work waiting request refused') + 'retry\n'
+                   + W(P + 'request retry') + W('panel confirm? Check') + key('ctrl-c')
                    + W(P + 'work cancelled') + close,
         'create': new('Find') + ad.CREATE + '\n' + confirm('Find') + launch_yes('Find') + done + '\x01' + ad.shot('created')
                   + close + launcher(2, 'Find') + panel + 'new Find\n' + W('panel Create failed')

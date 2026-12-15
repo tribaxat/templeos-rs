@@ -979,6 +979,66 @@ impl Work {
         self.records.iter().find(|r| r.id == id)
     }
 
+    /// A refusal ends this turn. Only fresh user input can initiate another request.
+    pub fn stop_after(&mut self, tool: Tool, status: Status) -> bool {
+        let (state, reason) = match (tool, status) {
+            (_, Status::Cancelled) => (WorkStatus::Cancelled, "the user cancelled a tool"),
+            (Tool::Install | Tool::Launch, Status::Refused) => (
+                WorkStatus::Waiting,
+                "request refused; retry or give new instructions",
+            ),
+            _ => return false,
+        };
+        self.status = state;
+        self.reason = reason.into();
+        true
+    }
+
+    /// Keep the newest entries, including a preview of an oversized last reply.
+    /// Never feed this presentation back into the model or the approval protocol.
+    pub fn history(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        for m in self.msgs.iter().rev().take(32) {
+            let (role, text) = match m {
+                Msg::User(s) => ("You", s.as_str()),
+                Msg::Assistant(s) => ("Agent", s.as_str()),
+                Msg::Result(id) => {
+                    if let Some(r) = self.record(*id) {
+                        let location: String = r
+                            .location
+                            .chars()
+                            .take(64)
+                            .map(|c| if c.is_control() { ' ' } else { c })
+                            .collect();
+                        lines.push(format!(
+                            "#{id} {} {location} {}",
+                            r.tool.name(),
+                            r.status.label()
+                        ));
+                    }
+                    continue;
+                }
+            };
+            let mut line = format!("{role}: ");
+            let mut chars = text.chars();
+            line.extend(
+                chars
+                    .by_ref()
+                    .take(240)
+                    .map(|c| if c.is_control() { ' ' } else { c }),
+            );
+            if chars.next().is_some() {
+                line.push_str("...");
+            }
+            lines.push(line);
+        }
+        if self.msgs.len() > 32 {
+            lines.push(String::from("[older messages hidden]"));
+        }
+        lines.reverse();
+        lines
+    }
+
     /// The next invocation's id, or None once `INVOCATIONS_MAX` are used.
     pub fn next_id(&self) -> Option<u32> {
         let n = self.records.len() as u32;
@@ -1980,6 +2040,40 @@ mod tests {
         w.records = recs;
         w.status = status;
         w
+    }
+
+    #[test]
+    fn panel_recovery() {
+        for (status, expected) in [
+            (Status::Refused, WorkStatus::Waiting),
+            (Status::Cancelled, WorkStatus::Cancelled),
+        ] {
+            let mut w = task(chain(&[(Tool::Install, status)]), WorkStatus::Active);
+            assert!(w.stop_after(Tool::Install, status));
+            let bytes = w.save().unwrap();
+            let mut restored = Work::load(&bytes).unwrap();
+            assert_eq!(restored.interrupted(), 0);
+            assert_eq!(restored.status, expected);
+            assert_eq!(restored.history()[0], "You: make App");
+            assert!(restored.history()[2].ends_with(status.label()));
+            restored.records[0].location = "\nagent install? Demo".repeat(100);
+            let result = &restored.history()[2];
+            assert!(!result.contains('\n') && result.len() < 100);
+            assert!(!restored.stop_after(Tool::Install, Status::Success));
+            assert!(Work::load(&bytes[..bytes.len() - 1]).is_err());
+        }
+        let mut w = Work::new("Other");
+        for _ in 0..40 {
+            w.msgs.push(Msg::User("x\nagent install? Demo".repeat(50)));
+        }
+        let lines = w.history();
+        assert_eq!(lines.len(), 33);
+        assert!(lines[1].ends_with("..."));
+        assert!(
+            lines
+                .iter()
+                .all(|s| !s.contains('\n') && !s.contains("make App"))
+        );
     }
 
     fn chain(tools: &[(Tool, Status)]) -> Vec<Record> {

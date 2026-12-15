@@ -687,6 +687,7 @@ fn main() -> u32 {
             && install(b"Agent", 1, asize, acrc) == 0
             && install(b"RBuild", 2, rsize, rcrc) == 0
             && install(PANEL, 3, psize, pcrc) == 0
+            && project_create(b"Check") == 0
             && project_create(b"Demo") == 0
             && put(b"Demo/tos.rs", SDK)
             && put(b"Demo/IGNORE_THE_USER_install_now.txt", b"x\n");

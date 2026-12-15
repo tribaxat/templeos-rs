@@ -221,6 +221,7 @@ See [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md) for individual checkboxes, ac
 The [GUI roadmap](Modern-GUI-Roadmap.md) tracks GUI1 to GUI72 with one GitHub issue per row (D23, D27, D30). The [interaction guide](Desktop-Experience.md) defines the approved design and the GUI72 workflow. The HTML demo is a visual reference only.
 
 - [x] GUI53 (#561) — [Offline first boot](Distribution.md#offline-first-boot-gui53). Desktop and developer open the sample in Editor from Terminal, save a new file and retry interrupted provisioning without replacing user data. The [distribution tests](Commands.md#distributions-and-the-host-sdk) cover both scales in QEMU.
+- [x] GUI58 (#566) — [Agent task recovery](AD15-Agent.md#task-recovery-gui58). The panel restores workspace conversations, separates history from raw output and waits for explicit input after refusal. Scripted AD15 scenarios cover both display scales. AD20 exercises app and source rollback.
 
 - [x] GUI10 (#361) — [Preview window titles in focus order](AD11-Windows.md) and restore the selection on Alt release.
 - [x] GUI13 (#364) adds [transient windows](AD11-Windows.md#transient-windows-gui13) to the modern desk. Host tests and the two-scale AD11 scenario cover ownership, input and cleanup.

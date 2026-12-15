@@ -782,6 +782,11 @@ impl Rt {
         self.work.reason = reason.into();
     }
 
+    fn progress(&self) {
+        say(&format!("progress {} / {} exchanges   {} / {} tools",
+            self.work.exchanges, agent::EXCHANGES_MAX, self.work.records.len(), agent::INVOCATIONS_MAX));
+    }
+
     /// The first of a `cancel` and the deadline, checked once, or for as long as the test hook
     /// stalls `line` in `phase`; None when neither came.
     fn hold(&mut self, phase: &str, line: &str) -> Option<Status> {
@@ -971,6 +976,7 @@ impl Rt {
         // The started mark is durable before any effect, so a restart knows it ran; without
         // it nothing runs.
         let marked = self.save();
+        self.progress();
         say(&format!("tool {id} {line} location {location} deadline {}s", call.tool.deadline()));
         let t0 = now();
         self.deadline = t0.saturating_add(call.tool.deadline());
@@ -1005,11 +1011,9 @@ impl Rt {
             self.set(WorkStatus::Incomplete, "install recovery pending; reboot and check the version before retrying");
             return true;
         }
-        if status == Status::Cancelled {
-            self.set(WorkStatus::Cancelled, "the user cancelled a tool");
-            return true;
-        }
-        false
+        // A standalone launch has no approval prompt. Its process errors are ordinary results.
+        (call.tool != Tool::Launch || self.session || status != Status::Refused)
+            && self.work.stop_after(call.tool, status)
     }
 
     /// The tool's terminal status, its one-line detail and what its process did.
@@ -1222,6 +1226,7 @@ impl Rt {
                 }
             };
             self.work.exchanges += 1;
+            self.progress();
             say(&format!(
                 "exchange {} inference remote model {} at {}:{}",
                 self.work.exchanges, cfg.name, cfg.host, cfg.port
@@ -1345,6 +1350,9 @@ fn runtime(project: &[u8]) -> u32 {
                 }
                 rt.drift = drift;
                 rt.save();
+                for line in rt.work.history() {
+                    say(&format!("history {line}"));
+                }
             }
             Ok(_) => {
                 say("retained state names another project; nothing was changed");
@@ -1360,6 +1368,7 @@ fn runtime(project: &[u8]) -> u32 {
             return 4;
         }
     }
+    rt.progress();
     say(&format!("work {} {}", rt.work.status.label(), rt.work.reason));
     if let Err(e) = &rt.model {
         say(&format!("model unavailable: {e}; manual use is unaffected"));
@@ -1389,6 +1398,7 @@ fn runtime(project: &[u8]) -> u32 {
                 if rt.save() {
                     rt.drift = String::from("since the resumed record: a new task replaced it in this session");
                     say(&format!("work new {project}"));
+                    rt.progress();
                 } else {
                     // The disk keeps the old record, so memory does too; a restart would bring it back.
                     rt.work = old;
@@ -1397,6 +1407,19 @@ fn runtime(project: &[u8]) -> u32 {
                 say(&format!("work {} {}", rt.work.status.label(), rt.work.reason));
             }
             l if l.starts_with("install ") => say("no install was requested"),
+            "retry" | "resume" if rt.work.msgs.is_empty() || matches!(rt.work.status, WorkStatus::Done | WorkStatus::Limited) => {
+                say("no resumable task; give instructions or type new twice to reset");
+            }
+            "retry" | "resume" => {
+                say(&format!("request {l}"));
+                let instruction = if l == "retry" {
+                    "Retry the last request. Check its effects first and ask again for any approval."
+                } else {
+                    "Resume from the retained results. Inspect any changed files or uncertain effects first."
+                };
+                rt.work.msgs.push(Msg::User(instruction.into()));
+                rt.turns();
+            }
             l => {
                 rt.work.msgs.push(Msg::User(l.into()));
                 rt.turns();

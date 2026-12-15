@@ -1,6 +1,6 @@
 """AD15 guest agent acceptance in QEMU (#59, docs/AD15-Agent.md); WHPX, four boots.
 
-Usage: py -I tools/scripts/test_ad15_agent.py
+Usage: py -I tools/scripts/test_ad15_agent.py [--scale 2]
 
 1. Starts the host fixtures: the build service (build_server.py) and the model server
    (model_server.py) with an `agent` mode whose replies come from SCRIPTS below, chosen by the
@@ -60,8 +60,9 @@ import test_ad6_memory as ad6  # noqa: E402
 import test_ad7_services as ad7  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(HERE))
-OUT = os.path.join(ROOT, 'target', 'ad15agent')
-DISK = 'target/ad15agent/disk.img'
+SCALE2 = __name__ == '__main__' and sys.argv[1:] == ['--scale', '2']
+OUT = os.path.join(ROOT, 'target', 'ad15agent-2' if SCALE2 else 'ad15agent')
+DISK = 'target/ad15agent-2/disk.img' if SCALE2 else 'target/ad15agent/disk.img'
 DRIVE = f' -drive file={DISK},format=raw,if=none,id=nv0 -device nvme,serial=ad15a0,drive=nv0'
 GUEST_TARGET = os.path.join(ROOT, 'target', 'ad15guest')
 MODEL = 'fixture-model'
@@ -850,6 +851,8 @@ def judge_second(log):
          'agent work done complete; the records prove it',
          'agent resume Lab: 4 invocations, 6 exchanges, 0 interrupted',
          'agent resume 4 run App spin slowly incomplete: interrupted',
+         'agent history #4 run guest incomplete',
+         'agent progress 6 / 64 exchanges   4 / 64 tools',
          'agent work incomplete model error Disconnected',
          'sup record Demo.WRK canary absent',
          'sup record Lab.WRK canary absent',
@@ -886,9 +889,13 @@ def main():
     for phase in ('first', 'second'):
         log = ad14m.boot(env, net + DRIVE, timeout=1500, image=image(phase, sizes, svc.key_hex, svc.ports['slow'],
                                                                  svc.ports['deaf'], srv.ports['silent']),
-                         boot_profile=b'modern', ready=('modern', 1))
+                         boot_profile=b'modern', ready=('modern', 1),
+                         boot_display=b'1920x1080\n' if SCALE2 else None)
         with open(os.path.join(OUT, f'{phase}.log'), 'w', newline='\n') as f:
             f.write(log)
+        scale = 2 if SCALE2 else 1
+        if not re.search(rf'^modern display: .* scale {scale},', log, re.M):
+            bad.append(f'{phase}: missing scale {scale} display')
         if 'refused: CPU lacks' in log:
             print('not run: the CPU lacks a feature the modern profile needs')
             return 2
