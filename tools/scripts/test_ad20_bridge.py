@@ -65,6 +65,21 @@ class Smoke(unittest.TestCase):
         (run / 'run.json').write_bytes(json.dumps(manifest).encode())
         return self.log
 
+    def test_codex_is_default_bridge(self):
+        cb = product.codex_bridge
+        cli = self.root / 'codex.exe'
+        cli.write_bytes(b'')
+        os.environ['CODEX_CLI'] = str(cli)
+        self.assertEqual(cb.pick(cb.MODEL), (cb.Bridge, str(cb.DEFAULT), str(cli.resolve())))
+        self.assertEqual(cb.pick('claude-opus-5-5'), (product.claude_bridge.Bridge, str(self.root), None))
+        with patch.object(sys, 'argv', ['x', '--bridge']), patch.object(product, 'real') as real, \
+                patch.object(product.os.path, 'isfile', return_value=True):
+            product.main()
+        self.assertEqual(real.call_args.args[0], cb.MODEL)
+        os.environ['CODEX_CLI'] = str(self.root / 'missing.exe')
+        with self.assertRaises(SystemExit):
+            cb.pick(cb.MODEL)
+
     def smoke(self):
         try:
             return product.real('fixture', 'sdk')
