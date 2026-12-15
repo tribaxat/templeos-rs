@@ -506,8 +506,9 @@ py -I tools/scripts/test_gui26_procs.py
 # Check a successful write, pre-header failure and reset at scale 2. Use X4's
 # post-header home-write fault, reboot normally and verify the replayed file.
 py -I tools/scripts/test_gui28_settings.py
-# GUI29 (#380). Install the desktop image on target/gui29/disk.img and boot it three
-# times (scales 1, 2, 1). Settings from the launcher refuses +15:00 and saves +5:30, a
+# GUI29 (#380). Install on target/gui29/disk.img. A development boot checks a live
+# palette change with an edit pending, external UTC refresh and composed frames.
+# On three release boots (scales 1, 2, 1) the launcher copy refuses +15:00 and saves +5:30, a
 # copy typed in Term is refused E_RIGHTS, each reboot reads the last value back and
 # scale 2 also saves -3:30 and shows the other pages. Screen dumps must retain the
 # light theme and green accent across writes and reboot. Logs and dumps in target/gui29/.

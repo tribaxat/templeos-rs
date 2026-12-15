@@ -236,6 +236,22 @@ fn main() -> u32 {
         let draw = window_draw(win, 0, 0, w as u32, &pixels);
         if draw >= 0 {
             debug(format!("settings page {} focus {}", app.page, app.focus).as_bytes());
+            // Only the GUI29 probe has a supervisor listening for completed client draws.
+            #[cfg(gui29_probe)]
+            {
+                let (theme, accent) = ui::theme();
+                let field = core::str::from_utf8(app.field.text()).unwrap_or("?");
+                stdout(
+                    format!(
+                        "{} {} {} {} {field}",
+                        app.page,
+                        app.focus,
+                        theme.name(),
+                        accent.name()
+                    )
+                    .as_bytes(),
+                );
+            }
         } else if draw != E_INVAL {
             return 1;
         }
@@ -254,11 +270,17 @@ fn main() -> u32 {
             EV_CLOSE => return 0,
             EV_SETTINGS => {
                 ui::load_theme(settings_get);
-                // Another writer, or this one, committed. Show the stored value.
-                app.saved = stored();
-                if app.focus != F_FIELD {
-                    app.field = new_field(app.saved);
+                let current = stored();
+                if prefs::refresh_field(app.field.text(), app.saved, current) {
+                    app.field = new_field(current);
+                    if app.focus == F_FIELD {
+                        app.field.key(u32::from(b'a'), ui::CTRL);
+                    }
                 }
+                if current != app.saved {
+                    app.status.clear();
+                }
+                app.saved = current;
             }
             EV_RESIZE => {
                 (w, h) = (ev[1] as usize, ev[2] as usize);

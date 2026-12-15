@@ -19,13 +19,19 @@ The window opens at 600 by 300 logical pixels with a minimum of 560 by 260. A li
 
 **Date and time.** The page shows the local time, UTC and the saved time zone, for example `UTC+05:30`. Tab into the field selects the whole offset, so typing replaces it. The field accepts an optional `UTC`, a sign, one or two hour digits and optional minutes, with or without a colon: `+5:30`, `utc-3`, `0545`. Enter or Apply writes it. A value outside -12:00 to +14:00, or one that does not parse, is refused before any call and the saved value stays. A successful write updates the page, the panel clock and every window that listens for event 7. Each result has one message: saved; not allowed; refused; drive C cannot save; or interrupted, which asks for a restart. The application rereads the store after every attempt and on event 7, so the page always shows what is saved.
 
+Event 7 refreshes the saved label and palette. It replaces the input only when the stored offset changed and the input still matches the previous saved label. A draft survives even with Apply or another page focused. When the field has focus, a refreshed label stays selected for replacement.
+
 **Network.** Whether a network device runs and its received and sent frame counts, from call 45.
 
 **About.** The system name, uptime, free memory, processes and the free and total space of drive C, from call 45.
 
 ## Scenario
 
-`test_gui29_settings.py` installs the desktop image on a QEMU NVMe disk. A compatibility boot seeds `C:/Modern/Appearance.TXT` with a light theme and green accent. Three desktop boots follow with `-nic none`.
+`test_gui29_settings.py` installs the desktop image on a QEMU NVMe disk. A separate development boot uses `Run.TXT` and a test supervisor. The supervisor grants right 4 to Settings and to short-lived writers. When Settings draws Apply with `+5:30` pending, the writers switch the theme to light and the accent to green. Enter must save 330 minutes. With the clean field focused, a writer restores zero and the input must follow. Only the probe build reports the field and focus to its supervisor.
+
+After the client reports each requested draw, the supervisor composes the screen and logs its hash. The paused Date, Network and About dumps must match those hashes. The host locates the Settings client from its window position and scale, checks the page heading against the reviewed captures and samples the canvas and focused control inside the client.
+
+Three release desktop boots follow on the same disk with `-nic none`.
 
 1. Scale 1. Settings from the launcher reads `+00:00`. The application itself refuses `+15:00` before any call, with the store unchanged (`settings write -8 stored Some(0)`); `test_gui28_settings.py` covers the kernel's own validation of call 57. `+5:30` is saved (`Some(330)`). `Settings` typed in Term reads `+05:30`; its `-3` returns `E_RIGHTS` and the store stays at 330.
 2. Scale 2, the same disk. Settings reads `+05:30` after the reboot, saves `-3:30`, and shows the network and about pages.

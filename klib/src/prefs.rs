@@ -23,6 +23,12 @@ pub fn zone(offset: i16) -> String {
     format!("UTC{sign}{:02}:{:02}", m / 60, m % 60)
 }
 
+/// Event 7 can signal an unrelated change. Replace only the previous saved
+/// label, never a draft (even an invalid one or another spelling of the offset).
+pub fn refresh_field(text: &[u8], saved: Option<i16>, current: Option<i16>) -> bool {
+    current != saved && text == saved.map(zone).unwrap_or_default().as_bytes()
+}
+
 /// A typed offset: optional `UTC` (any case), an optional sign, one or two hour
 /// digits and optional `:MM` or `MM` minutes below 60. Surrounding spaces are
 /// ignored. A value outside `MIN..=MAX` is `Err("range")`, anything else that
@@ -104,6 +110,17 @@ pub fn write_status(r: i64) -> &'static str {
 mod tests {
     use super::*;
     use crate::sys;
+
+    #[test]
+    fn settings_event_keeps_drafts() {
+        for text in [b"+5:30".as_slice(), b"+15:00", b"+0", b""] {
+            assert!(!refresh_field(text, Some(0), Some(0)));
+            assert!(!refresh_field(text, Some(0), Some(60)));
+        }
+        assert!(!refresh_field(b"UTC+00:00", Some(0), Some(0)));
+        assert!(refresh_field(b"UTC+00:00", Some(0), Some(60)));
+        assert!(refresh_field(b"", None, Some(0)));
+    }
 
     #[test]
     fn errors_match_sys() {
