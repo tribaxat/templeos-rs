@@ -607,6 +607,65 @@ fn recover() -> u32 {
         b"edit.recover.open_kept",
         ended && draft() == again && get(b"w/r.txt") == b"abcQ" && get(b"w/a.txt") == A,
     );
+    // Detect the competing draft before opening another document. Save
+    // must still report it, even after more keys replace the status line.
+    if remove(name) != 0 {
+        return 1;
+    }
+    let Some(p) = edit(b"r.txt") else { return 1 };
+    if !signal() || !put(name, &d) {
+        return 1;
+    }
+    debug(b"early open conflict");
+    let ended = wait(p) == 0;
+    close(p);
+    verdict(
+        b"edit.recover.early_open",
+        ended && draft() == d && get(b"w/r.txt") == b"xyzabcQ" && get(b"w/a.txt") == A,
+    );
+    // A directory at the draft name is not an absent file. Exercise the
+    // deletion mismatch while leaving and the replacement mismatch on typing.
+    if remove(name) != 0 {
+        return 1;
+    }
+    for (step, test) in [
+        (
+            b"folder on discard".as_slice(),
+            b"edit.recover.folder_discard".as_slice(),
+        ),
+        (
+            b"folder on typing".as_slice(),
+            b"edit.recover.folder_typing".as_slice(),
+        ),
+    ] {
+        let Some(p) = edit(b"r.txt") else { return 1 };
+        if !signal() || remove(name) != 0 || project_create(name) != 0 {
+            return 1;
+        }
+        debug(step);
+        let ended = wait(p) == 0;
+        close(p);
+        verdict(
+            test,
+            ended && dir_list(name, &mut [0; 128]) == 0 && get(b"w/r.txt") == b"xyzabcQ",
+        );
+        if remove(name) != 0 {
+            return 1;
+        }
+    }
+    // The editor cannot read an oversized occupant to establish ownership.
+    let Some(p) = edit(b"r.txt") else { return 1 };
+    let oversized = alloc::vec![b'o'; 70_000];
+    if !signal() || !put(name, &oversized) {
+        return 1;
+    }
+    debug(b"oversized occupant");
+    let ended = wait(p) == 0;
+    close(p);
+    verdict(
+        b"edit.recover.unchecked",
+        ended && draft() == oversized && get(b"w/r.txt") == b"xyzabcQ",
+    );
     verdict(
         b"edit.recover.cleanup",
         remove(name) == 0 && remove(b"w/big.txt") == 0 && remove(b"w/r.txt") == 0,
