@@ -16,7 +16,7 @@ The window service draws the shell over the windows, so no application can draw 
 | Launching | The launcher queues the chosen name (at most 4 wait; a fifth shows `launches are waiting`) and closes. The session supervisor takes it with `shell_take`, starts it with `app_spawn` and reports a failure with `shell_notice`; the new window takes the focus when it opens |
 | Installed applications | Each directory of `C:/Modern/Apps/` whose manifest and image check as `app_spawn` checks them. The kernel reads the list at start-up and again after each `app_install` and `app_remove`, so an install shows without a restart and a removed application leaves the list. Past 17 visible applications the panel shows `more apps than the launcher lists`. A launch of an entry removed after it was chosen fails in `app_spawn` with `E_NOENT`, which the supervisor shows |
 | Agent | When an application named `AgentPanel` is installed, `Agent` queues its launch like a launcher row, and the supervisor starts the agent panel of AD15 ([AD15-Agent.md](AD15-Agent.md), #60). Otherwise it opens the placeholder: an area above the panel's right end with the fixed text `Agent: not available`, `Reason: not installed` and `Manual use is unaffected.`, and a `Close` button that has the focus. The placeholder accepts no other key, sends nothing anywhere and never opens by itself. Nothing else in the shell depends on the agent, the network or a model |
-| Key list | Super+K opens a box titled `Keys` in the middle of the screen with one row per global key, drawn from `klib::win::GLOBAL_KEYS`: the key's name and what it does (GUI23, I117). It takes no key but those that close it, so a typed key reaches nobody |
+| Key list | Super+K opens a box titled `Keys` in the middle of the screen with one row per global key, drawn from `klib::win::GLOBAL_KEYS` with the keys as set (GUI55): the key's name and what it does (GUI23, I117). On a screen too low for every row, Up and Down scroll them. It takes no key but those that close it or scroll, so a typed key reaches nobody |
 
 | Keys | Effect |
 |---|---|
@@ -25,6 +25,8 @@ The window service draws the shell over the windows, so no application can draw 
 | Alt+Tab | Preview the next window in [focus order](AD11-Windows.md), including minimised windows. Releasing Alt leaves the shell and focuses the choice. Esc cancels. |
 | Alt+Shift+Tab | Move backwards through the same list. |
 | Super+K | Opens the key list, or closes it when open; Enter and space close it too |
+| Super+Enter, Super+E, Super+I | Queue a launch of `Term`, `Files` or `Settings`, as a launcher row does, and close an open shell element (GUI55) |
+| Super+A | Does what `Agent` on the panel does: launches the agent panel, else opens the placeholder (GUI55) |
 | Ctrl+Shift+Esc | Queues a launch of the installed task manager `Tasks` (GUI27), which the launcher does not list, and closes an open shell element. The session supervisor grants a copy it starts under that name `GRANT_END`, so only that copy may end other processes |
 | Print Screen | Save the composed desktop on installed drive C. |
 | Alt+Print Screen | Save the visible frame of the focused window. With no window focused, do nothing. |
@@ -82,6 +84,24 @@ The repeat keys become one typematic byte (`klib::hid::typematic_byte`): the del
 The desk scales every mouse report by `pointer_speed_percent` before moving the pointer (`klib::win::Speed`). Each axis carries fractional motion into the next report so small movements accumulate. If a move starts with a nonzero remainder, reversing it can leave the pointer one pixel away from its starting point (GUI37-R6). Clamping at the screen edge is unchanged.
 
 The kernel logs `desk input keyboard_layout=… typematic=0x… pointer_speed_percent=…` at boot and after each committed change.
+
+### Shortcuts (GUI55)
+
+Every global key but Alt+Tab and Alt+Shift+Tab, which end at Alt's release, can move. Each row of `klib::win::GLOBAL_KEYS` has a name in `KEY_NAMES`, such as `keys` for Super+K, and a key is named as the key list names it (`klib::keys::name`), such as `Super+Shift+K`.
+
+| Line | Call | Meaning |
+|---|---|---|
+| `key.<name>` | 56 | Returns `key.<name>=<key>` with LF; `E_INVAL` for an unknown name |
+| `keys.<n>` | 56 | The same line for the nth row that can move, from 0; `E_NOENT` past the last |
+| `key.<name>=<key>` | 57 | Binds the row to the key |
+| `key.<name>=` | 57 | Binds the row to its default |
+| `keys=default` | 57 | Binds every row to its default |
+
+Invariant: a key belongs to one row at most, and a key other than its row's default has Super or Alt, so every key without them, such as the terminal's Ctrl+C or Ctrl+W, reaches the focused window. Call 57 refuses with `E_EXIST` a key another row has, also a reset whose default another row took meanwhile, and with `E_INVAL` a key without Super or Alt, a key without a name or with a name longer than the key list's 16 columns, a row that cannot move and an unknown name. A refusal changes nothing. Neither changes the switcher: a press while Alt+Tab previews is still the switcher's.
+
+`C:/Modern/Keys.TXT` holds `keys=1` and one `key.<name>=<key>` line per row that differs from its default, in row order. A change that would make the file longer than one block is refused with `E_LIMIT`; resets always fit. At boot, a file without the header or longer than 4096 bytes leaves every default. A cut, unknown, refused or out-of-order line leaves its row at the default; then each row that shares its key with another and is not at its default returns to it, until no key is shared, since defaults never share one. The journal commits the file whole. Older slots ignore it. The kernel logs `desk keys` with the changed lines, or `default`, at boot and after each committed change; the next key press uses them, whatever modifier is held.
+
+Settings' Shortcuts page lists the rows that can move with their keys, then the terminal's keys, which the desk never takes. Up and Down select. Enter waits for the next key, Tab and Esc included; Esc alone cancels. Backspace binds the row to its default, and `Reset all` every row. The page names the row that holds a refused key. A key another row holds does that row's action instead of reaching the page, so move that row first. Workspace keys (GUI22, #373) add rows to the same table; a stored key that a new row's default takes returns to its own default.
 
 ### Screenshots (GUI25)
 

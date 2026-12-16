@@ -140,7 +140,11 @@ pub fn apply_settings(new: &klib::settings::Settings, changed: bool) {
         s.desk.set_keys(&new.keys);
         let keys = new.keys.encode();
         let keys = core::str::from_utf8(&keys).unwrap_or("?").trim_end();
-        let keys = if keys.is_empty() { "default".into() } else { keys.replace('\n', " ") };
+        let keys = if keys.is_empty() {
+            "default".into()
+        } else {
+            keys.replace('\n', " ")
+        };
         log!("desk keys {keys}");
         // The desk's palette (GUI33); settings_changed repaints it.
         ui::set_theme(new.theme, new.accent);

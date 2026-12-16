@@ -827,7 +827,10 @@ mod tests {
         back.load_keys(&file);
         assert_eq!(back.keys, s.keys);
         // No header, or past FILE_MAX: all defaults.
-        for bad in [&file[1..], &[&file[..], &[b'\n'; FILE_MAX][..]].concat()[..]] {
+        for bad in [
+            &file[1..],
+            &[&file[..], &[b'\n'; FILE_MAX][..]].concat()[..],
+        ] {
             let mut back = Settings::default();
             back.load_keys(bad);
             assert_eq!(back.keys, Bindings::default());
@@ -838,7 +841,13 @@ mod tests {
         // Each change keeps the file in one block; the one past it is refused and changes nothing.
         let mut refused = 0;
         for (i, name) in crate::win::KEY_NAMES.iter().enumerate() {
-            let line = [b"key.", *name, b"=Super+Ctrl+Alt+", &[b"0123456789ABCDEFGHIJKLMNOPQ"[i]]].concat();
+            let line = [
+                b"key.",
+                *name,
+                b"=Super+Ctrl+Alt+",
+                &[b"0123456789ABCDEFGHIJKLMNOPQ"[i]],
+            ]
+            .concat();
             let before = s.clone();
             match set(&mut s, &line) {
                 Ok(true) => {}

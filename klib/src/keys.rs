@@ -83,7 +83,11 @@ mod tests {
             (SUPER | CTRL | ALT | SHIFT, K_F4),
             (0, 0x20),
         ] {
-            assert_eq!(parse(&name(mods, code)), Some((mods, code)), "{mods} {code}");
+            assert_eq!(
+                parse(&name(mods, code)),
+                Some((mods, code)),
+                "{mods} {code}"
+            );
         }
         // Only the canonical text: modifier order, case and spelling.
         for bad in [

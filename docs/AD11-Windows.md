@@ -33,7 +33,7 @@ The desk keeps a stacking order and at most one focused window, which belongs to
 
 `Keys` decodes the i8042's translated scan-code set 1 into key presses: printable ASCII, tab, line feed, backspace and escape through `klib::kbd::scan_code2char`, with Shift; the four arrows as `K_UP`, `K_DOWN`, `K_LEFT` and `K_RIGHT`; Shift, Ctrl, Alt and the Windows key (Super, extended `0x5B` and `0x5C`) as modifier bits; F4 as `K_F4` (0x104), for Alt+F4, which an application that gets it alone may ignore. Esc is escape (0x1B) with any modifier, unlike the original's Shift table, which gives 0x1C (`Kernel/SerialDev/Keyboard.HC:8`), so Ctrl+Shift+Esc reaches the desk (GUI27). The left and right key of each pair are tracked apart, so releasing one leaves the bit set while the other is held. Releases, the fake shifts around extended keys and keys without a code produce nothing. The keyboard's overrun code (`0xFF` after translation) releases every modifier, since a release may have been lost with it.
 
-The desk's global keys are one table, `klib::win::GLOBAL_KEYS` (I95): a key whose modifiers are exactly those of an entry does its action and reaches no window. The window keys are below; the shell's are in [AD12-Shell.md](AD12-Shell.md).
+The desk's global keys are one table, `klib::win::GLOBAL_KEYS` (I95): a key whose modifiers are exactly those of an entry does its action and reaches no window. The window keys are below; the shell's are in [AD12-Shell.md](AD12-Shell.md). These are the defaults: the user can move each key but Alt+Tab and Alt+Shift+Tab in Settings ([shortcuts](AD12-Shell.md#shortcuts-gui55), GUI55), and the desk routes by `klib::win::Bindings`, the keys as set.
 
 | Input | Effect |
 |---|---|

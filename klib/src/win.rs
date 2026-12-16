@@ -197,10 +197,10 @@ pub const GLOBAL_KEYS: &[(u32, u32, Act)] = &[
     (0, K_PRINT, Act::Screenshot),
     (ALT, K_PRINT, Act::WindowShot),
     (CTRL | SHIFT, 0x1B, Act::TaskManager),
-    (SUPER, 10, Act::Open(TERMINAL)), // Super+Enter
-    (SUPER, 0x65, Act::Open(FILES)),  // Super+E
+    (SUPER, 10, Act::Open(TERMINAL)),   // Super+Enter
+    (SUPER, 0x65, Act::Open(FILES)),    // Super+E
     (SUPER, 0x69, Act::Open(SETTINGS)), // Super+I
-    (SUPER, 0x61, Act::Agent),        // Super+A
+    (SUPER, 0x61, Act::Agent),          // Super+A
 ];
 
 // GUI55 (#563): configurable bindings. Workspace keys (GUI22, #373) add rows here.
@@ -246,7 +246,9 @@ pub struct Bindings([(u32, u32); KEY_ROWS]);
 
 impl Default for Bindings {
     fn default() -> Self {
-        Bindings(core::array::from_fn(|i| (GLOBAL_KEYS[i].0, GLOBAL_KEYS[i].1)))
+        Bindings(core::array::from_fn(|i| {
+            (GLOBAL_KEYS[i].0, GLOBAL_KEYS[i].1)
+        }))
     }
 }
 
@@ -348,9 +350,9 @@ impl Bindings {
                 next = row + 1;
             }
         }
-        while let Some(row) = (0..KEY_ROWS).find(|&r| {
-            b.0[r] != default.0[r] && b.0.iter().filter(|&&k| k == b.0[r]).count() > 1
-        }) {
+        while let Some(row) = (0..KEY_ROWS)
+            .find(|&r| b.0[r] != default.0[r] && b.0.iter().filter(|&&k| k == b.0[r]).count() > 1)
+        {
             b.0[row] = default.0[row];
         }
         b
@@ -1707,7 +1709,11 @@ impl Desk {
             Chrome::Keys if matches!(code, K_UP | K_DOWN) => {
                 let last = KEY_ROWS - self.key_rows();
                 let top = self.keys_top;
-                self.keys_top = if code == K_UP { top.saturating_sub(1) } else { (top + 1).min(last) };
+                self.keys_top = if code == K_UP {
+                    top.saturating_sub(1)
+                } else {
+                    (top + 1).min(last)
+                };
                 self.damage_shell();
             }
             Chrome::Agent | Chrome::Keys | Chrome::Calendar => {}
@@ -8198,8 +8204,14 @@ mod tests {
         // Another desk row's key, an application's key, a key without a short name, a fixed row.
         assert_eq!(b.set(row(b"close"), Some(j)), Err(E_EXIST));
         assert_eq!(b.set(row(b"close"), Some((SUPER, K_UP))), Err(E_EXIST));
-        assert_eq!(b.set(row(b"close"), Some((CTRL, u32::from(b'c')))), Err(E_INVAL));
-        assert_eq!(b.set(row(b"close"), Some((0, u32::from(b'q')))), Err(E_INVAL));
+        assert_eq!(
+            b.set(row(b"close"), Some((CTRL, u32::from(b'c')))),
+            Err(E_INVAL)
+        );
+        assert_eq!(
+            b.set(row(b"close"), Some((0, u32::from(b'q')))),
+            Err(E_INVAL)
+        );
         assert_eq!(b.set(row(b"close"), Some((SHIFT, K_PRINT))), Err(E_INVAL));
         assert_eq!(b.set(row(b"close"), Some((SUPER, 0x200))), Err(E_INVAL));
         let long = (SUPER | CTRL | ALT | SHIFT, K_PRINT);
@@ -8207,7 +8219,10 @@ mod tests {
         assert_eq!(b.set(row(b"next"), Some((SUPER, 9))), Err(E_INVAL));
         // Only its own default may lack Super or Alt.
         assert_eq!(b.set(row(b"tasks"), Some((0, K_PRINT))), Err(E_INVAL));
-        assert_eq!(b.set(row(b"screen"), Some((CTRL | SHIFT, 0x1B))), Err(E_INVAL));
+        assert_eq!(
+            b.set(row(b"screen"), Some((CTRL | SHIFT, 0x1B))),
+            Err(E_INVAL)
+        );
         assert_eq!(b.set(KEY_ROWS, None), Err(E_INVAL));
         assert_eq!(b, before);
         // The freed Super+K can go to Close; then Keys cannot return to its default.
@@ -8217,7 +8232,10 @@ mod tests {
         assert_eq!(b.set(row(b"keys"), None), Ok(true));
         assert_eq!(b, Bindings::default());
         // Alt alone is enough, and Print moves back to its own default.
-        assert_eq!(b.set(row(b"screen"), Some((ALT, u32::from(b's')))), Ok(true));
+        assert_eq!(
+            b.set(row(b"screen"), Some((ALT, u32::from(b's')))),
+            Ok(true)
+        );
         assert_eq!(b.set(row(b"screen"), Some((0, K_PRINT))), Ok(true));
         // Defaults keep Super or Alt except Print Screen and Ctrl+Shift+Esc.
         for r in 0..KEY_ROWS {
@@ -8232,7 +8250,9 @@ mod tests {
     fn gui55_bindings_load() {
         let mut swapped = Bindings::default();
         // A swap passes through a free key, and loads although each line alone conflicts.
-        swapped.set(row(b"close"), Some((SUPER, u32::from(b'q')))).unwrap();
+        swapped
+            .set(row(b"close"), Some((SUPER, u32::from(b'q'))))
+            .unwrap();
         swapped.set(row(b"keys"), Some((SUPER, 0x77))).unwrap();
         swapped.set(row(b"close"), Some((SUPER, 0x6B))).unwrap();
         let text = swapped.encode();
@@ -8267,7 +8287,8 @@ mod tests {
     fn gui55_desk_routes_bound_keys() {
         let (mut d, _a, b) = shell_desk();
         let mut keys = Bindings::default();
-        keys.set(row(b"keys"), Some((SUPER, u32::from(b'j')))).unwrap();
+        keys.set(row(b"keys"), Some((SUPER, u32::from(b'j'))))
+            .unwrap();
         d.set_keys(&keys);
         d.key(0x6B, SUPER);
         d.key(u32::from(b'c'), CTRL);
@@ -8312,7 +8333,11 @@ mod tests {
         d.key(0x1B, 0);
         d.key(0x61, SUPER);
         assert_eq!(d.take_launch().as_deref(), Some(AGENT_PANEL));
-        assert!(events(&mut d, b).iter().all(|e| !matches!(e, Event::Key { .. })));
+        assert!(
+            events(&mut d, b)
+                .iter()
+                .all(|e| !matches!(e, Event::Key { .. }))
+        );
     }
 
     /// GUI55: a key list taller than the desk scrolls with Up and Down, within its rows.
