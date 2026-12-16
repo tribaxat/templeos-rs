@@ -435,6 +435,9 @@ pub(super) fn refresh_apps() {
     } else {
         Ok(Vec::new())
     };
+    // Keep directory membership separate from launchability. A manifest or image
+    // read can fail even when the application's directory is still present.
+    let dirs = names.as_ref().ok().cloned();
     let mut ok = Vec::new();
     let snapshot = names
         .inspect_err(|e| {
@@ -448,7 +451,7 @@ pub(super) fn refresh_apps() {
     // snapshot, and app_list never holds a reference across a process switch.
     unsafe { CATALOGUE = snapshot };
     // Only the display list is filtered. The snapshot above still includes Tasks.
-    super::window::set_apps(ok, product_session());
+    super::window::set_apps(ok, product_session(), dirs);
 }
 
 /// `app_install(project, len, index)`, the supervisor only: installs image `index` of
@@ -1091,6 +1094,8 @@ pub(super) fn app_remove(ptr: u64, len: u64) -> Result<i64, i64> {
         Ok(Ok(0))
     })?;
     if r.is_ok() {
+        // The deletion committed even if the following enumeration fails or overflows.
+        super::window::app_removed(&name);
         refresh_apps();
     }
     r

@@ -579,6 +579,11 @@ py -I tools/scripts/test_gui37_input.py
 # Shortcuts page by keyboard alone and checks refusals and the keys a window gets; scale 2
 # loads them at boot and resets all. Use --host for the klib rules alone. Output: target/gui55/.
 py -I tools/scripts/test_gui55_keys.py
+# GUI56 (#564). Two boots on one blank journaled NVMe C: scale 1 pins, moves and inspects
+# panel entries by keyboard and marks attention; scale 2 loads the pins and recent projects,
+# launches from a pin, removes an application and clears the history (about 1 minute under WHPX).
+# Use --host for the klib rules alone. Output: target/gui56/.
+py -I tools/scripts/test_gui56_pins.py
 # GUI36 (#387). Use --host for the viewer and controlled window event tests alone.
 # The full run also installs a disposable desktop with a synthetic fault fixture,
 # launches Logs from Eve and the shell, and checks its initial filter and minimum
