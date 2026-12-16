@@ -225,6 +225,7 @@ The [GUI roadmap](Modern-GUI-Roadmap.md) tracks GUI1 to GUI72 with one GitHub is
 
 - [x] GUI10 (#361) — [Preview window titles in focus order](AD11-Windows.md) and restore the selection on Alt release.
 - [x] GUI13 (#364) adds [transient windows](AD11-Windows.md#transient-windows-gui13) to the modern desk. Host tests and the two-scale AD11 scenario cover ownership, input and cleanup.
+- [x] GUI21 (#372) adds [window snapping](AD11-Windows.md) with edge previews, keyboard tiling and drag-away restoration. AD11 checks the controls at both QEMU scales.
 - [x] GUI14 (#365) extends the [shared widgets](AD12-Shell.md#shared-widgets) with check boxes, radio groups, tabs, drop-downs, command menus, context menus, scroll views, sliders, progress bars, tooltips and multiline labels. The [GUI14 scenarios](Commands.md#ad15-agent-and-ad25-repair) cover both display scales.
 
 - [x] GUI15 (#366) uses [shared modal dialogs](AD12-Shell.md#common-dialogs-gui15) for [Open, Save As and unsaved changes](AD12-Editor.md) at both scales.

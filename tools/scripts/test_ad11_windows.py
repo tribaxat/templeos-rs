@@ -14,8 +14,9 @@ Usage: py -I tools/scripts/test_ad11_windows.py
    restores it on Alt release and switches backwards to a (GUI10). Once the supervisor has started c and entered its six-second "busy" call,
    it types 13 keys for c (GUI12); once the supervisor has started d, it hovers over the spinner's
    window and resizes d by its left and top edges and its top left corner, past d's minimum size,
-   and saves the screen with the pointer on d's bottom left corner and on its text area (GUI8);
-   once the supervisor logs "close", it widens the spinner, clicks its close button, waits for
+   and saves the screen with the pointer on d's bottom left corner and on its text area (GUI8).
+   It checks the held left preview, both tiling keys, corner and top snaps and drag-away (GUI21).
+   Once the supervisor logs "close", it widens the spinner, clicks its close button, waits for
    "win not responding 8", saves the screen and clicks the button again (GUI4); the screen is
    saved after the final child-window result and its screen hash.
 3. The oracle is the serial log and the screen dumps: the test events windows.malformed,
@@ -111,7 +112,7 @@ def inputs(size, scale, *, usb=False):
         'q',                                    # a reports and ends
         '\x05proc 1: busy\n',                   # c has the focus; the supervisor's call has begun
         'abcdefghijkl', 'q',                    # typed during the call (GUI12); c reports and ends
-    ]) + resize_inputs(size, scale)
+    ]) + resize_inputs(size, scale, usb=usb)
 
 
 def shot_path(size, what):
@@ -127,7 +128,7 @@ def resize_points(size, scale):
 
 
 # GUI8: d (window 10, 160x100, minimum 120x80, text area 64x16 at 16,16) is at (dx, dy).
-def resize_inputs(size, scale):
+def resize_inputs(size, scale, *, usb=False):
     (sx, sy), (dx, dy), _, _ = resize_points(size, scale)
     wait = '\x01'                       # two seconds: the shape is composed before the dump
     return ''.join([
@@ -141,9 +142,29 @@ def resize_inputs(size, scale):
         mon('mouse_button 1'), move(100, 100), mon('mouse_button 0'),  # d to its minimum, 120x80
         move(-40, 36), wait, dump(shot_path(size, 'corner')),       # d's bottom left corner
         move(33, -62), wait, dump(shot_path(size, 'text')),         # d's text area
+        '' if usb else snap_inputs(size, scale, dx + 73, dy + 64),
         move(-4000, -4000),                                         # the desk: the arrow
         'q',                                                        # d reports and ends
     ]) + force_inputs(size, scale)
+
+
+def snap_inputs(size, scale, x, y):
+    """Drag d from its title bar, then grab each tile halfway across the title."""
+    width, work = size[0] // scale, size[1] // scale - 28
+    mid = width // 2
+    down, up = mon('mouse_button 1'), mon('mouse_button 0')
+    left = f'win 10 at 0,0 size {mid - 6}x{work - 27}'
+    return ''.join([
+        move(-13, -34), down, move(13 - x, 134 - y),
+        '\x01', dump(shot_path(size, 'snap')), up, f'\x05{left}\n',
+        mon('sendkey meta_l-right'), f'\x05win 10 at {mid},0 size {mid - 6}x{work - 27}\n',
+        mon('sendkey meta_l-left'), f'\x05{left}\n',
+        move(mid // 2, -90), down, move(width - 1 - mid // 2, -10), up,
+        f'\x05win 10 at {mid},0 size {mid - 6}x{work // 2 - 27}\n',
+        move(1 - mid // 2, 10), down, move(-mid // 2, -10), up,
+        f'\x05win 10 at 0,0 size {width - 6}x{work - 27}\n',
+        move(0, 10), down, move(0, 100), up, f'\x05win 10 at {mid - 63},100 size 120x80\n',
+    ])
 
 
 def force_inputs(size, scale):
@@ -315,6 +336,8 @@ def judge(log, shot, size, scale, fonts, *, usb=False):
     if not all(c in it for c in CURSORS):
         fails.append(f'pointer shapes {cursors}, expected {CURSORS} in order')
     fails += shapes(size, scale)
+    if not usb:
+        fails += check_snap(log, size, scale)
     if not os.path.exists(shot_path(size, 'hung')):
         fails.append('no dump of the spinner marked not responding')
     fails += check_geometry(log, geometry(size, scale))
@@ -331,6 +354,49 @@ def judge(log, shot, size, scale, fonts, *, usb=False):
         if (w, h) != size or f'{fnv(px):016x}' != m[-1]:
             fails.append(f'screen {w}x{h} hash {fnv(px):016x}, logged {size} {m[-1]}')
     return fails, None
+
+
+def outline_pixels(data, size):
+    """QEMU P6 captures must end exactly after the last pixel."""
+    header = re.match(rb'P6\s+(\d+)\s+(\d+)\s+255\s', data)
+    if not header or (int(header[1]), int(header[2])) != size:
+        return None
+    px = memoryview(data)[header.end():]
+    return px if len(px) == 3 * size[0] * size[1] else None
+
+
+def check_outline(size, scale, name, held):
+    path = shot_path(size, name)
+    if not os.path.exists(path):
+        return ['missing held snap preview']
+    with open(path, 'rb') as f:
+        px = outline_pixels(f.read(), size)
+    if px is None:
+        return [f'{name}: malformed snap preview or wrong pixel count']
+    w, h = size
+    mid, work = w // scale // 2, h // scale - 28
+
+    def outlined(x, y):
+        start = 3 * scale * (y * w + x)
+        return px[start:start + 3].hex() == '5b9bff'  # DARK.focus
+
+    if (outlined(mid - 1, 60) != held or outlined(60, work - 1) != held
+            or outlined(mid, 60) or outlined(60, work)):
+        return [f'{name}: expected left half outline present={held}']
+    return []
+
+
+def check_snap(log, size, scale):
+    fails = check_outline(size, scale, 'snap', True)
+    mid, work = size[0] // scale // 2, size[1] // scale - 28
+    half = f'{mid - 6}x{work - 27}'
+    return fails + check_geometry(log, [
+        'win 10 at -20,90 size 120x80', f'win 10 at 0,0 size {half}',
+        f'win 10 at {mid},0 size {half}', f'win 10 at 0,0 size {half}',
+        f'win 10 at {mid},0 size {mid - 6}x{work // 2 - 27}',
+        f'win 10 at 0,0 size {2 * mid - 6}x{work - 27}',
+        f'win 10 at {mid - 63},100 size 120x80', 'win 10 closed',
+    ])
 
 
 def check_geometry(log, expected):
@@ -377,6 +443,10 @@ def check_mouse_reset(trace):
 
 
 def main():
+    pixel = b'P6\n1 1\n255\n\x00\x01\x02'
+    if (outline_pixels(pixel, (1, 1)) is None
+            or any(outline_pixels(bad, (1, 1)) is not None for bad in (pixel[:-1], pixel + b'\0'))):
+        sys.exit('FAILED: snap preview length controls')
     build()
     img = image()
     base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
@@ -389,7 +459,7 @@ def main():
         shot = os.path.join(OUT, f'{size[0]}x{size[1]}.ppm')
         if os.path.exists(shot):
             os.remove(shot)
-        for what in ('corner', 'text', 'hung', 'switcher', 'modal', 'menu'):
+        for what in ('corner', 'text', 'hung', 'switcher', 'modal', 'menu', 'snap'):
             if os.path.exists(shot_path(size, what)):
                 os.remove(shot_path(size, what))
         log = run_kernel.run(timeout=130, shot=shot, keys=inputs(size, scale),

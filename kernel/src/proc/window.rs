@@ -348,10 +348,17 @@ pub fn usb_detach(source: u64, keyboard: &mut klib::hid::Typist) {
     }
 }
 
-/// A USB mouse's packet (GUI41), as a PS/2 one: motion with y downwards, buttons, wheel steps.
-pub fn usb_pointer(dx: i64, dy: i64, buttons: u32, dz: i32) {
+/// Cancel a lost USB mouse's drag without confirming a snap.
+pub fn usb_mouse_detach(source: (u64, u8)) {
     if let Some(s) = svc() {
-        s.desk.mouse_report(dx, dy, buttons, dz);
+        s.desk.usb_mouse_detach(source);
+    }
+}
+
+/// A USB mouse's packet (GUI41), as a PS/2 one: motion with y downwards, buttons, wheel steps.
+pub fn usb_pointer(source: (u64, u8), dx: i64, dy: i64, buttons: u32, dz: i32) {
+    if let Some(s) = svc() {
+        s.desk.mouse_report_from(Some(source), dx, dy, buttons, dz);
     }
 }
 
