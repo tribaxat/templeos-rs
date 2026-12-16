@@ -59,6 +59,88 @@ struct Bar {
     focus: usize,
 }
 
+struct Project {
+    root: Vec<u8>,
+    quick: bool,
+    field: TextField,
+    pending: Vec<(Vec<u8>, bool)>,
+    hits: edit::Results,
+    list: ui::List,
+    partial: bool,
+}
+
+impl Project {
+    // Do one service entry between event polls so Esc can interrupt traversal.
+    fn advance(&mut self) {
+        let Some((path, dir)) = self.pending.pop() else {
+            return;
+        };
+        let query = self.field.text();
+        if dir {
+            let mut buf = vec![0; LIST_MAX];
+            let n = dir_list(service(&path), &mut buf);
+            if n < 0 {
+                self.partial = true;
+                return;
+            }
+            let start = self.pending.len();
+            for entry in buf[..n as usize].split(|&b| b == 0).filter(|e| e.len() > 1) {
+                if self.pending.len() == 8192 {
+                    self.partial = true;
+                    break;
+                }
+                let child = join(&path, &entry[1..]);
+                self.pending.push((child, entry[0] == b'd'));
+            }
+            self.pending[start..].sort_unstable_by(|a, b| b.cmp(a));
+        } else {
+            if self.quick
+                && !query.is_empty()
+                && !path[self.root.len() + 1..]
+                    .windows(query.len())
+                    .any(|s| s == query)
+            {
+                return;
+            }
+            let Ok(mut bytes) = read_file(service(&path), TEXT_MAX) else {
+                self.partial = true;
+                return;
+            };
+            bytes.shrink_to_fit();
+            if !self.hits.add(&path, bytes, (!self.quick).then_some(query)) {
+                self.partial = true;
+                self.pending.clear();
+            }
+        }
+    }
+
+    fn finish(&mut self) -> Vec<u8> {
+        self.list.set_items(
+            self.hits
+                .rows
+                .iter()
+                .map(|hit| {
+                    let name = &hit.path[self.root.len() + 1..];
+                    if self.quick {
+                        name.to_vec()
+                    } else {
+                        [
+                            alloc::format!("{}:{}  ", hit.line, hit.col).as_bytes(),
+                            name,
+                        ]
+                        .concat()
+                    }
+                })
+                .collect(),
+        );
+        let suffix = if self.partial { " (partial)" } else { "" };
+        let count = self.hits.rows.len();
+        let noun = if count == 1 { "result" } else { "results" };
+        alloc::format!("{count} {noun}{suffix}   Up/Down select   Enter open   Esc cancel")
+            .into_bytes()
+    }
+}
+
 struct App {
     h: u64,
     /// The content's width and height, and its pixels.
@@ -72,6 +154,7 @@ struct App {
     active: bool,
     status: Vec<u8>,
     bar: Option<Bar>,
+    project: Option<Project>,
     /// Whether the left button is held, so that only its press moves the focus.
     pressed: bool,
 }
@@ -158,6 +241,13 @@ impl App {
         let (w, h) = (self.size.0 as i64, self.size.1 as i64);
         let bar = if self.bar.is_some() { BAR_H } else { 0 };
         self.area.r = Rect::new(4, 24, w - 8, h - 48 - bar);
+        if let Some(p) = &mut self.project {
+            p.field.r = Rect::new(4, 24, w - 8, 28);
+            p.list.r = Rect::new(4, 56, w - 8, (h - 80).max(0));
+            if let Some(i) = p.list.selected() {
+                p.list.select(i);
+            }
+        }
         if let Some(b) = &mut self.bar {
             // A window may shrink to 16 pixels (klib::win::MIN_W): a field then has no width.
             let (y, half) = (h - 24 - BAR_H + 2, w / 2);
@@ -189,6 +279,9 @@ impl App {
 
     /// The pointer: the find bar's fields and the text, and a press focuses the one under it.
     fn pointer(&mut self, x: i64, y: i64, buttons: u32) {
+        if self.project.is_some() {
+            return;
+        }
         let first = buttons & 1 != 0 && !self.pressed;
         self.pressed = buttons & 1 != 0;
         self.area.pointer(x, y, buttons);
@@ -360,6 +453,17 @@ impl App {
     }
 
     fn open(&mut self, path: Vec<u8>, line: u32, col: u32, create: bool) {
+        self.open_checked(path, line, col, create, None);
+    }
+
+    fn open_checked(
+        &mut self,
+        path: Vec<u8>,
+        line: u32,
+        col: u32,
+        create: bool,
+        hit: Option<&edit::Hit>,
+    ) {
         if !self.may_leave() {
             return;
         }
@@ -370,6 +474,9 @@ impl App {
             Ok(data) => data,
             Err(e) => return self.error(&[b"cannot open ", &path, b": ", class(e)]),
         };
+        if hit.is_some_and(|h| !h.current(data.as_deref())) {
+            return self.say(&[b"Result changed, search again: ", &path]);
+        }
         if !self.area.load(data.clone().unwrap_or_default()) {
             return self.error(&[b"cannot open ", &path, b": ", class(E_LIMIT)]);
         }
@@ -510,6 +617,72 @@ impl App {
         }
     }
 
+    fn project_start(&mut self, quick: bool) {
+        let dir = if self.path.is_empty() {
+            self.cwd.clone()
+        } else {
+            parent(&self.path)
+        };
+        let root = service(&dir)
+            .split(|&b| b == b'/')
+            .next()
+            .unwrap_or_default();
+        if root.is_empty() {
+            return self.say(&[b"Open a project file first"]);
+        }
+        let r = Rect::new(0, 0, 0, 0);
+        self.project = Some(Project {
+            root: join(b"/", root),
+            quick,
+            field: TextField::new(r, PATTERN_MAX),
+            pending: Vec::new(),
+            hits: edit::Results::default(),
+            list: ui::List::new(r, Vec::new()),
+            partial: false,
+        });
+        self.layout();
+        self.say(&[b"Enter search   Esc cancel"]);
+    }
+
+    fn project_key(&mut self, code: u32, mods: u32) {
+        let Some(mut p) = self.project.take() else {
+            return;
+        };
+        if code == ESC {
+            return self.say(&[b"Project search cancelled"]);
+        }
+        if matches!(code, ui::K_UP | ui::K_DOWN) {
+            p.list.key(code);
+        } else if code == 10 {
+            if let Some(i) = p.list.selected() {
+                let hit = &p.hits.rows[i];
+                return self.open_checked(
+                    hit.path.clone(),
+                    hit.line as u32,
+                    hit.col as u32,
+                    false,
+                    Some(hit),
+                );
+            }
+            if p.pending.is_empty() && (p.quick || !p.field.text().is_empty()) {
+                p.pending.push((p.root.clone(), true));
+                p.partial = false;
+                self.say(&[b"Searching...   Esc cancel"]);
+            }
+        } else {
+            let old = p.field.text().to_vec();
+            let e = p.field.key(code, mods);
+            field_clipboard(&mut p.field, e);
+            if old != p.field.text() {
+                p.pending.clear();
+                p.hits = edit::Results::default();
+                p.list.set_items(Vec::new());
+                self.status = b"Enter search   Esc cancel".to_vec();
+            }
+        }
+        self.project = Some(p);
+    }
+
     fn key(&mut self, code: u32, mods: u32) {
         if mods & (MOD_ALT | MOD_SUPER) != 0 {
             return;
@@ -517,6 +690,12 @@ impl App {
         let ctrl = mods & MOD_CTRL != 0;
         let shift = mods & MOD_SHIFT != 0;
         let letter = |c: u8| ctrl && code | 0x20 == u32::from(c);
+        if self.project.is_some() {
+            return self.project_key(code, mods);
+        }
+        if letter(b'p') || (shift && letter(b'f')) {
+            return self.project_start(letter(b'p'));
+        }
         if code == ESC && self.bar.take().is_some() {
             self.layout();
             return;
@@ -588,33 +767,46 @@ impl App {
             return;
         };
         let mut c = c.styled(&mut self.look, 1);
-        let live = self.active && !self.path.is_empty();
-        let focus = self.bar.as_ref().map_or(2, |b| b.focus);
-        self.area.draw(&mut c, live && focus == 2);
-        if let Some(b) = &self.bar {
-            for (i, f, label) in [(0, &b.find, &b"Find"[..]), (1, &b.with, b"Replace")] {
-                let (x, y, _, _) = f.r.parts();
-                c.text(x - LABEL_W + 4, y + 6, label, 7, ui::pal().fg);
-                f.draw(&mut c, live && focus == i);
-            }
-        }
         let cols = (w / 8).saturating_sub(1);
-        let (l, col) = self.area.position();
-        let title = if self.path.is_empty() {
-            b"Ctrl+O  Open a file".to_vec()
+        if let Some(p) = &self.project {
+            let label: &[u8] = if p.quick {
+                b"Quick open   "
+            } else {
+                b"Find in project   "
+            };
+            c.text(4, 4, &[label, &p.root].concat(), cols, ui::pal().fg);
+            p.field.draw(&mut c, self.active);
+            p.list
+                .draw(&mut c, self.active && p.list.selected().is_some());
         } else {
-            let mark: &[u8] = if self.area.modified() { b" *" } else { b"" };
-            [
-                &self.path[..],
-                mark,
-                b"  ",
-                &num(l as i64),
-                b":",
-                &num(col as i64),
-            ]
-            .concat()
-        };
-        c.text(4, 4, &title, cols, ui::pal().fg);
+            let live = self.active && !self.path.is_empty();
+            let focus = self.bar.as_ref().map_or(2, |b| b.focus);
+            self.area
+                .draw_source(&mut c, live && focus == 2, self.path.ends_with(b".rs"));
+            if let Some(b) = &self.bar {
+                for (i, f, label) in [(0, &b.find, &b"Find"[..]), (1, &b.with, b"Replace")] {
+                    let (x, y, _, _) = f.r.parts();
+                    c.text(x - LABEL_W + 4, y + 6, label, 7, ui::pal().fg);
+                    f.draw(&mut c, live && focus == i);
+                }
+            }
+            let (l, col) = self.area.position();
+            let title = if self.path.is_empty() {
+                b"Ctrl+O  Open a file".to_vec()
+            } else {
+                let mark: &[u8] = if self.area.modified() { b" *" } else { b"" };
+                [
+                    &self.path[..],
+                    mark,
+                    b"  ",
+                    &num(l as i64),
+                    b":",
+                    &num(col as i64),
+                ]
+                .concat()
+            };
+            c.text(4, 4, &title, cols, ui::pal().fg);
+        }
         c.text(4, h as i64 - 22, &self.status, cols, ui::pal().fg);
         let r = window_draw(self.h, 0, 0, w as u32, &self.px);
         if r < 0 {
@@ -644,6 +836,7 @@ fn main() -> u32 {
         active: true,
         status: Vec::new(),
         bar: None,
+        project: None,
         pressed: false,
     };
     app.layout();
@@ -663,12 +856,21 @@ fn main() -> u32 {
         }
         None => app.choose(false),
     }
-    loop {
+    'events: loop {
         app.draw();
         let ev = loop {
             match window_event(h) {
                 Ok(Some(ev)) => break ev,
                 Ok(None) => {
+                    if let Some(p) = app.project.as_mut().filter(|p| !p.pending.is_empty()) {
+                        p.advance();
+                        if p.pending.is_empty() {
+                            let message = p.finish();
+                            app.say(&[&message]);
+                            continue 'events;
+                        }
+                        continue;
+                    }
                     wait_any(&[h]); // until an event is queued (GUI11)
                 }
                 Err(_) => return 1,
@@ -683,7 +885,7 @@ fn main() -> u32 {
                     i64::from(ev[2] as i32),
                     ev[3] as i32,
                 );
-                if app.area.r.contains(x, y) {
+                if app.project.is_none() && app.area.r.contains(x, y) {
                     app.area.wheel(dz);
                 }
             }

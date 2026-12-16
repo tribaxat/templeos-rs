@@ -7,6 +7,10 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-16 02:14:16 | [2026-12-16-021416-ad12-editor-1920x1080-rust.png](2026-12-16-021416-ad12-editor-1920x1080-rust.png) | 42718b9bac92 | `target/ad12edit/1920x1080-rust.ppm` | #578 Nested search and Rust source at line 3, column 9 at scale 2 |
+| 2026-12-16 02:14:14 | [2026-12-16-021414-ad12-editor-1920x1080-results.png](2026-12-16-021414-ad12-editor-1920x1080-results.png) | 7b220e466a30 | `target/ad12edit/1920x1080-results.ppm` | #578 Nested search and Rust source at line 3, column 9 at scale 2 |
+| 2026-12-16 02:13:41 | [2026-12-16-021341-ad12-editor-1280x800-rust.png](2026-12-16-021341-ad12-editor-1280x800-rust.png) | fbd52ea8dc91 | `target/ad12edit/1280x800-rust.ppm` | #578 Nested search and Rust source at line 3, column 9 at scale 1 |
+| 2026-12-16 02:13:38 | [2026-12-16-021338-ad12-editor-1280x800-results.png](2026-12-16-021338-ad12-editor-1280x800-results.png) | 706921f0761a | `target/ad12edit/1280x800-results.ppm` | #578 Nested search and Rust source at line 3, column 9 at scale 1 |
 | 2026-12-16 01:39:33 | [2026-12-16-013933-ad20-offline-done.png](2026-12-16-013933-ad20-offline-done.png) | 0a61c2ec5fa1 | `target/ad20/offline-done.ppm` | #566 Final scripted ad20 validation |
 | 2026-12-16 01:38:51 | [2026-12-16-013851-ad20-offline-model-down.png](2026-12-16-013851-ad20-offline-model-down.png) | 80721537ab38 | `target/ad20/offline-model-down.ppm` | #566 Final scripted ad20 validation |
 | 2026-12-16 01:38:15 | [2026-12-16-013815-ad20-fault-repaired.png](2026-12-16-013815-ad20-fault-repaired.png) | 606238af8076 | `target/ad20/fault-repaired.ppm` | #566 Final scripted ad20 validation |

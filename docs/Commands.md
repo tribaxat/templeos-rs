@@ -482,13 +482,14 @@ py -I tools/scripts/test_ad12_shell.py
 # restarted 8 times and then refused (about 7 minutes).
 # Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host".
 py -I tools/scripts/test_gui24_session.py
-# AD12 editor (#52, #366, #386, docs/AD12-Editor.md). Install onto target/ad12edit/disk.img and boot three
-# times at 1280x800 and 1920x1080 without networking. The first boot covers find and replace, redo, a typed
+# AD12 editor (#52, #366, #386, #578, docs/AD12-Editor.md). Install onto target/ad12edit/disk.img and boot four
+# times at 1280x800 and 1920x1080 without networking. Use --project for only the nested search, stale
+# result, highlighted source and quick-open boot. Another boot covers find and replace, redo, a typed
 # tab and Save As over an existing file. The others exercise Open, Save As, replacement and dirty prompts,
 # parent input blocking, saved bytes, source locations and stale handles. The second editor starts with
-# "hits.txt:2", is resized and stays open. Each boot ends at its 150 s timeout with a screen dump whose
-# hash must equal the logged one
-# (about 7 minutes). Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host".
+# "hits.txt:2", is resized and stays open for the final screen hash comparison. The project boot checks
+# a 64 KiB CRLF save byte for byte. Each boot has a 150 s timeout. Exit 2 means not run.
+# TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host".
 py -I tools/scripts/test_ad12_editor.py
 # AD12 desktop terminal (#51, #485, docs/AD12-Terminal.md): two modern-profile boots per scale of a KERNEL_NVME=qemu kernel,
 # at 1280x800 and 1920x1080, without a network device, each on target/ad12term/disk.img installed afresh: the

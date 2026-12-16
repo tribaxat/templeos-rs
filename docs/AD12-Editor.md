@@ -18,6 +18,7 @@ Launching Edit without a path opens the current directory in Open. A directory a
 | Ctrl+Z | Undoes the last change; a run of typed bytes is one change, up to 256 changes are kept |
 | Ctrl+Y or Ctrl+Shift+Z | Redoes the last undone change. Any new change clears redo. |
 | Ctrl+F | Opens the find bar, or focuses its Find field. See [below](#find-replace-redo-and-tab-gui35). |
+| Ctrl+Shift+F, Ctrl+P | Search saved project text or quick-open by relative path. Enter runs the search, Up and Down select a row, Enter opens it and Esc cancels. |
 | Ctrl+S | Save the current file. |
 | Ctrl+G | Follow the location at the start of the current line. |
 | Wheel | Scroll the list or text by three rows without moving the selection or cursor. |
@@ -42,6 +43,14 @@ Ctrl+F opens a bar between the text and the status line with a Find field and a 
 Undo moves a change to the redo list, and redo moves it back with the cursor after it. Any new change, typed, cut, pasted or replaced, clears the redo list. Ctrl+Y then reports `nothing to redo`. The unsaved marker follows undo and redo exactly while the saved state can still be reached.
 
 Tab types one byte 0x09, replacing any selection, and joins the run of typed bytes for undo. At the 64 KiB bound it changes nothing.
+
+## Project search and Rust highlighting (GUI69)
+
+The project is the first directory of the current file or, with no file, of the starting directory. A file at the service root has no project. The editor lists that project recursively through the file service under the caller's existing grants. Ctrl+Shift+F reports the first literal match per line with its one-based line and byte column. Ctrl+P matches any part of the relative path and accepts an empty query to list files. Both are case-sensitive.
+
+Editing the query drops previous results. Esc cancels between directory or file reads and leaves the buffer and cursor alone. Each result retains the file bytes from the search. After any unsaved changes prompt, Editor compares a fresh read with those bytes and loads that same read. A missing or changed file cannot open at an obsolete location. Repeat the search to see new locations. A partial count means an entry could not be read, a file exceeded 64 KiB or the scan reached a limit of 8192 pending entries, 256 rows or 1 MiB of retained file data.
+
+In .rs files the editor colours common Rust keywords, numbers, double-quoted strings and line comments as it draws each line. It does not parse multiline tokens. Highlighting leaves the source, undo history and saved bytes intact.
 
 ## Source locations
 
@@ -72,6 +81,8 @@ In a third boot at each scale the supervisor prepares project w and starts the s
 5. Verify all three files byte for byte. The copy contains linexy7 on line seven. Check a stale file read, a child destroyed with its parent and a rejected stale parent.
 6. Launch Edit hits.txt:2 in /w. Follow the result, resize to 616 by 376 and check the idle halt, final screen hash and text colours.
 
+The project boot at each scale cancels quick-open, selects the second match in src/main.rs, saves its 64 KiB of CRLF text and checks every byte. The supervisor shifts a result in first.rs before Enter. Editor refuses the stale row and quick-opens both files by path.
+
 ## Tests
 
 `cargo test -p klib --lib edit`: locations of `grep -n` results with spaces, compiler and rustc diagnostics, and lines that are none (a zero or too long line number, no path, a drive letter); typing, line feeds, Backspace across lines, the length bound, filtered pastes; Up and Down keeping the column, the line's ends and pages, `goto` cut to the text; selection with the keyboard, copy, cut deleted by the owner, paste, typing over a selection, arrows collapsing it; undo of typed runs, of cuts with the selection restored, the bound of 256 records and the modified state across saves and undos; redo after undo, at the saved depth, cleared by a new change and across all 256 records; a typed tab in an empty buffer, at the end, over a selection and at the bound; find wrapping, on character boundaries and on a 64 KiB line; replace-all as one record, without overlap, and its refusals leaving text, cursor, undo and redo unchanged; pointer placement, dragging, a press that began outside, extreme positions, scrolling of lines and columns; the drawn selection, cursor, gutter numbers and focus outline, and extreme rectangles that draw nothing.
@@ -81,7 +92,7 @@ In a third boot at each scale the supervisor prepares project w and starts the s
 - Files are at most 64 KiB (`TEXT_MAX`), below the file service's 4 MiB; a larger file is refused, never cut. That bound keeps a file within 65,537 lines, which the five-digit line-number gutter shows; `klib::edit` itself does not bound the line count.
 - Text is bytes: a byte shows as its 8x8 glyph, a tab as one cell, and columns count bytes, in the status line and in a location alike; rustc counts characters, so a location's column past a multi-byte character lands earlier on the line. The cursor never rests inside a UTF-8 sequence: moves, Backspace and columns step over a character whole, and a stray continuation byte joins the character before it. Typing and pasting keep printable ASCII, tab, line feed and bytes from 0x80; other control bytes are dropped, carriage returns included.
 - Up on the first line and Down on the last keep the cursor on that line. A failed allocation ends the application (the SDK's allocator returns null, which Rust's `alloc` treats as fatal), as for `ui::TextField`; the file on the disk is unchanged until a save completes.
-- Find is case-sensitive and searches forward only. Patterns are literal bytes. The editor has no project search, removal or renaming.
+- Find is case-sensitive and searches forward only. Patterns are literal bytes. The editor has no removal or renaming.
 - Locations open as files: results are saved with the shell's redirection first. Compiler diagnostics come from text files: AD17's local `build` prints rustc's in this form relative to the project ([AD17-Build.md](AD17-Build.md)), so its output saved in the project (`build App 1 > build.txt`) opens at each location. A `grep -n` over one file prints no path and has no location.
 - Each directory entry takes a separate allocation. Undo and redo keep at most 256 changes together, counted by change and not by bytes. A change keeps the bytes it removed and added, up to 64 KiB each, so 256 whole-file replacements can hold about 32 MiB. Large listings, whole-file pastes and many whole-file replacements can exhaust application memory.
 - The host tests alone cover find and replace in an empty buffer, on a 64 KiB line and at the 64 KiB bound. The QEMU boot covers the small file.

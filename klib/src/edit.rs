@@ -9,8 +9,8 @@ use crate::ui::{
     ALT, CTRL, Canvas, Edit, K_DOWN, K_LEFT, K_RIGHT, K_UP, PAD, ROW, Rect, SHIFT, SUPER, pal,
     wheel_top,
 };
-use alloc::vec::Vec;
 use alloc::rc::Rc;
+use alloc::vec::Vec;
 use core::ops::Range;
 
 /// Columns of the line-number gutter: five digits and a space.
@@ -35,19 +35,10 @@ impl Hit {
 #[derive(Default)]
 pub struct Results {
     pub rows: Vec<Hit>,
-    pub selected: usize,
     retained: usize,
 }
 
 impl Results {
-    pub fn step(&mut self, down: bool) {
-        self.selected = if down {
-            (self.selected + 1).min(self.rows.len().saturating_sub(1))
-        } else {
-            self.selected.saturating_sub(1)
-        };
-    }
-
     /// None is quick-open. Stop before retaining more than 1 MiB of file data.
     pub fn add(&mut self, path: &[u8], bytes: Vec<u8>, query: Option<&[u8]>) -> bool {
         let revision = Rc::new(bytes);
@@ -64,7 +55,7 @@ impl Results {
                 }
             };
             if first {
-                self.retained += revision.capacity();
+                self.retained += revision.len();
                 first = false;
             }
             if self.retained > 1 << 20 || self.rows.len() == 256 {
@@ -99,11 +90,14 @@ fn token(s: &[u8]) -> (usize, u32) {
         }
         return (s.len(), 0x91d6a3);
     }
-    let n = s.iter().take_while(|b| b.is_ascii_alphanumeric() || **b == b'_').count();
+    let n = s
+        .iter()
+        .take_while(|b| b.is_ascii_alphanumeric() || **b == b'_')
+        .count();
     let color = match &s[..n] {
-        b"fn" | b"let" | b"mut" | b"pub" | b"const" | b"struct" | b"impl" | b"enum"
-        | b"match" | b"if" | b"else" | b"for" | b"in" | b"while" | b"loop" | b"return"
-        | b"use" | b"mod" | b"trait" | b"type" | b"as" | b"unsafe" => 0x79caff,
+        b"fn" | b"let" | b"mut" | b"pub" | b"const" | b"struct" | b"impl" | b"enum" | b"match"
+        | b"if" | b"else" | b"for" | b"in" | b"while" | b"loop" | b"return" | b"use" | b"mod"
+        | b"trait" | b"type" | b"as" | b"unsafe" => 0x79caff,
         [b'0'..=b'9', ..] => 0xffcd78,
         _ => pal().fg,
     };
@@ -659,7 +653,10 @@ impl TextArea {
                         next += len;
                         color = fg;
                     }
-                    c.mono(cx, y, &self.text[p..p + 1], 1, color);
+                    // Keep the CR cell for byte positions without displaying a fallback '?'.
+                    if !self.text[p..].starts_with(b"\r\n") {
+                        c.mono(cx, y, &self.text[p..p + 1], 1, color);
+                    }
                 }
                 if focused && p == self.cur {
                     c.fill(Rect::new(cx, y, 1, ROW), pal().focus);
@@ -1122,6 +1119,37 @@ mod tests {
         let mut w = area(b"");
         typed(&mut w, &[b'w'; 40]);
         assert_eq!(w.left, 40 + 1 - w.cols());
+    }
+
+    #[test]
+    fn project_results_and_source_paint() {
+        let mut bytes = vec![b' '; 65536];
+        bytes[..3].copy_from_slice(b"fn\n");
+        bytes[65534..].copy_from_slice(b"fn");
+        let mut r = Results::default();
+        assert!(r.add(b"/w/src/a.rs", bytes.clone(), Some(b"fn")));
+        assert_eq!(r.rows.len(), 2);
+        assert_eq!((r.rows[0].line, r.rows[0].col), (1, 1));
+        let last = &r.rows[1];
+        assert_eq!((last.line, last.col), (2, 65532));
+        assert!(last.current(Some(&bytes)));
+        assert!(!last.current(None));
+        bytes[0] = b'x';
+        assert!(!last.current(Some(&bytes)));
+        assert!(r.add(b"/w/empty", Vec::new(), None));
+        assert!(r.rows[2].current(Some(b"")));
+        assert!(!r.add(b"/w/many", b"x\n".repeat(257), Some(b"x")));
+        assert_eq!(r.rows.len(), 256);
+
+        let src = b"fn foo() { let n = 12; } // note\r\n";
+        let t = area(src);
+        let mut px = vec![0; 200 * 70];
+        t.draw_source(&mut Canvas::new(&mut px, 200).unwrap(), true, true);
+        assert!(px.contains(&0x79caff));
+        assert_eq!(t.text(), src);
+        assert!(!t.modified());
+        assert_eq!(token(b"fn2 "), (3, pal().fg));
+        assert_eq!(token(br#""a\"b"//"#), (6, 0x91d6a3));
     }
 
     #[test]

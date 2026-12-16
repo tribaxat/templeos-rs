@@ -117,6 +117,40 @@ fn find() -> u32 {
     }
 }
 
+fn project() -> u32 {
+    let mut source = b"// project search\r\nfn main() {\r\n    let needle = 42;\r\n}\r\n".to_vec();
+    source.resize(65536, b' ');
+    if project_create(b"w/src") != 0
+        || !put(b"w/src/main.rs", &source)
+        || !put(b"w/first.rs", b"// needle\n")
+    {
+        return 1;
+    }
+    let req = [&2u32.to_le_bytes()[..], b"Edit\0a.txt\0/w\0"].concat();
+    let mut out = [0; 4];
+    if launch(&req, 0, &mut out) != 0 {
+        return 1;
+    }
+    close(out[1]);
+    close(out[2]);
+    debug(b"ready project");
+    let mut name = [0; 64];
+    if shell_take(&mut name) != 4 || !put(b"w/first.rs", b"\n// needle\n") {
+        return 1;
+    }
+    debug(b"result shifted");
+    verdict(b"edit.project.exit", wait(out[0]) == 0);
+    verdict(b"edit.project.bytes", get(b"w/src/main.rs") == source);
+    verdict(
+        b"edit.project.cleanup",
+        remove(b"w/src/main.rs") == 0 && remove(b"w/src") == 0 && remove(b"w/first.rs") == 0,
+    );
+    debug(b"project done");
+    loop {
+        yield_now();
+    }
+}
+
 fn main() -> u32 {
     let mut a = args();
     let (Some(size), Some(crc)) = (a.next(), a.next()) else {
@@ -147,6 +181,7 @@ fn main() -> u32 {
     match a.next() {
         Some(b"overwrite") => return overwrite(),
         Some(b"find") => return find(),
+        Some(b"project") => return project(),
         _ => {}
     }
     // A stage name no earlier line holds: before the first event the runner counts plain text.
