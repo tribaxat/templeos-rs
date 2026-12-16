@@ -25,3 +25,124 @@ stays on the host. The [OpenCode experiment](https://github.com/AMisljenovic/tem
 also used a Windows process and scripted inference. Removing those
 processes removes the clients that would handle sign-in and inference.
 Never import their sessions.
+
+## Shared runtime boundary
+
+Eve runs [protected applications](AD6-Process-Contract.md) built as
+[`no_std` static PIEs for `x86_64-unknown-none`](../tools/apps/AGENTS.md).
+Children receive channel handles through Eve's start block. A matching
+CPU and an ELF loader do not supply Linux system calls, standard streams
+or a Unix user profile. Measure memory separately. The default process
+grant is 16 MiB and the providers quote whole-system requirements.
+[Phase 15](Agent-Desktop-Plan.md#phase-15-third-party-wasi-applications)
+describes a compiler-oriented WASI runtime and an optional browser.
+Neither an upstream WASI client nor an installed browser capable of
+provider sign-in and redirects was established.
+
+The installed Responses fixture covers cancellation, retry and recovery
+of a tool result across reboot. It never cancels a pending OAuth grant
+or refreshes an account. The plaintext model key file cannot protect a
+refresh token. Keep login state out of projects, exports, logs and work
+records. Session-only access must disappear on restart. Optional persistence
+requires independent unlock and safe replacement under AD34.3.
+
+## Codex with ChatGPT
+
+**Blocked at client launch.** OpenAI documents an app-server integration
+for custom frontends. No supported Eve build or verified guest port was
+identified. The following upstream sources were checked on 2026-12-16.
+
+**Platform and distribution.** The [installation guide](https://github.com/openai/codex/blob/main/docs/install.md)
+lists macOS 12+, Ubuntu 20.04+, Debian 10+ and Windows 11 via WSL2,
+with 4 GB minimum RAM. The [CLI distribution](https://github.com/openai/codex#installing-and-running-codex-cli)
+also provides Windows installation and Linux musl builds. Even a static
+Linux build needs the Linux ABI. The [Apache 2.0 license](https://github.com/openai/codex/blob/main/LICENSE)
+allows porting subject to its terms. For distribution include the license,
+mark modified files, retain applicable notices and carry required NOTICE
+attributions. Review bundled dependencies separately. Source licensing
+does not establish service access or support for a modified client.
+
+**Authorization.** Under [OpenAI authentication](https://developers.openai.com/codex/auth/),
+check ChatGPT entitlement, workspace policy and whether the user or admin
+has enabled beta device login. In the [app-server protocol](https://developers.openai.com/codex/app-server/),
+start `account/login/start` with `chatgptDeviceCode`. Eve can display
+`verificationUrl` and `userCode` for one phone approval. The server must
+stay in Eve to finish the exchange. Match `account/login/completed` to the
+current `loginId` and confirm the account and plan with `account/read`.
+The `chatgpt` browser alternative opens `authUrl` and returns to the
+server's localhost callback. Opening that URL on a phone alone would
+send the redirect to the phone. Eve lacks a proven browser and callback
+pair. Neither route authorizes API-key spending.
+
+**Ongoing inference.** Port or obtain a supported build and verify the
+[server runtime](https://github.com/openai/codex/blob/main/codex-rs/app-server/Cargo.toml),
+including Tokio I/O, processes, timers, filesystem, HTTPS and platform
+isolation. First prove an offline launch and `initialize` / `initialized`
+handshake over private newline-delimited JSON-RPC on standard streams.
+Then prove managed refresh and `thread/start`, `turn/start`, streamed
+events and terminal `turn/completed` inside Eve. Preserve Eve's tool and
+workspace authority. Keep credentials in the server's ephemeral store
+for session tests and exclude automatic fallback to plaintext storage.
+Use `account/login/cancel` for pending login, `turn/interrupt` for a
+running turn and `account/logout` for sign-out. Verify state after each.
+Never pass ChatGPT tokens to the Responses adapter.
+
+## Claude subscriptions
+
+**Blocked at platform support and integration scope.** The documented
+option is for the user to operate Anthropic's own client. No supported
+Eve binary or separate Anthropic agreement for an Eve agent integration
+was established. These sources were checked on 2026-12-16.
+
+**Platform and runtime.** [Claude Code requirements](https://code.claude.com/docs/en/setup#system-requirements)
+list macOS 13+, Windows 10 1809+ or Server 2019+, Ubuntu 20.04+,
+Debian 10+ or Alpine 3.19+, x64 or ARM64, at least 4 GB RAM, internet
+access in a supported location and Bash, Zsh, PowerShell or CMD.
+Eve's terminal supplies neither a listed OS environment nor a verified
+shell and runtime for that binary. First obtain a supported distribution
+that runs unchanged inside Eve and verify launch, storage isolation,
+network access and process cancellation offline or with local fixtures.
+
+**Distribution and account policy.** Under [Anthropic's product and credential rules](https://code.claude.com/docs/en/legal-and-compliance),
+absent a different agreement, offering the client in a product requires
+accepting the [Commercial Terms](https://www.anthropic.com/legal/commercial-terms).
+Run the published binary unchanged, preserve every built-in authentication
+option, respect branding limits and let end users authenticate and pay
+directly under their own applicable terms. Do not intermediate or resell
+usage. Individual plans have [Consumer Terms](https://www.anthropic.com/legal/consumer-terms).
+Confirm the distributor can meet those conditions before packaging.
+
+**Authorization and inference.** [Claude Code login](https://code.claude.com/docs/en/authentication)
+opens a browser. The user can copy the URL and, when offered, paste the
+returned code directly into Claude Code. Verify that flow with a phone
+before relying on it. Only the official client may manage its session,
+including protected profile storage, refresh and logout. Prove that the
+client can make its own turn under the selected subscription. Hosting
+that client grants no permission to offer Claude.ai login in Agent Panel,
+handle tokens or route users' plan usage through Eve's own agent.
+That integration would need explicit Anthropic authorization covering
+the client, authentication, distribution and ongoing requests. API or
+cloud-provider developer access has separate billing.
+
+## Acceptance if a route becomes viable
+
+This was a source and documentation review. No client launch, login,
+account setting, live request or installed boot was tested here. Neither
+blocker depends on obtaining a credential. Recheck provider terms and
+platform support before the following tests for each candidate.
+
+1. Boot installed Eve in QEMU with ordinary internet and all host agents,
+   proxies, bridges, model fixtures and build services off. Check that an
+   unsupported route stays unavailable and manual work remains usable.
+2. With explicit account approval, sign in from a clean profile. Verify
+   the intended identity, plan and billing mode. Cancel, deny and let a
+   fresh attempt expire in separate runs. Retry and deliver stale success
+   after cancellation or account switch. Confirm no failed attempt leaves
+   a usable session, including in the client cache after restart.
+3. With separate usage and cost approval, verify one bounded streamed
+   reply from the intended provider. Check interruption and late output
+   without repeating tools, changing account or falling back to API billing.
+4. Restart and verify session loss or explicitly unlocked recovery and
+   refresh. Sign out during pending work, reject late results and reboot.
+   Confirm no account can resume without fresh authorization and no secret
+   appears in diagnostics or exports.
