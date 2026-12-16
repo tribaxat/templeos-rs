@@ -477,6 +477,8 @@ class ResponsesServer(model_server.Server):
                 events = responses_stream(text='Discard this candidate.')
             elif name in ('ResultLock', 'ResultExpiry', 'KeepOutput'):
                 events = responses_stream('read proof.txt')
+            elif name in ('BeforeOutput', 'MidOutput'):
+                events = responses_stream('read proof.txt 0 8192')
             elif name in ('FailedCancel', 'FailedLock'):
                 events = responses_stream('patch proof.txt new\nold\n@with\nwritten')
             elif name in ('ConflictCancel', 'ConflictLock'):
@@ -548,6 +550,7 @@ def judge_responses(a15, log, lines, srv, reboot):
                 'ResultLock', 'ResultExpiry', 'ReceiptCancel', 'SingleIo', 'BatchIo',
                 'ConflictLock', 'FailedLock', 'ConflictCancel', 'FailedCancel', 'AfterResult',
                 'RefuseResult', 'UncertainStore', 'KeepOutput', 'KeepOutput',
+                'NextCancel', 'BeforeOutput', 'MidOutput',
                 'ClosedInstall', 'Installed', 'Recovery',
                 'Live', 'Recover', 'DropResult', 'CutRetry', 'Resumed']
     for name, result in [('OutputLock', 'agent work cancelled'), ('OutputExpiry', 'agent work limited'),
@@ -559,6 +562,8 @@ def judge_responses(a15, log, lines, srv, reboot):
                          ('ConflictCancel', 'agent result 1 conflict'), ('ConflictLock', 'agent result 1 conflict'),
                          ('FailedCancel', 'agent result 1 failed'), ('FailedLock', 'agent result 1 failed'),
                          ('AfterResult', 'agent result 1 success'), ('RefuseResult', 'agent resume 1 patch proof.txt'),
+                         ('NextCancel', 'agent result 1 success'), ('BeforeOutput', 'agent result 1 success'),
+                         ('MidOutput', 'agent result 1 success'),
                          ('UncertainStore', 'agent work incomplete work record commit uncertain'),
                          ('BatchIo', 'agent result 1 incomplete')]:
         part = parts.get(name, [])
@@ -567,14 +572,24 @@ def judge_responses(a15, log, lines, srv, reboot):
             bad.append(f'{name}: stale payload or unexpected automatic retry')
         if name in ('Unknown', 'SingleIo', 'BatchIo'):
             a15.need(bad, part, 'agent work incomplete patch outcome uncertain')
-        if name == 'ReceiptCancel':
-            a15.need(bad, part, 'agent work cancelled patch committed before stop')
+        if name in ('ReceiptCancel', 'ConflictCancel', 'FailedCancel', 'NextCancel'):
+            a15.need(bad, part, 'agent fixture awaiting cancellation', 'agent work cancelled')
+            if any('nothing to cancel' in l for l in part):
+                bad.append(f'{name}: queued cancellation missed')
+        if name == 'NextCancel':
+            a15.need(bad, part, 'agent resume NextCancel: 1 invocations, 1 exchanges')
         if name in ('ConflictCancel', 'FailedCancel', 'ConflictLock', 'FailedLock'):
             a15.need(bad, part, 'agent work cancelled')
             if any('effects uncertain' in l for l in part):
                 bad.append(f'{name}: definite rejection lost')
-        if name in ('AfterResult', 'ResultExpiry'):
+        if name in ('AfterResult', 'ResultExpiry', 'BeforeOutput', 'MidOutput'):
             a15.need(bad, part, 'agent work limited the session deadline passed', 'agent work waiting session renewed')
+        if name == 'BeforeOutput' and any(l.startswith('agent | ') for l in part):
+            bad.append('result output started after expiry')
+        if name == 'MidOutput':
+            a15.need(bad, part, 'agent | @result 1 read proof.txt', 'agent | pppppppp')
+            if any(l.startswith('agent | @end') for l in part):
+                bad.append('result output continued after expiry')
         if name == 'RefuseResult':
             a15.need(bad, part, 'agent resume RefuseResult: 1 invocations, 1 exchanges, 1 interrupted')
         if name == 'UncertainStore':

@@ -526,10 +526,19 @@ impl Input {
     }
 
     fn cancel(&mut self) -> bool {
-        if self.revoked() { return true; }
+        self.revoked() || self.take_cancel()
+    }
+
+    fn take_cancel(&mut self) -> bool {
         let Some(i) = self.lines.iter().position(|l| l == "cancel") else { return false };
         self.lines.remove(i);
         true
+    }
+
+    #[cfg(agent_test_root)]
+    fn queue_cancel(&self) {
+        say("fixture awaiting cancellation");
+        tos::wait_timeout(&[self.h], 5000);
     }
 
     /// The next line, waiting for it; None once input has ended.
@@ -1107,11 +1116,22 @@ impl Rt {
         }
         #[cfg(agent_test_root)]
         if self.project == "ResultExpiry" && terminal.is_some() { self.input.session_end = now(); }
+        #[cfg(agent_test_root)]
+        if terminal.is_some() && matches!(self.project.as_str(), "ReceiptCancel" | "ConflictCancel" | "FailedCancel") {
+            self.input.queue_cancel();
+        }
         // Check after the workspace scan and serialization. Nothing between
         // this fence and the write waits for a panel or a tool.
         let provisional = self.provisional.take();
-        if (provisional.is_some() || terminal.is_some()) && self.input.revoked() {
-            if let Some((msgs, records)) = provisional {
+        let revoked = (provisional.is_some() || terminal.is_some()) && self.input.revoked();
+        // A plain cancel stops continuation without invalidating a completed
+        // child's receipt. Leave duplicate cancels for the command loop.
+        let cancelled = !revoked && terminal.is_some() && self.work.status == WorkStatus::Active
+            && self.input.take_cancel();
+        if revoked || cancelled {
+            if cancelled {
+                self.end_turn("cancelled after tool completion");
+            } else if let Some((msgs, records)) = provisional {
                 self.work.msgs.truncate(msgs);
                 self.work.records.truncate(records);
                 // checkpoint may have counted the discarded Started record.
@@ -1510,13 +1530,26 @@ impl Rt {
         }
         let Some(r) = self.work.records.last() else { return true };
         let status = r.status;
-        for l in r.render().lines() {
-            say(&format!("| {l}"));
+        #[cfg(agent_test_root)]
+        if self.project == "BeforeOutput" { self.input.session_end = now(); }
+        // stdout splits long lines into blocking sends. Recheck each message
+        // and terminate any partial line before the separate status receipt.
+        'output: for l in r.render().lines() {
+            let line = format!("agent | {l}\n");
+            for (i, chunk) in line.as_bytes().chunks(tos::CHUNK).enumerate() {
+                if self.input.revoked() {
+                    if i != 0 { tos::stdout(b"\n"); }
+                    break 'output;
+                }
+                if tos::stdout(chunk) < 0 { break 'output; }
+                #[cfg(agent_test_root)]
+                if self.project == "MidOutput" && chunk.len() == tos::CHUNK { self.input.session_end = now(); }
+            }
         }
         say(&format!("result {id} {}", status.label()));
         #[cfg(agent_test_root)]
         if self.project == "AfterResult" { self.input.session_end = now(); }
-        if stored && !recovery_pending && self.input.revoked()
+        if stored && !recovery_pending && (self.input.revoked() || !stop && self.input.take_cancel())
             && (!stop || self.input.expired && self.work.status != WorkStatus::Limited) {
             self.end_turn("authorization ended after result");
             self.save();
@@ -1536,10 +1569,6 @@ impl Rt {
                 let flags = if call.tool.writes() { 0 } else { ro };
                 let feed = (call.tool == Tool::Patch).then_some(call.body.as_bytes());
                 let mut ran = self.child(&args, flags, feed, call.tool, false);
-                #[cfg(agent_test_root)]
-                if matches!(self.project.as_str(), "ReceiptCancel" | "ConflictCancel" | "FailedCancel") {
-                    ran.stopped = Some(Status::Cancelled);
-                }
                 let (head, rest) = ran.out.split_once('\n').unwrap_or((ran.out.as_str(), ""));
                 let (word, detail) = head.split_once(' ').unwrap_or((head, ""));
                 let (status, detail) = match (ran.stopped, word) {
@@ -1779,8 +1808,12 @@ impl Rt {
             say(&format!("request {line}"));
         }
         loop {
-            if self.input.expired() {
-                self.set(WorkStatus::Limited, "the session deadline passed");
+            #[cfg(agent_test_root)]
+            if self.project == "NextCancel" && self.work.exchanges == 1 {
+                self.input.queue_cancel();
+            }
+            if self.input.cancel() {
+                self.end_turn("authorization ended before exchange");
                 break;
             }
             if self.work.exchanges >= agent::EXCHANGES_MAX {
@@ -1802,6 +1835,10 @@ impl Rt {
                 "exchange {} inference remote model {} at {}:{}",
                 self.work.exchanges, cfg.name, cfg.host, cfg.port
             ));
+            if self.input.cancel() {
+                self.end_turn("authorization ended before exchange");
+                break;
+            }
             let reply = exchange(cfg, tls_cfg, key, &self.work, &mut self.input, self.exchange_secs);
             if self.input.revoked() {
                 self.end_turn("authorization ended");

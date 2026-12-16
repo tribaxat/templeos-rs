@@ -539,7 +539,7 @@ impl App {
     }
 
     fn key(&mut self, code: u32, mods: u32) {
-        self.settlement.clear();
+        if self.vault.is_none() { self.settlement.clear(); }
         let ctrl = mods & (MOD_CTRL | MOD_ALT) == MOD_CTRL;
         if ctrl && code | 32 == 0x71 {
             self.vault = None;
@@ -832,21 +832,27 @@ impl App {
         let Some(space) = reply.iter().position(|&b| b == b' ') else { return false };
         let Some(id) = number(&reply[..space]) else { return false };
         let status = &reply[space + 1..];
-        if let Some(i) = self.detached.iter().position(|(seq, _)| *seq == id) {
-            let (_, project) = self.detached.remove(i);
+        let closed = |project: &[u8]| {
             let outcome: &[u8] = match status {
                 b"0" => b" install committed",
                 b"recovery" => b" reboot and verify install",
                 _ => b" install refused",
             };
-            self.settlement = [b"Closed ".as_slice(), &project, outcome].concat();
+            [b"Closed ".as_slice(), project, outcome].concat()
+        };
+        if let Some(i) = self.detached.iter().position(|(seq, _)| *seq == id) {
+            self.settlement = closed(&self.detached.remove(i).1);
             return true;
         }
         let Some(a) = &mut self.agent else { return false };
         if a.installing != Some(id) { return false; }
         a.installing = None;
         self.asked = false;
-        self.send(&[b"install ", status].concat());
+        // The receiver can close before pump reaps this launch.
+        if send(a.to, &[b"install ", status, b"\n"].concat()) != 0 {
+            self.settlement = closed(&self.project);
+            return true;
+        }
         self.note(match status {
             b"0" => b"Install committed.",
             b"recovery" => b"Install uncertain. Reboot and verify the active version.",
@@ -966,6 +972,7 @@ impl App {
         let mut c = c.styled(&mut self.look, 1);
         if let Some(v) = &self.vault {
             v.draw(&mut c);
+            c.text(8, 164, &self.settlement, w.saturating_sub(16) / 8, ui::pal().focus);
             let r = window_draw(self.h, 0, 0, w as u32, &px);
             px.fill(0);
             core::hint::black_box(&px);

@@ -19,6 +19,7 @@ pub fn focus_checks() -> bool {
 }
 
 pub fn ordering(app: &mut super::App) -> bool {
+    use super::tos::*;
     for v in &mut app.view[..5] { *v = b"active".to_vec(); }
     app.building = true;
     app.plan_next = true;
@@ -34,7 +35,22 @@ pub fn ordering(app: &mut super::App) -> bool {
     app.line(b"agent native locked OpenAI");
     if app.view[0] != b"Native locked" || !app.view[1..5].iter().all(|v| v.is_empty())
         || app.building || app.plan_next || !app.actions.is_empty() { return false; }
-    app.vault = None;
+    // A real receiver exits before delivery, while its process handle is
+    // still attached. The panel reaps it only after handling the receipt.
+    let mut h = [0; 4];
+    if launch(b"\x02\0\0\0AgentPanel\0probe\0/Demo\0", LAUNCH_CONFINE, &mut h) != 0
+        || wait_timeout(&[h[0]], 5000) != 0 { return false; }
+    app.project = b"Origin".to_vec();
+    app.agent = Some(super::Agent {
+        installing: Some(40), proc: h[0], to: h[1], from: Some(h[2]), lines: Default::default(),
+    });
+    app.asked = true;
+    if !app.install_reply(b"40 recovery") || app.asked || !app.pump() || app.agent.is_some()
+        || app.settlement != b"Closed Origin reboot and verify install" || app.vault.is_none()
+        || !app.detached.is_empty() { return false; }
+    app.draw();
+    app.key(27, 0);
+    if app.vault.is_some() || app.settlement != b"Closed Origin reboot and verify install" { return false; }
     app.reset_view();
     // Reuse the same synthetic handles to ensure the launch, rather than
     // the numeric handle or currently displayed project, owns a submission.
@@ -50,7 +66,7 @@ pub fn ordering(app: &mut super::App) -> bool {
     if a.installing.is_some() { return false; }
     a.installing = Some(42);
     app.asked = true;
-    if !app.install_reply(b"41 0") || app.install_reply(b"41 recovery")
+    if app.install_reply(b"40 0") || !app.install_reply(b"41 0") || app.install_reply(b"41 recovery")
         || app.settlement != b"Closed Former install committed"
         || !app.asked || app.agent.as_ref().and_then(|a| a.installing) != Some(42)
         || app.history.line(app.history.first()).is_some() { return false; }
