@@ -7,6 +7,50 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-16 01:39:33 | [2026-12-16-013933-ad20-offline-done.png](2026-12-16-013933-ad20-offline-done.png) | 0a61c2ec5fa1 | `target/ad20/offline-done.ppm` | #566 Final scripted ad20 validation |
+| 2026-12-16 01:38:51 | [2026-12-16-013851-ad20-offline-model-down.png](2026-12-16-013851-ad20-offline-model-down.png) | 80721537ab38 | `target/ad20/offline-model-down.ppm` | #566 Final scripted ad20 validation |
+| 2026-12-16 01:38:15 | [2026-12-16-013815-ad20-fault-repaired.png](2026-12-16-013815-ad20-fault-repaired.png) | 606238af8076 | `target/ad20/fault-repaired.ppm` | #566 Final scripted ad20 validation |
+| 2026-12-16 01:36:49 | [2026-12-16-013649-ad20-reboot-failed.png](2026-12-16-013649-ad20-reboot-failed.png) | c7b9c4079e96 | `target/ad20/reboot-failed.ppm` | #566 Final scripted ad20 validation |
+| 2026-12-16 01:35:36 | [2026-12-16-013536-ad20-create-done.png](2026-12-16-013536-ad20-create-done.png) | 29f5d8b6b159 | `target/ad20/create-done.ppm` | #566 Final scripted ad20 validation |
+| 2026-12-16 01:35:05 | [2026-12-16-013505-ad20-create-diff.png](2026-12-16-013505-ad20-create-diff.png) | 7054a32834b8 | `target/ad20/create-diff.ppm` | #566 Final scripted ad20 validation |
+| 2026-12-16 01:33:06 | [2026-12-16-013306-ad15ui-panel-idle-renewed.png](2026-12-16-013306-ad15ui-panel-idle-renewed.png) | adf2e68f71f1 | `target/ad15ui/panel-idle-renewed.ppm` | #566 Final scripted ad15ui validation |
+| 2026-12-16 01:33:00 | [2026-12-16-013300-ad15ui-panel-idle-expired.png](2026-12-16-013300-ad15ui-panel-idle-expired.png) | 47f85b93557b | `target/ad15ui/panel-idle-expired.ppm` | #566 Final scripted ad15ui validation |
+| 2026-12-16 01:29:25 | [2026-12-16-012925-ad15ui-panel-model-unavailable.png](2026-12-16-012925-ad15ui-panel-model-unavailable.png) | df7b869ab7dd | `target/ad15ui/panel-model-unavailable.ppm` | #566 Final scripted ad15ui validation |
+| 2026-12-16 01:29:17 | [2026-12-16-012917-ad15ui-panel-raw.png](2026-12-16-012917-ad15ui-panel-raw.png) | a6e8a8153648 | `target/ad15ui/panel-raw.ppm` | #566 Final scripted ad15ui validation |
+| 2026-12-16 01:29:12 | [2026-12-16-012912-ad15ui-panel-result.png](2026-12-16-012912-ad15ui-panel-result.png) | 2934da09815a | `target/ad15ui/panel-result.ppm` | #566 Final scripted ad15ui validation |
+| 2026-12-16 01:29:06 | [2026-12-16-012906-ad15ui-panel-message.png](2026-12-16-012906-ad15ui-panel-message.png) | bc49337e62dc | `target/ad15ui/panel-message.ppm` | #566 Final scripted ad15ui validation |
+| 2026-12-16 01:29:01 | [2026-12-16-012901-ad15ui-panel-resumed.png](2026-12-16-012901-ad15ui-panel-resumed.png) | 888b868e40ef | `target/ad15ui/panel-resumed.ppm` | #566 Final scripted ad15ui validation |
+| 2026-12-16 01:28:55 | [2026-12-16-012855-ad15ui-panel-disconnected.png](2026-12-16-012855-ad15ui-panel-disconnected.png) | 3d057212f9e9 | `target/ad15ui/panel-disconnected.ppm` | #566 Final scripted ad15ui validation |
+| 2026-12-16 01:28:23 | [2026-12-16-012823-ad15ui-panel-build-local.png](2026-12-16-012823-ad15ui-panel-build-local.png) | 8a72dc0230af | `target/ad15ui/panel-build-local.ppm` | #566 Final scripted ad15ui validation |
+| 2026-12-16 01:27:19 | [2026-12-16-012719-ad15ui-panel-done.png](2026-12-16-012719-ad15ui-panel-done.png) | 0041fa434d33 | `target/ad15ui/panel-done.ppm` | #566 Final scripted ad15ui validation |
+| 2026-12-16 01:27:14 | [2026-12-16-012714-ad15ui-confirm.png](2026-12-16-012714-ad15ui-confirm.png) | a67b4bf635a1 | `target/ad15ui/confirm.ppm` | #566 Final scripted ad15ui validation |
+| 2026-12-16 01:27:08 | [2026-12-16-012708-ad15ui-panel-cancelled.png](2026-12-16-012708-ad15ui-panel-cancelled.png) | b9a45214d066 | `target/ad15ui/panel-cancelled.ppm` | #566 Final scripted ad15ui validation |
+| 2026-12-16 01:27:01 | [2026-12-16-012701-ad15ui-panel-build-running.png](2026-12-16-012701-ad15ui-panel-build-running.png) | 297cd69c30ad | `target/ad15ui/panel-build-running.ppm` | #566 Final scripted ad15ui validation |
+| 2026-12-16 01:26:55 | [2026-12-16-012655-ad15ui-panel-torn.png](2026-12-16-012655-ad15ui-panel-torn.png) | aaa2c48950ff | `target/ad15ui/panel-torn.ppm` | #566 Final scripted ad15ui validation |
+| 2026-12-16 01:26:51 | [2026-12-16-012651-ad15ui-panel-chooser.png](2026-12-16-012651-ad15ui-panel-chooser.png) | 145e4c837d79 | `target/ad15ui/panel-chooser.ppm` | #566 Final scripted ad15ui validation |
+| 2026-12-16 01:26:35 | [2026-12-16-012635-ad15ui-panel-refused.png](2026-12-16-012635-ad15ui-panel-refused.png) | 9cb5683f367b | `target/ad15ui/panel-refused.ppm` | #566 Final scripted ad15ui validation |
+| 2026-12-16 01:22:14 | [2026-12-16-012214-ad25repair-panel-1920.png](2026-12-16-012214-ad25repair-panel-1920.png) | fae457452edd | `target/ad25repair/panel-1920.ppm` | #566 Final scripted ad25repair validation |
+| 2026-12-16 01:20:55 | [2026-12-16-012055-ad25repair-panel-1280.png](2026-12-16-012055-ad25repair-panel-1280.png) | c66635a55fff | `target/ad25repair/panel-1280.ppm` | #566 Final scripted ad25repair validation |
+| 2026-12-16 01:17:42 | [2026-12-16-011742-preview-read-settings.png](2026-12-16-011742-preview-read-settings.png) | 8569acfe25fa | `target/preview/read-settings.ppm` | #566 Final scripted preview validation |
+| 2026-12-16 01:17:08 | [2026-12-16-011708-preview-reopen.png](2026-12-16-011708-preview-reopen.png) | f39ab3707f2f | `target/preview/reopen.ppm` | #566 Final scripted preview validation |
+| 2026-12-16 01:17:06 | [2026-12-16-011706-preview-reopen-files.png](2026-12-16-011706-preview-reopen-files.png) | 2a79715cb935 | `target/preview/reopen-files.ppm` | #566 Final scripted preview validation |
+| 2026-12-16 01:16:30 | [2026-12-16-011630-preview-tasks.png](2026-12-16-011630-preview-tasks.png) | e85edadec0c5 | `target/preview/tasks.ppm` | #566 Final scripted preview validation |
+| 2026-12-16 01:16:23 | [2026-12-16-011623-preview-hung.png](2026-12-16-011623-preview-hung.png) | defe99f28b06 | `target/preview/hung.ppm` | #566 Final scripted preview validation |
+| 2026-12-16 01:15:42 | [2026-12-16-011542-preview-logs.png](2026-12-16-011542-preview-logs.png) | 9ddbd07caa8e | `target/preview/logs.ppm` | #566 Final scripted preview validation |
+| 2026-12-16 01:15:04 | [2026-12-16-011504-preview-settings.png](2026-12-16-011504-preview-settings.png) | f740496580e8 | `target/preview/settings.ppm` | #566 Final scripted preview validation |
+| 2026-12-16 01:14:27 | [2026-12-16-011427-preview-edit.png](2026-12-16-011427-preview-edit.png) | f56fd7ba1f7d | `target/preview/edit.ppm` | #566 Final scripted preview validation |
+| 2026-12-16 01:14:22 | [2026-12-16-011422-preview-edit-files.png](2026-12-16-011422-preview-edit-files.png) | 4cca4ee9d053 | `target/preview/edit-files.ppm` | #566 Final scripted preview validation |
+| 2026-12-16 01:13:47 | [2026-12-16-011347-preview-history.png](2026-12-16-011347-preview-history.png) | a6408b9bcaf3 | `target/preview/history.ppm` | #566 Final scripted preview validation |
+| 2026-12-16 01:13:15 | [2026-12-16-011315-preview-terminal.png](2026-12-16-011315-preview-terminal.png) | 4eb4213f01e1 | `target/preview/terminal.ppm` | #566 Final scripted preview validation |
+| 2026-12-16 01:09:56 | [2026-12-16-010956-preview-repaired.png](2026-12-16-010956-preview-repaired.png) | dd0b08e6e5fe | `target/preview/repaired.ppm` | #566 Final scripted preview validation |
+| 2026-12-16 01:06:02 | [2026-12-16-010602-preview-created.png](2026-12-16-010602-preview-created.png) | 76b842432e6f | `target/preview/created.ppm` | #566 Final scripted preview validation |
+| 2026-12-16 01:03:16 | [2026-12-16-010316-preview-stock-alternate.png](2026-12-16-010316-preview-stock-alternate.png) | 5358f8d8f5ae | `target/preview/stock-alternate.ppm` | #566 Final scripted preview validation |
+| 2026-12-16 01:02:53 | [2026-12-16-010253-preview-stock-default.png](2026-12-16-010253-preview-stock-default.png) | e8558ee4fcaf | `target/preview/stock-default.ppm` | #566 Final scripted preview validation |
+| 2026-12-16 01:02:30 | [2026-12-16-010230-preview-stock-install.png](2026-12-16-010230-preview-stock-install.png) | 822e72be7458 | `target/preview/stock-install.ppm` | #566 Final scripted preview validation |
+| 2026-12-16 01:01:58 | [2026-12-16-010158-preview-stock-live-eve.png](2026-12-16-010158-preview-stock-live-eve.png) | 107681f0e26d | `target/preview/stock-live-eve.ppm` | #566 Final scripted preview validation |
+| 2026-12-16 01:01:23 | [2026-12-16-010123-preview-stock-live-adam.png](2026-12-16-010123-preview-stock-live-adam.png) | 54b92eda155f | `target/preview/stock-live-adam.ppm` | #566 Final scripted preview validation |
+| 2026-12-16 00:30:21 | [2026-12-16-003021-ad20release-repaired.png](2026-12-16-003021-ad20release-repaired.png) | 6d2ed8a22ef1 | `target/ad20release/repaired.ppm` | #566 Final scripted ad20release validation |
+| 2026-12-16 00:17:29 | [2026-12-16-001729-ad20release-created.png](2026-12-16-001729-ad20release-created.png) | 6342c8f9c6d9 | `target/ad20release/created.ppm` | #566 Final scripted ad20release validation |
 | 2026-12-16 00:05:35 | [2026-12-16-000535-preview-read-settings.png](2026-12-16-000535-preview-read-settings.png) | fbb65c0866d2 | `target/preview/read-settings.ppm` | #641 Final 9031ad28 release gate on one installed NVMe, scripted inference and local builds |
 | 2026-12-16 00:05:01 | [2026-12-16-000501-preview-reopen.png](2026-12-16-000501-preview-reopen.png) | 239d89725f26 | `target/preview/reopen.ppm` | #641 Final 9031ad28 release gate on one installed NVMe, scripted inference and local builds |
 | 2026-12-16 00:04:58 | [2026-12-16-000458-preview-reopen-files.png](2026-12-16-000458-preview-reopen-files.png) | 1020195ab52c | `target/preview/reopen-files.ppm` | #641 Final 9031ad28 release gate on one installed NVMe, scripted inference and local builds |
