@@ -4,7 +4,7 @@ Usage: py -I tools/scripts/test_ad15_ui.py
        py -I tools/scripts/test_ad15_ui.py --widgets  (standalone GUI14, no agent or SDK volume)
        py -I tools/scripts/test_ad15_ui.py --menus    (GUI14 menus in GUI13 children)
        py -I tools/scripts/test_ad15_ui.py --reading  (GUI14 on installed drive C)
-       py -I tools/scripts/test_ad15_ui.py --real-model <key file> [model name]
+       py -I tools/scripts/test_ad15_ui.py --vault
        py -I tools/scripts/test_ad15_ui.py --bridge [model name] [--step 1-4]
 
 1. Starts the host fixtures: the build service (build_server.py) and the model server
@@ -43,13 +43,8 @@ Usage: py -I tools/scripts/test_ad15_ui.py
 The oracle is the serial log, a screen dump at the second confirmation and the model server's
 log; see judge(). Exit 1 on failure, 2 when the CPU lacks what the modern profile needs.
 
---real-model runs one boot against api.anthropic.com instead, for the user's one real-model
-check by hand: it stores the credential read from <key file> (outside the repository), builds
-the agent with Mozilla's roots, asks in the panel for the workspace's files and prints the
-panel's lines and keeps a screen dump target/ad15ui/panel-real.ppm; it checks only that the exchange reached the service, a work status came back
-and the credential is not in the serial log. It removes every Test.HC that held the credential
-afterwards; target/ad15ui/disk.img keeps it until deleted.
---bridge does the same through an AD14 bridge on the user's subscription instead of an API key
+--vault checks masked native entry and encrypted storage with synthetic inputs.
+--bridge runs through an AD14 bridge on the user’s subscription
 (docs/AD14-Bridge.md). The model defaults to the one of bridge_profile.py's active profile
 (claude-sonnet-5-5 unless `use codex` chose gpt-6.2-sol). For gpt-6.2-sol it starts the Codex
 bridge of codex_bridge.py's default directory (made once with `init` and signed in) with
@@ -67,7 +62,7 @@ import glob
 import hashlib
 import os
 import re
-import socket
+
 import subprocess
 import sys
 
@@ -477,9 +472,12 @@ def widgets():
     return 0
 
 
-def build(agent_root='agent_test_root'):
+def build(agent_root='agent_test_root', *, vault=False):
     sizes = ad15.build_apps(agent_root)
     look = ad6.look_args()   # the panel includes klib/src/look.rs
+    look = [*look, *ad15.tls_args()]
+    if vault:
+        look += ['--cfg', 'vault_fixture']
     for src, elf, opt in (('tools/apps/agentpanel.rs', 'Panel.ELF', ['-C', 'opt-level=1', *look]),
                           ('tools/fixtures/ad15/ui_sup.rs', 'UiSup.ELF', [])):
         compile_app(src, elf, opt)
@@ -506,12 +504,14 @@ def image(phase, sizes, key_hex):
     return path
 
 
-def boot(phase, sizes, key_hex, keys, timeout=600):
+def boot(phase, sizes, key_hex, keys, timeout=600, *, fault=None):
     env = {'KERNEL_NVME': 'qemu', 'KERNEL_NET': 'qemu', 'KERNEL_NET_CASE': 'https'}
     for k in ('KERNEL_AHCI', 'KERNEL_NVME_FAULT', 'KERNEL_INSTALL_FAULT', 'KERNEL_JOURNAL_FAULT', 'KERNEL_USB',
               'KERNEL_AD5'):
         os.environ.pop(k, None)
     os.environ.update(env)
+    if fault:
+        os.environ['KERNEL_JOURNAL_FAULT'] = fault
     drive = ad15.DRIVE
     if phase in ('local', 'real'):
         drive = drive.replace('drive=nv0', 'id=nvme0,drive=nv0') + (
@@ -733,30 +733,19 @@ def last_serial():
     return run_kernel.read_log(max(logs, key=os.path.getmtime)) if logs else ''
 
 
-def real(model, key_file=None, bridge=False, step=None):
-    """The user's real-model check: with `key_file`, api.anthropic.com with that API key; with
-    `bridge`, the AD14 bridge that codex_bridge.pick chooses for `model`, started here on the
-    user's subscription. With `step`, the ladder's
-    task of LADDER on the phase `real` drive with the SDK image, the local build and installs."""
+def real(model, step=None):
+    """Run a separately approved subscription bridge check."""
     base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
     svc = build_server.Service()
     build_line = (f'build {build_server.SERVICE} 10.0.2.2 {svc.ports["good"]} tls.test {svc.key_hex} {svc.tool} '
                   f'{build_server.TARGET}\n')
-    if bridge:
-        kind, bridge_dir, cli = codex_bridge.pick(model)
-        secret, ca = test_ad14_bridge.guest_files(bridge_dir)
-        # Below the agent's 120 s exchange bound (klib/src/agent.rs), so the guest sees the bridge's reason.
-        bridge = kind(bridge_dir, port=0, cli=cli, deadline=110).start()
-        at = f'{claude_bridge.NAME}:{bridge.port}'
-        cfg = f'model 10.0.2.2 {bridge.port} {claude_bridge.NAME} {model}\n'
-        creds, files = [], [('Bridge.KEY', secret), ('Bridge.CA', ca)]
-    else:
-        secret = open(key_file, encoding='ascii').read().strip()
-        if not secret or any(c in secret for c in '"\\%') or not secret.isprintable():
-            raise SystemExit('the key file must hold one printable line without quotes, backslashes or %')
-        at = 'api.anthropic.com:443'
-        cfg = f'model {socket.gethostbyname("api.anthropic.com")} 443 api.anthropic.com {model}\n'
-        creds, files = [secret], []
+    kind, bridge_dir, cli = codex_bridge.pick(model)
+    secret, ca = test_ad14_bridge.guest_files(bridge_dir)
+    # Below the agent's 120 s exchange bound (klib/src/agent.rs), so the guest sees the bridge's reason.
+    bridge = kind(bridge_dir, port=0, cli=cli, deadline=110).start()
+    at = f'{claude_bridge.NAME}:{bridge.port}'
+    cfg = f'model 10.0.2.2 {bridge.port} {claude_bridge.NAME} {model}\n'
+    creds, files = [], [('Bridge.KEY', secret), ('Bridge.CA', ca)]
     try:
         try:
             ad15.install(base, cfg + build_line, *creds, files=files)
@@ -806,8 +795,60 @@ def real(model, key_file=None, bridge=False, step=None):
     return 1 if bad else 0
 
 
+def vault():
+    """Production Agent, synthetic input panel. No network request, key file or captured code."""
+    import mmap
+    from pathlib import Path
+    base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
+    sizes = build(None, vault=True)
+    ad15.install(base, 'model dns 443 api.anthropic.com fixture\n', key='')
+    runs = Path(ROOT, run_kernel.RUNS)
+    before = set(runs.iterdir())
+    samples = [bytes(65 + i * 7 % 26 for i in range(29)), bytes((49 + i * 73) % 256 for i in range(32))]
+    samples.append(bytes((97 + i * 73) % 256 for i in range(32)))
+    samples.extend(s.hex().encode() for s in samples[1:3])
+
+    def check(phase, keys, fault=None):
+        log = boot(phase, sizes, '00' * 32, keys, timeout=180, fault=fault)
+        if fault and f'journal: fault {fault} ' not in log:
+            raise SystemExit('missing journal fault')
+        if phase == 'vault' and ('sup confined probe passed' not in log or 'sup wrong slot refused' not in log):
+            raise SystemExit('missing negative controls')
+        if not fault and 'sup AgentPanel exit 0' not in log:
+            raise SystemExit('panel failed')
+        for root in [Path(OUT), *(set(runs.iterdir()) - before)]:
+            for path in root.rglob('*'):
+                if path.is_file() and path.stat().st_size:
+                    with path.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                        if any(data.find(s) >= 0 for s in samples):
+                            raise SystemExit(f'secret in {path.name}')
+        print('vault', phase, fault or 'normal', 'disk, journal and artifacts clean', flush=True)
+
+    start = AGENT_BUTTON + 'Demo\n' + wait('panel agent agent model unavailable: locked')
+    lock = key('ctrl-k') + wait('panel agent agent native locked Anthropic')
+    sample = key('ctrl-j')
+    ready = wait('panel agent agent native session ready') + key('esc')
+    close = key('ctrl-q')
+    save = lock + 's' + sample + '\n\x01y'
+    unlock = lock + 'u' + sample + '\n'
+    absent = wait('panel vault Cannot unlock') + key('esc')
+    forget = lock + 'f\x01y'
+    replace = lock + 's' + key('ctrl-l') + '\n\x01y'
+    second = lock + 'u' + key('ctrl-l') + '\n'
+    check('first', start + lock + '\n' + sample + '\x01' + shot('native-masked') + '\n' + ready + close)
+    check('vault', start + unlock + absent + save + ready + close)
+    check('vault', start + forget + wait('panel vault Forget failed') + close, 'io')
+    check('vault', start + replace, 'data')
+    check('vault', start + second + absent + unlock + ready + replace, 'commit')
+    check('vault', start + unlock + absent + second + ready + forget + wait('panel vault Saved slot forgotten') + close)
+    check('vault', start + unlock + absent + close)
+    return 0
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
+    if sys.argv[1:] == ['--vault']:
+        return vault()
     if sys.argv[1:] == ['--widgets']:
         return widgets()
     if sys.argv[1:] == ['--menus']:
@@ -815,7 +856,7 @@ def main():
     if sys.argv[1:] == ['--reading']:
         return reading()
     if sys.argv[1:2] == ['--real-model']:
-        return real(sys.argv[3] if len(sys.argv) > 3 else 'claude-opus-5-5', key_file=sys.argv[2])
+        raise SystemExit('Native key files are disabled. Use Ctrl+K in AgentPanel.')
     if sys.argv[1:2] == ['--bridge']:
         a = sys.argv[2:]
         step = None
@@ -828,7 +869,7 @@ def main():
             if not os.path.isfile(os.path.join(ROOT, SDK)):
                 raise SystemExit(f'--step needs {SDK}')
             del a[i:i + 2]
-        return real(a[0] if a else bridge_profile.model(), bridge=True, step=step)
+        return real(a[0] if a else bridge_profile.model(), step=step)
     base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
     svc = build_server.Service()
     srv = model_server.Server(script=script)

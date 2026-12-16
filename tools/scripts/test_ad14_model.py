@@ -40,12 +40,7 @@ and that the cancelled stream ended early.
    ended early and the retry carried no assistant message and none of the cancelled text.
    `--direct` runs only this step.
 5. #623, --responses runs the installed Responses sessions, including a disposable dummy
-   through the text-only profile. --openai --live KEYFILE instead uses api.openai.com and
-   gpt-4.1-nano with tools disabled. Both live commands require separate billing approval.
-`--live KEYFILE MODEL` (billed, needs the user's approval) instead installs the production agent
-(Mozilla's roots, no test hooks) with the key and `model dns 443 api.anthropic.com MODEL`,
-`tokens 256`, starts no host service and runs one turn; it writes target/ad14direct/live.log with
-the reply redacted and removes the key's test file and the disk.
+   through the text-only profile. Native key-file runners have been retired.
 Needs TOS_TREE or extracted/TempleOS, QEMU with WHPX, and the x86_64-unknown-none target.
 """
 import json
@@ -491,26 +486,20 @@ class ResponsesServer(model_server.Server):
             conn.sendall(model_server.chunk(b''.join(events[:-1]), 73))
             if name in ('Cut', 'CutRetry'):
                 return name
-            if name == 'Cancel':
+            if name in ('Cancel', 'Revoke'):
                 # Complete the SSE response but hold the HTTP commit boundary past cancel.
                 conn.sendall(model_server.chunk(events[-1], 73))
                 time.sleep(4)
             try:
-                last = b'' if name == 'Cancel' else model_server.chunk(events[-1], 73)
+                last = b'' if name in ('Cancel', 'Revoke') else model_server.chunk(events[-1], 73)
                 conn.sendall(last + b'0\r\n\r\n')
             except OSError:
-                if name != 'Cancel':
+                if name not in ('Cancel', 'Revoke'):
                     raise
             return name
 
 
-def responses(base):
-    import tempfile
-    with tempfile.TemporaryDirectory() as tmp:
-        path = os.path.join(tmp, 'dummy')
-        with open(path, 'w', newline='\n') as f:
-            f.write('fixture-' + os.urandom(16).hex())
-        return live(base, path, 'gpt-4.1-nano', openai=True, fixture=True)
+
 
 
 def judge_responses(a15, log, lines, srv, reboot):
@@ -535,7 +524,12 @@ def judge_responses(a15, log, lines, srv, reboot):
         bad.append('wrong cross-provider invocation or exit count')
     expected = ['SwitchMessages', 'SwitchDrop', 'Switch', 'SwitchResult',
                 'Round', 'RoundResult', 'Replay', 'ReplayResult', 'Broken', 'Rate', 'Late', 'Cut', 'Plain',
-                'Framing', 'Shutdown', 'Cancel', 'Retry', 'Live', 'Recover', 'DropResult', 'CutRetry', 'Resumed']
+                'Framing', 'Shutdown', 'Cancel', 'Retry', 'Revoke', 'Live', 'Recover', 'DropResult', 'CutRetry', 'Resumed']
+    revoked = parts.get('Revoke', [])
+    a15.need(bad, revoked, 'agent work cancelled', 'agent native locked',
+             'agent work incomplete model unavailable', 'sup session Revoke exit 0')
+    if any(l.startswith(('agent tool ', 'agent say ', 'agent exchange 2 ')) for l in revoked):
+        bad.append('revoked response was published, dispatched or retried')
     if [note for mode, note in srv.log] != expected:
         bad.append('unexpected Responses exchanges')
     for name in ('Round', 'Replay', 'Broken', 'Rate', 'Late', 'Cut', 'Plain', 'Framing', 'Shutdown', 'Cancel', 'Live'):
@@ -592,23 +586,15 @@ def scrub(key, before=None):
     return holding(key, [runs, DIRECT_OUT])
 
 
-def live(base, key_file, model, *, openai=False, fixture=False):
-    """One approved turn, or the isolated Responses fixture with a disposable dummy."""
+def responses(base):
+    """Run only with a generated, disposable fixture credential."""
     import contextlib
     import io
-    with open(key_file, encoding='ascii') as f:
-        key = f.read().strip()
-    if not re.fullmatch(r'[A-Za-z0-9_.-]{8,512}', key) or not re.fullmatch(r'[A-Za-z0-9_.-]+', model):
-        return ['invalid credential or model format']
-    host = 'api.openai.com' if openai else 'api.anthropic.com'
-    config = (f'model dns 443 {host} {model} text-only\ntokens 256\n' if openai else
-              f'model dns 443 {host} {model}\ntokens 256\nthinking off\n')
-    args = 'openai' if openai else f'live {model}'
-    if fixture:
-        srv = ResponsesServer(script=key)
-        args = f'responses {srv.ports["agent"]}'
-        config = 'model dns 443 tls.test openai-fixture\ntokens 256\n'
-    a15, agent = direct_build('agent_test_root' if fixture else None)
+    key = 'fixture-' + os.urandom(16).hex()
+    srv = ResponsesServer(script=key)
+    args = f'responses {srv.ports["agent"]}'
+    config = 'model dns 443 tls.test openai-fixture\ntokens 256\n'
+    a15, agent = direct_build('agent_test_root')
     runs = os.path.join(ROOT, run_kernel.RUNS)
     os.makedirs(runs, exist_ok=True)
     before = set(os.listdir(runs))
@@ -616,7 +602,7 @@ def live(base, key_file, model, *, openai=False, fixture=False):
         with contextlib.redirect_stdout(io.StringIO()):
             a15.install(base, config, key=key)
             log = direct_boot(a15, f'{agent} {args}', base)
-            reboot = direct_boot(a15, f'{agent} resume', base) if fixture else ''
+            reboot = direct_boot(a15, f'{agent} resume', base)
     finally:
         left = scrub(key, before)
     if left:
@@ -624,30 +610,11 @@ def live(base, key_file, model, *, openai=False, fixture=False):
     lines = a15.text(log)
     if key in log or key in reboot:
         return ['the credential appears in the serial log']
-    if fixture:
-        print('Responses:', srv.log)
-        for line in lines + a15.text(reboot):
-            if line.startswith(('sup ', 'agent work', 'agent tool', 'agent result', 'agent say')):
-                print(' ', line)
-        return judge_responses(a15, log, lines, srv, reboot)
-    said = [l[len('agent say '):] for l in lines if l.startswith('agent say ')]
-    shown = [re.sub(r'^agent say .*', lambda m: f'agent say [redacted reply line, {len(m.group(0)) - 10} chars]', l)
-             for l in lines]
-    bad = []
-    a15.need(bad, lines, f'agent exchange 1 inference remote model {model} at {host}:443',
-             'agent work waiting', 'sup session Live exit 0')
-    if any('model error Stopped(' in l for l in lines):
-        bad.append('the reply did not finish its turn (a check failure, not a transport fault)')
-    if not said or any(l.startswith('agent tool ') for l in lines):
-        bad.append('no reply, or a tool ran')
-    if any(l.startswith('agent exchange 2 ') for l in lines):
-        bad.append('more than one billed exchange')
-    with open(os.path.join(DIRECT_OUT, 'live.log'), 'w', newline='\n') as f:
-        f.write(''.join(l + '\n' for l in shown if key not in l))
-    for l in shown:
-        if l.startswith(('sup ', 'agent ', 'net: ')):
-            print(' ', l)
-    return bad
+    print('Responses:', srv.log)
+    for line in lines + a15.text(reboot):
+        if line.startswith(('sup ', 'agent work', 'agent tool', 'agent result', 'agent say')):
+            print(' ', line)
+    return judge_responses(a15, log, lines, srv, reboot)
 
 
 def main():
@@ -657,22 +624,8 @@ def main():
             print('FAIL', b)
         print('test_ad14_model responses:', 'FAIL' if bad else 'ok')
         return 1 if bad else 0
-    if '--live' in sys.argv:
-        # py -I tools/scripts/test_ad14_model.py --live KEYFILE MODEL: billed; needs approval.
-        i = sys.argv.index('--live')
-        openai = '--openai' in sys.argv
-        bad = live('-accel whpx -cpu host', sys.argv[i + 1],
-                   'gpt-4.1-nano' if openai else sys.argv[i + 2], openai=openai)
-        for b in bad:
-            print('FAIL', b)
-        print('test_ad14_model live:', 'FAIL' if bad else 'ok')
-        return 1 if bad else 0
-    if '--scrub' in sys.argv:
-        # py -I tools/scripts/test_ad14_model.py --scrub KEY: deletes every copy of KEY under
-        # target/runs and target/ad14direct (the fixture key's copies, or a live run's leftovers).
-        left = scrub(sys.argv[sys.argv.index('--scrub') + 1])
-        print('left:', left)
-        return 1 if left else 0
+    if '--live' in sys.argv or '--scrub' in sys.argv:
+        raise SystemExit('Native key files are disabled. Use Ctrl+K in AgentPanel.')
     if '--direct' in sys.argv:
         bad = direct(os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host'))
         for b in bad:

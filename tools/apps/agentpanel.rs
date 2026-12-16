@@ -31,6 +31,9 @@ mod font;
 #[path = "../../klib/src/look.rs"]
 mod look;
 #[allow(dead_code)]
+#[path = "../../klib/src/model.rs"]
+mod model;
+#[allow(dead_code)]
 #[path = "../../klib/src/term.rs"]
 mod term;
 #[path = "../sdk/tos.rs"]
@@ -45,6 +48,11 @@ use look::Look;
 use term::Term;
 use tos::*;
 use ui::{Canvas, Edit, Rect, TextField};
+use tls::credentials::{self, Slot};
+
+#[cfg(vault_fixture)]
+#[path = "../fixtures/ad15/vault.rs"]
+mod fixture;
 
 const W: usize = 560;
 const H: usize = 360;
@@ -123,7 +131,154 @@ struct Agent {
     lines: Lines,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Stage {
+    Locking, Choose, Session, Save, Record, Unlock, Forget, Activating(bool), Result(&'static [u8]),
+}
+
+// No TextField, clipboard, history, formatting of secrets or command strings.
+// The only outgoing secret is one bounded channel message to our own child.
+struct Vault {
+    stage: Stage,
+    slot: Slot,
+    packet: [u8; model::KEY_MAX + 2],
+    len: usize,
+    code: [u8; 32],
+}
+
+impl Drop for Vault {
+    fn drop(&mut self) {
+        model::wipe(&mut self.packet);
+        model::wipe(&mut self.code);
+    }
+}
+
+impl Vault {
+    fn finish(&mut self, message: &'static [u8]) {
+        model::wipe(&mut self.packet);
+        model::wipe(&mut self.code);
+        self.len = 0;
+        self.stage = Stage::Result(message);
+    }
+
+    fn file(&self) -> &'static [u8] {
+        match self.slot {
+            Slot::Anthropic => b"Anthropic.EVEKEY",
+            Slot::OpenAi => b"OpenAI.EVEKEY",
+        }
+    }
+
+    fn activate(&mut self, to: u64) {
+        self.packet[0] = 0xff;
+        self.packet[1] = self.slot as u8;
+        let sent = send(to, &self.packet[..2 + self.len]) == 0;
+        let saved = self.stage == Stage::Record;
+        self.finish(if saved { b"Saved. Session unavailable." } else { b"Session unavailable." });
+        if sent { self.stage = Stage::Activating(saved); }
+    }
+
+    fn key(&mut self, to: u64, k: u32) {
+        use Stage::*;
+        match (self.stage, k) {
+            (Choose, 10) => self.stage = Session,
+            (Choose, 115) => self.stage = Save,
+            (Choose, 117) => self.stage = Unlock,
+            (Choose, 102) => self.stage = Forget,
+            (Forget, 121) => {
+                let ok = files_write(&[(self.file(), &[])]) == 1;
+                self.finish(if ok { b"Saved slot forgotten." } else { b"Forget failed. Check storage." });
+            }
+            (Record, 121) => {
+                let mut buf = [0; credentials::MAX];
+                let saved = credentials::seal(self.slot, &self.code, &self.packet[2..2+self.len], &mut buf)
+                    .is_some_and(|n| files_write(&[(self.file(), &buf[..n])]) == 1);
+                model::wipe(&mut buf);
+                if saved { self.activate(to); } else { self.finish(b"Save failed. Check storage and entropy."); }
+            }
+            (Session | Save | Unlock, 8) if self.len > 0 => {
+                self.len -= 1;
+                model::wipe(&mut self.packet[2+self.len..3+self.len]);
+            }
+            (Session | Save | Unlock, 32..=126) => {
+                if self.len == if self.stage == Unlock { 64 } else { model::KEY_MAX } {
+                    return self.finish(b"Entry too long. Locked.");
+                }
+                self.packet[2+self.len] = k as u8;
+                self.len += 1;
+            }
+            (Unlock, 10) => {
+                let mut record = read_file(self.file(), credentials::MAX).unwrap_or_default();
+                if credentials::decode(&self.packet[2..2+self.len], &mut self.code)
+                    && let Some(key) = credentials::open(self.slot, &self.code, &mut record)
+                    && model::Credential::new(key).is_ok() {
+                    self.len = key.len();
+                    self.packet[2..2+self.len].copy_from_slice(key);
+                    self.activate(to);
+                } else {
+                    self.finish(b"Cannot unlock. Check code and saved slot.");
+                }
+                model::wipe(&mut record);
+            }
+            (Session | Save, 10) => {
+                let key = &self.packet[2..2+self.len];
+                if key.contains(&b' ') || model::Credential::new(key).is_err() {
+                    self.finish(b"Invalid API key. Locked.");
+                } else if self.stage == Session {
+                    self.activate(to);
+                } else if tls::random(&mut self.code).is_ok() {
+                    #[cfg(vault_fixture)]
+                    fixture::code(&mut self.code, self.len > 29);
+                    self.stage = Record;
+                } else {
+                    self.finish(b"No secure entropy. Nothing saved.");
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn draw(&self, c: &mut Canvas<'_>) {
+        use Stage::*;
+        let title: &[u8] = match self.stage {
+            Locking | Result(_) => b"Native API credentials",
+            _ if self.slot == Slot::OpenAi => b"OpenAI  /  api.openai.com  /  account 1",
+            _ => b"Anthropic  /  api.anthropic.com  /  account 1",
+        };
+        c.text(8, 8, title, 64, ui::pal().focus);
+        let prompt: &[u8] = match self.stage {
+            Locking => b"Waiting for Agent to lock...",
+            Activating(_) => b"Waiting for Agent...",
+            Choose => b"Locked. Enter session only   s Save encrypted   u Unlock",
+            Session => b"Session API key. Enter to use until locked or closed.",
+            Save => b"New API key. Enter to generate an external unlock code.",
+            Unlock => b"Enter the 64 lowercase hex digits of your unlock code.",
+            Record => b"Record this code outside Eve. It cannot be recovered.",
+            Forget => b"y Forget saved slot? Old disk copies may still exist.",
+            Result(msg) => msg,
+        };
+        c.text(8, 36, prompt, 64, ui::pal().fg);
+        if self.stage == Record {
+            let mut hex = [0; 64];
+            for (pair, byte) in hex.chunks_exact_mut(2).zip(&self.code) {
+                let digits = b"0123456789abcdef";
+                pair[0] = digits[(byte >> 4) as usize];
+                pair[1] = digits[(byte & 15) as usize];
+            }
+            c.text(8, 62, &hex[..32], 32, ui::pal().fg);
+            c.text(8, 82, &hex[32..], 32, ui::pal().fg);
+            model::wipe(&mut hex);
+            c.text(8, 108, b"y I have the code. Replace the saved slot.", 64, ui::pal().focus);
+        } else if self.stage == Choose {
+            c.text(8, 62, b"f Forget saved key   Esc Stay signed out", 64, ui::pal().fg);
+        } else {
+            c.text(8, 62, &[b'*'; 48][..self.len.min(48)], 48, ui::pal().fg);
+        }
+        c.text(8, 136, b"Esc Close credentials", 64, ui::pal().dim);
+    }
+}
+
 struct App {
+    vault: Option<Vault>,
     h: u64,
     term: Term,
     history: Term,
@@ -356,6 +511,37 @@ impl App {
 
     fn key(&mut self, code: u32, mods: u32) {
         let ctrl = mods & (MOD_CTRL | MOD_ALT) == MOD_CTRL;
+        if ctrl && code | 32 == 0x71 {
+            self.vault = None;
+        } else if let Some(v) = &mut self.vault {
+            #[cfg(vault_fixture)]
+            if ctrl && matches!(code | 32, 0x6a | 0x6c) && let Some(a) = &self.agent {
+                return fixture::type_sample(v, a.to, code | 32 == 0x6c);
+            }
+            if code == 27 && !matches!(v.stage, Stage::Locking | Stage::Activating(_)) {
+                self.vault = None;
+            } else if self.active && mods & !MOD_SHIFT == 0 && let Some(a) = &self.agent {
+                if matches!(v.stage, Stage::Record | Stage::Forget) && !self.armed { return; }
+                v.key(a.to, code);
+                #[cfg(vault_fixture)]
+                if let Stage::Result(msg) = v.stage { report(&[b"panel vault ", msg]); }
+                if matches!(v.stage, Stage::Record | Stage::Forget) { self.armed = false; }
+            }
+            return;
+        } else if ctrl && code | 32 == 0x6b && !self.quitting && let Some(a) = &self.agent {
+            let ok = send(a.to, &[0xff]) == 0;
+            self.vault = Some(Vault {
+                stage: if ok { Stage::Locking } else { Stage::Result(b"Agent unavailable.") },
+                slot: Slot::Anthropic, packet: [0; model::KEY_MAX + 2], len: 0, code: [0; 32],
+            });
+            control(b"cancel", &self.project);
+            self.confirm = false;
+            self.asked = false;
+            self.launch = None;
+            self.install_tool = None;
+            self.launch_tool = None;
+            return;
+        }
         match (code | 0x20, ctrl) {
             #[cfg(session_trace)]
             (0x69, true) => {
@@ -416,7 +602,13 @@ impl App {
         while let Ok(Some(ev)) = window_event(self.h) {
             match ev[0] {
                 EV_POINTER => self.buttons = ev[3],
-                EV_FOCUS => self.active = ev[1] == 1,
+                EV_FOCUS => {
+                    self.active = ev[1] == 1;
+                    if !self.active && let Some(v) = &mut self.vault {
+                        v.finish(b"Entry cancelled on focus loss.");
+                        repaint = true;
+                    }
+                }
                 EV_RESIZE => self.resize(ev[1] as usize, ev[2] as usize),
                 EV_CLOSE => self.key(u32::from(b'q'), MOD_CTRL), // as Ctrl+Q
                 EV_SETTINGS => {
@@ -433,6 +625,18 @@ impl App {
 
     /// One line of the agent's standard output.
     fn line(&mut self, raw: &[u8]) {
+        if let Some(v) = &mut self.vault && raw.starts_with(b"agent native ") {
+            match (v.stage, raw) {
+                (Stage::Locking, b"agent native locked Anthropic") => { v.slot = Slot::Anthropic; v.stage = Stage::Choose; }
+                (Stage::Locking, b"agent native locked OpenAI") => { v.slot = Slot::OpenAi; v.stage = Stage::Choose; }
+                (Stage::Locking, _) => v.finish(b"Check native provider, DNS and port 443 in Agent.CFG."),
+                (Stage::Activating(true), b"agent native session ready") => v.finish(b"Saved encrypted. Session ready."),
+                (Stage::Activating(false), b"agent native session ready") => v.finish(b"Session ready."),
+                (Stage::Activating(true), _) => v.finish(b"Saved encrypted. Session refused."),
+                (Stage::Activating(false), _) => v.finish(b"Session refused. Check provider and clock."),
+                _ => {}
+            }
+        }
         report(&[b"panel agent ", &clean(raw)]);
         let Some(l) = raw.strip_prefix(b"agent ") else {
             return self.term.push(&[raw, b"\n"].concat(), true);
@@ -501,7 +705,7 @@ impl App {
         } else if let Some(request) = field(b"install? ") {
             let mut parts = request.split(|&c| c == b' ');
             let Some(p) = parts.next() else { return };
-            if p == &self.project[..] && !self.asked && !self.confirm && !self.quitting
+            if self.vault.is_none() && p == &self.project[..] && !self.asked && !self.confirm && !self.quitting
                 && (product() || request == p) {
                 if product() {
                     let (Some(id), Some(until)) = (parts.next().and_then(number), parts.next().and_then(number)) else { return };
@@ -516,7 +720,7 @@ impl App {
             }
         } else if product() && let Some(q) = field(b"launch? ") {
             let mut fields = q.split(|&c| c == b' ');
-            if !self.quitting && !self.confirm && !self.asked
+            if self.vault.is_none() && !self.quitting && !self.confirm && !self.asked
                 && let Some((id, app)) = self.launch_tool.take()
                 && fields.next() == Some(self.project.as_slice())
                 && fields.next() == Some(app.as_slice())
@@ -628,6 +832,7 @@ impl App {
             close(a.proc);
             close(a.to);
             self.agent = None;
+            if let Some(v) = &mut self.vault { v.finish(b"Agent closed."); }
             self.install_tool = None;
             control(b"end", &self.project);
             let error = self.open_error.take();
@@ -668,6 +873,14 @@ impl App {
         let mut px = alloc::vec![ui::pal().bg; w * h];
         let Some(c) = Canvas::new(&mut px, w) else { return };
         let mut c = c.styled(&mut self.look, 1);
+        if let Some(v) = &self.vault {
+            v.draw(&mut c);
+            let r = window_draw(self.h, 0, 0, w as u32, &px);
+            px.fill(0);
+            core::hint::black_box(&px);
+            if r < 0 { exit(1); }
+            return;
+        }
         for (i, (label, v)) in LABELS.iter().zip(&self.view).enumerate() {
             let y = 4 + i as i64 * ui::ROW;
             let col = if i == 0 && self.confirm { ui::pal().focus } else { ui::pal().fg };
@@ -677,7 +890,7 @@ impl App {
         if self.confirm {
             c.outline(Rect::new(2, 2, W as i64 - 4, ui::ROW + 2), 2, ui::pal().focus);
         }
-        let controls = [b"Ctrl+R raw  detail N [page] ", self.actions.as_slice()].concat();
+        let controls = [b"Ctrl+K keys/lock  Ctrl+R raw  ", self.actions.as_slice()].concat();
         let hint: &[u8] = if self.agent.is_none() {
             b"NAME to open   new NAME   previous APP   restore APP   Ctrl+Q close"
         } else if self.raw {
@@ -697,11 +910,16 @@ impl App {
 }
 
 fn main() -> u32 {
+    #[cfg(vault_fixture)]
+    if args().nth(1) == Some(b"probe".as_slice()) {
+        return fixture::probe();
+    }
     let Ok(h) = window_create(W as u64, H as u64) else {
         return 1;
     };
     ui::load_theme(settings_get);
     let mut app = App {
+        vault: None,
         h,
         term: Term::new(4, TOP, W as i64 - 8, H as i64 - TOP - 32),
         history: Term::new(4, TOP, W as i64 - 8, H as i64 - TOP - 32),
@@ -746,6 +964,7 @@ fn main() -> u32 {
                 Ok(Some(ev)) => {
                     match ev[0] {
                         EV_KEY => app.key(ev[1], ev[2]),
+                        EV_POINTER | EV_WHEEL if app.vault.is_some() => {}
                         EV_POINTER => {
                             let (x, y) = (i64::from(ev[1] as i32), i64::from(ev[2] as i32));
                             app.visible().pointer(x, y, ev[3]);
@@ -762,7 +981,12 @@ fn main() -> u32 {
                             }
                         }
                         EV_WHEEL => app.visible().wheel(ev[3] as i32),
-                        EV_FOCUS => app.active = ev[1] == 1,
+                        EV_FOCUS => {
+                            app.active = ev[1] == 1;
+                            if !app.active && let Some(v) = &mut app.vault {
+                                v.finish(b"Entry cancelled on focus loss.");
+                            }
+                        }
                         EV_RESIZE => app.resize(ev[1] as usize, ev[2] as usize),
                         EV_CLOSE => app.key(u32::from(b'q'), MOD_CTRL), // as Ctrl+Q
                         EV_SETTINGS => {
@@ -781,7 +1005,7 @@ fn main() -> u32 {
             app.draw();
             dirty = false;
         }
-        if app.confirm && !app.armed {
+        if (app.confirm || app.vault.as_ref().is_some_and(|v| matches!(v.stage, Stage::Record | Stage::Forget))) && !app.armed {
             app.arm();
         }
         wait_any(&app.waits()); // until an event, a line or the agent's end (GUI11)

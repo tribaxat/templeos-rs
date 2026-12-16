@@ -29,6 +29,7 @@ enum Act {
     Send(&'static str),
     /// Sends the text after this many seconds of the clock.
     Later(u64, &'static str),
+    Lock,
     /// Replaces the test build's `Hosts.TST`, as a DNS answer that changes.
     Hosts(String),
 }
@@ -90,6 +91,10 @@ fn drive(project: &str, steps: &[(&str, Act)]) {
             if l.strip_prefix(b"agent ").is_some_and(|r| r.starts_with(on.as_bytes())) {
                 next += 1;
                 match act {
+                    Act::Lock => {
+                        pause(3);
+                        send(h[1], &[0xff]);
+                    }
                     Act::Send(t) => _ = send(h[1], format!("{t}\n").as_bytes()),
                     Act::Later(s, t) => {
                         pause(*s);
@@ -196,6 +201,14 @@ fn main() -> u32 {
                 ("exchange 1 inference", Act::Later(3, "cancel")),
                 ("work cancelled", Act::Send("retry")),
                 ("work ", Act::Send("quit")),
+            ]);
+            // A complete tool call buffered before the final HTTP chunk is still
+            // provisional. Revocation must prevent dispatch and a fresh retry.
+            session("Revoke", &[
+                ("work waiting no task yet", Act::Send("Revoke")),
+                ("exchange 1 inference", Act::Lock),
+                ("native locked", Act::Send("retry")),
+                ("work incomplete model unavailable", Act::Send("quit")),
             ]);
             put(b"Agent.CFG", b"model dns 443 tls.test openai-fixture text-only\ntokens 256\n");
             task("Live", "Answer in one short sentence: what is TempleOS?");

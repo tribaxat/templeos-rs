@@ -733,6 +733,34 @@ fn main() -> u32 {
             return 1;
         }
     }
+    if phase == b"vault" {
+        let mut h = [0; 4];
+        let req = b"\x02\0\0\0AgentPanel\0probe\0/Demo\0";
+        if launch(req, LAUNCH_CONFINE, &mut h) != 0 || wait(h[0]) != 0 {
+            debug(b"sup confined probe failed");
+            return 1;
+        }
+        for handle in &h[..3] { close(*handle); }
+        debug(b"sup confined probe passed");
+        // Wrong provider and malformed messages cannot authorize a production
+        // agent. No prompt is submitted and no network request is possible.
+        let Some(h) = start(&[b"Agent", b"Demo"]) else { return 1 };
+        send(h[1], b"\xff\x02wrong-slot");
+        let mut buf = [0; CHUNK];
+        loop {
+            let n = recv(h[2], &mut buf);
+            if n < 0 { return 1; }
+            if buf[..n as usize].starts_with(b"agent native ") {
+                if !buf[..n as usize].starts_with(b"agent native refused") { return 1; }
+                break;
+            }
+        }
+        send(h[1], b"quit\n");
+        while recv(h[2], &mut buf) >= 0 {}
+        if wait(h[0]) != 0 { return 1; }
+        for handle in &h[..3] { close(*handle); }
+        debug(b"sup wrong slot refused");
+    }
     debug(b"ready ad15ui");
     let mut procs: Vec<Proc> = Vec::new();
     let mut panels = 0;
@@ -763,13 +791,13 @@ fn main() -> u32 {
             debug(&[b"sup ", &p.name[..], format!(" exit {code}").as_bytes()].concat());
             if p.name == PANEL {
                 panels += 1;
-                if !first && panels == 1 {
+                if !first && phase != b"vault" && panels == 1 {
                     let r = remove(b"Model.KEY");
                     debug(format!("sup model key removed {r}").as_bytes());
                 }
             }
         }
-        if procs.is_empty() && panels == if first { 1 } else { 2 } {
+        if procs.is_empty() && panels == if first || phase == b"vault" { 1 } else { 2 } {
             break;
         }
         yield_now();

@@ -398,6 +398,9 @@ def install(base, cfg, key=model_server.KEY, files=(), apps=(), *, install_profi
                     f'FileWrite("C:/Modern/Apps/{n}/App.TXT","{esc(m)}",{len(m)})>0;\n' for n, i, m in apps)
     test = os.path.join(OUT, 'Test.HC')
     want_prep = ('key=1', 'cfg=1', *(f'{n}=1' for n, _ in files), *(f'{n}=1' for n, _, _ in apps))
+    if key == '\n':
+        prep = prep.split('\n', 1)[1]
+        want_prep = want_prep[1:]
     for text, want in (('"r=%d\\n",NVMeInstall();\n', ('install: done', 'r=1')), (prep, want_prep)):
         with open(test, 'w', newline='\n') as f:
             f.write(text)
@@ -409,21 +412,25 @@ def install(base, cfg, key=model_server.KEY, files=(), apps=(), *, install_profi
                 raise SystemExit(f'install: missing {line!r}')
 
 
-def build_apps(agent_root='agent_test_root'):
-    """With `agent_root` None the agent trusts Mozilla's roots instead of the test root."""
-    env = dict(os.environ, CARGO_TARGET_DIR=GUEST_TARGET, CARGO_PROFILE_RELEASE_OPT_LEVEL='z')
-    subprocess.run([run_kernel.cargo(), 'build', '-p', 'tls', '--release', '--target', 'x86_64-unknown-none'],
-                   cwd=ROOT, check=True, env=env)
+def tls_args():
     guest = os.path.join(GUEST_TARGET, 'x86_64-unknown-none', 'release')
     deps = [os.path.join(d, 'build', pkg, h, 'out') for d in (guest, os.path.join(GUEST_TARGET, 'release'))
             if os.path.isdir(os.path.join(d, 'build'))
             for pkg in os.listdir(os.path.join(d, 'build'))
             for h in os.listdir(os.path.join(d, 'build', pkg))]
+    return ['--extern', 'tls=' + os.path.join(guest, 'libtls.rlib'),
+            *[a for d in deps for a in ('-L', 'dependency=' + d)]]
+
+
+def build_apps(agent_root='agent_test_root'):
+    """With `agent_root` None the agent trusts Mozilla's roots instead of the test root."""
+    env = dict(os.environ, CARGO_TARGET_DIR=GUEST_TARGET, CARGO_PROFILE_RELEASE_OPT_LEVEL='z')
+    subprocess.run([run_kernel.cargo(), 'build', '-p', 'tls', '--release', '--target', 'x86_64-unknown-none'],
+                   cwd=ROOT, check=True, env=env)
     flags = ['--edition', '2024', '--target', 'x86_64-unknown-none', '-C', 'code-model=small',
              '-C', 'relocation-model=pie', '-C', 'panic=abort', '-C', 'link-arg=--entry=_start',
              '-C', 'link-arg=--no-dynamic-linker', '-C', 'link-arg=-pie']
-    small = ['-C', 'opt-level=z', '-C', 'strip=symbols', '--extern', 'tls=' + os.path.join(guest, 'libtls.rlib'),
-             *[a for d in deps for a in ('-L', 'dependency=' + d)]]
+    small = ['-C', 'opt-level=z', '-C', 'strip=symbols', *tls_args()]
     for src, cfg, elf in (('tools/apps/agent.rs', agent_root, 'Agent.ELF'),
                           ('tools/apps/rbuild.rs', 'rbuild_test_root', 'RBuild.ELF')):
         subprocess.run([ad6.RUSTC, *flags, *small, *(['--cfg', cfg] if cfg else []), '-o', os.path.join(OUT, elf),

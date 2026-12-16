@@ -5,7 +5,7 @@
 //!
 //! `Agent <project>` runs the agent on the workspace `C:/Modern/Files/<project>/`. It reads
 //! the model and build-service profiles from the file service's top-level `Agent.CFG` and the
-//! credential from `Model.KEY` (AD14), both outside every workspace, and keeps its record in
+//! native credential from a private panel message, and keeps its record in
 //! the top-level `<project>.WRK`. The model line is `model <address|dns> <port> <host> <model>`;
 //! `dns` resolves the host with guest DNS for each exchange (#622, e.g. `model dns 443
 //! api.anthropic.com <model>`). A model line whose host is `claude-bridge.internal` uses the
@@ -48,10 +48,10 @@ use core::cell::RefCell;
 use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use model::{Credential, Message, Request, Role, anthropic, bridge, openai};
 use tls::rustls;
+use tls::credentials::Slot;
 
 #[cfg(any(agent_test_root, session_test_ca))]
 const TEST_ROOT: &[u8] = include_bytes!("../../tls/tests/certs/ca.der");
-const KEY_FILE: &[u8] = b"Model.KEY";
 const CONFIG: &[u8] = b"Agent.CFG";
 /// The installed names of the agent's own image, of the build adapter (AD14) and of the local
 /// build (AD17).
@@ -429,8 +429,28 @@ fn observe_source(app: &str, project: &str) -> (Status, String, Ran) {
 
 // ---- The user's input ----
 
+enum Change {
+    Lock,
+    Activate(Slot, Credential),
+}
+
+impl Change {
+    fn decode(message: &[u8]) -> Self {
+        let [0xff, id @ (1 | 2), bytes @ ..] = message else { return Self::Lock };
+        if bytes.len() > model::KEY_MAX || !bytes.iter().all(u8::is_ascii_graphic) {
+            return Self::Lock;
+        }
+        let slot = if *id == 1 { Slot::Anthropic } else { Slot::OpenAi };
+        Credential::new(bytes).map_or(Self::Lock, |key| Self::Activate(slot, key))
+    }
+}
+
 /// Standard input as lines, read without blocking while work runs.
+#[derive(Default)]
 struct Input {
+    // A pending replacement is a sticky revocation of the executing turn. Only
+    // the outer idle loop can consume it, after TLS and children have stopped.
+    change: Option<Change>,
     h: u64,
     open: bool,
     held: Vec<u8>,
@@ -446,7 +466,19 @@ impl Input {
             let n = tos::recv(self.h, &mut m);
             if n < 0 {
                 self.open = false;
+                self.lines.clear();
+                self.change = None;
                 break;
+            }
+            // Channel sends preserve message boundaries. Never append this
+            // message (even malformed or oversized) to the command buffer.
+            if n > 0 && m[0] == 0xff {
+                self.change = Some(Change::decode(&m[..n as usize]));
+                model::wipe(&mut m);
+                self.lines.retain(|l| l == "quit");
+                self.held.clear();
+                self.discard = false;
+                continue;
             }
             self.held.extend_from_slice(&m[..n as usize]);
             while let Some(i) = self.held.iter().position(|&c| c == b'\n') {
@@ -466,19 +498,30 @@ impl Input {
 
     /// Takes the first waiting line that `f` accepts.
     fn take(&mut self, f: impl Fn(&str) -> bool) -> Option<String> {
-        self.pump();
+        if self.revoked() { return None; }
         let i = self.lines.iter().position(|l| f(l))?;
         self.lines.remove(i)
     }
 
+    fn revoked(&mut self) -> bool {
+        self.pump();
+        !self.open || self.change.is_some() || self.lines.iter().any(|l| l == "quit")
+    }
+
     fn cancel(&mut self) -> bool {
-        self.take(|l| l == "cancel").is_some()
+        if self.revoked() { return true; }
+        let Some(i) = self.lines.iter().position(|l| l == "cancel") else { return false };
+        self.lines.remove(i);
+        true
     }
 
     /// The next line, waiting for it; None once input has ended.
     fn next(&mut self, work: &Work, session_end: u64) -> Option<String> {
         loop {
             self.pump();
+            if self.change.is_some() {
+                return Some(String::new());
+            }
             if let Some(l) = self.lines.pop_front() {
                 return Some(l);
             }
@@ -528,8 +571,8 @@ impl Tcp<'_> {
 
 impl tls::Transport for Tcp<'_> {
     fn send(&mut self, data: &[u8]) -> Result<(), tls::Error> {
-        self.check()?;
         for c in data.chunks(tos::CHUNK) {
+            self.check()?;
             if tos::send(self.h[0], c) < 0 {
                 return Err(tls::Error::Io);
             }
@@ -564,6 +607,7 @@ impl Drop for Tcp<'_> {
     }
 }
 
+#[derive(Clone)]
 struct ModelCfg {
     /// None for `dns`: the host's addresses are resolved for every exchange.
     ip: Option<[u8; 4]>,
@@ -576,6 +620,17 @@ struct ModelCfg {
     no_thinking: bool,
     responses: bool,
     text_only: bool,
+}
+
+impl ModelCfg {
+    fn slot(&self) -> Option<Slot> {
+        if cfg!(any(agent_test_root, session_test_ca)) { return None; }
+        match (self.host.as_str(), self.port, self.ip) {
+            (anthropic::HOST, 443, None) => Some(Slot::Anthropic),
+            (openai::HOST, 443, None) => Some(Slot::OpenAi),
+            _ => None,
+        }
+    }
 }
 
 /// `max_tokens` of a request; an `Agent.CFG` line `tokens <n>` can only lower it (#622's
@@ -713,7 +768,7 @@ fn exchange(
     input: &mut Input,
     secs: u64,
 ) -> Result<(String, Option<String>), model::Error> {
-    let idle = Input { h: input.h, open: false, held: Vec::new(), lines: VecDeque::new(), discard: false };
+    let idle = Input::default();
     let cell = RefCell::new(core::mem::replace(input, idle));
     let r = converse(cfg, tls_cfg, key, work, &cell, secs);
     *input = cell.into_inner();
@@ -799,7 +854,7 @@ fn converse(
                     if cancelled {
                         say("transport consumed cancel during shutdown");
                     }
-                    if cancelled || (cfg.responses && input.borrow_mut().cancel()) {
+                    if cancelled || input.borrow_mut().cancel() {
                         return Err(model::Error::Cancelled);
                     }
                     if cfg.responses {
@@ -819,9 +874,9 @@ fn converse(
                                 return Err(model::Error::Protocol("workspace arguments"));
                             }
                         }
-                        if key.redact(&text) != text {
-                            return Err(model::Error::Protocol("credential in reply"));
-                        }
+                    }
+                    if key.redact(&text) != text {
+                        return Err(model::Error::Protocol("credential in reply"));
                     }
                     return model::finished(&reason).map(|()| (text, resp.call().map(|c| c.id.clone())));
                 }
@@ -1051,6 +1106,10 @@ impl Rt {
         }
         let req = request(args, cwd.as_bytes());
         let mut launch_flags = flags | tos::LAUNCH_CONFINE | tos::SPAWN_STDERR;
+        if self.input.revoked() {
+            ran.stopped = Some(Status::Cancelled);
+            return ran;
+        }
         if self.session && tool == Tool::Launch {
             if self.input.cancel() || !self.input.open {
                 ran.stopped = Some(Status::Cancelled);
@@ -1108,7 +1167,7 @@ impl Rt {
             // with its exit status instead of as running.
             if until_ready && !ended && bytes.contains(&b'\n') && ran.stopped.is_none() {
                 let t = *ready.get_or_insert(now().saturating_add(1));
-                if now() >= t {
+                if now() >= t && !self.input.revoked() {
                     ran.alive = Some(h);
                     break;
                 }
@@ -1229,6 +1288,11 @@ impl Rt {
         } else {
             self.run(&call)
         };
+        let (status, detail, ran) = if self.input.revoked() {
+            (Status::Cancelled, String::from("authorization ended; inspect workspace"), Ran {
+                child_started: ran.child_started, ..Ran::default()
+            })
+        } else { (status, detail, ran) };
         let r = self.work.records.last_mut().unwrap_or_else(|| unreachable!());
         r.status = status;
         r.detail = detail;
@@ -1411,7 +1475,9 @@ impl Rt {
     /// Only the panel can answer a pending install or authorize a workspace launch.
     fn permission(&mut self, op: &str, suffix: &str) -> (Status, String, Ran) {
         // An answer queued before this request answers nothing.
-        self.input.pump();
+        if self.input.revoked() {
+            return (Status::Cancelled, String::from("authorization ended"), Ran::default());
+        }
         let mut prefix = format!("{op} ");
         self.input.lines.retain(|l| !l.starts_with(&prefix));
         let deadline = self.deadline;
@@ -1512,6 +1578,10 @@ impl Rt {
                 self.work.exchanges, cfg.name, cfg.host, cfg.port
             ));
             let reply = exchange(cfg, tls_cfg, key, &self.work, &mut self.input, self.exchange_secs);
+            if self.input.revoked() {
+                self.set(WorkStatus::Cancelled, "authorization ended");
+                break;
+            }
             // In the shutdown fixture the diagnostic redactor would erase the
             // entire error name. Never change the credential used on the wire.
             #[cfg(agent_test_root)]
@@ -1538,6 +1608,10 @@ impl Rt {
             if let (Some(c), drift) = agent::drift(self.work.snap, || self.workspace(), self.profiles) {
                 self.work.invalidate(format!("{c} changed since the record was stored"));
                 self.drift = drift;
+                break;
+            }
+            if self.input.revoked() {
+                self.set(WorkStatus::Cancelled, "authorization ended");
                 break;
             }
             self.work.msgs.push(Msg::Assistant(text.clone()));
@@ -1602,12 +1676,18 @@ fn runtime(project: &[u8]) -> u32 {
     }
     let (cfg, build, [exchange_secs, session_secs], profiles) = config();
     // A model line naming the bridge's host uses AD14's Claude Code bridge: its token and root.
-    let model = cfg.and_then(|c| {
+    let model = cfg.clone().and_then(|c| {
         let via_bridge = c.host == bridge::NAME;
-        let key = credential(if via_bridge { bridge::KEY_FILE } else { KEY_FILE })?;
+        let key = if via_bridge {
+            credential(bridge::KEY_FILE)?
+        } else if cfg!(any(agent_test_root, session_test_ca)) {
+            credential(b"Model.KEY")?
+        } else {
+            return Err(String::from("locked: Ctrl+K in AgentPanel. Revoke legacy Model.KEY, remove it and enter a new key"));
+        };
         Ok((c, key, tls_config(via_bridge)?))
     });
-    let input = Input { h: tos::block().handles[1], open: true, held: Vec::new(), lines: VecDeque::new(), discard: false };
+    let input = Input { h: tos::block().handles[1], open: true, ..Input::default() };
     let mut rt = Rt {
         session: cfg!(session_agent) && tos::env().any(|v| v == b"TOS_SESSION=1"),
         project: project.into(),
@@ -1682,6 +1762,27 @@ fn runtime(project: &[u8]) -> u32 {
     // `new` replaces the record only when the user's next non-empty line is `new` again (#499).
     let mut new_asked = false;
     while let Some(l) = rt.input.next(&rt.work, rt.session_end) {
+        if let Some(change) = rt.input.change.take() {
+            new_asked = false;
+            if let Ok(c) = &cfg && c.host != bridge::NAME {
+                rt.model = Err(String::from("native credential locked"));
+                if let Change::Activate(slot, key) = change {
+                    if c.slot() == Some(slot) {
+                        rt.model = tls_config(false).map(|tls| (c.clone(), key, tls));
+                    }
+                    say(if rt.model.is_ok() { "native session ready" } else { "native refused: check provider, DNS, HTTPS and clock" });
+                } else {
+                    say(match c.slot() {
+                        Some(Slot::Anthropic) => "native locked Anthropic",
+                        Some(Slot::OpenAi) => "native locked OpenAI",
+                        None => "native locked: unsupported endpoint",
+                    });
+                }
+            } else {
+                say("native unavailable: check Agent.CFG");
+            }
+            continue;
+        }
         let confirmed = new_asked;
         new_asked &= l.is_empty();
         match l.as_str() {
