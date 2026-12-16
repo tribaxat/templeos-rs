@@ -7,6 +7,10 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-16 16:30:12 | [2026-12-16-163012-gui56-pins-third640.png](2026-12-16-163012-gui56-pins-third640.png) | f4e44ac65084 | `target/gui56/third640.ppm` | #564 Final panel at both scales, removal and clear, and persisted state on the third boot |
+| 2026-12-16 16:29:43 | [2026-12-16-162943-gui56-pins-cleared2.png](2026-12-16-162943-gui56-pins-cleared2.png) | 65fafc661c34 | `target/gui56/cleared2.ppm` | #564 Final panel at both scales, removal and clear, and persisted state on the third boot |
+| 2026-12-16 16:29:39 | [2026-12-16-162939-gui56-pins-pins2.png](2026-12-16-162939-gui56-pins-pins2.png) | 9201ff01575d | `target/gui56/pins2.ppm` | #564 Final panel at both scales, removal and clear, and persisted state on the third boot |
+| 2026-12-16 16:29:11 | [2026-12-16-162911-gui56-pins-tip1.png](2026-12-16-162911-gui56-pins-tip1.png) | 44a011aef8f4 | `target/gui56/tip1.ppm` | #564 Final panel at both scales, removal and clear, and persisted state on the third boot |
 | 2026-12-16 13:38:30 | [2026-12-16-133830-gui56-pins-third640.png](2026-12-16-133830-gui56-pins-third640.png) | 03e243f99876 | `target/gui56/third640.ppm` | #564 640x480 third boot: only Edit's pin returns after Pad's removal and the cleared history |
 | 2026-12-16 13:22:20 | [2026-12-16-132220-gui56-pins-cleared2.png](2026-12-16-132220-gui56-pins-cleared2.png) | 75cc17c4dcd6 | `target/gui56/cleared2.ppm` | #564 scale 2: Pad removed leaves no pin; recent projects cleared |
 | 2026-12-16 13:22:16 | [2026-12-16-132216-gui56-pins-pins2.png](2026-12-16-132216-gui56-pins-pins2.png) | ecc98d086dff | `target/gui56/pins2.ppm` | #564 scale 2 after reboot: pins Pad and Edit restored as launch buttons before the supervisor's task |
