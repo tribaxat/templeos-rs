@@ -1790,7 +1790,8 @@ fn write_plan_best_fit_and_first_neighbour() {
     let mut runs = alloc::vec![29..30, 10..12, 31..32];
     assert_eq!(data.place(&mut runs), Some(10..12));
     assert_eq!(grow.place(&mut runs), Some(29..31));
-    assert_eq!(runs, [31..32]); // never joins both neighbours
+    assert_eq!(runs.len(), 1); // never joins both neighbours
+    assert_eq!(runs[0], 31..32);
     let mut runs = alloc::vec![29..31, 10..12, 15..18];
     assert_eq!(data.place(&mut runs), Some(29..31));
     assert_eq!(runs, [10..12, 15..18]);
@@ -1802,7 +1803,14 @@ fn write_fixture() -> Vec<u8> {
     let mut buf = alloc::vec![0; BLK];
     buf[..CDIR].copy_from_slice(&ent(RS_ATTR_DIR, b"dir", 40, BLK_SIZE, 0));
     buf[CDIR..2 * CDIR].copy_from_slice(&ent(RS_ATTR_DIR, b"..", 20, 0, 0));
-    for (i, slot) in buf.chunks_exact_mut(CDIR).take(6).enumerate().skip(2) {
+    for (i, slot) in buf
+        .as_chunks_mut::<CDIR>()
+        .0
+        .iter_mut()
+        .take(6)
+        .enumerate()
+        .skip(2)
+    {
         slot.copy_from_slice(&ent(0, &[b'a' + i as u8], 100 + i as i64, 1, 0));
     }
     buf
@@ -1844,7 +1852,10 @@ fn write_plan_rejects_ambiguous_ownership_before_admission() {
         blocks: 77,
     });
     assert_eq!(dir.insert(b"c", false, false, &mut plan), Ok(false));
-    assert_eq!(plan.simulate(alloc::vec![200..300], 10, 1), Ok(79));
+    assert_eq!(
+        plan.simulate(alloc::vec![200..300, 400..405], 10, 1),
+        Ok(79)
+    );
     for (name, start) in [(b"c", 110), (b"x", 102), (b"x", 40), (b"x", 61)] {
         let mut buf = write_fixture();
         buf[6 * CDIR..7 * CDIR].copy_from_slice(&ent(0, name, start, 1, 0));
