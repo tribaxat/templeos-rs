@@ -1,6 +1,23 @@
 # AI workflow improvement plan
 
-Proposed against `c4f610e0` on 2026-12-16. All OPT items are open. This plan covers developer tools on the host. It introduces no guest feature, new hook, grader, approval step or change to fleet policy.
+Baseline `c4f610e0` on 2026-12-16. This plan covers developer tools on the host. It introduces no guest feature, new hook, grader, approval step or change to fleet policy.
+
+## Implementation results
+
+The [guide lookup](Commands.md#path-specific-rules) and workflow guidance landed locally in `bd70a1e0` and `40a2c071`. The remaining design sections describe the experiment and its acceptance criteria. Measurements below came from one Windows checkout. Each series used three fresh command processes, with the second pair reversed. OS caches were uncontrolled. Counts are PowerShell string lengths. Direct CLI measurements exclude model inference and do not establish token or billing savings.
+
+| OPT1 comparison | Existing approach, milliseconds | Candidate, milliseconds | Observed result |
+|---|---|---|---|
+| One-file CodeGraph query for the definition of `rules_for` | File 828, 812, 894 | Symbol 815, 725, 717 | The symbol returned the definition three times. The file missed it three times. Symbol output was larger at 18,000 versus 15,097 characters. |
+| API and host-script paths in one call | Rules 278, 256, 391 | Guides 310, 293, 383 | Median lookup increased by 32 ms. The 476-character route also identified scripts, kernel, API and bindings guides. Rules alone emitted 28 characters. Neither timing includes reading the guides. |
+| Find termination events in two saved serial logs | Full 26, 8, 8 | Two lines of context 72, 10, 14 | Both methods found halt and reboot. The excerpts returned 716 characters combined versus 63,056. They took longer locally. This tested event retrieval only. |
+
+- **OPT2 — Retain.** Windows and WSL self-tests covered new files, mixed separators, parent order, deduplication, malformed rules and missing imports. The WSL run allowed testing links without Windows Developer Mode. Independent review found an alias and parent-traversal gap. The corrected implementation passed recheck. Codex prompt inspection found the lookup in root and nested sessions. Only the nested session included the scripts guide. Claude CLI reported signed out. Live Claude behaviour and a full model-level comparison remain unobserved.
+- **OPT3 — Stop at the command.** One lookup now supplies the routes without a server. The focused selector returned the documentation check for both the docs-only and mixed checker/docs inputs. No repeated argument reconstruction or second client requirement emerged. Revisit an adapter if such a workflow recurs.
+- **OPT4 — Retain targeted retrieval.** Use the symbol when known. Check the returned definition because a stale index missed the new test during review. For saved runs `20261213-023151-29040-0` and `20261213-024845-35348-0`, both logs also contained fault text. A keyword match alone could not classify either outcome. Keep the full log available. Headroom settings stayed unchanged because no isolated cost comparison was available.
+- **OPT5 — Retain concise updates.** The [coordinator procedure](../.agents/skills/templeos-coordinator/SKILL.md) preserves saved handoffs. A walkthrough checked unchanged ticks, parked work, changed heads, later failures and an unavailable ledger against Fast path. No live assignment was interrupted or reassigned. Actual rollover savings remain unmeasured.
+- **OPT6 — Keep the active set.** The fleet reported Codex with no pending switches. The resolver already separates coordinator and reviewer work from implementation. No paired cost and correction data justified changing models. Keep deterministic lookups outside model dispatch.
+- **OPT7 — Defer new servers.** Existing T3 tools cover issues, pull requests and CI. No missing external operation was demonstrated. Keep shared procedures and the ledger as the existing sources of context. No new server, credential or dependency is needed for the retained changes.
 
 **Start with guide discovery.** A developer starting at the root should be able to use CodeGraph for an entire review and still apply the rules of the files under review. Then measure whether a shorter command or an MCP tool saves time across real tasks. Keep the current tools wherever they perform as well.
 
@@ -10,7 +27,7 @@ Proposed against `c4f610e0` on 2026-12-16. All OPT items are open. This plan cov
 |---|---|
 | Codex prompt inspection found the root heading at both the root and `tools/scripts`. The heading “Host tools and validation” appeared only in the nested session. | A root session needs an explicit route to the [host guide](../tools/scripts/AGENTS.md). Starting a session in the folder is insufficient for work spanning several folders. |
 | With one file allowed, CodeGraph CLI returned the definition of `rules_for` for the symbol query but omitted it for the file query. Neither contained the host guide heading. Output measured 18,001 and 15,097 characters respectively in PowerShell. | A file limit bounds file count. It guarantees neither a short response nor complete coverage. These are single observations, not token counts. Claude and MCP delivery remain to be checked independently. |
-| [rules_for](../tools/scripts/check_docs.py#L81) matches path rules. Running it for the evaluation script printed nothing. For `kernel/src/api/jobs.rs` it printed the [ABI rule](../.claude/rules/holyc-abi.md) alone. | An empty result says nothing about parent guides. The ABI rule also reaches the bindings guide outside the target directory. |
+| [rules_for](../tools/scripts/check_docs.py#L82) matches path rules. Running it for the evaluation script printed nothing. For `kernel/src/api/jobs.rs` it printed the [ABI rule](../.claude/rules/holyc-abi.md) alone. | An empty result says nothing about parent guides. The ABI rule also reaches the bindings guide outside the target directory. |
 | The guide scan reported 26 files, 28,080 bytes and no size flags. The four path rules matched 9, 13, 2 and 12 paths respectively. | Preserve local detail. Moving every constraint to the root would charge every session for unrelated work. |
 | The current host exposed CodeGraph, Headroom and T3. One Headroom window reported 47 requests, 18 compressed and 29 cache-frozen, with estimated savings of $0.23. [Local measurements](AI-Setup.md#behavior-and-cost) were empty. | Attribution to this repository is unknown. No savings forecast follows from this window. Some results required a separate retrieval call during this investigation. Count those calls. |
 
