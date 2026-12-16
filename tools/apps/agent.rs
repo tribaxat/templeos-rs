@@ -1113,6 +1113,9 @@ impl Rt {
                 self.set(WorkStatus::Cancelled, "authorization ended");
             } else if let Some(started) = terminal {
                 self.revoke_result(started);
+                if self.input.expired && !self.work.reason.starts_with("install recovery pending") {
+                    self.set(WorkStatus::Limited, "the session deadline passed; inspect recorded effects");
+                }
             }
             encoded = self.work.save();
         }
@@ -1445,6 +1448,9 @@ impl Rt {
             self.set(WorkStatus::Incomplete, "result not saved; inspect workspace before retrying");
             stop = true;
         }
+        // A terminal fence can replace the proposed result and stop state.
+        // Never overwrite that decision after sending the receipt.
+        stop |= self.work.status != WorkStatus::Active;
         if self.work.retry_required {
             // Drop even a queued retry or partial command. Closing still works.
             self.input.pump();

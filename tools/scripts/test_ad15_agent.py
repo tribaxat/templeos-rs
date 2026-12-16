@@ -843,7 +843,8 @@ def judge_followups(lines, served, built):
             bad.append('late: text or a tool call of the cancelled reply was used')
     if not any(m == 'agent' and n.startswith(('cancelled reply', 'served late reply')) for m, n in served):
         bad.append(f'late: the model server did not serve the late reply: {served}')
-    if (p := session('Session', ['success'])) is not None:
+    if (p := session('Session', ['incomplete'])) is not None:
+        need(bad, p, 'agent | effects uncertain; inspect workspace before retry')
         need(bad, p, 'agent work limited the session deadline passed')
         need(bad, p, 'agent actions quit and reopen to renew session')
         if any(l.startswith(('agent exchange 2', 'agent request resume', 'agent request retry')) for l in p):
