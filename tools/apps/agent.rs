@@ -6,7 +6,9 @@
 //! `Agent <project>` runs the agent on the workspace `C:/Modern/Files/<project>/`. It reads
 //! the model and build-service profiles from the file service's top-level `Agent.CFG` and the
 //! credential from `Model.KEY` (AD14), both outside every workspace, and keeps its record in
-//! the top-level `<project>.WRK`. A model line whose host is `claude-bridge.internal` uses the
+//! the top-level `<project>.WRK`. The model line is `model <address|dns> <port> <host> <model>`;
+//! `dns` resolves the host with guest DNS for each exchange (#622, e.g. `model dns 443
+//! api.anthropic.com <model>`). A model line whose host is `claude-bridge.internal` uses the
 //! Claude Code bridge instead (docs/AD14-Bridge.md): token `Bridge.KEY`, TLS root `Bridge.CA`.
 //! Standard input carries the user's lines: a task or more text for the model, `continue` (resume stopped work), `new` twice
 //! in a row (drop the record and start a new task on the same workspace, #482, #499), `cancel` (stop the running exchange or
@@ -42,7 +44,8 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU8, Ordering};
+use core::cell::RefCell;
+use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use model::{Credential, Message, Request, Role, anthropic, bridge};
 use tls::rustls;
 
@@ -61,8 +64,13 @@ const PROJECT_MAX: usize = 33;
 const BUILD_GRACE: u64 = 10;
 /// Exit status of a process ended by `process_cancel`.
 const CANCELLED: i64 = -200;
-/// Why the model connection's receive gave up: 1 the user cancelled, 2 the deadline passed.
+/// Why the model connection's receive gave up: 1 the user cancelled, 2 the deadline passed,
+/// 3 the handshake bound of the address being tried passed.
 static STOP: AtomicU8 = AtomicU8::new(0);
+/// When the handshake with the address being tried must be done; `u64::MAX` once it is.
+static ATTEMPT: AtomicU64 = AtomicU64::new(u64::MAX);
+/// Seconds one address gets to finish its TLS handshake before the next is tried (#622).
+const HANDSHAKE_SECS: u64 = 15;
 
 fn now() -> u64 {
     // A clock that stops working ends every deadline at once (fails closed).
@@ -497,16 +505,19 @@ impl Input {
 struct Tcp<'a> {
     h: [u64; 2],
     deadline: u64,
-    input: &'a mut Input,
+    /// Shared, so that a connection that fails hands it back to the next attempt.
+    input: &'a RefCell<Input>,
 }
 
 impl Tcp<'_> {
-    /// Fails once the user cancelled or the deadline passed, recording which in `STOP`.
+    /// Fails once the user cancelled or a deadline passed, recording which in `STOP`.
     fn check(&mut self) -> Result<(), tls::Error> {
-        let why = if self.input.cancel() {
+        let why = if self.input.borrow_mut().cancel() {
             1
         } else if now() >= self.deadline {
             2
+        } else if now() >= ATTEMPT.load(Ordering::Relaxed) {
+            3
         } else {
             return Ok(());
         };
@@ -554,18 +565,144 @@ impl Drop for Tcp<'_> {
 }
 
 struct ModelCfg {
-    ip: [u8; 4],
+    /// None for `dns`: the host's addresses are resolved for every exchange.
+    ip: Option<[u8; 4]>,
     port: u16,
     host: String,
     name: String,
+    /// The request's `max_tokens`: `TOKENS_MAX` unless a `tokens` line lowers it.
+    tokens: u32,
+    /// A `thinking off` line: the request disables thinking.
+    no_thinking: bool,
 }
+
+/// `max_tokens` of a request; an `Agent.CFG` line `tokens <n>` can only lower it (#622's
+/// billed live check uses 256).
+const TOKENS_MAX: u32 = 4096;
 
 fn ip(s: &str) -> Option<[u8; 4]> {
     let v: Vec<u8> = s.split('.').map(|p| p.parse().ok()).collect::<Option<_>>()?;
     v.try_into().ok()
 }
 
-/// One exchange of at most `secs` seconds: the reply's text, at most `REPLY_MAX` bytes.
+/// The tests' resolver hook, compiled into test builds only (`agent_test_root`): a line
+/// `<name> <a.b.c.d:port>...` of the top-level `Hosts.TST` answers for `name` in place of
+/// `dns_resolve`, in order, so a test can serve a stale first address (#622). QEMU's user
+/// network forwards DNS to the host's resolver, which a test cannot control.
+#[cfg(agent_test_root)]
+fn test_hosts(host: &str) -> Option<Vec<([u8; 4], u16)>> {
+    let f = get(b"Hosts.TST").ok().flatten()?;
+    let l = text(&f).lines().find_map(|l| l.strip_prefix(host)?.strip_prefix(' '))?;
+    l.split_whitespace().map(|a| a.split_once(':').and_then(|(i, p)| Some((ip(i)?, p.parse().ok()?)))).collect()
+}
+
+#[cfg(not(agent_test_root))]
+fn test_hosts(_: &str) -> Option<Vec<([u8; 4], u16)>> {
+    None
+}
+
+/// The addresses to try for the model line: its fixed address, or the host's addresses,
+/// resolved anew for each exchange so that no stale answer outlives one. A query waits up to
+/// 7 s in the kernel, so it may end that much past `deadline`; while another process's query
+/// runs (`E_LIMIT`) it is retried until the deadline or a cancel.
+fn addresses(cfg: &ModelCfg, deadline: u64, input: &RefCell<Input>) -> Result<Vec<([u8; 4], u16)>, model::Error> {
+    if let Some(ip) = cfg.ip {
+        return Ok(alloc::vec![(ip, cfg.port)]);
+    }
+    if let Some(a) = test_hosts(&cfg.host) {
+        return Ok(a);
+    }
+    loop {
+        match tos::dns_resolve(cfg.host.as_bytes()) {
+            Ok(a) => return Ok(a.into_iter().map(|ip| (ip, cfg.port)).collect()),
+            Err(tos::E_LIMIT) if now() < deadline => {
+                if input.borrow_mut().cancel() {
+                    return Err(model::Error::Cancelled);
+                }
+                tos::yield_now();
+            }
+            Err(e) => return Err(model::Error::Transport(format!("dns {e}"))),
+        }
+    }
+}
+
+/// A TLS connection to `ip:port` whose certificate is verified for `host`, within its own
+/// handshake bound. Nothing has been sent when this fails, so the next address may be tried
+/// unless the error is `Cancelled` or the exchange's deadline.
+fn connect<'a>(
+    tls_cfg: &Arc<rustls::ClientConfig>,
+    host: &str,
+    (ip, port): ([u8; 4], u16),
+    deadline: u64,
+    input: &'a RefCell<Input>,
+) -> Result<tls::Client<Tcp<'a>>, model::Error> {
+    // klib::net holds one connection; while it is in use or in TIME-WAIT, E_LIMIT: retry.
+    let h = loop {
+        match tos::tcp_connect(ip, port) {
+            Ok(h) => break h,
+            Err(tos::E_LIMIT) if now() < deadline => {
+                if input.borrow_mut().cancel() {
+                    return Err(model::Error::Cancelled);
+                }
+                tos::yield_now();
+            }
+            Err(e) => return Err(model::Error::Transport(format!("tcp_connect {e}"))),
+        }
+    };
+    STOP.store(0, Ordering::Relaxed);
+    ATTEMPT.store(now().saturating_add(HANDSHAKE_SECS), Ordering::Relaxed);
+    let c = tls::Client::connect(tls_cfg.clone(), host, Tcp { h, deadline, input });
+    ATTEMPT.store(u64::MAX, Ordering::Relaxed);
+    c.map_err(|e| fail(e, false))
+}
+
+/// The error of a failed TLS call, by why the transport gave up, if it did.
+fn fail(e: tls::Error, connected: bool) -> model::Error {
+    match (STOP.swap(0, Ordering::Relaxed), e) {
+        (1, _) => model::Error::Cancelled,
+        (2, _) => model::Error::Transport("deadline".into()),
+        (3, _) => model::Error::Transport("handshake deadline".into()),
+        (_, tls::Error::Truncated | tls::Error::Io) if connected => model::Error::Disconnected,
+        // The kind only: the details name the certificate's hosts, which are no use to the user.
+        (_, tls::Error::Tls(rustls::Error::InvalidCertificate(c))) => {
+            let d = format!("{c:?}");
+            let kind = d.split(['(', ' ', '{']).next().unwrap_or("");
+            model::Error::Transport(format!("certificate {kind}"))
+        }
+        (_, e) => model::Error::Transport(format!("{e:?}")),
+    }
+}
+
+/// The first of the model line's addresses that completes a verified handshake, each failure
+/// before it logged; the last failure when none does.
+fn verified<'a>(
+    cfg: &ModelCfg,
+    tls_cfg: &Arc<rustls::ClientConfig>,
+    deadline: u64,
+    input: &'a RefCell<Input>,
+) -> Result<tls::Client<Tcp<'a>>, model::Error> {
+    let addrs = addresses(cfg, deadline, input)?;
+    let mut last = model::Error::Transport("no address".into());
+    for &a in &addrs {
+        // A failed attempt's connection is dropped, which closes its channels, here.
+        match connect(tls_cfg, &cfg.host, a, deadline, input) {
+            Ok(c) => return Ok(c),
+            Err(e) if e == model::Error::Cancelled || now() >= deadline => return Err(e),
+            Err(e) => {
+                let [x, y, z, w] = a.0;
+                say(&format!("model address {x}.{y}.{z}.{w}:{} failed before the request: {e:?}", a.1));
+                last = e;
+            }
+        }
+    }
+    Err(last)
+}
+
+/// One exchange of at most `secs` seconds: the reply's text, at most `REPLY_MAX` bytes. The
+/// request, and with it the credential, is sent only over a connection whose handshake
+/// verified the host's certificate; an address that fails before that is skipped (#622).
+/// Text of a reply that does not end a finished turn is dropped with its error, so a retry
+/// starts a fresh turn.
 fn exchange(
     cfg: &ModelCfg,
     tls_cfg: &Arc<rustls::ClientConfig>,
@@ -574,42 +711,33 @@ fn exchange(
     input: &mut Input,
     secs: u64,
 ) -> Result<String, model::Error> {
+    let idle = Input { h: input.h, open: false, held: Vec::new(), lines: VecDeque::new(), discard: false };
+    let cell = RefCell::new(core::mem::replace(input, idle));
+    let r = converse(cfg, tls_cfg, key, work, &cell, secs);
+    *input = cell.into_inner();
+    r
+}
+
+fn converse(
+    cfg: &ModelCfg,
+    tls_cfg: &Arc<rustls::ClientConfig>,
+    key: &Credential,
+    work: &Work,
+    input: &RefCell<Input>,
+    secs: u64,
+) -> Result<String, model::Error> {
     let conv = work.messages();
     let msgs: Vec<Message> = conv
         .iter()
         .map(|(user, t)| Message { role: if *user { Role::User } else { Role::Assistant }, text: t })
         .collect();
-    let req = Request { model: &cfg.name, system: Some(agent::SYSTEM), messages: &msgs, max_tokens: 4096 };
-    let mut bytes = anthropic::request(&req, &cfg.host, key)?;
+    let req = Request { model: &cfg.name, system: Some(agent::SYSTEM), messages: &msgs, max_tokens: cfg.tokens };
+    let mut bytes = anthropic::request_with(&req, &cfg.host, key, cfg.no_thinking)?;
     let deadline = now().saturating_add(secs);
-    // klib::net holds one connection; while it is in use or in TIME-WAIT, E_LIMIT: retry.
-    let h = loop {
-        match tos::tcp_connect(cfg.ip, cfg.port) {
-            Ok(h) => break h,
-            Err(tos::E_LIMIT) if now() < deadline => {
-                if input.cancel() {
-                    model::wipe(&mut bytes);
-                    return Err(model::Error::Cancelled);
-                }
-                tos::yield_now();
-            }
-            Err(e) => {
-                model::wipe(&mut bytes);
-                return Err(model::Error::Transport(format!("tcp_connect {e}")));
-            }
-        }
-    };
-    STOP.store(0, Ordering::Relaxed);
-    let fail = |e: tls::Error, connected: bool| match (STOP.swap(0, Ordering::Relaxed), e) {
-        (1, _) => model::Error::Cancelled,
-        (2, _) => model::Error::Transport("deadline".into()),
-        (_, tls::Error::Truncated | tls::Error::Io) if connected => model::Error::Disconnected,
-        (_, e) => model::Error::Transport(format!("{e:?}")),
-    };
-    let conn = tls::Client::connect(tls_cfg.clone(), &cfg.host, Tcp { h, deadline, input });
-    let sent = conn.and_then(|mut c| c.write(&bytes).map(|()| c));
+    let sent = verified(cfg, tls_cfg, deadline, input)
+        .and_then(|mut c| c.write(&bytes).map(|()| c).map_err(|e| fail(e, false)));
     model::wipe(&mut bytes);
-    let mut c = sent.map_err(|e| fail(e, false))?;
+    let mut c = sent?;
     let mut resp = anthropic::Response::new();
     let mut text = String::new();
     loop {
@@ -626,9 +754,9 @@ fn exchange(
                         return Err(model::Error::TooLarge);
                     }
                 }
-                model::Event::End(_) => {
+                model::Event::End(reason) => {
                     let _ = c.close();
-                    return Ok(text);
+                    return model::finished(&reason).map(|()| text);
                 }
             }
         }
@@ -687,6 +815,8 @@ fn config() -> Config {
     };
     let mut model = Err(String::from("no model line in Agent.CFG"));
     let mut build = None;
+    let mut tokens = TOKENS_MAX;
+    let mut no_thinking = false;
     let mut profiles = String::new();
     for l in cfg.lines() {
         let w: Vec<&str> = l.split_whitespace().collect();
@@ -695,15 +825,25 @@ fn config() -> Config {
         }
         match w.as_slice() {
             ["model", a, port, host, name] => {
-                model = match (ip(a), port.parse()) {
-                    (Some(ip), Ok(port)) => Ok(ModelCfg { ip, port, host: (*host).into(), name: (*name).into() }),
+                // `dns` in place of the address resolves the host for each exchange (#622).
+                let addr = if *a == "dns" { Some(None) } else { ip(a).map(Some) };
+                model = match (addr, port.parse()) {
+                    (Some(ip), Ok(port)) => {
+                        Ok(ModelCfg { ip, port, host: (*host).into(), name: (*name).into(), tokens: TOKENS_MAX, no_thinking: false })
+                    }
                     _ => Err(String::from("bad model line in Agent.CFG")),
                 }
             }
             ["build", rest @ ..] if rest.len() == 9 => build = Some(rest.iter().map(|s| String::from(*s)).collect()),
             ["limits", e, s] => limits = agent::limits([e, s], limits),
+            ["tokens", n] => tokens = n.parse().ok().filter(|&n| n > 0).map_or(tokens, |n: u32| n.min(tokens)),
+            ["thinking", "off"] => no_thinking = true,
             _ => {}
         }
+    }
+    if let Ok(m) = &mut model {
+        m.tokens = tokens;
+        m.no_thinking = no_thinking;
     }
     (model, build, limits, agent::version(profiles.as_bytes()))
 }

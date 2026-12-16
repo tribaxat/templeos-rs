@@ -69,6 +69,19 @@ pub enum Error {
     TooLarge,
     /// The request cannot be sent: a credential, host or bound it refuses.
     Invalid(&'static str),
+    /// The response ended for a reason other than a finished turn (`max_tokens`, `refusal`
+    /// and others): its text is incomplete and must not be acted on.
+    Stopped(String),
+}
+
+/// `Ok` when a response that ended with stop reason `reason` holds a finished turn
+/// (`end_turn`, or `stop_sequence` for a stop sequence the caller asked for); otherwise
+/// `Stopped` with the reason, so a cut or refused reply is never read as complete (#622).
+pub fn finished(reason: &str) -> Result<(), Error> {
+    match reason {
+        "end_turn" | "stop_sequence" => Ok(()),
+        r => Err(Error::Stopped(r.into())),
+    }
 }
 
 /// Bytes of a credential at most.
@@ -196,6 +209,18 @@ pub mod anthropic {
     /// (443). `Invalid` for a host that is not a DNS name or IPv4 address (labels of 1 to 63
     /// letters, digits and inner hyphens), an empty conversation, or a `max_tokens` of 0.
     pub fn request(req: &Request, host: &str, key: &Credential) -> Result<Vec<u8>, Error> {
+        request_with(req, host, key, false)
+    }
+
+    /// `request`, with `"thinking":{"type":"disabled"}` when `no_thinking`: a model that thinks
+    /// by default spends `max_tokens` on thinking too, so a small bound can end in `max_tokens`
+    /// before any text (#622). Models that refuse to disable thinking answer 400.
+    pub fn request_with(
+        req: &Request,
+        host: &str,
+        key: &Credential,
+        no_thinking: bool,
+    ) -> Result<Vec<u8>, Error> {
         let label = |l: &str| {
             (1..=63).contains(&l.len())
                 && !l.starts_with('-')
@@ -215,6 +240,9 @@ pub mod anthropic {
             ",\"max_tokens\":{},\"stream\":true",
             req.max_tokens
         ));
+        if no_thinking {
+            body.push_str(",\"thinking\":{\"type\":\"disabled\"}");
+        }
         if let Some(s) = req.system {
             body.push_str(",\"system\":");
             quote(&mut body, s);
@@ -983,6 +1011,20 @@ mod tests {
         );
         assert_eq!(got, want);
         assert!(json::parse(body.as_bytes()).is_some());
+        let off = String::from_utf8(
+            anthropic::request_with(&req, "api.anthropic.com", &key, true).unwrap(),
+        )
+        .unwrap();
+        let body_off = body.replacen(
+            "\"stream\":true,",
+            "\"stream\":true,\"thinking\":{\"type\":\"disabled\"},",
+            1,
+        );
+        assert!(off.ends_with(&format!(
+            "content-length: {}\r\nconnection: close\r\n\r\n{body_off}",
+            body_off.len()
+        )));
+        assert!(json::parse(body_off.as_bytes()).is_some());
         let none = Request {
             messages: &[],
             ..req
@@ -1338,6 +1380,28 @@ mod tests {
         assert_eq!(
             run(chunk_line.as_bytes(), 100, false).2,
             Some(Error::TooLarge)
+        );
+    }
+
+    #[test]
+    fn stop_reasons() {
+        assert_eq!(finished("end_turn"), Ok(()));
+        assert_eq!(finished("stop_sequence"), Ok(()));
+        for r in ["max_tokens", "refusal", "pause_turn", "tool_use", ""] {
+            assert_eq!(finished(r), Err(Error::Stopped(r.into())), "{r}");
+        }
+        // A refusal streams like any reply; only its stop reason tells it apart.
+        let events = sse(&[
+            r#"{"type":"content_block_delta","delta":{"type":"text_delta","text":"@tool li"}}"#,
+            r#"{"type":"message_delta","delta":{"stop_reason":"max_tokens"}}"#,
+            r#"{"type":"message_stop"}"#,
+        ]);
+        let r = [stream_head(), &chunked(events.as_bytes(), 8)].concat();
+        let (text, end, err) = run(&r, 5, true);
+        assert_eq!((text.as_str(), err), ("@tool li", None));
+        assert_eq!(
+            finished(&end.unwrap()),
+            Err(Error::Stopped("max_tokens".into()))
         );
     }
 
