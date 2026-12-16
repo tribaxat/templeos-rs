@@ -337,8 +337,49 @@ fn partial(p: &[u8]) {
     }
 }
 
+// A one-block project has two header slots, five leaves and the terminator.
+fn growth_control() -> bool {
+    project_create(b"Grow") == 0
+        && project_create(b"Tight") == 0
+        && (0..5).all(|i| put(format!("Tight/f{i}").as_bytes(), b"keep"))
+        && files_write(&[
+            (b"Grow/a", b"adjacent"),
+            (b"Grow/b", b"b"),
+            (b"Grow/c", b"c"),
+            (b"Grow/d", b"d"),
+            (b"Grow/e", b"e"),
+            (b"Grow/f", &[42; 513]),
+            (b"Grow/g", b"g"),
+            (b"Grow/h", b""),
+        ]) == 8
+        && get(b"Grow/a").as_deref() == Some(b"adjacent")
+        && get(b"Grow/f").as_deref() == Some(&[42; 513])
+        && get(b"Grow/h").as_deref() == Some(b"")
+}
+
+fn tight() -> bool {
+    // Only a two-block run and isolated singles remain. The payload fits,
+    // but the old directory cannot extend into its allocated neighbours.
+    files_write(&[(b"Grow/i", b""), (b"Tight/new", &[7; 513])]) == E_IO
+        && read_file(b"Grow/i", FILE_MAX) == Err(E_NOENT)
+        && files_write(&[(b"Tight/new", &[7; 513])]) == E_IO
+        && read_file(b"Tight/new", FILE_MAX) == Err(E_NOENT)
+        && (0..5).all(|i| get(format!("Tight/f{i}").as_bytes()).as_deref() == Some(b"keep"))
+        && get(b"Grow/h").as_deref() == Some(b"")
+        && files_write(&[(b"Grow/h", b"ok")]) == 1
+        && get(b"Grow/h").as_deref() == Some(b"ok")
+        && get(b"Grow/a").as_deref() == Some(b"adjacent")
+}
+
 fn main() -> u32 {
     let a: Vec<&[u8]> = args().collect();
+    if a.first() == Some(&b"tight".as_slice()) {
+        if tight() {
+            debug(b"ad10 tight ok");
+            return 0;
+        }
+        return 1;
+    }
     if a.len() < 4 {
         debug(b"ad10: needs <files size> <files crc> <tool size> <tool crc>");
         return 1;
@@ -439,5 +480,8 @@ fn main() -> u32 {
     close(h[2]);
     close(h[3]);
     debug(format!("shell exit {status}").as_bytes());
+    if growth_control() {
+        debug(b"ad10 growth ok");
+    }
     0
 }

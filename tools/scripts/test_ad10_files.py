@@ -1,9 +1,9 @@
-"""The AD10 file commands, issue #46 (docs/AD10-Files-Contract.md), in one modern-profile boot of
+"""The AD10 file commands, issue #46 (docs/AD10-Files-Contract.md), in modern-profile boots of
 the debug kernel under QEMU on an NVMe disk image, typed into the AD9 shell.
 
 Usage: py -I tools/scripts/test_ad10_files.py
 
-1. Makes target/ad10files/disk.img (256 MiB) and installs onto it with a compatibility boot of a
+1. Makes target/ad10files/disk.img (512 MiB) and installs onto it with a compatibility boot of a
    KERNEL_NVME=qemu kernel, as test_ad7_services.py does.
 2. Builds the session tools/fixtures/ad10/sup.rs, the shell tools/apps/shell.rs, the file
    commands tools/apps/files.rs and the AD9 command image tools/fixtures/ad9/tool.rs with rustc
@@ -15,19 +15,22 @@ Usage: py -I tools/scripts/test_ad10_files.py
    refusals of calls 32 and 33, types its script into the shell and logs `[NN] line|out|err`.
    The test compares that log with EXPECT line by line, needs the session's checks, `shell
    exit 0`, the kernel's counts equal at the start and the end with no file, handle, channel or
-   queued byte left, and no halt or fault dump.
+   queued byte left, and no halt or fault dump. It also grows a directory with call 40.
+4. Constrains the disposable bitmap and reboots to check refusal and continued writes.
 A CPU without SMEP, SMAP, NX or syscall is reported as "not run" (exit 2). Exit 1 on failure.
 Needs TOS_TREE or extracted/TempleOS, QEMU and rustc with the x86_64-unknown-none target.
 """
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
+import check_install  # noqa: E402
 import mkimage  # noqa: E402
 import run_kernel  # noqa: E402
 import test_ad6_memory as ad6  # noqa: E402
@@ -165,17 +168,17 @@ def build():
     return [open(os.path.join(OUT, e), 'rb').read() for e in ('Files.ELF', 'Tool.ELF')]
 
 
-def boot(base, files, tool):
+def boot(base, files, tool, tight=False):
     for k in ('KERNEL_AHCI', 'KERNEL_NVME_FAULT', 'KERNEL_INSTALL_FAULT', 'KERNEL_JOURNAL_FAULT', 'KERNEL_USB',
               'KERNEL_AD5'):
         os.environ.pop(k, None)
     os.environ['KERNEL_NVME'] = 'qemu'
     os.environ['TOS_QEMU_ARGS'] = f'{base} -drive file={DISK},format=raw,if=none,id=nv0 -device nvme,serial=ad10f0,drive=nv0'
-    return run_kernel.run(keys=None, timeout=480, image=image(files, tool), boot_profile=b'modern',
+    return run_kernel.run(keys=None, timeout=480, image=image(files, tool, tight), boot_profile=b'modern',
                           ready=('modern', 1))
 
 
-def image(files, tool):
+def image(files, tool, tight):
     """The boot image: the tree, the patches and /Modern with the images and Run.TXT, whose first
     line gives the session the sizes and CRC-32 of the file commands and the tool."""
     tree = os.environ.get('TOS_TREE') or os.path.join(ROOT, 'extracted/TempleOS')
@@ -184,13 +187,32 @@ def image(files, tool):
     os.makedirs(os.path.join(over, 'Modern'))
     for elf, _ in IMAGES:
         shutil.copyfile(os.path.join(OUT, elf), os.path.join(over, 'Modern', elf))
-    args = f'{len(files)} {zlib.crc32(files):08x} {len(tool)} {zlib.crc32(tool):08x}'
+    args = 'tight' if tight else f'{len(files)} {zlib.crc32(files):08x} {len(tool)} {zlib.crc32(tool):08x}'
     with open(os.path.join(over, 'Modern', 'Run.TXT'), 'w', newline='\n') as f:
         f.write(f'/Modern/{IMAGES[0][0]} {args}\n' + ''.join(f'/Modern/{e}\n' for e, _ in IMAGES[1:]))
     path = os.path.join(OUT, 'TempleOS.IMG')
     with open(path, 'wb') as f:
         f.write(mkimage.build_image([tree, os.path.join(ROOT, 'patches'), over]))
     return path
+
+
+def constrain():
+    """Leave a pair and two singles inside a previously unused tail byte."""
+    path = os.path.join(ROOT, DISK)
+    with open(path, 'r+b') as f:
+        (_, start, end), (_, journal, _) = check_install.parts_ok(f, os.path.getsize(path) // 512)[-2:]
+        header = check_install.read_blocks(f, start, 1)
+        offset, blocks, _, bitmap = struct.unpack_from('<qqqq', header, 8)
+        if (offset, blocks) != (start, end - start + 1) or not 0 < bitmap < blocks:
+            raise ValueError('unexpected RedSea geometry')
+        at = (blocks - bitmap) // 8 - 2
+        bits = check_install.read_blocks(f, start + 1, bitmap)
+        if bits[at] or check_install.journal_header(f, journal) != bytes(512):
+            raise ValueError('expected unused tail and clear journal')
+        mask = bytearray([255]) * len(bits)
+        mask[at] = 0b10101001
+        f.seek((start + 1) * 512)
+        f.write(mask)
 
 
 def transcript(log):
@@ -258,6 +280,15 @@ def main():
         print(f'  $ {sent[i]}')
         for kind, text in steps.get(i, []):
             print(f'    {kind}: {text}')
+    if 'proc 1: ad10 growth ok' not in log:
+        fails.append('directory growth control failed')
+    if not fails:
+        constrain()
+        tight = boot(base, files, tool, tight=True)
+        with open(os.path.join(OUT, 'tight.log'), 'w', newline='\n') as f:
+            f.write(tight)
+        if 'proc 1: ad10 tight ok' not in tight or 'modern: every process has ended' not in tight:
+            fails.append('capacity refusal or subsequent write failed')
     for f in fails:
         print('FAIL', f)
     print('test_ad10_files:', 'FAIL' if fails else 'ok')
