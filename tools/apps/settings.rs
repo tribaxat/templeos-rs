@@ -321,7 +321,7 @@ fn key_text(mods: u32, code: u32) -> String {
 
 /// Keys the terminal takes while it has the focus (tools/apps/term.rs). shortcut: listed by
 /// hand; derive them from the applications when they declare their keys.
-const APP_KEYS: [(&str, &str); 16] = [
+const APP_KEYS: [(&str, &str); 15] = [
     ("Ctrl+C", "copy or cancel"),
     ("Ctrl+D", "end of input"),
     ("Ctrl+Left, Right", "word left or right"),
