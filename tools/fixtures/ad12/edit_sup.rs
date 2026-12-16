@@ -471,7 +471,8 @@ fn recover() -> u32 {
     }
     verdict(
         b"edit.recover.empty_cancel",
-        open(b"w/r.txt", OPEN_READ) == Err(E_NOENT) && draft() == empty,
+        open(b"w/r.txt", OPEN_READ) == Err(E_NOENT)
+            && draft().ends_with(b"\nbase -\ntext 0 cbf29ce484222325\n"),
     );
     let Some(p) = edit(b"r.txt") else { return 1 };
     let ended = wait(p) == 0;
@@ -480,9 +481,24 @@ fn recover() -> u32 {
         b"edit.recover.empty_saved",
         ended && read_file(b"w/r.txt", FILE_MAX).is_ok_and(|b| b.is_empty()) && drafts().is_empty(),
     );
+    // A competing writer replaces the offered draft while Recover has focus.
+    if !put(name, &d) {
+        return 1;
+    }
+    let Some(p) = edit(b"r.txt") else { return 1 };
+    if !signal() || !put(name, &again) {
+        return 1;
+    }
+    debug(b"draft replaced elsewhere");
+    let ended = wait(p) == 0;
+    close(p);
+    verdict(
+        b"edit.recover.stale",
+        ended && draft() == again && read_file(b"w/r.txt", FILE_MAX).is_ok_and(|b| b.is_empty()),
+    );
     verdict(
         b"edit.recover.cleanup",
-        remove(b"w/big.txt") == 0 && remove(b"w/r.txt") == 0,
+        remove(name) == 0 && remove(b"w/big.txt") == 0 && remove(b"w/r.txt") == 0,
     );
     debug(b"recover done");
     loop {

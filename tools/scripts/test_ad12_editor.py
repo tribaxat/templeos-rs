@@ -350,7 +350,8 @@ def project(img, display, size):
 def recover(img, display, size):
     """GUI71: autosave, crash, restore, discard, keep, an external change and a full drive."""
     shots = {part: os.path.join(OUT, f'{size[0]}x{size[1]}-recover-{part}.ppm')
-             for part in ('prompt', 'changed', 'held', 'full', 'refused', 'again', 'missing', 'modal', 'empty')}
+             for part in ('prompt', 'changed', 'held', 'full', 'refused', 'again', 'missing', 'modal',
+                          'empty', 'blocked', 'stale')}
     for path in shots.values():
         if os.path.exists(path):
             os.remove(path)
@@ -387,7 +388,8 @@ def recover(img, display, size):
         see('proc 6: restored draft of /w/r.txt'), key('ctrl-z'), see('proc 6: undo'), key('esc'),
         see('proc 6: bye'),
         see('proc 1: big', 'proc 7: open /w/big.txt'), '!', see('proc 7: draft /w/big.txt'), go,
-        see('proc 1: full '), 'q', see('proc 7: draft not saved: io-error; /w/big.txt unchanged'), go,
+        see('proc 1: full '), 'q', key('esc'), see('proc 7: unsaved /w/big.txt'),
+        see('proc 7: draft not saved: io-error; /w/big.txt unchanged'), dump('blocked'), key('esc'), go,
         see('proc 1: draft intact'), key('ctrl-s'),
         see('proc 7: save failed /w/big.txt: io-error'), dump('refused'), key('ret'), go,
         see('proc 1: freed'), key('ctrl-s'), see('proc 7: saved /w/big.txt 65502 bytes'), go,
@@ -416,13 +418,18 @@ def recover(img, display, size):
         see('proc 12: open /w/r.txt'), keys('ctrl-a', 'backspace', 'esc'),
         see('proc 12: unsaved /w/r.txt'), see('proc 12: draft /w/r.txt'), dump('modal'),
         see('proc 13: draft found /w/r.txt'), PAUSE, keys('shift-tab', 'shift-tab', 'ret'),
-        see('proc 13: restored draft of /w/r.txt'), key('ctrl-s'),
+        see('proc 13: restored draft of /w/r.txt'), 'x', see('proc 13: draft /w/r.txt'),
+        key('ctrl-z'), see('proc 13: undo'), see('proc 13: draft /w/r.txt'),
+        key('ctrl-shift-s'), PAUSE, 'r.txt\n',
         see('proc 13: external change /w/r.txt'), dump('empty'), key('ret'),
         see('proc 13: save cancelled /w/r.txt'), go,
         see('proc 14: draft found /w/r.txt'), PAUSE, keys('shift-tab', 'shift-tab', 'ret'),
-        see('proc 14: restored draft of /w/r.txt'), key('ctrl-s'),
+        see('proc 14: restored draft of /w/r.txt'), key('ctrl-shift-s'), PAUSE, 'r.txt\n',
         see('proc 14: external change /w/r.txt'), PAUSE, keys('tab', 'ret'),
         see('proc 14: saved /w/r.txt 0 bytes'), key('esc'),
+        see('proc 15: draft found /w/r.txt'), PAUSE, go, see('proc 1: draft replaced elsewhere'),
+        keys('shift-tab', 'shift-tab', 'ret'), see('proc 15: draft changed or unavailable'),
+        dump('stale'), key('esc'),
         see('proc 1: recover done'), mon('quit'),
     ])
     log = run_kernel.run(timeout=600, keys=actions, ready=('recover', 1), image=img,
@@ -434,7 +441,7 @@ def recover(img, display, size):
     fails = [f'recover: {c} did not pass' for c in
              ('draft', 'recreated', 'restored', 'asked', 'replaced', 'kept', 'redo', 'full',
               'refused', 'retry', 'saved', 'again', 'missing', 'missing_again', 'created',
-              'modal', 'empty_cancel', 'empty_saved', 'cleanup')
+              'modal', 'empty_cancel', 'empty_saved', 'stale', 'cleanup')
              if f'test\tedit.recover.{c}\tpass' not in log]
     # Drafts only while the text is unsaved; the kept one and a full drive are never written over.
     if (log.count('proc 5: draft /w/') or log.count('proc 6: draft /w/')
@@ -445,6 +452,20 @@ def recover(img, display, size):
             fails.append(f'recover: the log has {bad!r}')
     if any(not os.path.exists(p) or ppm(p)[:2] != size for p in shots.values()):
         fails.append('recover: missing capture')
+    else:
+        # The old "unsaved /w/big.txt" ends well before this part of the status
+        # line. The longer failure message must be painted before the next key.
+        win = re.search(r'^win (\d+) open: proc 7 640x400', log, re.M)
+        if not win:
+            fails.append('recover: missing big.txt window')
+        else:
+            k = 1 if size[0] <= 1280 else 2
+            x, y = placed(size, k, 640, 400, int(win[1]))
+            w, _, px = ppm(shots['blocked'])
+            start = ((y + TITLE + 378) * w + x + BORDER + 200) * k * 3
+            if not any(FG in px[i:i + 100 * k * 3]
+                       for i in range(start, start + 16 * k * w * 3, w * 3)):
+                fails.append('recover: modal failed to repaint parent status')
     if fails:
         sys.stdout.write(log[-4000:])
     return fails

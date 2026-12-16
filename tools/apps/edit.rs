@@ -179,6 +179,8 @@ struct App {
     due_since: Option<u64>,
     /// Restored over a file that changed or vanished since the draft: Save asks first.
     confirm: bool,
+    /// Empty recovery has no undo entry. Undoing later typing still leaves a file to create.
+    pending_create: bool,
     /// The last autosave failed: the title says so until a draft is written or dropped.
     draft_err: bool,
 }
@@ -191,9 +193,7 @@ fn totals() -> Option<procs::Totals> {
     procs::Totals::parse(&b)
 }
 
-/// Whether drive C can take a new draft of `len` bytes and still grow the top-level directory
-/// afterwards: free bytes for the draft twice over and 1 MiB. Not a promise, since free space
-/// may be fragmented; false when the totals are unavailable.
+/// Leave headroom for explicit saves. Call 40 checks actual allocation and journal capacity.
 fn room_for(len: usize) -> bool {
     totals().is_some_and(|t| {
         t.flags & procs::DRIVE_C != 0 && t.drive_free >= 2 * len as u64 + (1 << 20)
@@ -542,6 +542,7 @@ impl App {
         self.area.goto(line as usize, col as usize);
         self.path = path.clone();
         (self.slot, self.tried, self.confirm, self.draft_err) = (Slot::Free, 0, false, false);
+        self.pending_create = false;
         self.update_title();
         if self.original.is_none() {
             self.say(&[b"new ", &path]);
@@ -653,11 +654,17 @@ impl App {
                 Vec::new(),
             ),
         ) {
-            // A missing file starts with an empty buffer. Restoring an empty draft
-            // still requires creating the file, even though there is no text edit.
-            Reply::Accept
-                if (self.original.is_none() && text.is_empty()) || self.area.restore(&text) =>
-            {
+            Reply::Accept => {
+                // The prompt may have been open while another editor saved or discarded.
+                if !matches!(self.read_draft(), Ok(Some(current)) if current == bytes) {
+                    self.slot = Slot::Held;
+                    return self.say(&[b"draft changed or unavailable; reopen to recover"]);
+                }
+                self.pending_create = self.original.is_none() && text.is_empty();
+                if !self.pending_create && !self.area.restore(&text) {
+                    self.slot = Slot::Held;
+                    return self.say(&[b"cannot restore draft; autosave off"]);
+                }
                 self.slot = Slot::Ours(h);
                 self.tried = edit::fnv(self.area.text());
                 // The file is not the one the draft started from: Save asks first.
@@ -703,7 +710,7 @@ impl App {
     }
 
     fn unsaved(&self) -> bool {
-        self.area.modified() || (self.confirm && self.original.is_none() && !self.area.can_redo())
+        self.area.modified() || self.pending_create
     }
 
     /// Whether an autosave is due: unsaved text this editor may draft, changed since the last
@@ -773,9 +780,6 @@ impl App {
                 return self.say(&[b"draft of ", &p, b" held elsewhere; autosave off"]);
             }
             Ok(Some(_)) => {}
-            // A new draft is a new top-level entry. When the top-level directory is full,
-            // the kernel moves it after staging the file, and no room left for it makes drive
-            // C read-only for the boot (AD7 "Atomic replacement"). Leave that room.
             Ok(None) if !room_for(bytes.len()) => return self.draft_failed(E_LIMIT),
             Ok(None) => {}
             Err(e) => return self.draft_failed(e),
@@ -812,6 +816,8 @@ impl App {
         self.draft_err = true;
         self.update_title();
         self.say(&[b"draft not saved: ", why, b"; ", &p, b" unchanged"]);
+        // A modal or the main loop may block again before the next input.
+        self.draw();
     }
 
     /// Removes the draft if it still holds what this editor wrote, and whether it is gone. A
@@ -879,6 +885,7 @@ impl App {
                 self.draft_err = false;
                 self.update_title();
                 self.confirm = false;
+                self.pending_create = false;
                 self.original = Some(self.area.text().to_vec());
                 self.area.mark_saved();
                 self.say(&[
@@ -899,7 +906,7 @@ impl App {
     }
 
     fn write_target(&mut self, p: &[u8], save_as: bool) -> Result<bool, i64> {
-        if save_as {
+        if save_as && !(self.confirm && p == self.path) {
             match open(service(p), OPEN_READ) {
                 Ok(h) => {
                     let prompt = [&b"Replace "[..], p, b"?"].concat();
@@ -1236,6 +1243,7 @@ fn main() -> u32 {
         tried: 0,
         due_since: None,
         confirm: false,
+        pending_create: false,
         draft_err: false,
     };
     app.layout();
