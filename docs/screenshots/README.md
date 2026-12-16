@@ -7,6 +7,8 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-16 02:31:44 | [2026-12-16-023144-ad12-editor-1920x1080-confined-rust.png](2026-12-16-023144-ad12-editor-1920x1080-confined-rust.png) | 94d9144db82f | `target/ad12edit/1920x1080-confined-rust.ppm` | #578 Confined Editor with higher-contrast Rust comments at 3:9, a7477874 |
+| 2026-12-16 02:30:58 | [2026-12-16-023058-ad12-editor-1280x800-confined-rust.png](2026-12-16-023058-ad12-editor-1280x800-confined-rust.png) | 99e687cf0d86 | `target/ad12edit/1280x800-confined-rust.ppm` | #578 Confined Editor with higher-contrast Rust comments at 3:9, a7477874 |
 | 2026-12-16 02:14:16 | [2026-12-16-021416-ad12-editor-1920x1080-rust.png](2026-12-16-021416-ad12-editor-1920x1080-rust.png) | 42718b9bac92 | `target/ad12edit/1920x1080-rust.ppm` | #578 Nested search and Rust source at line 3, column 9 at scale 2 |
 | 2026-12-16 02:14:14 | [2026-12-16-021414-ad12-editor-1920x1080-results.png](2026-12-16-021414-ad12-editor-1920x1080-results.png) | 7b220e466a30 | `target/ad12edit/1920x1080-results.ppm` | #578 Nested search and Rust source at line 3, column 9 at scale 2 |
 | 2026-12-16 02:13:41 | [2026-12-16-021341-ad12-editor-1280x800-rust.png](2026-12-16-021341-ad12-editor-1280x800-rust.png) | fbd52ea8dc91 | `target/ad12edit/1280x800-rust.ppm` | #578 Nested search and Rust source at line 3, column 9 at scale 1 |

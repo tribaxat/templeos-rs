@@ -48,9 +48,11 @@ Tab types one byte 0x09, replacing any selection, and joins the run of typed byt
 
 The project is the first directory of the current file or, with no file, of the starting directory. A file at the service root has no project. The editor lists that project recursively through the file service under the caller's existing grants. Ctrl+Shift+F reports the first literal match per line with its one-based line and byte column. Ctrl+P matches any part of the relative path and accepts an empty query to list files. Both are case-sensitive.
 
-Editing the query drops previous results. Esc cancels between directory or file reads and leaves the buffer and cursor alone. Each result retains the file bytes from the search. After any unsaved changes prompt, Editor compares a fresh read with those bytes and loads that same read. A missing or changed file cannot open at an obsolete location. Repeat the search to see new locations. A partial count means an entry could not be read, a file exceeded 64 KiB or the scan reached a limit of 8192 pending entries, 256 rows or 1 MiB of retained file data.
+Editing the query or switching modes drops both pending work and the selected result. Esc cancels between directory or file reads and leaves the buffer and cursor alone. Each result retains the file bytes from the search. After any unsaved changes prompt, Editor compares a fresh read with those bytes and loads that same read. A missing or changed file cannot open at an obsolete location. Repeat the search to see new locations.
 
-In .rs files the editor colours common Rust keywords, numbers, double-quoted strings and line comments as it draws each line. It does not parse multiline tokens. Highlighting leaves the source, undo history and saved bytes intact.
+The scan packs up to 128 pending paths into one vector and schedules at most 256 entries below the project root, including directories and misses. It retains up to 256 result rows and 1 MiB of file bytes. A partial count means the scan omitted entries because of those limits, a read failure or a file over 64 KiB.
+
+In .rs files the editor colours common Rust keywords, numbers, strings, character literals and line comments as it draws each line. It does not parse multiline tokens. Token colours follow the theme and selected text uses the normal foreground. Highlighting leaves the source, undo history and saved bytes intact.
 
 ## Source locations
 
@@ -81,7 +83,9 @@ In a third boot at each scale the supervisor prepares project w and starts the s
 5. Verify all three files byte for byte. The copy contains linexy7 on line seven. Check a stale file read, a child destroyed with its parent and a rejected stale parent.
 6. Launch Edit hits.txt:2 in /w. Follow the result, resize to 616 by 376 and check the idle halt, final screen hash and text colours.
 
-The project boot at each scale cancels quick-open, selects the second match in src/main.rs, saves its 64 KiB of CRLF text and checks every byte. The supervisor shifts a result in first.rs before Enter. Editor refuses the stale row and quick-opens both files by path.
+At each scale the project boot confines Editor to /w and places a matching file in the sibling Edit project. Only the two matches in /w appear. The test switches modes in both directions, selects the second match in src/main.rs, saves its 64 KiB of CRLF text and checks every byte. The supervisor shifts a result in first.rs before Enter. Editor refuses the stale row and quick-opens both files by path.
+
+The supervisor adds a directory with 129 files. The test cancels an active scan and presses Enter in the document, then undoes that edit. It types a draft, replaces another active query and checks for a partial count with zero matches. The supervisor verifies the saved draft. Host tests also cover a 4,000-entry listing, a sparse search at the scheduling limit and token contrast across all themes and accents.
 
 ## Tests
 
