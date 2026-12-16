@@ -7,6 +7,10 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-16 17:13:10 | [2026-12-16-171310-gui56-pins-third640.png](2026-12-16-171310-gui56-pins-third640.png) | 1e60b63983c1 | `target/gui56/third640.ppm` | #564 9070a2d0 third boot at 640x480 after removal and clear |
+| 2026-12-16 17:12:40 | [2026-12-16-171240-gui56-pins-cleared2.png](2026-12-16-171240-gui56-pins-cleared2.png) | 8f5157b606bb | `target/gui56/cleared2.ppm` | #564 9070a2d0 scale 2 confirmed removal and cleared history |
+| 2026-12-16 17:12:36 | [2026-12-16-171236-gui56-pins-pins2.png](2026-12-16-171236-gui56-pins-pins2.png) | 08f0842de39c | `target/gui56/pins2.ppm` | #564 9070a2d0 scale 2 restored pins |
+| 2026-12-16 17:12:05 | [2026-12-16-171205-gui56-pins-tip1.png](2026-12-16-171205-gui56-pins-tip1.png) | 0f901637a867 | `target/gui56/tip1.ppm` | #564 9070a2d0 scale 1 panel tooltip |
 | 2026-12-16 16:30:12 | [2026-12-16-163012-gui56-pins-third640.png](2026-12-16-163012-gui56-pins-third640.png) | f4e44ac65084 | `target/gui56/third640.ppm` | #564 Final panel at both scales, removal and clear, and persisted state on the third boot |
 | 2026-12-16 16:29:43 | [2026-12-16-162943-gui56-pins-cleared2.png](2026-12-16-162943-gui56-pins-cleared2.png) | 65fafc661c34 | `target/gui56/cleared2.ppm` | #564 Final panel at both scales, removal and clear, and persisted state on the third boot |
 | 2026-12-16 16:29:39 | [2026-12-16-162939-gui56-pins-pins2.png](2026-12-16-162939-gui56-pins-pins2.png) | 9201ff01575d | `target/gui56/pins2.ppm` | #564 Final panel at both scales, removal and clear, and persisted state on the third boot |
