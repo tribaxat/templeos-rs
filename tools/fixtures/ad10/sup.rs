@@ -1,12 +1,12 @@
 //! The AD10 session (#46), image 0 of `test_ad10_files.py`'s `/Modern/Run.TXT`, with the
-//! arguments `<files size> <files crc> <tool size> <tool crc>` of images 2
-//! (`tools/apps/files.rs`) and 3 (`tools/fixtures/ad9/tool.rs`). It installs the file commands
+//! sizes and CRCs of images 2 (`tools/apps/files.rs`), 3 (`tools/fixtures/ad9/tool.rs`)
+//! and 4 (this image again for a confined probe). It installs the file commands
 //! under their names and the AD9 tool as `args` and `cat`, makes the tree below, checks the
 //! refusals of calls 32 and 33, starts the shell (image 1) and types `SCRIPT` into it a line
 //! per prompt. Every line it sends and every line the shell writes is logged as
 //! `[NN] line|out|err <text>`, NN the number of the line last sent, except that a counted
 //! line logs `[NN] count <lines of standard output>`; the test compares the log with its
-//! expectations. Ends with `shell exit <status>`.
+//! expectations. Call 40 controls follow the shell and run on separate boots too.
 //!
 //! The tree: `/w` holds `a.txt`, `b.bin` and `with space.txt`; `/sub` holds `c.txt` and
 //! `d.txt`; `/empty` is empty; `/t0` to `/t7` hold 50 files `f00` to `f49` of 4,000 bytes each.
@@ -337,10 +337,195 @@ fn partial(p: &[u8]) {
     }
 }
 
+// A one-block project has two header slots, five leaves and the terminator.
+fn growth_control() -> bool {
+    project_create(b"Grow") == 0
+        && project_create(b"Tight") == 0
+        && (0..5).all(|i| put(format!("Tight/f{i}").as_bytes(), b"keep"))
+        && files_write(&[
+            (b"Grow/a", b"adjacent"),
+            (b"Grow/b", b"b"),
+            (b"Grow/c", b"c"),
+            (b"Grow/d", b"d"),
+            (b"Grow/e", b"e"),
+            (b"Grow/f", &[42; 513]),
+            (b"Grow/g", b"g"),
+            (b"Grow/h", b""),
+        ]) == 8
+        && get(b"Grow/a").as_deref() == Some(b"adjacent")
+        && get(b"Grow/f").as_deref() == Some(&[42; 513])
+        && get(b"Grow/h").as_deref() == Some(b"")
+}
+
+fn confined(mode: &[u8]) -> bool {
+    let req = [
+        2u32.to_le_bytes().as_slice(),
+        b"Probe\0",
+        mode,
+        b"\0/Grow\0",
+    ]
+    .concat();
+    let mut h = [0; 4];
+    if launch(&req, LAUNCH_CONFINE, &mut h) != 0 {
+        return false;
+    }
+    let status = wait(h[0]);
+    for handle in &h[..3] {
+        close(*handle);
+    }
+    status == 0
+}
+
+fn tight() -> bool {
+    // Only a two-block run and isolated singles remain. The payload fits,
+    // but the old directory cannot extend into its allocated neighbours.
+    confined(b"full")
+        && files_write(&[(b"Grow/i", b""), (b"Tight/new", &[7; 513])]) == E_IO
+        && read_file(b"Grow/i", FILE_MAX) == Err(E_NOENT)
+        && files_write(&[(b"Tight/new", &[7; 513])]) == E_IO
+        && read_file(b"Tight/new", FILE_MAX) == Err(E_NOENT)
+        && (0..5).all(|i| get(format!("Tight/f{i}").as_bytes()).as_deref() == Some(b"keep"))
+        && get(b"Grow/h").as_deref() == Some(b"")
+        && files_write(&[(b"Grow/h", b"ok")]) == 1
+        && get(b"Grow/h").as_deref() == Some(b"ok")
+        // Best fit consumes the last single for data, preserving the pair
+        // for growth. No single run can cover all three blocks.
+        && files_write(&[(b"Tight/new", b"fits")]) == 1
+        && get(b"Tight/new").as_deref() == Some(b"fits")
+        && get(b"Tight/f4").as_deref() == Some(b"keep")
+        && get(b"Grow/a").as_deref() == Some(b"adjacent")
+}
+
+fn drive_free() -> Option<u64> {
+    let mut totals = [0; 80];
+    if system_totals(&mut totals) != totals.len() as i64 {
+        return None;
+    }
+    Some(u64::from_le_bytes(totals[32..40].try_into().ok()?))
+}
+
+fn live_replacement() -> bool {
+    // Guard occupies the block after First, so its release needs a new
+    // queue node. The debug RAM kernel refuses just that first allocation.
+    if files_write(&[(b"First", b"ram"), (b"Guard", b"keep")]) != 2 {
+        return false;
+    }
+    let Some(before) = drive_free() else {
+        return false;
+    };
+    files_write(&[(b"First", b"lost")]) == E_IO
+        && get(b"First").as_deref() == Some(b"ram")
+        && get(b"Guard").as_deref() == Some(b"keep")
+        && drive_free() == Some(before)
+        && files_write(&[(b"First", b"retry")]) == 1
+        && get(b"First").as_deref() == Some(b"retry")
+        && get(b"Guard").as_deref() == Some(b"keep")
+        && drive_free() == Some(before)
+}
+
 fn main() -> u32 {
     let a: Vec<&[u8]> = args().collect();
-    if a.len() < 4 {
-        debug(b"ad10: needs <files size> <files crc> <tool size> <tool crc>");
+    if a.first() == Some(&b"malformed".as_slice()) {
+        let Some(before) = drive_free() else { return 1 };
+        let Ok(handle) = open(b"Tail/New", OPEN_WRITE) else {
+            return 1;
+        };
+        if write(handle, b"single") != 6 || close(handle) != E_IO || drive_free() != Some(before) {
+            return 1;
+        }
+        debug(b"ad10 single append refused");
+        if files_write(&[(b"Claim/Saved", b"change")]) == E_IO
+            && files_write(&[(b"Tail/New", b"first"), (b"Tail/More", b"second")]) == E_IO
+            && read_file(b"Tail/New", FILE_MAX) == Err(E_NOENT)
+            && read_file(b"Tail/More", FILE_MAX) == Err(E_NOENT)
+            && get(b"Tail/Keep").as_deref() == Some(b"safe")
+            && get(b"Claim/Saved").as_deref() == Some(b"saved")
+            && get(b"Claim/Next").as_deref() == Some(b"neighbor")
+            && files_write(&[(b"Good/Empty", b"")]) == 1
+            && get(b"Good/Empty").as_deref() == Some(b"")
+            && put(b"Good/Valid", &[7; 513])
+            && get(b"Good/Valid").as_deref() == Some(&[7; 513])
+            && get(b"Claim/Next").as_deref() == Some(b"neighbor")
+        {
+            debug(b"ad10 malformed ok");
+            return 0;
+        }
+        return 1;
+    }
+    if a.first() == Some(&b"abort".as_slice()) {
+        if files_write(&[(b"First", b"staged"), (b"Second", b"later")]) == E_IO
+            && read_file(b"First", FILE_MAX) == Err(E_NOENT)
+        {
+            debug(b"ad10 abort ok");
+            return 0;
+        }
+        return 1;
+    }
+    if a.first() == Some(&b"remount".as_slice()) {
+        if read_file(b"First", FILE_MAX) == Err(E_NOENT)
+            && files_write(&[(b"First", b"retry"), (b"Second", b"new")]) == 2
+            && get(b"First").as_deref() == Some(b"retry")
+            && get(b"Second").as_deref() == Some(b"new")
+        {
+            debug(b"ad10 remount ok");
+            return 0;
+        }
+        return 1;
+    }
+    if a.first() == Some(&b"Probe".as_slice()) {
+        let want = if a.get(1) == Some(&b"full".as_slice()) {
+            E_IO
+        } else {
+            1
+        };
+        return u32::from(
+            files_write(&[(b"Tight/x", b"x")]) != E_RIGHTS
+                || files_write(&[(b"Grow/b", b"probe")]) != want,
+        );
+    }
+    if a.first() == Some(&b"live".as_slice()) {
+        if live_replacement() {
+            debug(b"ad10 live replacement retry ok");
+            debug(b"ad10 live ok");
+        }
+        return 0;
+    }
+    if a.first() == Some(&b"budget".as_slice()) {
+        // DirNew writes the terminator (slot 10) even after reusing a
+        // deleted slot. Slot 3 needs another block, slot 8 shares it.
+        if files_write(&[(b"Grow/b", &[8; 77 * 512])]) != E_IO
+            || get(b"Grow/b").as_deref() != Some(b"probe")
+        {
+            debug(b"ad10 two directory blocks failed");
+            return 1;
+        }
+        // One directory and one bitmap block leave exactly 77 data slots.
+        if files_write(&[(b"Grow/g", &[8; 77 * 512])]) != 1
+            || get(b"Grow/g").as_deref() != Some(&[8; 77 * 512])
+        {
+            debug(b"ad10 exact fit failed");
+            return 1;
+        }
+        debug(b"ad10 exact fit ok");
+        if files_write(&[(b"Grow/g", &[9; 78 * 512])]) == E_IO
+            && get(b"Grow/g").as_deref() == Some(&[8; 77 * 512])
+            && get(b"Grow/a").as_deref() == Some(b"adjacent")
+            && files_write(&[(b"Grow/g", b"next")]) == 1
+            && get(b"Grow/g").as_deref() == Some(b"next")
+        {
+            debug(b"ad10 budget ok");
+        }
+        return 0;
+    }
+    if a.first() == Some(&b"tight".as_slice()) {
+        if tight() {
+            debug(b"ad10 tight ok");
+            return 0;
+        }
+        return 1;
+    }
+    if a.len() < 6 {
+        debug(b"ad10: needs sizes and CRCs of files, tool and probe");
         return 1;
     }
     let mut ok = project_create(b"Pkg") == 0;
@@ -439,5 +624,13 @@ fn main() -> u32 {
     close(h[2]);
     close(h[3]);
     debug(format!("shell exit {status}").as_bytes());
+    if growth_control()
+        && project_create(b"Pkg") == 0
+        && install(b"Probe", 4, a[4], a[5])
+        && confined(b"room")
+        && get(b"Grow/b").as_deref() == Some(b"probe")
+    {
+        debug(b"ad10 growth ok");
+    }
     0
 }

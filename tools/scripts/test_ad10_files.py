@@ -1,34 +1,46 @@
-"""The AD10 file commands, issue #46 (docs/AD10-Files-Contract.md), in one modern-profile boot of
+"""The AD10 file commands, issue #46 (docs/AD10-Files-Contract.md), in modern-profile boots of
 the debug kernel under QEMU on an NVMe disk image, typed into the AD9 shell.
 
 Usage: py -I tools/scripts/test_ad10_files.py
 
-1. Makes target/ad10files/disk.img (256 MiB) and installs onto it with a compatibility boot of a
+1. Makes target/ad10files/disk.img (512 MiB) and installs onto it with a compatibility boot of a
    KERNEL_NVME=qemu kernel, as test_ad7_services.py does.
 2. Builds the session tools/fixtures/ad10/sup.rs, the shell tools/apps/shell.rs, the file
    commands tools/apps/files.rs and the AD9 command image tools/fixtures/ad9/tool.rs with rustc
    for x86_64-unknown-none (D15). Modern/Run.TXT lists them in that order, the session with the
    sizes and CRC-32 of the last two, which it installs: pwd, ls, find, cp, mv, rm and mkdir, and
-   the tool as args and cat.
+   the tool as args and cat. A second entry for the session supplies the confined probe.
 3. Boots the modern profile under TOS_QEMU_ARGS_BASE (default "-accel whpx -cpu host"). The
    session makes the tree (400 files in eight projects for the large traversals), checks the
    refusals of calls 32 and 33, types its script into the shell and logs `[NN] line|out|err`.
    The test compares that log with EXPECT line by line, needs the session's checks, `shell
    exit 0`, the kernel's counts equal at the start and the end with no file, handle, channel or
-   queued byte left, and no halt or fault dump.
+   queued byte left, and no halt or fault dump. It also grows a directory with call 40.
+4. Checks first write, failed replacement and retry on live RAM. Shortens the journal, then constrains the disposable
+   bitmap on a separate boot to check both refusals and continued writes.
+5. Exercises malformed directory and bitmap metadata and a failed staged root move
+   followed by a clean remount on separate synthetic journaled images.
 A CPU without SMEP, SMAP, NX or syscall is reported as "not run" (exit 2). Exit 1 on failure.
 Needs TOS_TREE or extracted/TempleOS, QEMU and rustc with the x86_64-unknown-none target.
 """
 import os
+from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import sys
+import uuid
 import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
+import check_install  # noqa: E402
 import mkimage  # noqa: E402
+import mkrelease  # noqa: E402
+import mksdk  # noqa: E402
+import mknvme_fixture as nvme  # noqa: E402
+import redsea_mkiso  # noqa: E402
 import run_kernel  # noqa: E402
 import test_ad6_memory as ad6  # noqa: E402
 import test_ad7_services as ad7  # noqa: E402
@@ -165,17 +177,22 @@ def build():
     return [open(os.path.join(OUT, e), 'rb').read() for e in ('Files.ELF', 'Tool.ELF')]
 
 
-def boot(base, files, tool):
+def boot(base, files, tool, mode=None, disk=DISK):
     for k in ('KERNEL_AHCI', 'KERNEL_NVME_FAULT', 'KERNEL_INSTALL_FAULT', 'KERNEL_JOURNAL_FAULT', 'KERNEL_USB',
               'KERNEL_AD5'):
         os.environ.pop(k, None)
     os.environ['KERNEL_NVME'] = 'qemu'
-    os.environ['TOS_QEMU_ARGS'] = f'{base} -drive file={DISK},format=raw,if=none,id=nv0 -device nvme,serial=ad10f0,drive=nv0'
-    return run_kernel.run(keys=None, timeout=480, image=image(files, tool), boot_profile=b'modern',
+    if mode is None:
+        # live() reuses this EFI binary. The fault only applies to RAM C.
+        os.environ['KERNEL_JOURNAL_FAULT'] = 'files-ram'
+    if mode == 'abort':
+        os.environ['KERNEL_JOURNAL_FAULT'] = 'files-root'
+    os.environ['TOS_QEMU_ARGS'] = f'{base} -drive file={disk},format=raw,if=none,id=nv0 -device nvme,serial=ad10f0,drive=nv0'
+    return run_kernel.run(keys=None, timeout=480, image=image(files, tool, mode), boot_profile=b'modern',
                           ready=('modern', 1))
 
 
-def image(files, tool):
+def image(files, tool, mode):
     """The boot image: the tree, the patches and /Modern with the images and Run.TXT, whose first
     line gives the session the sizes and CRC-32 of the file commands and the tool."""
     tree = os.environ.get('TOS_TREE') or os.path.join(ROOT, 'extracted/TempleOS')
@@ -184,13 +201,136 @@ def image(files, tool):
     os.makedirs(os.path.join(over, 'Modern'))
     for elf, _ in IMAGES:
         shutil.copyfile(os.path.join(OUT, elf), os.path.join(over, 'Modern', elf))
-    args = f'{len(files)} {zlib.crc32(files):08x} {len(tool)} {zlib.crc32(tool):08x}'
+    sup = Path(OUT, IMAGES[0][0]).read_bytes()
+    args = mode or ' '.join(f'{len(data)} {zlib.crc32(data):08x}' for data in (files, tool, sup))
     with open(os.path.join(over, 'Modern', 'Run.TXT'), 'w', newline='\n') as f:
         f.write(f'/Modern/{IMAGES[0][0]} {args}\n' + ''.join(f'/Modern/{e}\n' for e, _ in IMAGES[1:]))
+        f.write(f'/Modern/{IMAGES[0][0]}\n')  # image 4 for the confined probe
     path = os.path.join(OUT, 'TempleOS.IMG')
     with open(path, 'wb') as f:
         f.write(mkimage.build_image([tree, os.path.join(ROOT, 'patches'), over]))
     return path
+
+
+def live(base, files, tool):
+    """Boot the same supervisor through Try Eve on disposable AD27 media."""
+    esp = Path(ad7.latest_run(), 'esp')
+    ram = image(files, tool, 'live')
+    tree = {
+        b'EFI        ': {
+            b'BOOT       ': {b'BOOTX64 EFI': (esp / 'EFI/TOS/SELECT.EFI').read_bytes()},
+            b'TOS        ': {b'KERNEL  EFI': (esp / 'EFI/BOOT/BOOTX64.EFI').read_bytes(),
+                             b'PROFILE TXT': b'modern\n'},
+        },
+        b'TEMPLEOSIMG': Path(ram).read_bytes(),
+    }
+    with Path(OUT, 'live.img').open('wb') as f:
+        mkrelease.write_disk(f, tree)
+    os.environ['TOS_QEMU_ARGS'] = (base + ' -drive file=target/ad10files/live.img,format=raw,if=none,id=src,snapshot=on'
+                                   ' -device ide-hd,drive=src,bootindex=0')
+    return run_kernel.run(timeout=150, esp=False, image=ram, ready=('select', 0),
+                          keys='\x05select: waiting for A, E or I\ne')
+
+
+def budget(base, files, tool):
+    """Temporarily shorten the installed journal to 79 home blocks."""
+    path = Path(ROOT, DISK)
+    blocks = path.stat().st_size // 512
+    with path.open('r+b') as f:
+        _, start, _ = check_install.parts_ok(f, blocks)[-1]
+        entries = bytearray(check_install.read_blocks(f, 2, 32))
+        struct.pack_into('<Q', entries, 5 * 128 + 40, start + 81)
+        guid = check_install.read_blocks(f, 1, 1)[56:72]
+        tables = mksdk.gpt_tables(blocks, guid, entries)
+        saved = {at: check_install.read_blocks(f, at, len(data) // 512) for at, data in tables.items()}
+        for at, data in tables.items():
+            f.seek(at * 512)
+            f.write(data)
+    try:
+        return boot(base, files, tool, 'budget')
+    finally:
+        with path.open('r+b') as f:
+            for at, data in saved.items():
+                f.seek(at * 512)
+                f.write(data)
+
+
+def synthetic_disk(name, volume):
+    """One RedSea partition and a fresh 128-block journal on a test image."""
+    start = mksdk.START
+    journal = start + len(volume) // 512
+    parts = [(start, journal - 1), (journal, journal + 127)]
+    entries = bytearray(mksdk.gpt(nvme.BLOCKS, parts)[2])
+    entries[128:144] = uuid.UUID(check_install.JOURNAL_TYPE).bytes_le
+    disk = f'target/ad10files/{name}.img'
+    with open(nvme.image_path(Path(ROOT, disk)), 'wb') as f:
+        for block, data in mksdk.gpt_tables(nvme.BLOCKS, mksdk.DISK_GUID, entries).items():
+            f.seek(block * 512)
+            f.write(data)
+        f.seek(start * 512)
+        f.write(volume)
+    return disk
+
+
+def integrity_cases(base, files, tool, fails):
+    def check(disk, mode, *markers):
+        log = boot(base, files, tool, mode, disk)
+        Path(OUT, mode + '.log').write_text(log, newline='\n')
+        for marker in ('journal: partition 1', f'proc 1: ad10 {mode} ok', 'modern: every process has ended', *markers):
+            if marker not in log:
+                fails.append(f'{mode}: missing {marker}')
+
+    tree = [('Modern', [('Files', [('Claim', [('Saved', b'saved'), ('Next', b'neighbor')]),
+                                  ('Tail', [('Keep', b'safe')]), ('Good', [])])])]
+    raw, root = redsea_mkiso.build_volume(tree, mksdk.START, 8192)
+    volume = bytearray(raw)
+
+    def slot(clus, i):
+        return (clus - mksdk.START) * 512 + i * 64
+
+    def child(clus, i):
+        return struct.unpack_from('<q', volume, slot(clus, i) + 40)[0]
+
+    folder = child(child(root, 2), 2)
+    neighbor = child(child(folder, 2), 3)
+    bitmap, = struct.unpack_from('<q', volume, 32)
+    bit = neighbor - mksdk.START - bitmap
+    volume[512 + bit // 8] &= ~(1 << (bit % 8))
+    # Tail slot 3 is the terminator. A new leaf must not expose slot 4.
+    volume[slot(child(folder, 3), 4) + 2] = ord('x')
+    check(synthetic_disk('malformed', volume), 'malformed', 'ad10 single append refused')
+
+    # Five leaves put the terminator in the last slot. Keep occupies the
+    # adjacent block, forcing a change of root when Modern is first created.
+    tree = [('Keep', b'committed')] + [(f'Item{i}', b'') for i in range(4)]
+    volume, _ = redsea_mkiso.build_volume(tree, mksdk.START, 8192)
+    disk = synthetic_disk('root', volume)
+    check(disk, 'abort', 'journal: fault files-root after staged root relocation',
+          'drive read-only for this boot', 'journal: committed root readable after abort')
+    with Path(ROOT, disk).open('rb') as f:
+        f.seek(mksdk.START * 512)
+        if f.read(len(volume)) != volume or f.read(512) != bytes(512):
+            fails.append('aborted relocation changed the volume or journal header')
+    check(disk, 'remount')
+
+
+def constrain():
+    """Leave a pair and two singles inside a previously unused tail byte."""
+    path = os.path.join(ROOT, DISK)
+    with open(path, 'r+b') as f:
+        (_, start, end), (_, journal, _) = check_install.parts_ok(f, os.path.getsize(path) // 512)[-2:]
+        header = check_install.read_blocks(f, start, 1)
+        offset, blocks, _, bitmap = struct.unpack_from('<qqqq', header, 8)
+        if (offset, blocks) != (start, end - start + 1) or not 0 < bitmap < blocks:
+            raise ValueError('unexpected RedSea geometry')
+        at = (blocks - bitmap) // 8 - 2
+        bits = check_install.read_blocks(f, start + 1, bitmap)
+        if bits[at] or check_install.journal_header(f, journal) != bytes(512):
+            raise ValueError('expected unused tail and clear journal')
+        mask = bytearray([255]) * len(bits)
+        mask[at] = 0b10101001
+        f.seek((start + 1) * 512)
+        f.write(mask)
 
 
 def transcript(log):
@@ -258,6 +398,21 @@ def main():
         print(f'  $ {sent[i]}')
         for kind, text in steps.get(i, []):
             print(f'    {kind}: {text}')
+    if 'proc 1: ad10 growth ok' not in log:
+        fails.append('directory growth control failed')
+    if not fails:
+        for mode, run, marker in [('live', live, 'modern: live RAM drive C'), ('budget', budget, 'journal: partition 5')]:
+            result = run(base, files, tool)
+            Path(OUT, mode + '.log').write_text(result, newline='\n')
+            if marker not in result or f'proc 1: ad10 {mode} ok' not in result:
+                fails.append(f'{mode} control failed')
+        constrain()
+        tight = boot(base, files, tool, 'tight')
+        with open(os.path.join(OUT, 'tight.log'), 'w', newline='\n') as f:
+            f.write(tight)
+        if 'proc 1: ad10 tight ok' not in tight or 'modern: every process has ended' not in tight:
+            fails.append('capacity refusal or subsequent write failed')
+        integrity_cases(base, files, tool, fails)
     for f in fails:
         print('FAIL', f)
     print('test_ad10_files:', 'FAIL' if fails else 'ok')

@@ -25,12 +25,12 @@ fn devs() -> &'static mut [Option<(*mut CBlkDev, Journal)>] {
 /// commit header is flushed (`commit`), or after the first run of home blocks is written
 /// and flushed (`home`); or its first write request fails as a device error would, before
 /// anything reaches the disk, and the machine keeps running (`io`).
-const FAULT: Option<&str> = if cfg!(debug_assertions) {
+pub(crate) const FAULT: Option<&str> = if cfg!(debug_assertions) {
     option_env!("KERNEL_JOURNAL_FAULT")
 } else {
     None
 };
-const FAULTS: [&str; 7] = [
+const FAULTS: [&str; 9] = [
     "data",
     "commit",
     "home",
@@ -38,6 +38,8 @@ const FAULTS: [&str; 7] = [
     "shot-read",
     "shot-home",
     "shot-replay",
+    "files-root",
+    "files-ram",
 ];
 
 // An unknown `KERNEL_JOURNAL_FAULT` fails a debug build instead of injecting nothing.
@@ -311,11 +313,16 @@ pub fn commit() -> Result<(), Throw> {
 
 /// A local install and its checkpoint must fit one journal transaction.
 pub fn begin_install(bd: *mut CBlkDev, required: usize) -> bool {
+    reserve_files(bd, required) == Some(true)
+}
+
+/// Call 40 also works on live RAM, where there is no journal to reserve.
+pub(crate) fn reserve_files(bd: *mut CBlkDev, required: usize) -> Option<bool> {
     devs()
         .iter_mut()
         .flatten()
         .find(|(d, _)| *d == bd)
-        .is_some_and(|(_, j)| j.begin_single(required))
+        .map(|(_, j)| j.begin_single(required))
 }
 
 pub enum Install {
