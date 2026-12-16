@@ -350,10 +350,10 @@ impl App {
 
     /// A child is live only inside this call. Never act on a reply after a failed close.
     fn modal(&mut self, title: &[u8], d: Dialog) -> Reply {
-        self.try_modal(title, d).unwrap_or(Reply::Cancel)
+        self.try_modal(title, d, false).unwrap_or(Reply::Cancel)
     }
 
-    fn try_modal(&mut self, title: &[u8], mut d: Dialog) -> Option<Reply> {
+    fn try_modal(&mut self, title: &[u8], mut d: Dialog, notice: bool) -> Option<Reply> {
         self.pointer(0, 0, 0);
         self.active = false;
         self.draw();
@@ -370,7 +370,7 @@ impl App {
             self.say(&[b"cannot open dialog"]);
             return None;
         };
-        let result = self.run_dialog(child, title, &mut d);
+        let result = self.run_dialog(child, title, &mut d, notice);
         let closed = close(child);
         if closed != 0 || result.is_err() {
             self.say(&[b"dialog unavailable"]);
@@ -379,12 +379,19 @@ impl App {
         result.ok()
     }
 
-    fn run_dialog(&mut self, child: u64, title: &[u8], d: &mut Dialog) -> Result<Reply, i64> {
+    fn run_dialog(
+        &mut self,
+        child: u64,
+        title: &[u8],
+        d: &mut Dialog,
+        notice: bool,
+    ) -> Result<Reply, i64> {
         if window_title(child, title) < 0 {
             return Err(E_BADHANDLE);
         }
         let mut px = Vec::new();
         let mut rejected_size = false;
+        let mut presented = false;
         loop {
             // Drain pre-modal parent input. Preserve geometry and focus, never replay a close.
             let mut repaint = false;
@@ -406,12 +413,18 @@ impl App {
             // events in order before sizing the frame, including repeated resizes.
             while let Some(ev) = window_event(child)? {
                 self.service_deadline();
+                // Never acknowledge a notice with input queued before its
+                // first frame or while the current size has no valid frame.
+                if notice && !presented && matches!(ev[0], EV_KEY | EV_POINTER | EV_CLOSE) {
+                    continue;
+                }
                 let reply = match ev[0] {
                     EV_KEY => d.key(ev[1], ev[2]),
                     EV_POINTER => d.pointer(ev[1] as i32 as i64, ev[2] as i32 as i64, ev[3]),
                     EV_CLOSE => Some(Reply::Cancel),
                     EV_RESIZE => {
                         d.layout(ev[1] as i64, ev[2] as i64);
+                        presented = false;
                         rejected_size = false;
                         None
                     }
@@ -440,11 +453,13 @@ impl App {
                 // A shrink can race the draw itself. Retry only if the next
                 // drain actually delivers a resize. Never wait on a bad frame.
                 rejected_size = true;
+                presented = false;
                 continue;
             }
             if drawn < 0 {
                 return Err(drawn);
             }
+            presented = true;
             let handles = [child, self.h];
             let r = if let Some(ms) = self.service_deadline() {
                 let ready = wait_timeout(&handles, ms);
@@ -790,7 +805,9 @@ impl App {
                 self.autosave();
             }
             Err(E_EXIST) => self.block_draft(Cleanup::Directory),
-            Err(_) => self.block_draft(Cleanup::Failed),
+            // A temporary read failure is not evidence of a competing
+            // writer. Keep the old bytes for the next conditional write.
+            Err(_) => self.say(&[b"draft check unavailable; will retry"]),
         }
     }
 
@@ -891,7 +908,7 @@ impl App {
             match self.read_draft() {
                 Ok(None) => {}
                 Ok(Some(_)) => {
-                    self.slot = Slot::Held;
+                    self.slot = Slot::Blocked(Cleanup::Kept);
                     self.update_title();
                     self.say(&[
                         b"draft of ",
@@ -965,6 +982,7 @@ impl App {
             .try_modal(
                 b"Draft cleanup",
                 Dialog::new(DialogKind::Message, notice.to_vec(), Vec::new()),
+                true,
             )
             .is_none()
         {

@@ -244,6 +244,19 @@ fn fill() -> Option<usize> {
     Some(n)
 }
 
+/// Hold every file slot until the host sees the idle draft check fail.
+fn busy_files() -> bool {
+    let mut slots = Vec::new();
+    for _ in 0..16 {
+        let Ok(h) = open(b"w/a.txt", OPEN_READ) else {
+            return false;
+        };
+        slots.push(h);
+    }
+    debug(b"file slots full");
+    signal() && slots.into_iter().all(|h| close(h) == 0)
+}
+
 /// The recovery scenario (GUI71): drafts written by autosave, a crash, an external change, a
 /// restore and save, a refused save over an external change, discard and keep, and a draft
 /// refused on a full drive while the saved file stays intact.
@@ -665,6 +678,61 @@ fn recover() -> u32 {
     verdict(
         b"edit.recover.unchecked",
         ended && draft() == oversized && get(b"w/r.txt") == b"xyzabcQ",
+    );
+    // Save directly before the idle check, then edit again. The competing
+    // draft must survive both Discard on close and Save on navigation.
+    if remove(name) != 0 {
+        return 1;
+    }
+    let Some(p) = edit(b"r.txt") else { return 1 };
+    if !signal() || !put(name, &d) {
+        return 1;
+    }
+    debug(b"direct close competitor");
+    let ended = wait(p) == 0;
+    close(p);
+    verdict(
+        b"edit.recover.direct_close",
+        ended && draft() == d && get(b"w/r.txt") == b"axyzabcQ",
+    );
+    if remove(name) != 0 {
+        return 1;
+    }
+    let Some(p) = edit(b"r.txt") else { return 1 };
+    if !signal() || !put(name, &again) {
+        return 1;
+    }
+    debug(b"direct open competitor");
+    let ended = wait(p) == 0;
+    close(p);
+    verdict(
+        b"edit.recover.direct_open",
+        ended && draft() == again && get(b"w/r.txt") == b"bcaxyzabcQ" && get(b"w/a.txt") == A,
+    );
+    if remove(name) != 0 {
+        return 1;
+    }
+    let Some(p) = edit(b"r.txt") else { return 1 };
+    if !signal() || !busy_files() {
+        return 1;
+    }
+    debug(b"retry owned");
+    if !signal() {
+        return 1;
+    }
+    verdict(
+        b"edit.recover.idle_retry",
+        draft().ends_with(b"\nxybcaxyzabcQ"),
+    );
+    if !busy_files() || !put(name, &d) {
+        return 1;
+    }
+    debug(b"retry competing");
+    let ended = wait(p) == 0;
+    close(p);
+    verdict(
+        b"edit.recover.idle_competing",
+        ended && draft() == d && get(b"w/r.txt") == b"bcaxyzabcQ",
     );
     verdict(
         b"edit.recover.cleanup",

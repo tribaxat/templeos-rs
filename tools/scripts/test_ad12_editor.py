@@ -352,7 +352,8 @@ def recover(img, display, size):
     shots = {part: os.path.join(OUT, f'{size[0]}x{size[1]}-recover-{part}.ppm')
              for part in ('prompt', 'changed', 'held', 'full', 'refused', 'again', 'missing', 'modal',
                           'empty', 'blocked', 'stale', 'conflict', 'competing', 'cleanup', 'close', 'open',
-                          'early-close', 'early-open', 'folder', 'unchecked')}
+                          'early-close', 'early-open', 'folder', 'unchecked',
+                          'direct-close', 'direct-open', 'idle-retry')}
     for path in shots.values():
         if os.path.exists(path):
             os.remove(path)
@@ -439,6 +440,7 @@ def recover(img, display, size):
         dump('stale'), key('esc'),
         see('proc 16: draft found /w/r.txt'), PAUSE, go, see('proc 1: competing discard'),
         keys('shift-tab', 'ret'), see('proc 16: draft of /w/r.txt changed meanwhile'), key('esc'),
+        see('proc 16: Competing draft kept.'), PAUSE, key('ret'), see('proc 16: bye'),
         see('proc 17: draft found /w/r.txt'), PAUSE, keys('shift-tab', 'shift-tab', 'ret'),
         see('proc 17: restored draft of /w/r.txt'), go, see('proc 1: competing draft'),
         'z', see('proc 17: draft of /w/r.txt changed elsewhere'), dump('competing'),
@@ -448,6 +450,7 @@ def recover(img, display, size):
         see('proc 18: restored draft of /w/r.txt'), key('ctrl-s'), see('proc 18: external change /w/r.txt'),
         PAUSE, go, see('proc 1: competing cleanup'), keys('tab', 'ret'),
         see('proc 18: saved /w/r.txt 1 byte; competing draft kept'), dump('cleanup'), key('esc'),
+        see('proc 18: Competing draft kept.'), PAUSE, key('ret'), see('proc 18: bye'),
         # The host types immediately after removal, before the ten-second idle check.
         see('proc 19: open /w/r.txt'), 'a', see('proc 19: draft /w/r.txt'), go,
         see('proc 1: removed before typing'), 'b', see('proc 19: draft missing; retry create'),
@@ -478,6 +481,24 @@ def recover(img, display, size):
         see('proc 1: oversized occupant'), 'y', see('proc 24: cannot check draft; autosave off'),
         key('esc'), see('proc 24: unsaved /w/r.txt'), PAUSE, keys('shift-tab', 'ret'),
         see('proc 24: Could not remove the draft.'), dump('unchecked'), key('ret'), see('proc 24: bye'),
+        see('proc 25: open /w/r.txt'), 'a', see('proc 25: draft /w/r.txt'), go,
+        see('proc 1: direct close competitor'), key('ctrl-s'),
+        see('proc 25: saved /w/r.txt 8 bytes; competing draft kept'), 'z', key('esc'),
+        see('proc 25: unsaved /w/r.txt'), PAUSE, keys('shift-tab', 'ret'),
+        see('proc 25: Competing draft kept.'), dump('direct-close'), key('ret'), see('proc 25: bye'),
+        see('proc 26: open /w/r.txt'), 'b', see('proc 26: draft /w/r.txt'), go,
+        see('proc 1: direct open competitor'), key('ctrl-s'),
+        see('proc 26: saved /w/r.txt 9 bytes; competing draft kept'), 'c',
+        key('ctrl-o'), PAUSE, key('tab'), 'a.txt\n', see('proc 26: unsaved /w/r.txt'),
+        PAUSE, keys('tab', 'ret'), see('proc 26: File saved. Competing draft kept.'), dump('direct-open'),
+        key('ret'), see('proc 26: open /w/a.txt'), key('esc'),
+        see('proc 27: open /w/r.txt'), 'x', see('proc 27: draft /w/r.txt'), go,
+        see('proc 1: file slots full'), see('proc 27: draft check unavailable; will retry'),
+        dump('idle-retry'), go, see('proc 1: retry owned'), 'y', see('proc 27: draft /w/r.txt'), go,
+        see('proc 1: file slots full'), see('proc 27: draft check unavailable; will retry'),
+        go, see('proc 1: retry competing'), 'z', see('proc 27: draft of /w/r.txt changed elsewhere'),
+        key('esc'), see('proc 27: unsaved /w/r.txt'), PAUSE, keys('shift-tab', 'ret'),
+        see('proc 27: Competing draft kept.'), PAUSE, key('ret'), see('proc 27: bye'),
         see('proc 1: recover done'), mon('quit'),
     ])
     log = run_kernel.run(timeout=600, keys=actions, ready=('recover', 1), image=img,
@@ -491,13 +512,14 @@ def recover(img, display, size):
               'refused', 'retry', 'saved', 'again', 'missing', 'missing_again', 'created',
               'modal', 'empty_cancel', 'empty_saved', 'stale', 'save_race', 'discard_race',
               'draft_race', 'create_race', 'cleanup_race', 'busy_missing', 'missing_cleanup',
-              'close_kept', 'open_kept', 'early_open', 'folder_discard', 'folder_typing', 'unchecked', 'cleanup')
+              'close_kept', 'open_kept', 'early_open', 'folder_discard', 'folder_typing', 'unchecked',
+              'direct_close', 'direct_open', 'idle_retry', 'idle_competing', 'cleanup')
              if f'test\tedit.recover.{c}\tpass' not in log]
     # Only the genuinely absent name gets a retry. Reoccupation before
     # typing keeps the competing bytes and the status must say so.
     if log.count('draft missing; retry create') != 1 or 'proc 19: saved /w/r.txt 3 bytes;' in log:
         fails.append('recover: unexpected create retry or missing draft reported as cleanup failure')
-    if log.count('title Draft cleanup') != 7:
+    if log.count('title Draft cleanup') != 12:
         fails.append('recover: expected cleanup notices before close and navigation')
     # Drafts only while the text is unsaved; the kept one and a full drive are never written over.
     if (log.count('proc 5: draft /w/') or log.count('proc 6: draft /w/')
