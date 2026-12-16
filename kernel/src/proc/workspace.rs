@@ -444,11 +444,13 @@ pub(super) fn refresh_apps() {
             ok = dirs;
             app::catalogue(&mut ok, |n| installed(n).is_ok())
         });
+    // A failed scan or an overflowing catalogue is no proof of removal (GUI56).
+    let listed = snapshot.is_ok();
     // SAFETY: As for proc::state, no interrupt handler or other core accesses this
     // snapshot, and app_list never holds a reference across a process switch.
     unsafe { CATALOGUE = snapshot };
     // Only the display list is filtered. The snapshot above still includes Tasks.
-    super::window::set_apps(ok, product_session());
+    super::window::set_apps(ok, product_session(), listed);
 }
 
 /// `app_install(project, len, index)`, the supervisor only: installs image `index` of

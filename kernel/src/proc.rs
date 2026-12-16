@@ -215,6 +215,8 @@ struct Proc {
     /// `procs::GRANT_END`.
     may_end: bool,
     may_write_settings: bool,
+    /// Started from an installed application (AD8), so its windows carry its pin's name (GUI56).
+    installed: bool,
 }
 
 impl Proc {
@@ -573,6 +575,11 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
     }
     window::apply_settings(&s, false);
     state().settings = s;
+    // GUI56: pins and recent projects; a missing or invalid file gives none.
+    let mut panel = klib::pins::Panel::default();
+    panel.load_pins(&read_file(klib::pins::PINS, settings::FILE_MAX).unwrap_or_default());
+    panel.load_recent(&read_file(klib::pins::RECENT, settings::FILE_MAX).unwrap_or_default());
+    window::set_panel(panel);
     let k = state();
     match load(k, 0, None, 0, [0; 4], vm::PROC_FRAMES) {
         Ok(p) => {
@@ -713,6 +720,7 @@ fn new_proc(
         ms: 0,
         may_end: slot == 0, // the supervisor's slot, also after a restart (GUI24)
         may_write_settings: false,
+        installed: false,
     }))
 }
 
@@ -741,6 +749,7 @@ fn load(
 ) -> Result<Box<Proc>, i64> {
     let mut made = Err(E_LIMIT);
     let (top, pid) = (k.load_top, k.next_pid);
+    let installed = app.is_some();
     let (img, label) = match app {
         Some(img) => (img, String::from("an installed app")),
         None => (&mut k.images[index], format!("image {index}")),
@@ -752,6 +761,9 @@ fn load(
             made = new_proc(pid, slot, img, &label, handles, bound)
         })
     };
+    if let Ok(p) = &mut made {
+        p.installed = installed;
+    }
     if slot == 0
         && let Ok(p) = &made
     {

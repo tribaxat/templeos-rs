@@ -7,6 +7,10 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-16 13:38:30 | [2026-12-16-133830-gui56-pins-third640.png](2026-12-16-133830-gui56-pins-third640.png) | 03e243f99876 | `target/gui56/third640.ppm` | #564 640x480 third boot: only Edit's pin returns after Pad's removal and the cleared history |
+| 2026-12-16 13:22:20 | [2026-12-16-132220-gui56-pins-cleared2.png](2026-12-16-132220-gui56-pins-cleared2.png) | 75cc17c4dcd6 | `target/gui56/cleared2.ppm` | #564 scale 2: Pad removed leaves no pin; recent projects cleared |
+| 2026-12-16 13:22:16 | [2026-12-16-132216-gui56-pins-pins2.png](2026-12-16-132216-gui56-pins-pins2.png) | ecc98d086dff | `target/gui56/pins2.ppm` | #564 scale 2 after reboot: pins Pad and Edit restored as launch buttons before the supervisor's task |
+| 2026-12-16 13:21:48 | [2026-12-16-132148-gui56-pins-tip1.png](2026-12-16-132148-gui56-pins-tip1.png) | 5a323791434d | `target/gui56/tip1.ppm` | #564 scale 1: Pad pinned left of Edit's task, the focused task's full-title tip, attention bar on the supervisor's task |
 | 2026-12-16 12:47:07 | [2026-12-16-124707-gui55-keylist2.png](2026-12-16-124707-gui55-keylist2.png) | 753261d3185d | `target/gui55/keylist2.ppm` | #563 Settings Shortcuts page after a refused Ctrl+C or Reset all, and the key list with the keys as set, scales 1 and 2 |
 | 2026-12-16 12:47:04 | [2026-12-16-124704-gui55-shortcuts2.png](2026-12-16-124704-gui55-shortcuts2.png) | 3aadb8e9eda3 | `target/gui55/shortcuts2.ppm` | #563 Settings Shortcuts page after a refused Ctrl+C or Reset all, and the key list with the keys as set, scales 1 and 2 |
 | 2026-12-16 12:46:34 | [2026-12-16-124634-gui55-keylist1.png](2026-12-16-124634-gui55-keylist1.png) | 2af08ab3734a | `target/gui55/keylist1.ppm` | #563 Settings Shortcuts page after a refused Ctrl+C or Reset all, and the key list with the keys as set, scales 1 and 2 |

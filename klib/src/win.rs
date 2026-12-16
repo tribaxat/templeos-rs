@@ -12,6 +12,7 @@ use crate::date::Calendar;
 use crate::display::{self, Area, Surface};
 use crate::kbd::{Glyph, Layout};
 use crate::look::{self, Face, LINE, Look};
+use crate::pins::{self, Panel};
 use crate::sys::{E_EXIST, E_INVAL, E_LIMIT, WS_CHILD, WS_MENU, WS_MODAL};
 use crate::ui::{self, Canvas, List, Rect};
 use alloc::collections::VecDeque;
@@ -392,6 +393,60 @@ impl Tasks {
     }
 }
 
+/// A task area entry (GUI56): a pinned application without a window, by its place among the
+/// pins, or a top-level window, by its slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Item {
+    Pin(usize),
+    Task(usize),
+}
+
+/// What a context menu row does (GUI56).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Do {
+    Open,
+    Pin,
+    Unpin,
+    Left,
+    Right,
+    Close,
+    ClearRecent,
+}
+
+impl Do {
+    fn label(self) -> &'static [u8] {
+        match self {
+            Do::Open => b"Open",
+            Do::Pin => b"Pin to panel",
+            Do::Unpin => b"Unpin",
+            Do::Left => b"Move left",
+            Do::Right => b"Move right",
+            Do::Close => b"Close window",
+            Do::ClearRecent => b"Clear recent",
+        }
+    }
+}
+
+/// A context menu's subject: an application, the window it was opened on by id, the recent
+/// project's path, and the menu's left edge and rows.
+struct PanelMenu {
+    app: Vec<u8>,
+    window: Option<u32>,
+    recent: Option<Vec<u8>>,
+    x: i64,
+    acts: Vec<Do>,
+}
+
+/// A logical rectangle as x, y, width and height.
+type Box4 = (i64, i64, i64, i64);
+
+/// The bits of `Desk::store`: the pins and the recent projects wait to be saved.
+const STORE_PINS: u8 = 1;
+const STORE_RECENT: u8 = 2;
+
+/// The launcher row that clears the recent projects.
+const CLEAR_RECENT: &[u8] = b"Clear recent projects";
+
 /// Installed applications the launcher lists.
 pub const APPS_MAX: usize = 17;
 /// Launches waiting for the session to take them.
@@ -456,6 +511,8 @@ pub enum Chrome {
     Agent,
     /// The key list of Super+K (GUI23).
     Keys,
+    /// A task, pin or launcher row's context menu (GUI56).
+    Menu,
 }
 
 /// What a window's owner reads from its queue.
@@ -612,6 +669,8 @@ pub struct Window {
     close_at: Option<u64>,
     /// Marked not responding: the `Close` waited `HANG_MS`, and the frame shows it.
     hung: bool,
+    /// The installed application whose process owns it, for its pin (GUI56); empty when unknown.
+    app: Vec<u8>,
 }
 
 impl Window {
@@ -1096,6 +1155,16 @@ pub struct Desk {
     /// The global keys as set (GUI55), and the key list's first row shown.
     keys: Bindings,
     keys_top: usize,
+    /// The pins and recent projects (GUI56), the files to save (`STORE_PINS`, `STORE_RECENT`),
+    /// every installed application, the open context menu and its rows, the windows that
+    /// asked for attention by id, and the hover tip as last damaged.
+    panel: Panel,
+    store: u8,
+    installed: Option<Vec<Vec<u8>>>,
+    menu: Option<PanelMenu>,
+    menu_list: List,
+    attention: Vec<u32>,
+    tip_drawn: Option<(i64, i64, i64, i64)>,
 }
 
 /// Mouse motion scaled by a percentage (GUI37). The remainder of each axis carries to the
@@ -1157,6 +1226,13 @@ impl Desk {
             speed: Speed::new(100),
             keys: Bindings::default(),
             keys_top: 0,
+            panel: Panel::default(),
+            store: 0,
+            installed: None,
+            menu: None,
+            menu_list: List::new(launcher_list(0), Vec::new()),
+            attention: Vec::new(),
+            tip_drawn: None,
             usb_accent_source: 0,
             usb_owners: Default::default(),
             engaged: false,
@@ -1320,10 +1396,110 @@ impl Desk {
         apps.truncate(APPS_MAX);
         self.damage_shell();
         self.apps = apps;
-        self.launcher.r = launcher_list(self.apps.len());
-        self.launcher.set_items(self.apps.clone());
+        self.refresh_launcher();
         self.damage_shell();
         more
+    }
+
+    /// The launcher's rows: the applications, then the recent projects and, with any, the
+    /// row that clears them (GUI56).
+    fn refresh_launcher(&mut self) {
+        let mut rows = self.apps.clone();
+        for (a, p) in self.panel.recent() {
+            rows.push([&p[..], b" (", &a[..], b")"].concat());
+        }
+        if !self.panel.recent().is_empty() {
+            rows.push(CLEAR_RECENT.to_vec());
+        }
+        self.launcher.r = launcher_list(rows.len());
+        self.launcher.set_items(rows);
+    }
+
+    /// Every installed application, from a complete scan of drive C, Tasks included (GUI56).
+    /// Only such a list removes the pins and recent projects of applications not in it, even
+    /// when it is empty; the kernel never passes a failed or overflowing scan.
+    pub fn set_installed(&mut self, apps: &[Vec<u8>]) {
+        self.installed = Some(apps.to_vec());
+        self.prune();
+        self.refresh_launcher();
+        self.damage_shell();
+    }
+
+    /// Drops what the installed list no longer has and marks the files to save.
+    fn prune(&mut self) {
+        if let Some(installed) = &self.installed {
+            let (p, r) = self.panel.retain(installed);
+            self.store |= (u8::from(p) * STORE_PINS) | (u8::from(r) * STORE_RECENT);
+        }
+    }
+
+    /// Whether `app` was installed at the last complete scan.
+    fn is_installed(&self, app: &[u8]) -> bool {
+        self.installed
+            .as_ref()
+            .is_some_and(|i| i.iter().any(|a| a == app))
+    }
+
+    /// The pins and recent projects as the store gave them at start-up (GUI56); those of
+    /// applications no longer installed go, and that is saved.
+    pub fn set_panel(&mut self, panel: Panel) {
+        self.damage_shell();
+        self.panel = panel;
+        self.prune();
+        self.refresh_launcher();
+        self.damage_shell();
+    }
+
+    pub fn panel(&self) -> &Panel {
+        &self.panel
+    }
+
+    /// The next store file to write and its bytes, once per change: the kernel writes it.
+    pub fn take_store(&mut self) -> Option<(&'static [u8], Vec<u8>)> {
+        if self.store & STORE_PINS != 0 {
+            self.store &= !STORE_PINS;
+            return Some((pins::PINS, self.panel.encode_pins()));
+        }
+        if self.store & STORE_RECENT != 0 {
+            self.store &= !STORE_RECENT;
+            return Some((pins::RECENT, self.panel.encode_recent()));
+        }
+        None
+    }
+
+    /// Names the application of `slot`'s process, which its pin matches (GUI56).
+    pub fn set_app(&mut self, slot: usize, app: &[u8]) {
+        if let Some(w) = self.wins.get_mut(slot).and_then(Option::as_mut)
+            && crate::app::name(app).is_ok()
+        {
+            w.app = app.to_vec();
+            self.damage_shell();
+        }
+    }
+
+    /// `owner` asked for the user's attention, by a notification: its windows without the
+    /// focus are marked on their task buttons until they take it (GUI56).
+    pub fn attention(&mut self, owner: u32) {
+        let focused = self.focus.map(|s| self.root(s));
+        let ids: Vec<u32> = self
+            .mru()
+            .filter(|&s| Some(s) != focused)
+            .filter_map(|s| self.window(s).filter(|w| w.owner == owner).map(|w| w.id))
+            .collect();
+        let live: Vec<u32> = self.wins.iter().flatten().map(|w| w.id).collect();
+        self.attention.retain(|id| live.contains(id));
+        for id in ids {
+            if !self.attention.contains(&id) {
+                self.attention.push(id);
+            }
+        }
+        self.damage_shell();
+    }
+
+    /// Whether the window in `slot` wants attention.
+    pub fn wants_attention(&self, slot: usize) -> bool {
+        self.window(slot)
+            .is_some_and(|w| self.attention.contains(&w.id))
     }
 
     pub fn set_notice(&mut self, text: &[u8]) {
@@ -1500,24 +1676,213 @@ impl Desk {
         t
     }
 
+    /// The task area in order (GUI56): each pin with its application's windows in creation
+    /// order, or alone without one, then the other windows in creation order. Without pins
+    /// this is `tasks`.
+    pub fn items(&self) -> Vec<Item> {
+        let tasks = self.tasks();
+        let mut used = alloc::vec![false; tasks.len()];
+        let mut out = Vec::with_capacity(tasks.len() + pins::PINS_MAX);
+        for (p, app) in self.panel.pins().iter().enumerate() {
+            let before = out.len();
+            for (k, &(s, _)) in tasks.iter().enumerate() {
+                if !used[k] && self.window(s).is_some_and(|w| &w.app == app) {
+                    used[k] = true;
+                    out.push(Item::Task(s));
+                }
+            }
+            if out.len() == before {
+                out.push(Item::Pin(p));
+            }
+        }
+        let rest = tasks.iter().zip(used).filter(|(_, u)| !u);
+        out.extend(rest.map(|(&(s, _), _)| Item::Task(s)));
+        out
+    }
+
+    /// An entry's full label: a window's title, else the pinned application's name.
+    fn item_label(&self, item: Item) -> Vec<u8> {
+        match item {
+            Item::Task(s) => self.window(s).map_or(Vec::new(), |w| {
+                w.task_label(&mut [0; 32], &mut [0; LABEL]).to_vec()
+            }),
+            Item::Pin(p) => self.panel.pins().get(p).cloned().unwrap_or_default(),
+        }
+    }
+
     fn layout(&self) -> Tasks {
         Tasks::fit(
             self.w - self.clock_room() - self.notice_room(),
-            self.mru().count(),
+            self.items().len(),
         )
     }
 
     fn refresh_more(&mut self) {
         if self.chrome == Some(Chrome::More) {
             let labels = self
-                .tasks()
+                .items()
                 .into_iter()
                 .skip(self.layout().visible)
-                .filter_map(|(s, _)| self.window(s))
-                .map(|w| w.task_label(&mut [0; 32], &mut [0; LABEL]).to_vec())
+                .map(|i| self.item_label(i))
                 .collect::<Vec<_>>();
             self.more.r = launcher_list(labels.len());
             self.more.set_items(labels);
+        }
+    }
+
+    /// Focuses a window entry or launches a pinned application.
+    fn open_item(&mut self, item: Item) {
+        match item {
+            Item::Task(s) => self.set_focus(Some(s)),
+            Item::Pin(p) => {
+                if let Some(app) = self.panel.pins().get(p).cloned() {
+                    self.open_app(app);
+                }
+            }
+        }
+    }
+
+    /// Queues `entry` and leaves the shell; a notice when the queue is full.
+    fn open_app(&mut self, entry: Vec<u8>) {
+        if !self.queue_launch(entry) {
+            self.set_notice(b"launches are waiting");
+        }
+        self.set_chrome(None);
+    }
+
+    /// Opens the context menu of a task area entry, with its left edge at `x` (GUI56).
+    fn item_menu(&mut self, item: Item, x: i64) {
+        let (app, window) = match item {
+            Item::Pin(p) => (self.panel.pins().get(p).cloned().unwrap_or_default(), None),
+            Item::Task(s) => match self.window(s) {
+                Some(w) => (w.app.clone(), Some(w.id)),
+                None => return,
+            },
+        };
+        self.open_menu(app, window, None, x);
+    }
+
+    /// Opens a context menu with the rows its subject allows.
+    fn open_menu(&mut self, app: Vec<u8>, window: Option<u32>, recent: Option<Vec<u8>>, x: i64) {
+        let mut acts = Vec::new();
+        let installed = self.is_installed(&app);
+        let pinned = self.panel.pins().contains(&app);
+        if installed {
+            acts.push(Do::Open);
+        }
+        if recent.is_some() {
+            acts.push(Do::ClearRecent);
+        } else if pinned {
+            acts.extend([Do::Unpin, Do::Left, Do::Right]);
+        } else if installed {
+            acts.push(Do::Pin);
+        }
+        if window.is_some() {
+            acts.push(Do::Close);
+        }
+        if acts.is_empty() {
+            return;
+        }
+        let labels = acts.iter().map(|a| a.label().to_vec()).collect::<Vec<_>>();
+        self.menu_list.r = launcher_list(labels.len());
+        self.menu_list.set_items(labels);
+        self.menu = Some(PanelMenu {
+            app,
+            window,
+            recent,
+            x,
+            acts,
+        });
+        if self.chrome == Some(Chrome::Menu) {
+            self.chrome = None;
+        }
+        self.set_chrome(Some(Chrome::Menu));
+    }
+
+    /// Does the menu's row `i`, then closes the menu. A subject gone since the menu opened
+    /// changes nothing: the pin moves by name and the window closes by id.
+    fn menu_do(&mut self, i: usize) {
+        let Some(m) = self.menu.take() else { return };
+        let Some(&act) = m.acts.get(i) else {
+            return self.set_chrome(None);
+        };
+        let mut store = 0;
+        match act {
+            Do::Open => match &m.recent {
+                // The project opens only while the list still holds it, so a clear or a newer
+                // file since the menu opened never opens another one.
+                Some(p) if !self.panel.recent().contains(&(m.app.clone(), p.clone())) => {}
+                Some(p) => return self.open_app([&m.app[..], b"\0", &p[..]].concat()),
+                None => return self.open_app(m.app.clone()),
+            },
+            // Removed since the menu opened: nothing to pin.
+            Do::Pin if !self.is_installed(&m.app) => {}
+            Do::Pin => match self.panel.pin(&m.app) {
+                Ok(true) => store = STORE_PINS,
+                Ok(false) => {}
+                Err(E_LIMIT) => self.set_notice(b"the panel holds 8 pins"),
+                Err(_) => self.set_notice(b"this window has no application to pin"),
+            },
+            Do::Unpin => store = u8::from(self.panel.unpin(&m.app)) * STORE_PINS,
+            Do::Left | Do::Right => {
+                store = u8::from(self.panel.move_pin(&m.app, act == Do::Right)) * STORE_PINS;
+            }
+            Do::Close => {
+                if let Some(s) = m.window.and_then(|id| self.slot(id)) {
+                    self.request_close(self.target(s));
+                }
+            }
+            Do::ClearRecent => self.clear_recent(),
+        }
+        self.store |= store;
+        self.set_chrome(None);
+    }
+
+    /// Empties the recent projects; queued launches stay.
+    fn clear_recent(&mut self) {
+        if self.panel.clear_recent() {
+            self.store |= STORE_RECENT;
+            self.refresh_launcher();
+        }
+    }
+
+    /// The hover or focus tip: the full label of the task area entry under the pointer, or
+    /// with the keyboard focus, in a box above it (GUI56).
+    fn tip(&self) -> Option<(Box4, Vec<u8>)> {
+        if self.switching.is_some() || self.popup().is_some() {
+            return None;
+        }
+        let layout = self.layout();
+        let i = match self.chrome {
+            Some(Chrome::Panel(i)) => i,
+            None if self.grab.is_none() => {
+                let py = self.ptr.1 - (self.h - PANEL);
+                (1..=layout.visible)
+                    .find(|&i| py >= 0 && self.element(i).contains(self.ptr.0, py))?
+            }
+            _ => return None,
+        };
+        if !(1..=layout.visible).contains(&i) {
+            return None;
+        }
+        let label = self.item_label(*self.items().get(i - 1)?);
+        let w = (label.len() as i64 * look::CELL + 12).min(self.w);
+        let x = self.element(i).parts().0.clamp(0, (self.w - w).max(0));
+        let h = LINE + 6;
+        Some(((x, self.h - PANEL - 2 - h, w, h), label))
+    }
+
+    /// Damages the tip as last drawn and as it is now.
+    fn damage_tip(&mut self) {
+        let now = self.tip().map(|t| t.0);
+        if now != self.tip_drawn {
+            if let Some(r) = self.tip_drawn {
+                self.damage(r);
+            }
+            if let Some(r) = now {
+                self.damage(r);
+            }
+            self.tip_drawn = now;
         }
     }
 
@@ -1568,7 +1933,7 @@ impl Desk {
                 Some((x.max(0), bottom - h, LAUNCHER_W, h))
             }
             Chrome::Launcher => {
-                let h = launcher_h(self.apps.len());
+                let h = HEADER + self.launcher.r.parts().3;
                 Some((4, bottom - h, LAUNCHER_W, h))
             }
             Chrome::Calendar => Some((self.w - 244, bottom - 196, 240, 196)),
@@ -1581,12 +1946,26 @@ impl Desk {
                 // On a desk too small for it, cut at the right and bottom, never the left or top.
                 Some((((self.w - w) / 2).max(0), ((bottom - h) / 2).max(0), w, h))
             }
+            Chrome::Menu => {
+                let h = HEADER + self.menu_list.r.parts().3;
+                let x = self.menu.as_ref().map_or(0, |m| m.x);
+                Some((
+                    x.clamp(0, (self.w - LAUNCHER_W).max(0)),
+                    bottom - h,
+                    LAUNCHER_W,
+                    h,
+                ))
+            }
             Chrome::Panel(_) => None,
         }
     }
 
     fn damage_shell(&mut self) {
         self.damage((0, self.h - PANEL, self.w, PANEL));
+        if let Some(r) = self.tip_drawn.take() {
+            self.damage(r);
+        }
+        self.damage_tip();
         // Both sides of a popup transition must repaint the active stack.
         if self.history.front().is_some_and(|n| self.now < n.until) {
             self.damage(self.toast_area());
@@ -1613,6 +1992,11 @@ impl Desk {
             }
             _ => self.chrome = c,
         }
+        if c == Some(Chrome::Menu) {
+            self.menu_list.select(0);
+        } else {
+            self.menu = None;
+        }
         if c == Some(Chrome::Keys) {
             self.keys_top = 0;
         } else if c == Some(Chrome::Launcher) {
@@ -1633,7 +2017,9 @@ impl Desk {
         if i == 0 {
             self.set_chrome(Some(Chrome::Launcher));
         } else if i <= layout.visible {
-            self.set_focus(Some(self.tasks()[i - 1].0));
+            if let Some(&item) = self.items().get(i - 1) {
+                self.open_item(item);
+            }
         } else if i <= layout.buttons {
             self.set_chrome(Some(Chrome::More));
         } else if i == layout.buttons + 1 && self.alerts_button() {
@@ -1647,20 +2033,43 @@ impl Desk {
         }
     }
 
-    /// Queues the launcher's row `i` for the session and leaves the shell.
+    /// Queues the launcher's row `i` for the session and leaves the shell: an application, a
+    /// recent project's file or, last, the row that clears the recent projects (GUI56).
     fn launch(&mut self, i: usize) {
-        if let Some(name) = self.apps.get(i).cloned()
-            && !self.queue_launch(name)
-        {
-            self.set_notice(b"launches are waiting");
+        let recent = (self.panel.recent().get(i.wrapping_sub(self.apps.len())))
+            .map(|(a, p)| [&a[..], b"\0", &p[..]].concat());
+        if let Some(name) = self.apps.get(i).cloned() {
+            self.open_app(name);
+        } else if let Some(entry) = recent {
+            self.open_app(entry);
+        } else {
+            self.clear_recent();
+            self.set_chrome(None);
         }
-        self.set_chrome(None);
+    }
+
+    /// The context menu of the launcher's row `i`, right of the launcher (GUI56).
+    fn launcher_menu(&mut self, i: usize) {
+        let x = 4 + LAUNCHER_W + 4;
+        if let Some(a) = self.apps.get(i).cloned() {
+            self.open_menu(a, None, None, x);
+        } else if let Some((a, p)) = self.panel.recent().get(i - self.apps.len()).cloned() {
+            self.open_menu(a, None, Some(p), x);
+        }
     }
 
     /// Queues a launcher entry, a name or a file to open (GUI32); false when `LAUNCH_MAX` wait.
+    /// A file's project becomes the first recent project (GUI56).
     pub fn queue_launch(&mut self, entry: Vec<u8>) -> bool {
         let room = self.launches.len() < LAUNCH_MAX;
         if room {
+            if let Some(nul) = entry.iter().position(|&c| c == 0)
+                && self.panel.record(&entry[..nul], &entry[nul + 1..])
+            {
+                self.store |= STORE_RECENT;
+                self.refresh_launcher();
+                self.damage_shell();
+            }
             self.launches.push_back(entry);
         }
         room
@@ -1681,9 +2090,29 @@ impl Desk {
                     self.set_chrome(Some(Chrome::Panel((i + n - 1) % n)));
                 } else if code == K_RIGHT || code == u32::from(b'\t') {
                     self.set_chrome(Some(Chrome::Panel((i + 1) % n)));
+                } else if code == K_UP
+                    && (1..=self.layout().visible).contains(&i)
+                    && let Some(&item) = self.items().get(i - 1)
+                {
+                    // Up opens the entry's context menu above it (GUI56).
+                    self.item_menu(item, self.element(i).parts().0);
                 }
             }
-            Chrome::Launcher | Chrome::More | Chrome::Alerts if esc => self.set_chrome(None),
+            Chrome::Launcher | Chrome::More | Chrome::Alerts | Chrome::Menu if esc => {
+                self.set_chrome(None)
+            }
+            Chrome::Menu => {
+                if let Some(i) = self.menu_list.key(code) {
+                    self.menu_do(i);
+                }
+                self.damage_shell();
+            }
+            // Right opens the selected row's context menu (GUI56).
+            Chrome::Launcher if code == K_RIGHT => {
+                if let Some(i) = self.launcher.selected() {
+                    self.launcher_menu(i);
+                }
+            }
             Chrome::Alerts => match code {
                 K_UP => self.scroll_alerts(-1),
                 K_DOWN => self.scroll_alerts(1),
@@ -1691,8 +2120,10 @@ impl Desk {
                 _ => {}
             },
             Chrome::More => {
-                if let Some(i) = self.more.key(code) {
-                    self.set_focus(Some(self.tasks()[self.layout().visible + i].0));
+                if let Some(i) = self.more.key(code)
+                    && let Some(&item) = self.items().get(self.layout().visible + i)
+                {
+                    self.open_item(item);
                 }
                 self.damage_shell();
             }
@@ -1733,14 +2164,22 @@ impl Desk {
         {
             let (lx, ly) = (px - x, py - y);
             if was == Some(Chrome::More) {
-                if matches!(pressed, 1 | 4)
-                    && let Some(i) = self.more.click(lx, ly)
+                if let Some(i) = self.more.click(lx, ly)
+                    && let Some(&item) = self.items().get(self.layout().visible + i)
                 {
-                    let slot = self.tasks()[self.layout().visible + i].0;
-                    self.task_press(slot, pressed);
+                    self.item_press(item, pressed, x);
+                }
+            } else if was == Some(Chrome::Launcher) && pressed == 2 {
+                if let Some(i) = self.launcher.click(lx, ly) {
+                    self.launcher_menu(i);
                 }
             } else if pressed != 1 {
                 return true;
+            } else if was == Some(Chrome::Menu) {
+                if let Some(i) = self.menu_list.click(lx, ly) {
+                    self.menu_do(i);
+                }
+                self.damage_shell();
             } else if was == Some(Chrome::Alerts) && silence_button().contains(lx, ly) {
                 self.silence();
             } else if was == Some(Chrome::Launcher) {
@@ -1764,15 +2203,15 @@ impl Desk {
         let n = layout.buttons;
         let agent = self.agent_index();
         let hit = (0..=agent).find(|&i| self.element(i).contains(px, panel_y));
-        let task = hit
+        let item = hit
             .filter(|i| (1..=layout.visible).contains(i))
-            .map(|i| self.tasks()[i - 1].0);
+            .and_then(|i| self.items().get(i - 1).copied());
         if popup.is_some() {
             self.set_chrome(None);
         }
         if let Some(i) = hit {
-            if let Some(slot) = task {
-                self.task_press(slot, pressed);
+            if let Some(item) = item {
+                self.item_press(item, pressed, self.element(i).parts().0);
                 return true;
             }
             let toggle = (i == 0 && was == Some(Chrome::Launcher))
@@ -1793,6 +2232,16 @@ impl Desk {
         true
     }
 
+    /// A press on a task area entry: the right button opens its context menu at `x` (GUI56).
+    fn item_press(&mut self, item: Item, pressed: u32, x: i64) {
+        match (item, pressed) {
+            (_, 2) => self.item_menu(item, x),
+            (Item::Task(slot), _) => self.task_press(slot, pressed),
+            (Item::Pin(_), 1) => self.open_item(item),
+            _ => {}
+        }
+    }
+
     fn task_press(&mut self, slot: usize, pressed: u32) {
         match pressed {
             1 if self.focus.or(self.back).map(|s| self.root(s)) == Some(slot) => {
@@ -1810,7 +2259,7 @@ impl Desk {
 
     /// Draws the panel, and the launcher, agent area or key list when open, over the windows.
     fn draw_shell(&self, s: &mut Surface, look: &mut Look) {
-        let tasks = self.tasks();
+        let items = self.items();
         let layout = self.layout();
         let n = layout.buttons;
         let at = match self.chrome {
@@ -1821,8 +2270,17 @@ impl Desk {
             c.fill(Rect::new(0, 0, self.w, PANEL), ui::pal().panel_bg);
             c.fill(Rect::new(0, 0, self.w, 1), ui::pal().edge);
             ui::button(c, self.element(0), b"Apps", at == Some(0), true);
-            for (i, &(slot, _)) in tasks.iter().take(layout.visible).enumerate() {
+            for (i, &item) in items.iter().take(layout.visible).enumerate() {
                 let r = self.element(i + 1);
+                let (x, _, w, _) = r.parts();
+                let slot = match item {
+                    Item::Task(slot) => slot,
+                    Item::Pin(_) => {
+                        // A pinned application without a window: no running line (GUI56).
+                        ui::button(c, r, &self.item_label(item), at == Some(i + 1), true);
+                        continue;
+                    }
+                };
                 let mut buf = [0u8; 32];
                 let Some(win) = self.window(slot) else {
                     continue;
@@ -1831,9 +2289,13 @@ impl Desk {
                 let t = win.task_label(&mut buf, &mut label);
                 // A minimised window's task button is dim (GUI6).
                 ui::button(c, r, t, at == Some(i + 1), !win.minimised);
+                // Running: a line along the bottom; attention: a bar along the top (GUI56).
+                c.fill(Rect::new(x + 4, PANEL - 6, w - 8, 1), ui::pal().dim);
+                if self.wants_attention(slot) {
+                    c.fill(Rect::new(x + 4, 5, w - 8, 2), ui::pal().fault);
+                }
                 if self.focus.map(|s| self.root(s)) == Some(slot) {
                     // The window with the keyboard focus: a bar under its task's name.
-                    let (x, _, w, _) = r.parts();
                     c.fill(Rect::new(x + 10, PANEL - 3, w - 20, 2), ui::pal().focus);
                 }
             }
@@ -1916,7 +2378,15 @@ impl Desk {
         if alerts {
             return;
         }
-        let Some(p) = self.popup() else { return };
+        let Some(p) = self.popup() else {
+            if let Some((r, label)) = self.tip() {
+                self.draw_box(s, look, r, |c| {
+                    c.chrome(Rect::new(0, 0, r.2, r.3), ui::pal().bg, false);
+                    c.mono(6, 3, &label, label.len(), ui::pal().fg);
+                });
+            }
+            return;
+        };
         if let Some(selected) = self.switching {
             self.draw_box(s, look, p, |c| {
                 c.chrome(Rect::new(0, 0, p.2, p.3), ui::pal().bg, false);
@@ -1957,6 +2427,13 @@ impl Desk {
                     c.text(8, 3, b"Applications", 24, ui::pal().dim);
                     self.launcher.draw(c, true);
                 }
+            });
+        } else if self.chrome == Some(Chrome::Menu) {
+            self.draw_box(s, look, p, |c| {
+                c.chrome(Rect::new(0, 0, p.2, p.3), ui::pal().bg, false);
+                let title = self.menu.as_ref().map_or(&[][..], |m| &m.app[..]);
+                c.text(8, 3, title, 24, ui::pal().dim);
+                self.menu_list.draw(c, true);
             });
         } else if self.chrome == Some(Chrome::Calendar)
             && let Some(d) = self.clock
@@ -2148,6 +2625,7 @@ impl Desk {
             since: 0,
             close_at: None,
             hung: false,
+            app: Vec::new(),
         });
         self.next_id = next;
         self.pixels += w * h;
@@ -2409,6 +2887,9 @@ impl Desk {
         }
         if let Some(s) = slot {
             self.send(s, Event::Focus(true));
+            // Taking the focus answers a request for attention (GUI56).
+            let root = self.window(self.root(s)).map(|w| w.id);
+            self.attention.retain(|&id| Some(id) != root);
         }
         self.focus = slot;
         self.engaged = false;
@@ -3044,6 +3525,7 @@ impl Desk {
         if self.ptr != old {
             self.damage_pointer(old);
             self.damage_pointer(self.ptr);
+            self.damage_tip();
         }
         let masked = self.dismissed;
         self.dismissed &= buttons;
@@ -3266,12 +3748,14 @@ impl Desk {
         if target.is_none()
             && matches!(
                 self.chrome,
-                Some(Chrome::Launcher | Chrome::More | Chrome::Alerts)
+                Some(Chrome::Launcher | Chrome::More | Chrome::Alerts | Chrome::Menu)
             )
             && let Some((x, y, w, h)) = self.popup()
             && Rect::new(x, y, w, h).contains(px, py)
         {
-            if self.chrome == Some(Chrome::Alerts) {
+            if self.chrome == Some(Chrome::Menu) {
+                self.menu_list.wheel(dz); // a menu over a window keeps its wheel (GUI56)
+            } else if self.chrome == Some(Chrome::Alerts) {
                 self.first_alert = ui::wheel_top(
                     self.first_alert,
                     dz,
@@ -5218,7 +5702,10 @@ mod tests {
             d.pointer(TASK_X + 10 - d.ptr.0, d.h - PANEL / 2 - d.ptr.1, button);
             d.pointer(0, 0, 0);
         };
+        // The right button opens the task's context menu (GUI56); Esc gives the focus back.
         press(&mut d, 2);
+        assert_eq!(d.chrome(), Some(Chrome::Menu));
+        d.key(0x1B, 0);
         assert_eq!(d.focus(), Some(b));
         assert!(events(&mut d, a).is_empty());
         press(&mut d, 1);
@@ -8374,5 +8861,339 @@ mod tests {
         assert_eq!(d.keys_top, 0);
         let big = Desk::new(1920, 1080, 2);
         assert_eq!(big.key_rows(), KEY_ROWS);
+    }
+}
+
+/// GUI56: pins, recent projects, attention and the hover tip.
+#[cfg(test)]
+mod gui56_tests {
+    use super::*;
+    use alloc::vec;
+
+    fn v(s: &str) -> Vec<u8> {
+        s.as_bytes().to_vec()
+    }
+
+    /// A desk with Edit, Files and Term installed, an Edit window and a Term window.
+    /// A complete scan, as the kernel passes it (`listed`).
+    fn listed(d: &mut Desk, apps: &[&str]) {
+        let apps: Vec<Vec<u8>> = apps.iter().map(|a| v(a)).collect();
+        d.set_installed(&apps);
+        d.set_apps(apps, false);
+    }
+
+    fn pinned_desk(w: usize, h: usize, k: usize) -> (Desk, usize, usize) {
+        let mut d = Desk::new(w, h, k);
+        listed(&mut d, &["Edit", "Files", "Term"]);
+        let e = d.create(1, 40, 20).unwrap();
+        d.set_app(e, b"Edit");
+        let t = d.create(2, 40, 20).unwrap();
+        d.set_app(t, b"Term");
+        (d, e, t)
+    }
+
+    /// Right-presses the panel entry `i` (from 1) and picks the menu row labelled `label`.
+    fn menu(d: &mut Desk, i: usize, label: &[u8]) {
+        let (x, y, ..) = d.element(i).parts();
+        let y = d.h - PANEL + y + 2;
+        d.pointer(x + 4 - d.ptr.0, y - d.ptr.1, 2);
+        d.pointer(0, 0, 0);
+        assert_eq!(d.chrome(), Some(Chrome::Menu), "menu on entry {i}");
+        let acts = &d.menu.as_ref().unwrap().acts;
+        let row = acts.iter().position(|a| a.label() == label);
+        let row = row.unwrap_or_else(|| panic!("no row {label:?}"));
+        for _ in 0..row {
+            d.key(K_DOWN, 0);
+        }
+        d.key(10, 0);
+    }
+
+    fn saved(d: &mut Desk) -> Vec<(&'static [u8], Vec<u8>)> {
+        core::iter::from_fn(|| d.take_store()).collect()
+    }
+
+    fn row_of(d: &Desk, act: Do) -> usize {
+        let acts = &d.menu.as_ref().unwrap().acts;
+        acts.iter().position(|&a| a == act).unwrap()
+    }
+
+    #[test]
+    fn pin_reorder_unpin_and_launch() {
+        let (mut d, e, t) = pinned_desk(640, 480, 1);
+        assert_eq!(
+            d.items(),
+            [Item::Task(e), Item::Task(t)],
+            "control: no pins"
+        );
+        menu(&mut d, 2, b"Pin to panel");
+        assert_eq!(d.panel().pins(), [v("Term")]);
+        assert_eq!(d.items(), [Item::Task(t), Item::Task(e)], "pins come first");
+        assert_eq!(saved(&mut d), [(pins::PINS, v("pins=1\npin=Term\n"))]);
+        assert!(saved(&mut d).is_empty(), "saved once");
+        // Files is pinned from the launcher's row menu: no window, so a launch button.
+        d.key(u32::from(b' '), ALT);
+        assert_eq!(d.chrome(), Some(Chrome::Launcher));
+        d.key(K_DOWN, 0);
+        d.key(K_RIGHT, 0);
+        assert_eq!(d.chrome(), Some(Chrome::Menu));
+        assert_eq!(d.menu.as_ref().unwrap().app, v("Files"));
+        d.key(K_DOWN, 0);
+        d.key(10, 0);
+        assert_eq!(d.items(), [Item::Task(t), Item::Pin(1), Item::Task(e)]);
+        menu(&mut d, 2, b"Move left");
+        assert_eq!(d.panel().pins(), [v("Files"), v("Term")]);
+        // A stale menu: opened on Term, Term unpinned meanwhile, then Move right.
+        let x = d.element(2).parts().0;
+        d.item_menu(Item::Task(t), x);
+        let right = row_of(&d, Do::Right);
+        d.panel.unpin(b"Term");
+        d.menu_do(right);
+        assert_eq!(d.panel().pins(), [v("Files")], "nothing moved");
+        // The pin's button launches.
+        saved(&mut d);
+        let (px, py, ..) = d.element(1).parts();
+        d.pointer(px + 4 - d.ptr.0, d.h - PANEL + py + 2 - d.ptr.1, 1);
+        d.pointer(0, 0, 0);
+        assert_eq!(d.take_launch(), Some(v("Files")));
+        // Unpinning a running application leaves its window an ordinary task.
+        d.panel.pin(b"Edit").unwrap();
+        assert_eq!(d.items(), [Item::Pin(0), Item::Task(e), Item::Task(t)]);
+        menu(&mut d, 2, b"Unpin");
+        assert_eq!(d.items(), [Item::Pin(0), Item::Task(e), Item::Task(t)]);
+        assert_eq!(d.panel().pins(), [v("Files")]);
+        assert!(d.window(e).is_some());
+        assert_eq!(saved(&mut d), [(pins::PINS, v("pins=1\npin=Files\n"))]);
+    }
+
+    #[test]
+    fn pin_limit_and_unknown_application() {
+        let (mut d, e, _) = pinned_desk(640, 480, 1);
+        for i in 0..pins::PINS_MAX {
+            d.panel.pin(alloc::format!("P{i}").as_bytes()).unwrap();
+        }
+        let x = d.element(1).parts().0;
+        d.item_menu(Item::Task(e), x);
+        d.menu_do(row_of(&d, Do::Pin));
+        assert_eq!(d.notice(), b"the panel holds 8 pins");
+        assert!(!d.panel().pins().contains(&v("Edit")));
+        assert!(saved(&mut d).is_empty(), "a refused pin saves nothing");
+        // A window of no installed application offers neither Pin nor Open.
+        let n = d.create(3, 20, 20).unwrap();
+        d.item_menu(Item::Task(n), 0);
+        assert_eq!(d.menu.as_ref().unwrap().acts, [Do::Close]);
+    }
+
+    #[test]
+    fn overflow_keeps_pins_reachable() {
+        let mut d = Desk::new(400, 300, 1);
+        let apps: Vec<Vec<u8>> = (0..pins::PINS_MAX)
+            .map(|i| alloc::format!("A{i}").into_bytes())
+            .collect();
+        d.set_apps(apps.clone(), false);
+        for a in &apps {
+            d.panel.pin(a).unwrap();
+        }
+        let layout = d.layout();
+        assert!(layout.visible < pins::PINS_MAX, "they do not all fit");
+        d.activate(layout.buttons);
+        assert_eq!(d.chrome(), Some(Chrome::More));
+        for _ in 0..pins::PINS_MAX - 1 - layout.visible {
+            d.key(K_DOWN, 0);
+        }
+        d.key(10, 0);
+        let last = apps[pins::PINS_MAX - 1].clone();
+        assert_eq!(d.take_launch(), Some(last), "the last pin");
+    }
+
+    #[test]
+    fn removed_application_leaves_no_pin() {
+        let (mut d, ..) = pinned_desk(640, 480, 1);
+        d.panel.pin(b"Files").unwrap();
+        d.panel.pin(b"Term").unwrap();
+        d.queue_launch(v("Edit\0w/a.txt"));
+        saved(&mut d);
+        // An unreadable drive C or an overflowing catalogue: the launcher's list changes but
+        // no complete scan arrives, so nothing goes.
+        d.set_apps(vec![], false);
+        d.set_apps(vec![v("Term")], false);
+        assert_eq!(
+            d.panel().pins().len(),
+            2,
+            "an incomplete scan removes nothing"
+        );
+        assert_eq!(d.panel().recent().len(), 1);
+        assert!(saved(&mut d).is_empty());
+        listed(&mut d, &["Term"]);
+        assert_eq!(d.panel().pins(), [v("Term")]);
+        assert!(d.panel().recent().is_empty());
+        assert_eq!(
+            saved(&mut d),
+            [
+                (pins::PINS, v("pins=1\npin=Term\n")),
+                (pins::RECENT, v("recent=1\n"))
+            ]
+        );
+        // The last application removed: a complete, empty scan leaves no pin.
+        listed(&mut d, &[]);
+        assert!(d.panel().pins().is_empty());
+        assert_eq!(saved(&mut d), [(pins::PINS, v("pins=1\n"))]);
+    }
+
+    #[test]
+    fn stale_menus_pin_and_open_nothing_else() {
+        let (mut d, e, _) = pinned_desk(640, 480, 1);
+        // Pin: Edit is removed while its window's menu is open.
+        d.item_menu(Item::Task(e), 0);
+        let pin = row_of(&d, Do::Pin);
+        listed(&mut d, &["Files", "Term"]);
+        d.menu_do(pin);
+        assert!(
+            d.panel().pins().is_empty(),
+            "a removed application is not pinned"
+        );
+        assert!(saved(&mut d).is_empty());
+        // Open: the recent list changes while a project's menu is open.
+        d.queue_launch(v("Term\0w/a.txt"));
+        d.take_launch();
+        d.launcher_menu(d.apps.len());
+        assert_eq!(d.menu.as_ref().unwrap().recent, Some(v("w/a.txt")));
+        let open = row_of(&d, Do::Open);
+        d.queue_launch(v("Term\0w/b.txt")); // the same project, a newer file
+        d.take_launch();
+        d.menu_do(open);
+        assert_eq!(d.take_launch(), None, "the older file is no longer listed");
+        // Control: an unchanged list opens the listed file.
+        d.launcher_menu(d.apps.len());
+        d.menu_do(row_of(&d, Do::Open));
+        assert_eq!(d.take_launch(), Some(v("Term\0w/b.txt")));
+    }
+
+    #[test]
+    fn recent_projects_and_clear_during_a_launch() {
+        let (mut d, ..) = pinned_desk(640, 480, 1);
+        assert!(d.queue_launch(v("Edit\0w/a.txt")));
+        assert!(d.queue_launch(v("Edit")), "a name records nothing");
+        assert_eq!(d.panel().recent(), [(v("Edit"), v("w/a.txt"))]);
+        let file = v("recent=1\nrecent.Edit=w/a.txt\n");
+        assert_eq!(saved(&mut d), [(pins::RECENT, file)]);
+        // The launcher lists the applications, the project and the row that clears.
+        d.key(u32::from(b' '), ALT);
+        assert_eq!(d.launcher.selected(), Some(0));
+        for _ in 0..4 {
+            d.key(K_DOWN, 0);
+        }
+        d.key(10, 0);
+        assert!(d.panel().recent().is_empty(), "Clear recent projects");
+        assert_eq!(saved(&mut d), [(pins::RECENT, v("recent=1\n"))]);
+        // The launches queued before the clear stay.
+        assert_eq!(d.take_launch(), Some(v("Edit\0w/a.txt")));
+        assert_eq!(d.take_launch(), Some(v("Edit")));
+        // A recent row reopens its file.
+        d.queue_launch(v("Term\0v/b.txt"));
+        d.take_launch();
+        d.key(u32::from(b' '), ALT);
+        for _ in 0..3 {
+            d.key(K_DOWN, 0);
+        }
+        d.key(10, 0);
+        assert_eq!(d.take_launch(), Some(v("Term\0v/b.txt")));
+    }
+
+    #[test]
+    fn reboot_restores_the_panel() {
+        let (mut d, ..) = pinned_desk(640, 480, 1);
+        d.panel.pin(b"Term").unwrap();
+        d.panel.pin(b"Files").unwrap();
+        d.queue_launch(v("Edit\0w/a.txt"));
+        let (p, r) = (d.panel.encode_pins(), d.panel.encode_recent());
+        let mut loaded = Panel::default();
+        loaded.load_pins(&p);
+        loaded.load_recent(&r);
+        let (mut n, ..) = pinned_desk(640, 480, 1);
+        n.set_panel(loaded);
+        assert_eq!(n.items(), d.items());
+        assert_eq!(n.panel(), d.panel());
+        assert!(
+            saved(&mut n).is_empty(),
+            "nothing to prune, nothing written"
+        );
+        // A pin of an application removed while off goes at start-up, and that is saved.
+        let mut gone = Panel::default();
+        gone.load_pins(b"pins=1\npin=Gone\npin=Term\n");
+        n.set_panel(gone);
+        assert_eq!(n.panel().pins(), [v("Term")]);
+        assert_eq!(saved(&mut n), [(pins::PINS, v("pins=1\npin=Term\n"))]);
+    }
+
+    #[test]
+    fn attention_until_focus() {
+        let (mut d, e, t) = pinned_desk(640, 480, 1);
+        assert_eq!(d.focus(), Some(t));
+        d.attention(2);
+        assert!(!d.wants_attention(t), "control: the focused window");
+        d.attention(1);
+        assert!(d.wants_attention(e));
+        d.set_focus(Some(e));
+        assert!(!d.wants_attention(e));
+    }
+
+    #[test]
+    fn tip_and_attention_by_damage_at_both_scales() {
+        for k in [1, 2] {
+            let (mut d, e, _) = pinned_desk(640 * k, 480 * k, k);
+            let long = b"A title much longer than the task button can show";
+            d.set_title(e, long).unwrap();
+            d.attention(1);
+            let (w, h) = (640 * k, 480 * k);
+            let mut px = vec![0; w * h];
+            let mut s = Surface::new(w, h, w, true, &mut px).unwrap();
+            d.compose(&mut s);
+            assert!(d.tip().is_none(), "control: no hover");
+            let (x, y, ..) = d.element(1).parts();
+            d.pointer(x + 4 - d.ptr.0, d.h - PANEL + y + 2 - d.ptr.1, 0);
+            let (r, label) = d.tip().unwrap();
+            assert_eq!(label, long);
+            d.compose(&mut s);
+            let mut fresh = vec![0; w * h];
+            let mut f = Surface::new(w, h, w, true, &mut fresh).unwrap();
+            d.damage((0, 0, d.w, d.h));
+            d.compose(&mut f).unwrap();
+            assert_eq!(s.hash(), f.hash(), "scale {k}: tip by damage");
+            // Text in the tip: some pixel inside differs from its corner's background.
+            let at = |x: i64, y: i64| s.get(x as usize * k, y as usize * k);
+            let bg = at(r.0 + 2, r.1 + 2);
+            let text =
+                (r.1 + 3..r.1 + r.3 - 2).any(|y| (r.0 + 6..r.0 + 60).any(|x| at(x, y) != bg));
+            assert!(text, "scale {k}: the tip has text");
+            // The attention bar along the task's top, in the fault colour.
+            assert_eq!(at(x + 10, d.h - PANEL + 5), ui::pal().fault);
+            // Moving away removes it, by damage too.
+            d.pointer(0, -200, 0);
+            assert!(d.tip().is_none());
+            d.compose(&mut s);
+            d.damage((0, 0, d.w, d.h));
+            d.compose(&mut f).unwrap();
+            assert_eq!(s.hash(), f.hash(), "scale {k}: tip removed by damage");
+        }
+    }
+
+    #[test]
+    fn keyboard_menu_from_the_panel() {
+        let (mut d, e, _) = pinned_desk(640, 480, 1);
+        d.set_chrome(Some(Chrome::Panel(1)));
+        assert_eq!(
+            d.tip().unwrap().1,
+            v("win 1"),
+            "the focused untitled entry's tip"
+        );
+        d.key(K_UP, 0);
+        assert_eq!(d.chrome(), Some(Chrome::Menu));
+        assert_eq!(
+            d.menu.as_ref().unwrap().window,
+            Some(d.window(e).unwrap().id)
+        );
+        d.key(K_DOWN, 0);
+        d.key(10, 0);
+        assert_eq!(d.panel().pins(), [v("Edit")]);
     }
 }

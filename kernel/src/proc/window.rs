@@ -47,6 +47,11 @@ struct Service {
     idled: bool,
     /// The pointer's shape, as last logged (GUI8).
     cursor: Cursor,
+    /// The pins and recent projects, and the task area's order, as last logged (GUI56).
+    panel: klib::pins::Panel,
+    items: String,
+    /// The ids of the windows marked for attention, as last logged (GUI56).
+    attention: Vec<u32>,
 }
 
 /// `b` as text for the log; names and notices are printable ASCII.
@@ -114,6 +119,9 @@ pub fn init(i8042: bool, live: bool) {
             clip: Vec::new(),
             idled: false,
             cursor: Cursor::Arrow,
+            panel: Default::default(),
+            items: String::new(),
+            attention: Vec::new(),
         }))
     };
 }
@@ -190,6 +198,7 @@ impl Service {
             Some(Chrome::Agent) => "agent",
             Some(Chrome::Calendar) => "calendar",
             Some(Chrome::Keys) => "keys",
+            Some(Chrome::Menu) => "menu",
             Some(Chrome::Alerts) => "alerts",
             None => "none",
         };
@@ -199,6 +208,64 @@ impl Service {
             if shell == "launcher" {
                 log!("shell launcher: {}", names(self.desk.apps()));
             }
+        }
+        // GUI56: the pins, the recent projects and the task area's order.
+        if self.desk.panel() != &self.panel {
+            let p = self.desk.panel().clone();
+            let pins: String = p
+                .pins()
+                .iter()
+                .map(|a| alloc::format!(" {}", text(a)))
+                .collect();
+            log!(
+                "shell pins{}",
+                if pins.is_empty() { " none" } else { &pins }
+            );
+            let recent: String = (p.recent().iter())
+                .map(|(a, f)| alloc::format!(" {}:{}", text(a), text(f)))
+                .collect();
+            log!(
+                "shell recent{}",
+                if recent.is_empty() { " none" } else { &recent }
+            );
+            self.panel = p;
+        }
+        // Without pins the order is `shell tasks`'s.
+        let pinned = !self.desk.panel().pins().is_empty();
+        // Built only with pins: a tick on a desk without them costs nothing here.
+        let items = if pinned {
+            self.desk.items()
+        } else {
+            Vec::new()
+        };
+        let items: String = (items.into_iter())
+            .map(|i| match i {
+                klib::win::Item::Pin(p) => {
+                    let name = self.desk.panel().pins().get(p).map_or("?", |a| text(a));
+                    alloc::format!(" pin:{name}")
+                }
+                klib::win::Item::Task(s) => {
+                    alloc::format!(" {}", self.desk.window(s).map_or(0, |w| w.id))
+                }
+            })
+            .collect();
+        let attention: Vec<u32> = (self.desk.stack())
+            .filter(|w| self.desk.wants_attention(w.0))
+            .map(|w| w.1.id)
+            .collect();
+        if attention != self.attention {
+            let list: String = attention.iter().map(|i| alloc::format!(" {i}")).collect();
+            log!(
+                "win attention{}",
+                if list.is_empty() { " none" } else { &list }
+            );
+            self.attention = attention;
+        }
+        if items != self.items {
+            if pinned {
+                log!("shell items{items}");
+            }
+            self.items = items;
         }
         let tasks: Vec<u32> = self.desk.tasks().iter().map(|t| t.1).collect();
         if tasks != self.tasks {
@@ -318,6 +385,56 @@ fn save_screenshot(ppm: &[u8]) -> Option<String> {
     }
 }
 
+/// Writes a store file of the panel's pins or recent projects (GUI56) as `settings_write`
+/// writes the settings: one journalled transaction on drive C, so an interrupted write leaves
+/// the old file. Whether it was published; a failure is logged and not retried, and the desk
+/// keeps its state until the next change.
+fn save_store(path: &[u8], bytes: &[u8]) -> bool {
+    use super::{disk, workspace};
+    use crate::journal::{self, Install};
+    use klib::dsk;
+    // SAFETY: disk supplies Adam's locked context and the drive stays mounted for the call;
+    // path and bytes are kernel-owned.
+    let saved = disk(|cx| unsafe {
+        let bd = dsk::drv_is_writable(cx, b'C')?;
+        let missing = !dsk::is_dir(cx, b"C:/Modern")?;
+        let parent: &[u8] = if missing { b"C:/" } else { b"C:/Modern" };
+        let blocks = workspace::dir_blocks(cx, parent)?;
+        workspace::room(cx, blocks + 2 + i64::from(missing))?;
+        let mut prefix = [0; 1];
+        let old = dsk::file_read_at(cx, path, 0, &mut prefix)?.map_or(0, |run| run.size as usize);
+        let required = klib::settings::journal_blocks(blocks as usize, old);
+        if !journal::begin_install(bd, required) {
+            return Err(dsk::Throw::Drv);
+        }
+        if dsk::is_dir(cx, path)? || dsk::file_write(cx, path, bytes, 0, 0)? <= 0 {
+            return Err(dsk::Throw::File);
+        }
+        match journal::commit_install(bd, || true)? {
+            Install::Published => Ok(true),
+            Install::RecoveryPending => Ok(false),
+            Install::Expired => Err(dsk::Throw::Drv),
+        }
+    });
+    let shown = text(path);
+    match saved {
+        Ok(true) => {
+            log!("shell store {shown} saved");
+            return true;
+        }
+        Ok(false) => log!("shell store {shown} recovery pending"),
+        Err(e) => log!("shell store {shown} failed ({e})"),
+    }
+    false
+}
+
+/// The pins and recent projects read from drive C at start-up (GUI56).
+pub fn set_panel(panel: klib::pins::Panel) {
+    if let Some(s) = svc() {
+        s.desk.set_panel(panel);
+    }
+}
+
 /// The timer tick in ring 3, or of an idle desk (`idle`): hands on the bytes the PS/2 interrupt
 /// took and composes when the period has passed.
 pub fn tick() {
@@ -338,6 +455,11 @@ pub fn tick() {
         }
     }
     s.note();
+    while let Some((path, bytes)) = s.desk.take_store() {
+        if !save_store(path, &bytes) {
+            s.desk.set_notice(b"panel changes could not be saved");
+        }
+    }
     if s.live && s.ticks.is_multiple_of(PERIOD) {
         s.present(false);
     }
@@ -467,6 +589,11 @@ fn open(out: u64, create: impl FnOnce(&mut Desk, u32) -> Result<usize, i64>) -> 
     s.show_desktop();
     // The application's name, if it is a title `set_title` takes; else the frame shows the id.
     let named = s.desk.set_title(slot, &p.name).is_ok();
+    // Only an installed application's windows match its pin; a Run.TXT image of the same name
+    // does not (GUI56).
+    if p.installed {
+        s.desk.set_app(slot, &p.name);
+    }
     if let Some(win) = s.desk.window(slot) {
         log!("win {} open: proc {} {}x{}", win.id, p.pid, win.w, win.h);
         if named {
@@ -574,8 +701,13 @@ fn names(apps: &[Vec<u8>]) -> String {
 }
 
 /// The launcher's installed applications, from `workspace::refresh_apps`.
-pub fn set_apps(apps: Vec<Vec<u8>>, product: bool) {
+/// `listed` when the scan read drive C and the catalogue is complete: only then may pins and
+/// recent projects of missing applications go (GUI56).
+pub fn set_apps(apps: Vec<Vec<u8>>, product: bool, listed: bool) {
     if let Some(s) = svc() {
+        if listed {
+            s.desk.set_installed(&apps);
+        }
         let more = s.desk.set_apps(apps, product);
         log!("shell apps: {}", names(s.desk.apps()));
         if more {
@@ -692,6 +824,8 @@ pub fn notify(title: u64, n: u64, body: u64, m: u64) -> Result<i64, i64> {
     copy_in(body, buf)?;
     let s = svc().ok_or(E_IO)?;
     s.desk.notify(&mut cur(state()).notifications, head, buf)?;
+    // A notification asks for attention: the caller's windows without the focus (GUI56).
+    s.desk.attention(cur(state()).pid);
     Ok(0)
 }
 
