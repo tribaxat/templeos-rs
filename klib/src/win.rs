@@ -12,7 +12,7 @@ use crate::date::Calendar;
 use crate::display::{self, Area, Surface};
 use crate::kbd::{Glyph, Layout};
 use crate::look::{self, Face, LINE, Look};
-use crate::sys::{E_INVAL, E_LIMIT, WS_CHILD, WS_MENU, WS_MODAL};
+use crate::sys::{E_EXIST, E_INVAL, E_LIMIT, WS_CHILD, WS_MENU, WS_MODAL};
 use crate::ui::{self, Canvas, List, Rect};
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
@@ -91,10 +91,11 @@ const DOUBLE_MS: u64 = 500;
 const DOUBLE_PX: i64 = 4;
 
 /// Modifier bits and key codes beyond ASCII of a key event.
+pub use crate::keys::K_F4;
+use crate::keys::K_PRINT;
+/// The name of a key as the key list shows it, such as `Alt+Shift+Tab`.
+pub use crate::keys::name as key_name;
 pub use crate::ui::{ALT, CTRL, K_DOWN, K_LEFT, K_RIGHT, K_UP, SHIFT, SUPER};
-/// F4, for Alt+F4; an application that gets it alone may ignore it.
-pub const K_F4: u32 = 0x104;
-const K_PRINT: u32 = 0x105;
 
 /// What a global key does.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -125,6 +126,10 @@ pub enum Act {
     WindowShot,
     /// Queues a launch of the task manager `TASKS` (GUI27).
     TaskManager,
+    /// Queues a launch of this application (GUI55).
+    Open(&'static [u8]),
+    /// Does what the panel's Agent button does (GUI55).
+    Agent,
 }
 
 impl Act {
@@ -152,43 +157,18 @@ impl Act {
             Act::Screenshot => b"Save screen",
             Act::WindowShot => b"Save focused window",
             Act::TaskManager => b"Open the task manager",
+            Act::Open(TERMINAL) => b"Open the terminal",
+            Act::Open(FILES) => b"Open files",
+            Act::Open(_) => b"Open settings",
+            Act::Agent => b"Open the agent",
         }
     }
 }
 
-/// The name of a key of `GLOBAL_KEYS` as the key list shows it, such as `Alt+Shift+Tab`;
-/// `?` for a key it cannot name.
-pub fn key_name(mods: u32, code: u32) -> Vec<u8> {
-    let mut s = Vec::new();
-    for (bit, name) in [
-        (SUPER, &b"Super+"[..]),
-        (CTRL, b"Ctrl+"),
-        (ALT, b"Alt+"),
-        (SHIFT, b"Shift+"),
-    ] {
-        if mods & bit != 0 {
-            s.extend_from_slice(name);
-        }
-    }
-    let key: &[u8] = match code {
-        0x20 => b"Space",
-        9 => b"Tab",
-        0x1B => b"Esc",
-        K_UP => b"Up",
-        K_DOWN => b"Down",
-        K_LEFT => b"Left",
-        K_RIGHT => b"Right",
-        K_F4 => b"F4",
-        K_PRINT => b"Print Screen",
-        0x21..0x7F => {
-            s.push((code as u8).to_ascii_uppercase());
-            return s;
-        }
-        _ => b"?",
-    };
-    s.extend_from_slice(key);
-    s
-}
+/// The applications of Super+Enter, Super+E and Super+I (D30 interaction guide).
+const TERMINAL: &[u8] = b"Term";
+const FILES: &[u8] = b"Files";
+const SETTINGS: &[u8] = b"Settings";
 
 /// The desk's global keys as (modifiers, code, action). A key whose modifiers of `SHIFT`,
 /// `CTRL`, `ALT` and `SUPER` are exactly these does the action and reaches neither the shell
@@ -217,7 +197,165 @@ pub const GLOBAL_KEYS: &[(u32, u32, Act)] = &[
     (0, K_PRINT, Act::Screenshot),
     (ALT, K_PRINT, Act::WindowShot),
     (CTRL | SHIFT, 0x1B, Act::TaskManager),
+    (SUPER, 10, Act::Open(TERMINAL)), // Super+Enter
+    (SUPER, 0x65, Act::Open(FILES)),  // Super+E
+    (SUPER, 0x69, Act::Open(SETTINGS)), // Super+I
+    (SUPER, 0x61, Act::Agent),        // Super+A
 ];
+
+// GUI55 (#563): configurable bindings. Workspace keys (GUI22, #373) add rows here.
+
+/// Each row of `GLOBAL_KEYS` by its name in `C:/Modern/Keys.TXT` and calls 56 and 57.
+pub const KEY_NAMES: &[&[u8]] = &[
+    b"launcher",
+    b"launcher2",
+    b"panel",
+    b"next",
+    b"previous",
+    b"move_left",
+    b"move_right",
+    b"move_up",
+    b"move_down",
+    b"narrower",
+    b"wider",
+    b"shorter",
+    b"taller",
+    b"close",
+    b"close2",
+    b"maximise",
+    b"snap_left",
+    b"snap_right",
+    b"minimise",
+    b"keys",
+    b"screen",
+    b"window",
+    b"tasks",
+    b"terminal",
+    b"files",
+    b"settings",
+    b"agent",
+];
+pub const KEY_ROWS: usize = 27;
+const _: () = assert!(GLOBAL_KEYS.len() == KEY_ROWS && KEY_NAMES.len() == KEY_ROWS);
+
+/// The key of each row of `GLOBAL_KEYS` as the user set it (GUI55). Every key is one row's at
+/// most. A key that is not its row's default has Super or Alt, so a key without them, such
+/// as a terminal's Ctrl+C, always reaches the focused window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Bindings([(u32, u32); KEY_ROWS]);
+
+impl Default for Bindings {
+    fn default() -> Self {
+        Bindings(core::array::from_fn(|i| (GLOBAL_KEYS[i].0, GLOBAL_KEYS[i].1)))
+    }
+}
+
+impl Bindings {
+    pub fn row(name: &[u8]) -> Option<usize> {
+        KEY_NAMES.iter().position(|&n| n == name)
+    }
+
+    /// The key of `row`, as (modifiers, code).
+    pub fn key(&self, row: usize) -> (u32, u32) {
+        self.0[row % KEY_ROWS]
+    }
+
+    /// The row whose key this is.
+    pub fn action(&self, mods: u32, code: u32) -> Option<usize> {
+        self.0.iter().position(|&k| k == (mods, code))
+    }
+
+    /// Alt+Tab and Alt+Shift+Tab end at the release of Alt, so they stay.
+    pub fn fixed(row: usize) -> bool {
+        matches!(
+            GLOBAL_KEYS.get(row).map(|g| g.2),
+            None | Some(Act::NextWindow | Act::PrevWindow)
+        )
+    }
+
+    /// Whether `row` may take `key`, other rows aside: `E_INVAL` for a fixed row, or a key
+    /// other than the row's default that lacks Super or Alt or a name of the key list.
+    fn allowed(row: usize, key: (u32, u32)) -> Result<(), i64> {
+        let default = Self::default().key(row);
+        let name = key_name(key.0, key.1);
+        let named = !name.ends_with(b"?") && name.len() <= KEY_COLS;
+        if key == default || !Self::fixed(row) && key.0 & (SUPER | ALT) != 0 && named {
+            Ok(())
+        } else {
+            Err(E_INVAL)
+        }
+    }
+
+    /// Binds `row` to `key`, or to its default for `None`; whether that changed it. `E_EXIST`
+    /// when another row has the key, else as `allowed`; an error changes nothing.
+    pub fn set(&mut self, row: usize, key: Option<(u32, u32)>) -> Result<bool, i64> {
+        if row >= KEY_ROWS {
+            return Err(E_INVAL);
+        }
+        let key = key.unwrap_or(Self::default().0[row]);
+        if key == self.0[row] {
+            return Ok(false);
+        }
+        Self::allowed(row, key)?;
+        if self.action(key.0, key.1).is_some() {
+            return Err(E_EXIST);
+        }
+        self.0[row] = key;
+        Ok(true)
+    }
+
+    /// `key.<name>=<key>`, or an empty key for the default; `E_INVAL` otherwise.
+    pub fn line(text: &[u8]) -> Result<(usize, Option<(u32, u32)>), i64> {
+        let rest = text.strip_prefix(b"key.").ok_or(E_INVAL)?;
+        let eq = rest.iter().position(|&c| c == b'=').ok_or(E_INVAL)?;
+        let row = Self::row(&rest[..eq]).ok_or(E_INVAL)?;
+        match &rest[eq + 1..] {
+            [] => Ok((row, None)),
+            k => Ok((row, Some(crate::keys::parse(k).ok_or(E_INVAL)?))),
+        }
+    }
+
+    /// One `key.<name>=<key>` line with LF per row that differs from its default, in row order.
+    pub fn encode(&self) -> Vec<u8> {
+        let default = Self::default();
+        let mut f = Vec::new();
+        for (row, &key) in self.0.iter().enumerate() {
+            if key != default.0[row] {
+                f.extend_from_slice(&Self::text(row, key));
+            }
+        }
+        f
+    }
+
+    pub fn text(row: usize, (mods, code): (u32, u32)) -> Vec<u8> {
+        let name = KEY_NAMES[row % KEY_ROWS];
+        [b"key.", name, b"=", &key_name(mods, code), b"\n"].concat()
+    }
+
+    /// The lines of `encode`. A line that is cut, unknown, not allowed or not after the
+    /// previous row leaves its row at the default. Then any row that shares its key and is
+    /// not at its default returns there; defaults never share a key, so this ends.
+    pub fn load(body: &[u8]) -> Self {
+        let default = Self::default();
+        let mut b = default.clone();
+        let mut next = 0;
+        for l in body.split_inclusive(|&c| c == b'\n') {
+            let Some(Ok((row, Some(key)))) = l.strip_suffix(b"\n").map(Self::line) else {
+                continue;
+            };
+            if row >= next && Self::allowed(row, key).is_ok() {
+                b.0[row] = key;
+                next = row + 1;
+            }
+        }
+        while let Some(row) = (0..KEY_ROWS).find(|&r| {
+            b.0[r] != default.0[r] && b.0.iter().filter(|&&k| k == b.0[r]).count() > 1
+        }) {
+            b.0[row] = default.0[row];
+        }
+        b
+    }
+}
 
 /// The panel's height at the bottom of the screen.
 pub const PANEL: i64 = 28;
@@ -952,6 +1090,9 @@ pub struct Desk {
     ends: Vec<u32>,
     /// Pointer motion in percent of the mouse's (GUI37), and the hundredths each axis carries.
     speed: Speed,
+    /// The global keys as set (GUI55), and the key list's first row shown.
+    keys: Bindings,
+    keys_top: usize,
 }
 
 /// Mouse motion scaled by a percentage (GUI37). The remainder of each axis carries to the
@@ -1011,6 +1152,8 @@ impl Desk {
             capture: None,
             usb: Keys::default(),
             speed: Speed::new(100),
+            keys: Bindings::default(),
+            keys_top: 0,
             usb_accent_source: 0,
             usb_owners: Default::default(),
             engaged: false,
@@ -1431,7 +1574,7 @@ impl Desk {
                 Some((self.w - w - 4, bottom - h, w, h))
             }
             Chrome::Keys => {
-                let (w, h) = keys_box();
+                let (w, h) = keys_box(self.key_rows());
                 // On a desk too small for it, cut at the right and bottom, never the left or top.
                 Some((((self.w - w) / 2).max(0), ((bottom - h) / 2).max(0), w, h))
             }
@@ -1467,7 +1610,9 @@ impl Desk {
             }
             _ => self.chrome = c,
         }
-        if c == Some(Chrome::Launcher) {
+        if c == Some(Chrome::Keys) {
+            self.keys_top = 0;
+        } else if c == Some(Chrome::Launcher) {
             self.launcher.select(0);
         } else if c == Some(Chrome::Alerts) {
             self.first_alert = 0;
@@ -1557,6 +1702,13 @@ impl Desk {
             // The placeholder takes no input: its one button closes it.
             Chrome::Agent | Chrome::Keys | Chrome::Calendar if esc || ui::activates(code) => {
                 self.set_chrome(None)
+            }
+            // Up and Down scroll a key list taller than the desk (GUI55).
+            Chrome::Keys if matches!(code, K_UP | K_DOWN) => {
+                let last = KEY_ROWS - self.key_rows();
+                let top = self.keys_top;
+                self.keys_top = if code == K_UP { top.saturating_sub(1) } else { (top + 1).min(last) };
+                self.damage_shell();
             }
             Chrome::Agent | Chrome::Keys | Chrome::Calendar => {}
         }
@@ -1848,7 +2000,9 @@ impl Desk {
             self.draw_box(s, look, p, |c| {
                 c.chrome(Rect::new(0, 0, p.2, p.3), ui::pal().bg, false);
                 c.text(12, 3, b"Keys", 24, ui::pal().dim);
-                for (i, &(mods, code, act)) in GLOBAL_KEYS.iter().enumerate() {
+                let rows = self.keys_top..self.keys_top + self.key_rows();
+                for (i, row) in rows.enumerate() {
+                    let ((mods, code), act) = (self.keys.key(row), GLOBAL_KEYS[row].2);
                     let y = HEADER + LINE * i as i64;
                     c.text(12, y, &key_name(mods, code), KEY_COLS, ui::pal().focus);
                     let x = 12 + (KEY_COLS as i64 + 1) * look::CELL;
@@ -2149,6 +2303,19 @@ impl Desk {
     /// One coalesced wakeup per window, independent of the input queue's
     /// reservations for button releases, focus, resize and close. The whole desk repaints, in
     /// case the theme changed (GUI33).
+    /// The global keys as the settings set them (GUI55); the next key press uses them.
+    pub fn set_keys(&mut self, keys: &Bindings) {
+        self.keys = keys.clone();
+        self.keys_top = self.keys_top.min(KEY_ROWS - self.key_rows());
+        self.damage_shell();
+    }
+
+    /// Rows of the key list that fit above the panel, at least one.
+    fn key_rows(&self) -> usize {
+        let room = (self.h - PANEL - HEADER - 6) / LINE;
+        (room.max(1) as usize).min(KEY_ROWS)
+    }
+
     pub fn settings_changed(&mut self) {
         for w in self.wins.iter_mut().flatten() {
             w.settings_pending = true;
@@ -2605,10 +2772,7 @@ impl Desk {
 
     /// The switcher consumes all presses while open. Otherwise route global keys first.
     pub fn key(&mut self, code: u32, mods: u32) {
-        let action = GLOBAL_KEYS
-            .iter()
-            .find(|g| (g.0, g.1) == (mods, code))
-            .map(|g| g.2);
+        let action = self.keys.action(mods, code).map(|row| GLOBAL_KEYS[row].2);
         if self.switching.is_some() && !matches!(action, Some(Act::NextWindow | Act::PrevWindow)) {
             if code == 0x1B {
                 self.dismiss_switcher();
@@ -2650,6 +2814,16 @@ impl Desk {
                     self.set_notice(b"launches are waiting");
                 }
                 self.set_chrome(None);
+            }
+            Act::Open(app) => {
+                if !self.queue_launch(app.to_vec()) {
+                    self.set_notice(b"launches are waiting");
+                }
+                self.set_chrome(None);
+            }
+            Act::Agent => {
+                self.set_chrome(None);
+                self.activate(self.agent_index());
             }
             Act::Panel => self.set_chrome(Some(Chrome::Panel(0))),
             Act::NextWindow | Act::PrevWindow => {
@@ -3453,10 +3627,10 @@ fn silence_button() -> Rect {
     Rect::new(202, 5, 92, 26)
 }
 
-/// The key list's width and height: a title, then one row per global key.
-fn keys_box() -> (i64, i64) {
+/// The key list's width and height: a title, then `rows` rows of global keys.
+fn keys_box(rows: usize) -> (i64, i64) {
     let w = 24 + (KEY_COLS + 1 + LABEL_COLS) as i64 * look::CELL;
-    (w, HEADER + 6 + LINE * GLOBAL_KEYS.len() as i64)
+    (w, HEADER + 6 + LINE * rows as i64)
 }
 
 /// The agent area's `Close` button inside it.
@@ -8007,5 +8181,160 @@ mod tests {
             d.compose(&mut s).unwrap();
             assert_ne!(at(&s, x + bw - 12, y + 4), ui::BG);
         }
+    }
+
+    fn row(name: &[u8]) -> usize {
+        Bindings::row(name).unwrap()
+    }
+
+    /// GUI55: a key goes to one row only; a remap keeps Super or Alt; a refusal changes nothing.
+    #[test]
+    fn gui55_bindings_refuse_conflicts() {
+        let mut b = Bindings::default();
+        let j = (SUPER, u32::from(b'j'));
+        assert_eq!(b.set(row(b"keys"), Some(j)), Ok(true));
+        assert_eq!(b.set(row(b"keys"), Some(j)), Ok(false));
+        let before = b.clone();
+        // Another desk row's key, an application's key, a key without a short name, a fixed row.
+        assert_eq!(b.set(row(b"close"), Some(j)), Err(E_EXIST));
+        assert_eq!(b.set(row(b"close"), Some((SUPER, K_UP))), Err(E_EXIST));
+        assert_eq!(b.set(row(b"close"), Some((CTRL, u32::from(b'c')))), Err(E_INVAL));
+        assert_eq!(b.set(row(b"close"), Some((0, u32::from(b'q')))), Err(E_INVAL));
+        assert_eq!(b.set(row(b"close"), Some((SHIFT, K_PRINT))), Err(E_INVAL));
+        assert_eq!(b.set(row(b"close"), Some((SUPER, 0x200))), Err(E_INVAL));
+        let long = (SUPER | CTRL | ALT | SHIFT, K_PRINT);
+        assert_eq!(b.set(row(b"close"), Some(long)), Err(E_INVAL));
+        assert_eq!(b.set(row(b"next"), Some((SUPER, 9))), Err(E_INVAL));
+        // Only its own default may lack Super or Alt.
+        assert_eq!(b.set(row(b"tasks"), Some((0, K_PRINT))), Err(E_INVAL));
+        assert_eq!(b.set(row(b"screen"), Some((CTRL | SHIFT, 0x1B))), Err(E_INVAL));
+        assert_eq!(b.set(KEY_ROWS, None), Err(E_INVAL));
+        assert_eq!(b, before);
+        // The freed Super+K can go to Close; then Keys cannot return to its default.
+        assert_eq!(b.set(row(b"close"), Some((SUPER, 0x6B))), Ok(true));
+        assert_eq!(b.set(row(b"keys"), None), Err(E_EXIST));
+        assert_eq!(b.set(row(b"close"), None), Ok(true));
+        assert_eq!(b.set(row(b"keys"), None), Ok(true));
+        assert_eq!(b, Bindings::default());
+        // Alt alone is enough, and Print moves back to its own default.
+        assert_eq!(b.set(row(b"screen"), Some((ALT, u32::from(b's')))), Ok(true));
+        assert_eq!(b.set(row(b"screen"), Some((0, K_PRINT))), Ok(true));
+        // Defaults keep Super or Alt except Print Screen and Ctrl+Shift+Esc.
+        for r in 0..KEY_ROWS {
+            let (mods, code) = Bindings::default().key(r);
+            assert!(mods & (SUPER | ALT) != 0 || code == K_PRINT || code == 0x1B);
+            assert!(KEY_NAMES[r].len() <= 10, "{:?}", KEY_NAMES[r]);
+        }
+    }
+
+    /// GUI55: lines of the file. Bad lines keep their row's default; shared keys go back.
+    #[test]
+    fn gui55_bindings_load() {
+        let mut swapped = Bindings::default();
+        // A swap passes through a free key, and loads although each line alone conflicts.
+        swapped.set(row(b"close"), Some((SUPER, u32::from(b'q')))).unwrap();
+        swapped.set(row(b"keys"), Some((SUPER, 0x77))).unwrap();
+        swapped.set(row(b"close"), Some((SUPER, 0x6B))).unwrap();
+        let text = swapped.encode();
+        assert_eq!(text, b"key.close=Super+K\nkey.keys=Super+W\n");
+        assert_eq!(Bindings::load(&text), swapped);
+        for n in 0..text.len() {
+            // A cut line keeps its default, so close's override goes back: no shared key.
+            let cut = Bindings::load(&text[..n]);
+            assert_eq!(cut, Bindings::default(), "cut at {n}");
+            let keys: Vec<_> = (0..KEY_ROWS).map(|r| cut.key(r)).collect();
+            for (i, k) in keys.iter().enumerate() {
+                assert!(!keys[..i].contains(k), "cut at {n}");
+            }
+        }
+        let j = (SUPER, u32::from(b'j'));
+        let mut want = Bindings::default();
+        want.set(row(b"keys"), Some(j)).unwrap();
+        for bad in [
+            &b"key.keys=Super+J\nkey.keys=Super+L\n"[..], // a row twice: the first
+            b"key.keys=Super+J\nkey.snap_left=Super+L\n", // out of row order
+            b"key.keys=Super+J\nkey.nope=Super+L\nkey.next=Super+N\nkey.close=Ctrl+C\n",
+            b"key.keys=Super+J\nkey.close=super+x\nkey.close\nkey.screen=\n\nrubbish",
+            b"key.keys=Super+J\nkey.close=Super+J\n", // close's override goes back
+        ] {
+            assert_eq!(Bindings::load(bad), want, "{:?}", core::str::from_utf8(bad));
+        }
+    }
+
+    /// GUI55: the desk acts on the keys as set. A key no row has, or an application's key,
+    /// reaches the focused window; a change takes effect at the next press, Super held or not.
+    #[test]
+    fn gui55_desk_routes_bound_keys() {
+        let (mut d, _a, b) = shell_desk();
+        let mut keys = Bindings::default();
+        keys.set(row(b"keys"), Some((SUPER, u32::from(b'j')))).unwrap();
+        d.set_keys(&keys);
+        d.key(0x6B, SUPER);
+        d.key(u32::from(b'c'), CTRL);
+        assert_eq!(
+            events(&mut d, b),
+            [
+                Event::Key {
+                    code: 0x6B,
+                    mods: SUPER
+                },
+                Event::Key {
+                    code: u32::from(b'c'),
+                    mods: CTRL
+                }
+            ]
+        );
+        d.key(u32::from(b'j'), SUPER);
+        assert_eq!(d.chrome(), Some(Chrome::Keys));
+        // Super stays down while the settings return to the defaults.
+        d.set_keys(&Bindings::default());
+        d.key(u32::from(b'j'), SUPER);
+        assert_eq!(d.chrome(), Some(Chrome::Keys));
+        d.key(0x6B, SUPER);
+        assert_eq!((d.chrome(), d.focus()), (None, Some(b)));
+        events(&mut d, b);
+        d.key(u32::from(b'j'), SUPER);
+        assert_eq!(
+            events(&mut d, b),
+            [Event::Key {
+                code: u32::from(b'j'),
+                mods: SUPER
+            }]
+        );
+        // The interaction guide's launch keys.
+        for (code, app) in [(10, TERMINAL), (0x65, FILES), (0x69, SETTINGS)] {
+            d.key(code, SUPER);
+            assert_eq!(d.take_launch().as_deref(), Some(app));
+        }
+        d.key(0x61, SUPER);
+        assert_eq!(d.chrome(), Some(Chrome::Agent));
+        d.set_apps(names(&[b"Pad", AGENT_PANEL]), true);
+        d.key(0x1B, 0);
+        d.key(0x61, SUPER);
+        assert_eq!(d.take_launch().as_deref(), Some(AGENT_PANEL));
+        assert!(events(&mut d, b).iter().all(|e| !matches!(e, Event::Key { .. })));
+    }
+
+    /// GUI55: a key list taller than the desk scrolls with Up and Down, within its rows.
+    #[test]
+    fn gui55_key_list_scrolls() {
+        let mut d = desk();
+        d.key(0x6B, SUPER);
+        let shown = d.key_rows();
+        assert!(shown < KEY_ROWS);
+        assert_eq!(d.popup().unwrap().3, keys_box(shown).1);
+        d.key(K_UP, 0);
+        assert_eq!(d.keys_top, 0);
+        for _ in 0..KEY_ROWS {
+            d.key(K_DOWN, 0);
+        }
+        assert_eq!(d.keys_top, KEY_ROWS - shown);
+        d.key(K_UP, 0);
+        assert_eq!(d.keys_top, KEY_ROWS - shown - 1);
+        d.key(0x1B, 0);
+        d.key(0x6B, SUPER);
+        assert_eq!(d.keys_top, 0);
+        let big = Desk::new(1920, 1080, 2);
+        assert_eq!(big.key_rows(), KEY_ROWS);
     }
 }

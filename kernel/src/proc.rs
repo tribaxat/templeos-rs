@@ -568,6 +568,9 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
     if let Ok(file) = read_file(settings::INPUT, settings::FILE_MAX) {
         s.load_input(&file);
     }
+    if let Ok(file) = read_file(settings::KEYS, settings::FILE_MAX) {
+        s.load_keys(&file);
+    }
     window::apply_settings(&s, false);
     state().settings = s;
     let k = state();
@@ -2122,6 +2125,7 @@ fn settings_write(ptr: u64, len: u64) -> Result<i64, i64> {
         let path = match change {
             settings::Change::Theme(_) | settings::Change::Accent(_) => settings::APPEARANCE,
             settings::Change::Offset(_) | settings::Change::Open(..) => settings::PATH,
+            settings::Change::Key(..) | settings::Change::KeysDefault => settings::KEYS,
             _ => settings::INPUT,
         };
         (path, new.apply(change)?, None)
@@ -2175,6 +2179,8 @@ fn settings_write(ptr: u64, len: u64) -> Result<i64, i64> {
             display_text(r).into_bytes()
         } else if path == settings::APPEARANCE {
             new.appearance()
+        } else if path == settings::KEYS {
+            new.encode_keys()
         } else if path == settings::INPUT {
             match new.encode_input() {
                 Ok(bytes) => bytes,
