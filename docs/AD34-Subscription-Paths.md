@@ -1,0 +1,191 @@
+# AD34.5 subscription sign-in inside Eve
+
+Keep both subscription choices unavailable in installed Eve. This
+[assessment](https://github.com/AMisljenovic/templeos-rs/issues/626)
+applies to [D34](Agent-Desktop-Plan.md#phase-135-eve-ai-independence)
+at `59ab6f2d` on 2026-12-16. A phone may approve a login once. Eve must
+then maintain the account and run each turn with host services off.
+
+## What the installed agent can do
+
+[The agent](../tools/apps/agent.rs) selects a model transport from its
+configuration, reads a credential file and bounds the exchange with
+cancellation and deadlines. [The adapters](../klib/src/model.rs) cover
+Anthropic Messages, OpenAI Responses and the bridge. The installed
+[AD14 fixtures](AD14-Model.md) exercise streamed API requests over TLS.
+The early live Anthropic API smoke ran on the host. Later live tests
+also reached both providers directly from installed Eve.
+
+- For [#622](https://github.com/AMisljenovic/templeos-rs/issues/622),
+  [PR #699](https://github.com/AMisljenovic/templeos-rs/pull/699) records
+  a successful `claude-haiku-5-5` reply in installed QEMU with host
+  services off. The first billed attempt stopped at the token limit.
+- For [#623](https://github.com/AMisljenovic/templeos-rs/issues/623),
+  [PR #704](https://github.com/AMisljenovic/templeos-rs/pull/704) tested
+  Responses with fixtures. A separate installed Eve run verified the
+  OpenAI endpoint over HTTPS on [tested commit `7635fa3b`](https://github.com/AMisljenovic/templeos-rs/commit/7635fa3ba1b40774a782d49504ec8008853993f1).
+  These selected lines come from the sanitized live log.
+
+  ```text
+  agent exchange 1 inference remote model gpt-5.4-nano-2026-03-17 at api.openai.com:443
+  agent say [redacted reply line, 152 chars]
+  agent end waiting the model waits for the user
+  net: pass case=https rx=30 tx=20 freed=25
+  ```
+
+These live replies establish direct API access only. API billing requires
+separate approval and must never be selected as a subscription fallback.
+
+[Codex](https://github.com/AMisljenovic/templeos-rs/issues/540) and
+[Claude Code](https://github.com/AMisljenovic/templeos-rs/issues/292)
+run on the host in [AD14](AD14-Bridge.md). The guest token and pinned
+certificate authenticate the bridge connection. The provider session
+stays on the host. The [OpenCode experiment](https://github.com/AMisljenovic/templeos-rs/issues/618)
+also used a Windows process and scripted inference. Removing those
+processes removes the clients that would handle sign-in and inference.
+Never import their sessions.
+
+## Shared runtime boundary
+
+Eve runs [protected applications](AD6-Process-Contract.md) built as
+[`no_std` static PIEs for `x86_64-unknown-none`](../tools/apps/AGENTS.md).
+Eve supplies [channel-backed standard streams](AD7-Services.md) through
+the child's start block. A matching CPU and an ELF loader do not supply
+Linux system calls or a Unix user profile. Measure memory separately.
+The default process grant is 16 MiB and the providers quote whole-system
+requirements.
+[Phase 15](Agent-Desktop-Plan.md#phase-15-third-party-wasi-applications)
+describes a compiler-oriented WASI runtime and an optional browser.
+Neither an upstream WASI client nor an installed browser capable of
+provider sign-in and redirects was established.
+
+The installed Responses fixture covers cancellation, retry and recovery
+of a tool result across reboot. It never cancels a pending OAuth grant
+or refreshes an account. The plaintext model key file cannot protect a
+refresh token. Keep login state out of projects, exports, logs and work
+records. Session-only access must disappear on restart. Optional persistence
+requires independent unlock and safe replacement under AD34.3.
+
+## Codex with ChatGPT
+
+**Blocked at client launch.** OpenAI documents an app-server integration
+for custom frontends. No supported Eve build or verified guest port was
+identified. The following upstream sources were checked on 2026-12-16.
+
+**Authentication scope.** [OpenAI's app-server guidance](https://developers.openai.com/codex/app-server/#auth-endpoints)
+allows existing local or open-source applications already using app-server
+authentication to continue doing so. OpenAI has never permitted that
+authentication for commercial or hosted services. It recommends migrating
+to [Sign in with ChatGPT](https://developers.openai.com/siwc) for greater
+user visibility and control over usage and offers it for those services.
+Eve has no such integration. Confirm eligibility for any new integration
+before pursuing the protocol below.
+
+**Platform and distribution.** The [installation guide](https://github.com/openai/codex/blob/main/docs/install.md)
+lists macOS 12+, Ubuntu 20.04+, Debian 10+ and Windows 11 via WSL2,
+with 4 GB minimum RAM. The [CLI distribution](https://github.com/openai/codex#installing-and-running-codex-cli)
+also provides Windows installation and Linux musl builds. Even a static
+Linux build needs the Linux ABI. The [Apache 2.0 license](https://github.com/openai/codex/blob/main/LICENSE)
+allows porting subject to its terms. For distribution include the license,
+mark modified files, retain applicable notices and carry required NOTICE
+attributions. Review bundled dependencies separately. Source licensing
+does not establish service access or support for a modified client.
+
+**Authorization.** Under [OpenAI authentication](https://developers.openai.com/codex/auth/),
+check ChatGPT entitlement, workspace policy and whether the user or admin
+has enabled beta device login. In the [app-server protocol](https://developers.openai.com/codex/app-server/),
+start `account/login/start` with `chatgptDeviceCode`. Eve can display
+`verificationUrl` and `userCode` for one phone approval. The server must
+stay in Eve to finish the exchange. Match `account/login/completed` to the
+current `loginId` and confirm the account and plan with `account/read`.
+The `chatgpt` browser alternative opens `authUrl` and returns to the
+server's localhost callback. Opening that URL on a phone alone would
+send the redirect to the phone. Eve lacks a proven browser and callback
+pair. Neither route authorizes API-key spending.
+
+**Ongoing inference.** Port or obtain a supported build and verify the
+[server runtime](https://github.com/openai/codex/blob/main/codex-rs/app-server/Cargo.toml),
+including Tokio I/O, processes, timers, filesystem, HTTPS and platform
+isolation. Adapt Eve's channels to the runtime's standard streams. Frame
+JSON-RPC by newline (JSONL) across 4,096-byte message boundaries, handle
+multiple lines per message and keep standard error separate. First prove
+an offline launch and `initialize` / `initialized` handshake.
+Then prove managed refresh and `thread/start`, `turn/start`, streamed
+events and terminal `turn/completed` inside Eve. Preserve Eve's tool and
+workspace authority. Keep credentials in the server's ephemeral store
+for session tests and exclude automatic fallback to plaintext storage.
+Use `account/login/cancel` for pending login, `turn/interrupt` for a
+running turn and `account/logout` for sign-out. Race cancellation against
+completion. A [`notFound` cancellation result](https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/src/protocol/v2/account.rs)
+can mean login already finished. Read actual account state after cancellation
+and any late completion. Isolate attempts so only the cancelled attempt's
+session is discarded. Verify a newer login survives even for the same
+account. Never issue a blanket logout against a newer session.
+Never pass ChatGPT tokens to the Responses adapter.
+
+## Claude subscriptions
+
+**Blocked at platform support and integration scope.** The documented
+option is for the user to operate Anthropic's own client. No supported
+Eve binary or separate Anthropic agreement for an Eve agent integration
+was established. These sources were checked on 2026-12-16.
+
+**Platform and runtime.** [Claude Code requirements](https://code.claude.com/docs/en/setup#system-requirements)
+list macOS 13+, Windows 10 1809+ or Server 2019+, Ubuntu 20.04+,
+Debian 10+ or Alpine 3.19+, x64 or ARM64, at least 4 GB RAM, internet
+access in a supported location and Bash, Zsh, PowerShell or CMD.
+Eve's terminal supplies neither a listed OS environment nor a verified
+shell and runtime for that binary. First obtain a supported distribution
+that runs unchanged inside Eve and verify launch, storage isolation,
+network access and process cancellation offline or with local fixtures.
+
+**Distribution and account policy.** Under [Anthropic's product and credential rules](https://code.claude.com/docs/en/legal-and-compliance),
+absent a different agreement, offering the client in a product requires
+accepting the [Commercial Terms](https://www.anthropic.com/legal/commercial-terms).
+Run the published binary unchanged, preserve every built-in authentication
+option, respect branding limits and let end users authenticate and pay
+directly under their own applicable terms. Do not pay for usage on users'
+behalf, resell it or act as an intermediary. Individual plans have
+[Consumer Terms](https://www.anthropic.com/legal/consumer-terms).
+Confirm the distributor can meet those conditions before packaging.
+
+**Authorization and inference.** [Claude Code login](https://code.claude.com/docs/en/authentication)
+opens a browser. The user can copy the URL and, when offered, paste the
+returned code directly into Claude Code. Verify that flow with a phone
+before relying on it. Only the official client may manage its session,
+including protected profile storage, refresh and logout. Prove that the
+client can make its own turn under the selected subscription. Hosting
+that client grants no permission to offer Claude.ai login in Agent Panel,
+handle tokens or route users' plan usage through Eve's own agent.
+That integration would need explicit Anthropic authorization covering
+the client, authentication, distribution and ongoing requests. API or
+cloud-provider developer access has separate billing.
+
+## Acceptance if a route becomes viable
+
+This was a source and documentation review. No client launch, login,
+account setting, live request or installed boot was tested here. Neither
+blocker depends on obtaining a credential. Recheck provider terms and
+platform support before the following tests for each candidate.
+
+1. Boot installed Eve in QEMU with ordinary internet and all host agents,
+   proxies, bridges, model fixtures and build services off. Check that an
+   unsupported route stays unavailable and manual work remains usable.
+2. With explicit account approval, sign in from a clean profile. Verify
+   the intended identity, plan and billing mode. Cancel, deny and let a
+   fresh attempt expire in separate runs. Retry and deliver stale success
+   after cancellation or account switch. Confirm no failed attempt leaves
+   a usable session, including in the client cache after restart.
+3. Test an expired Claude subscription login that cannot refresh with
+   another saved credential available. [Claude Code may use that credential](https://code.claude.com/docs/en/authentication)
+   and bill its organization. Verify that work stops before any alternate
+   request or charge and requires explicit sign-in again. Keep every
+   built-in authentication choice intact. If the unchanged supported
+   client cannot enforce this boundary, keep the route unavailable.
+4. With separate usage and cost approval, verify one bounded streamed
+   reply from the intended provider. Check interruption and late output
+   without repeating tools, changing account or falling back to API billing.
+5. Restart and verify session loss or explicitly unlocked recovery and
+   refresh. Sign out during pending work, reject late results and reboot.
+   Confirm no account can resume without fresh authorization and no secret
+   appears in diagnostics or exports.
