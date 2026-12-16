@@ -22,11 +22,16 @@ also reached both providers directly from installed Eve.
   services off. The first billed attempt stopped at the token limit.
 - For [#623](https://github.com/AMisljenovic/templeos-rs/issues/623),
   [PR #704](https://github.com/AMisljenovic/templeos-rs/pull/704) tested
-  Responses with fixtures. A separate sanitized live log at
-  [`7635fa3b`](https://github.com/AMisljenovic/templeos-rs/commit/7635fa3ba1b40774a782d49504ec8008853993f1)
-  shows installed Eve contacting `api.openai.com:443` with
-  `gpt-5.4-nano-2026-03-17`, receiving a 152-character reply (redacted)
-  and returning to the waiting state. The HTTPS check passed.
+  Responses with fixtures. A separate installed Eve run verified the
+  OpenAI endpoint over HTTPS on [tested commit `7635fa3b`](https://github.com/AMisljenovic/templeos-rs/commit/7635fa3ba1b40774a782d49504ec8008853993f1).
+  These selected lines come from the sanitized live log.
+
+  ```text
+  agent exchange 1 inference remote model gpt-5.4-nano-2026-03-17 at api.openai.com:443
+  agent say [redacted reply line, 152 chars]
+  agent end waiting the model waits for the user
+  net: pass case=https rx=30 tx=20 freed=25
+  ```
 
 These live replies establish direct API access only. API billing requires
 separate approval and must never be selected as a subscription fallback.
@@ -66,6 +71,15 @@ requires independent unlock and safe replacement under AD34.3.
 **Blocked at client launch.** OpenAI documents an app-server integration
 for custom frontends. No supported Eve build or verified guest port was
 identified. The following upstream sources were checked on 2026-12-16.
+
+**Authentication scope.** [OpenAI's app-server guidance](https://developers.openai.com/codex/app-server/#auth-endpoints)
+allows existing local or open-source applications already using app-server
+authentication to continue doing so. OpenAI has never permitted that
+authentication for commercial or hosted services. It recommends migrating
+to [Sign in with ChatGPT](https://developers.openai.com/siwc) for greater
+user visibility and control over usage and offers it for those services.
+Eve has no such integration. Confirm eligibility for any new integration
+before pursuing the protocol below.
 
 **Platform and distribution.** The [installation guide](https://github.com/openai/codex/blob/main/docs/install.md)
 lists macOS 12+, Ubuntu 20.04+, Debian 10+ and Windows 11 via WSL2,
