@@ -322,6 +322,9 @@ struct Panel {
     h: [u64; 4],
     binding: Binding,
     build: Option<alloc::vec::Vec<u8>>,
+    // Keep the consumed approval across bounded pump passes. Diagnostic
+    // messages can delay admission but cannot authorize or reject it.
+    pending: Option<(u64, u64, alloc::vec::Vec<u8>)>,
 }
 
 fn build_record(p: &[u8]) -> Option<alloc::vec::Vec<u8>> {
@@ -358,6 +361,7 @@ impl Panel {
             h,
             binding: Binding::default(),
             build: None,
+            pending: None,
         })
     }
 
@@ -372,20 +376,11 @@ impl Panel {
     fn pump_with(&mut self, mut install: impl FnMut(&[u8], u64) -> i64) -> bool {
         let [proc, to, from, _] = self.h;
         let mut buf = [0; CHUNK];
-        let mut pending = None;
-        let mut remaining = 16;
-        while remaining > 0 || pending.is_some() {
-            let n = if let Some((next, n)) = pending.take() {
-                buf = next;
-                n
-            } else {
-                if wait_poll(&[from]) != 0 {
-                    return true;
-                }
-                remaining -= 1;
-                recv(from, &mut buf)
-            };
+        for _ in 0..16 {
+            if wait_poll(&[from]) != 0 { break; }
+            let n = recv(from, &mut buf);
             if n < 0 {
+                self.pending = None;
                 if wait_poll(&[proc]) != 0 {
                     return true;
                 }
@@ -402,7 +397,12 @@ impl Panel {
                 continue;
             }
             if wait_poll(&[proc]) == 0 {
+                self.pending = None;
                 continue;
+            }
+            if let Some((id, _, _)) = self.pending.take() {
+                debug(b"sup install superseded");
+                self.install_reply(id, E_INVAL);
             }
             let armed = self.build.take();
             let reply = match self.binding.request(data) {
@@ -431,8 +431,8 @@ impl Panel {
                 Action::Install(p, id, deadline) => {
                     // Pass the original bytes. The kernel compares them with the
                     // record it validates and publishes, without a userspace reread.
-                    let r = match armed {
-                        Some(record) if !record.is_empty() && wait_poll(&[proc]) != 0 => {
+                    match armed {
+                        Some(record) if !record.is_empty() => {
                             let request = [p, b"\0", &record].concat();
                             #[cfg(session_record_mismatch)]
                             let request = {
@@ -440,40 +440,11 @@ impl Panel {
                                 changed[p.len() + 1] ^= 1;
                                 changed
                             };
-                            // Look through one full channel of inert trace
-                            // messages. Preserve the first real control in FIFO
-                            // order and fail closed on EOF or a continuing flood.
-                            let mut next = [0; CHUNK];
-                            for _ in 0..16 {
-                                if wait_poll(&[from]) != 0 { break; }
-                                let n = recv(from, &mut next);
-                                if n < 0 { break; }
-                                if next[..n as usize].starts_with(b"panel ") {
-                                    debug(&next[..n as usize]);
-                                } else {
-                                    pending = Some((next, n));
-                                    break;
-                                }
-                            }
-                            if clock_time().is_none_or(|now| now >= deadline) {
-                                debug(b"sup install expired");
-                                E_INVAL
-                            } else if pending.is_some() || wait_poll(&[from, proc]) != 2 {
-                                debug(b"sup install superseded");
-                                E_INVAL
-                            } else {
-                                install(&request, deadline)
-                            }
+                            self.pending = Some((id, deadline, request));
                         }
-                        _ => E_INVAL,
-                    };
-                    debug(format!("sup install {r}").as_bytes());
-                    if r == E_RECOVERY {
-                        shell_notice(b"Install recovery pending. Reboot and check the version.");
-                        format!("install {id} recovery\n")
-                    } else {
-                        format!("install {id} {r}\n")
+                        _ => self.install_reply(id, E_INVAL),
                     }
+                    continue;
                 }
                 Action::Launch(p, app, deadline, ticket) => {
                     // Agent retains the confined child's streams, cancellation and lifetime.
@@ -494,7 +465,32 @@ impl Panel {
                 cancel(proc);
             }
         }
+        // Admission is the empty-queue observation. A newly queued control
+        // after that point waits for the real transaction receipt.
+        if self.pending.is_some() && wait_poll(&[from, proc]) == 2
+            && let Some((id, deadline, request)) = self.pending.take() {
+            let r = if clock_time().is_none_or(|now| now >= deadline) {
+                debug(b"sup install expired");
+                E_INVAL
+            } else {
+                install(&request, deadline)
+            };
+            self.install_reply(id, r);
+        }
         true
+    }
+
+    fn install_reply(&self, id: u64, r: i64) {
+        debug(format!("sup install {r}").as_bytes());
+        let reply = if r == E_RECOVERY {
+            shell_notice(b"Install recovery pending. Reboot and check the version.");
+            format!("install {id} recovery\n")
+        } else {
+            format!("install {id} {r}\n")
+        };
+        if wait_poll(&[self.h[1]]) != 0 || send(self.h[1], reply.as_bytes()) < 0 {
+            cancel(self.h[0]);
+        }
     }
 }
 

@@ -862,7 +862,8 @@ def vault():
     replace = lock + 't' + key('ctrl-l') + '\n\x01y'
     second = lock + 'u' + key('ctrl-l') + '\n'
     blocked = lock + 's' + wait('panel vault Save unavailable') + key('esc')
-    check('first', start + blocked + lock + '\n' + sample + '\x01' + shot('native-masked') + '\n' + ready + close)
+    check('first', start + blocked + lock + '\n' + sample + '\x01' + shot('native-masked') + '\n' + ready +
+          lock + key('esc') + '\x01' + shot('native-locked') + close)
     check('vault', start + unlock + absent + save + ready + close)
     check('vault', start + forget + wait('panel vault Forget uncertain') + close, 'io')
     check('vault', start + replace + wait('panel vault Save uncertain') + close, 'io')

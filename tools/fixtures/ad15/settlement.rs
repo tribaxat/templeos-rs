@@ -24,7 +24,7 @@ pub fn run(mode: &[u8]) -> u32 {
     }
     let mut h = [0; 4];
     if spawn(1, SPAWN_STDERR, &mut h) != 0 { return 4; }
-    let mut panel = Panel { h, binding: Binding::default(), build: None };
+    let mut panel = Panel { h, binding: Binding::default(), build: None, pending: None };
     for (i, expected) in [0, 1, 1].into_iter().enumerate() {
         send(h[1], b"go");
         if recv(h[3], &mut buf) != 5 { return 5; }
