@@ -479,12 +479,16 @@ impl App {
         }
     }
 
-    fn set_path(&mut self, path: Vec<u8>) {
-        let keep = path.len().saturating_sub(TITLE_MAX - 7);
-        if window_title(self.h, &[&path[keep..], b" - Edit"].concat()) < 0 {
+    fn update_title(&self) {
+        let prefix: &[u8] = if matches!(self.slot, Slot::Held | Slot::Off) {
+            b"(autosave off) "
+        } else {
+            b""
+        };
+        let keep = self.path.len().saturating_sub(TITLE_MAX - 7 - prefix.len());
+        if window_title(self.h, &[prefix, &self.path[keep..], b" - Edit"].concat()) < 0 {
             debug(b"title failed");
         }
-        self.path = path;
     }
 
     fn open(&mut self, path: Vec<u8>, line: u32, col: u32, create: bool) {
@@ -517,7 +521,9 @@ impl App {
         }
         self.original = data;
         self.area.goto(line as usize, col as usize);
-        self.set_path(path.clone());
+        self.path = path.clone();
+        (self.slot, self.tried, self.confirm, self.draft_err) = (Slot::Free, 0, false, false);
+        self.update_title();
         if self.original.is_none() {
             self.say(&[b"new ", &path]);
         } else {
@@ -532,6 +538,9 @@ impl App {
             ]);
         }
         self.recover();
+        if matches!(self.slot, Slot::Held | Slot::Off) {
+            self.update_title();
+        }
     }
 
     /// The service name of the current file's draft.
@@ -552,7 +561,6 @@ impl App {
     /// the draft as one unsaved change over the file, Discard removes it, and Cancel keeps it
     /// and leaves it alone while this file stays open. The saved file is never written here.
     fn recover(&mut self) {
-        (self.slot, self.tried, self.confirm, self.draft_err) = (Slot::Free, 0, false, false);
         let p = self.path.clone();
         let bytes = match self.read_draft() {
             Ok(None) => return,
@@ -693,6 +701,7 @@ impl App {
         match self.read_draft() {
             Ok(Some(b)) if self.slot != Slot::Ours(edit::fnv(&b)) => {
                 self.slot = Slot::Held;
+                self.update_title();
                 return self.say(&[b"draft of ", &p, b" held elsewhere; autosave off"]);
             }
             Ok(Some(_)) => {}
@@ -725,6 +734,7 @@ impl App {
     fn draft_failed(&mut self, e: i64) {
         if e == E_RIGHTS {
             self.slot = Slot::Off;
+            self.update_title();
             debug(b"autosave off: permission-denied");
             return;
         }
@@ -745,6 +755,7 @@ impl App {
             Ok(Some(b)) if edit::fnv(&b) == h => remove(&self.draft_name()),
             Ok(Some(_)) => {
                 self.slot = Slot::Held;
+                self.update_title();
                 self.say(&[b"draft of ", &p, b" changed meanwhile; kept"]);
                 return false;
             }
@@ -794,7 +805,8 @@ impl App {
                 if p != self.path {
                     (self.slot, self.tried) = (Slot::Free, 0);
                 }
-                self.set_path(p.clone());
+                self.path = p.clone();
+                self.update_title();
                 self.confirm = false;
                 self.original = Some(self.area.text().to_vec());
                 self.area.mark_saved();

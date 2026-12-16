@@ -350,7 +350,7 @@ def project(img, display, size):
 def recover(img, display, size):
     """GUI71: autosave, crash, restore, discard, keep, an external change and a full drive."""
     shots = {part: os.path.join(OUT, f'{size[0]}x{size[1]}-recover-{part}.ppm')
-             for part in ('prompt', 'changed', 'full')}
+             for part in ('prompt', 'changed', 'held', 'full')}
     for path in shots.values():
         if os.path.exists(path):
             os.remove(path)
@@ -379,7 +379,7 @@ def recover(img, display, size):
         see('proc 4: discarded draft of /w/r.txt'),
         'W', see('proc 4: draft /w/r.txt'), go,
         see('proc 5: draft found /w/r.txt'), PAUSE, key('ret'), see('proc 5: kept draft of /w/r.txt'),
-        'V', PAUSE, PAUSE, key('esc'), see('proc 5: unsaved /w/r.txt'), PAUSE, keys('shift-tab', 'ret'),
+        'V', PAUSE, dump('held'), key('esc'), see('proc 5: unsaved /w/r.txt'), PAUSE, keys('shift-tab', 'ret'),
         see('proc 5: bye'),
         # Restore, undo to the file and close: no prompt, and the draft stays.
         see('proc 1: redo step', 'proc 6: draft found /w/r.txt'), PAUSE, keys('shift-tab', 'shift-tab', 'ret'),

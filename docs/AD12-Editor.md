@@ -70,6 +70,7 @@ The draft of `/w/a.txt` is the top-level service file `EditDraft-<h>.TXT`, where
 | A crash or `cancel` ends Edit | The draft stays. |
 | Opening a file with a draft that differs from it | `Recover draft` names the first differing line and column and whether the file is unchanged or changed since the draft, or says that the file no longer exists. Cancel has focus. Restore loads the draft as one unsaved change, so Ctrl+Z shows the file and Ctrl+Y the draft again. After a Restore over a changed or missing file, the first Save asks in `File changed`. Discard removes the draft. Cancel keeps it and turns autosave off while the file stays open. |
 | A draft equal to the file | Removed without a question. |
+| Autosave is off | The window title starts with `(autosave off)` while Edit keeps another draft or lacks permission to write drafts. The mark stays visible after typing changes the status line. |
 | An unreadable draft | `Draft unreadable` offers Discard. Cancel keeps it with autosave off. A draft that cannot be read at all only turns autosave off. |
 | A draft whose path line names another file | A name collision. Edit leaves it alone and turns autosave off for this file. |
 | Save after another writer changed or removed the file | `File changed` asks before replacing, with Cancel focused. Replace writes only if the file still holds the version the question saw. |
