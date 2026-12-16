@@ -8,6 +8,177 @@ use core::mem;
 
 pub mod expand;
 
+// Keep examples as display text. Neither caller needs a launcher or an evaluator.
+const EXAMPLES: &[(&str, &str)] = &[
+    ("cd /Sample", "Change directory. Use an existing path."),
+    ("clear", "Erase scrollback, keeping history and the draft."),
+    ("echo hello", "Print arguments separated by spaces."),
+    (
+        "help grep",
+        "Search commands, examples and shortcuts offline.",
+    ),
+    ("kill 42", "End a live PID from ps. Requires permission."),
+    ("ps", "List visible processes and their IDs."),
+    ("unset HOME", "Remove a shell variable."),
+    ("pwd", "Show the current directory."),
+    ("ls -l /Sample", "List files with sizes."),
+    (
+        "cp hello.txt copy.txt",
+        "Copy a file. Add -n to avoid replacement.",
+    ),
+    (
+        "mkdir notes",
+        "Create a directory. Use -p for missing parents.",
+    ),
+    ("cat hello.txt", "Print a file or read standard input."),
+    (
+        "grep -in hello hello.txt",
+        "Search for text ignoring case with line numbers.",
+    ),
+    ("find . -name '*.txt'", "Find files by name (optional)."),
+    ("mv old.txt new.txt", "Rename a file (optional)."),
+    ("rm copy.txt", "Delete a file permanently (optional)."),
+    (
+        "head -n 3 hello.txt",
+        "Print the first three lines (optional).",
+    ),
+    (
+        "tail -n 3 hello.txt",
+        "Print the last three lines (optional).",
+    ),
+    ("wc -l hello.txt", "Count newline bytes (optional)."),
+    ("sort hello.txt", "Order lines by byte value (optional)."),
+    (
+        "uniq hello.txt",
+        "Remove adjacent repeated lines (optional).",
+    ),
+    (
+        "diff old.txt new.txt",
+        "Compare files. Status 1 means different (optional).",
+    ),
+    ("shell", "Start a command interpreter. Ctrl+D ends input."),
+    ("Term", "Open Terminal. Ctrl+K shows help for the draft."),
+    (
+        "Edit hello.txt",
+        "Open a file. Ctrl+S saves and Esc closes.",
+    ),
+    ("Files", "Browse files and open documents."),
+    ("Logs", "Inspect system logs."),
+    (
+        "Settings",
+        "Open preferences. Shortcuts lists current bindings.",
+    ),
+    ("Tasks", "Inspect processes and resource use. Esc closes."),
+    (
+        "build Hello 1",
+        "Compile in a project directory. Needs the compiler volume.",
+    ),
+    ("wasi run hello.wasm", "Run a WebAssembly module."),
+    ("Agent Sample", "Start the developer agent for a project."),
+    (
+        "AgentPanel",
+        "Open the agent panel and enter a project name.",
+    ),
+    (
+        "RBuild service 192.0.2.1 443 example.org key rust 1 sha256 target Sample Hello 1",
+        "Remote build template. Supply service credentials and toolchain details.",
+    ),
+];
+
+const SHORTCUTS: &[&str] = &[
+    "Super+K (default)  Show live desktop keys. See Settings > Shortcuts.",
+    "Ctrl+K  Help for the draft command or selected text",
+    "Ctrl+C  Copy selection or cancel",
+    "Ctrl+D  End input",
+    "Ctrl+Left, Right  Start or end of line",
+    "Ctrl+T  New tab",
+    "Ctrl+W  Close pane",
+    "Ctrl+Tab / Ctrl+Shift+Tab  Next / previous tab",
+    "Ctrl++, Ctrl+=  Larger text",
+    "Ctrl+-, Ctrl+0  Normal text",
+    "Ctrl+H, Ctrl+J  Split pane",
+    "Ctrl+O  Next pane",
+    "Ctrl+R  Search history",
+    "Ctrl+F  Find in scrollback",
+    "Ctrl+G  Open location in Edit",
+    "Ctrl+Q  Quit Terminal",
+    "Tab  Complete a name. Up / Down  Recall commands",
+    "Shift+Up / Shift+Down  Scroll output",
+];
+
+pub fn help(query: &[u8]) -> Vec<u8> {
+    let query = query.trim_ascii();
+    let mut out = Vec::new();
+    if query.is_empty() {
+        out.extend_from_slice(b"Offline help   help grep | help keys | Ctrl+K on a draft\n");
+        out.extend_from_slice(
+            b"Search by name or text. Shift+Up/Down scrolls. Apps vary by image.\n",
+        );
+        for group in EXAMPLES.chunks(8) {
+            for (example, _) in group {
+                out.extend_from_slice(
+                    example
+                        .split_ascii_whitespace()
+                        .next()
+                        .unwrap_or("")
+                        .as_bytes(),
+                );
+                out.push(b' ');
+            }
+            out.push(b'\n');
+        }
+        return out;
+    }
+    let contains = |s: &str| {
+        s.as_bytes()
+            .windows(query.len())
+            .any(|w| w.eq_ignore_ascii_case(query))
+    };
+    let named = |s: &str| {
+        s.split_ascii_whitespace()
+            .next()
+            .is_some_and(|n| n.as_bytes().eq_ignore_ascii_case(query))
+    };
+    let exact = EXAMPLES.iter().any(|(s, _)| named(s));
+    for &(example, description) in EXAMPLES {
+        if named(example) || (!exact && (contains(example) || contains(description))) {
+            out.extend_from_slice(description.as_bytes());
+            out.extend_from_slice(b"\n  Example: ");
+            out.extend_from_slice(example.as_bytes());
+            out.push(b'\n');
+        }
+    }
+    if !exact {
+        for key in SHORTCUTS {
+            if query.eq_ignore_ascii_case(b"keys")
+                || query.eq_ignore_ascii_case(b"shortcuts")
+                || contains(key)
+            {
+                out.extend_from_slice(key.as_bytes());
+                out.push(b'\n');
+            }
+        }
+    }
+    if out.is_empty() {
+        out.extend_from_slice(b"No matches. Try help, help grep or help keys.\n");
+    }
+    out
+}
+
+#[test]
+fn offline_help() {
+    for name in expand::BUILTINS {
+        assert!(help(name).split(|&c| c == b'\n').any(|line| {
+            line.strip_prefix(b"  Example: ")
+                .is_some_and(|s| s.split(u8::is_ascii_whitespace).next() == Some(name))
+        }));
+    }
+    assert!(help(b"LINE NUMBERS").ends_with(b"  Example: grep -in hello hello.txt\n"));
+    assert!(help(b"split pane").starts_with(b"Ctrl+H"));
+    assert!(help(b"  ").starts_with(b"Offline help"));
+    assert!(help(b"stale | rm >out").starts_with(b"No matches"));
+}
+
 /// Only positive decimal process IDs fit the GUI26 records.
 pub fn kill_pid(args: &[Vec<u8>]) -> Option<u32> {
     let [id] = args else { return None };

@@ -405,6 +405,33 @@ impl Pane {
                 });
                 return;
             }
+            (0x6b, true) if mods == MOD_CTRL => {
+                let selected = self.term.selected();
+                let topic = if !selected.is_empty() {
+                    &selected[..]
+                } else if !self.field.selected().is_empty() {
+                    self.field.selected()
+                } else {
+                    self.field
+                        .text()
+                        .trim_ascii_start()
+                        .split(u8::is_ascii_whitespace)
+                        .next()
+                        .unwrap_or_default()
+                };
+                self.term.push(b"[Help]\n", false);
+                self.term.push(&shell::help(topic), false);
+                self.term.scroll(usize::MAX, false);
+                if let Some(cwd) = self
+                    .shell
+                    .as_ref()
+                    .and_then(|sh| sh.pending.idle_directory())
+                {
+                    self.term.push(cwd, false);
+                    self.term.push(b" $ ", false);
+                }
+                return;
+            }
             (0x67, true) => return self.open_location(),
             (K_LEFT | K_RIGHT, true) => {
                 for _ in 0..=self.field.text().len() {
@@ -672,7 +699,10 @@ impl Pane {
             };
             c.mono(fw + 10, high - 24, label, 8, ui::pal().focus);
             let preview = self.preview();
-            c.fill(Rect::new(4, high - 50, (width - 8).max(0), 20), ui::pal().sel);
+            c.fill(
+                Rect::new(4, high - 50, (width - 8).max(0), 20),
+                ui::pal().sel,
+            );
             c.mono(
                 8,
                 high - 48,
@@ -690,7 +720,13 @@ impl Pane {
             // At most fw / 3 + 12 <= fw pixels, so the field width stays at least 0.
             let shown = cwd.len().min((fw / 24) as usize);
             let inset = if shown == 0 { 0 } else { shown as i64 * 8 + 12 };
-            c.mono(9, high - 24, &cwd[cwd.len() - shown..], shown, ui::pal().focus);
+            c.mono(
+                9,
+                high - 24,
+                &cwd[cwd.len() - shown..],
+                shown,
+                ui::pal().focus,
+            );
             self.field.r = Rect::new(4 + inset, high - 28, fw - inset, 24);
             self.field.draw(&mut c, active);
             let status = self.status();

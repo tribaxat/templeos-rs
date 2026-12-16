@@ -32,7 +32,7 @@ pub const VALUE_MAX: usize = 4096;
 pub const ENV_BYTES: usize = 32 << 10;
 
 /// Resolved inside the shell, also used by Term for command completion.
-pub const BUILTINS: [&[u8]; 6] = [b"cd", b"clear", b"echo", b"kill", b"ps", b"unset"];
+pub const BUILTINS: [&[u8]; 7] = [b"cd", b"clear", b"echo", b"help", b"kill", b"ps", b"unset"];
 
 /// One expanded stage. `env` is the shell's variables with the stage's assignments applied:
 /// the command's environment, or the shell's new variables for a line of assignments only.

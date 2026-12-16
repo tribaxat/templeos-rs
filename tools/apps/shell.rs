@@ -245,7 +245,12 @@ impl Sh {
                 || name.contains(&b'/')
                 || launch(&r, LAUNCH_CHECK, &mut out) == E_NOENT
             {
-                say(&label(&cmds, k, b"command not found"));
+                let message: &[u8] = if self.reports {
+                    b"command not found. Try help or Tab for installed names."
+                } else {
+                    b"command not found"
+                };
+                say(&label(&cmds, k, message));
                 self.status = 127;
                 return;
             }
@@ -366,6 +371,10 @@ impl Sh {
         };
         let args = &c.args[1..];
         match c.args[0].as_slice() {
+            b"help" => {
+                let text = shell::help(&args.join(&b' '));
+                return u8::from(!deliver(out, &text, files, &mut Vec::new()));
+            }
             b"echo" => return u8::from(!deliver(out, &shell::echo(args), files, &mut Vec::new())),
             b"clear" => {
                 if !args.is_empty() {
