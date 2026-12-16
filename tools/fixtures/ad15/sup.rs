@@ -626,7 +626,8 @@ fn main() -> u32 {
             key,
             &[
                 ("work waiting no task yet", Act::Send(LAB)),
-                ("tool 1 run App spin", Act::Send("cancel")),
+            // The repeated-failure check counts only admitted children.
+            ("fixture Lab child admitted", Act::Send("cancel")),
                 ("work cancelled", Act::Send("try again")),
                 ("work incomplete", Act::Send("use another way")),
                 ("tool 4 run App spin slowly", Act::Kill),

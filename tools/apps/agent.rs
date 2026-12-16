@@ -1281,6 +1281,10 @@ impl Rt {
             return ran;
         }
         ran.child_started = true;
+        #[cfg(agent_test_root)]
+        if self.project == "Lab" && tool == Tool::Run && self.work.records.len() == 1 {
+            say("fixture Lab child admitted");
+        }
         let soft = tool == Tool::Build;
         if let Some(f) = feed {
             let complete = f.chunks(tos::CHUNK).all(|chunk|
