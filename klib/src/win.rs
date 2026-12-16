@@ -2340,16 +2340,97 @@ impl Desk {
         }
     }
 
-    /// Draws the panel, and the launcher, agent area or key list when open, over the windows.
-    fn draw_shell(&self, s: &mut Surface, look: &mut Look) {
-        let items = self.items();
+    // Keep the task and status drawing frames separate on the process kernel stack.
+    fn draw_tasks(&self, c: &mut Canvas, at: Option<usize>) {
         let layout = self.layout();
         let n = layout.buttons;
-        let at = match self.chrome {
-            Some(Chrome::Panel(i)) => Some(i),
-            _ => None,
-        };
+        for (i, &item) in self.items().iter().take(layout.visible).enumerate() {
+            let r = self.element(i + 1);
+            let (x, _, w, _) = r.parts();
+            let slot = match item {
+                Item::Task(slot) => slot,
+                Item::Pin(_) => {
+                    // A pinned application without a window: no running line (GUI56).
+                    ui::button(c, r, &self.item_label(item), at == Some(i + 1), true);
+                    continue;
+                }
+            };
+            let mut buf = [0u8; 32];
+            let Some(win) = self.window(slot) else {
+                continue;
+            };
+            let mut label = [0u8; LABEL];
+            let t = win.task_label(&mut buf, &mut label);
+            // A minimised window's task button is dim (GUI6).
+            ui::button(c, r, t, at == Some(i + 1), !win.minimised);
+            // Running: a line along the bottom; attention: a bar along the top (GUI56).
+            c.fill(Rect::new(x + 4, PANEL - 6, w - 8, 1), ui::pal().dim);
+            if self.wants_attention(slot) {
+                c.fill(Rect::new(x + 4, 5, w - 8, 2), ui::pal().fault);
+            }
+            if self.focus.map(|s| self.root(s)) == Some(slot) {
+                // The window with the keyboard focus: a bar under its task's name.
+                c.fill(Rect::new(x + 10, PANEL - 3, w - 20, 2), ui::pal().focus);
+            }
+        }
+        if n > layout.visible {
+            ui::button(c, self.element(n), b"More", at == Some(n), true);
+        }
+    }
+
+    fn draw_status(&self, c: &mut Canvas, at: Option<usize>) {
+        if self.live_session {
+            let warning = self.live_warning();
+            c.mono(
+                self.w - self.clock_room() - AGENT_W - self.notice_room(),
+                (PANEL - LINE) / 2,
+                warning,
+                warning.len(),
+                ui::pal().fg,
+            );
+        }
+        if let Some(d) = self.clock {
+            let label = alloc::format!(
+                "{:02}:{:02}  {}-{:02}-{:02}",
+                d.hour,
+                d.minute,
+                d.year,
+                d.month,
+                d.day
+            );
+            ui::button(
+                c,
+                self.element(self.agent_index() - 1),
+                if self.clock_room() == CLOCK_W {
+                    label.as_bytes()
+                } else {
+                    &label.as_bytes()[..5]
+                },
+                at == Some(self.agent_index() - 1) || self.chrome == Some(Chrome::Calendar),
+                true,
+            );
+        }
+        let agent = self.agent_index();
+        ui::button(c, self.element(agent), b"Agent", at == Some(agent), true);
+        if self.alerts_button() {
+            let n = self.layout().buttons;
+            ui::button(
+                c,
+                self.element(n + 1),
+                if self.quiet { b"Muted" } else { b"Alerts" },
+                at == Some(n + 1),
+                true,
+            );
+        }
+    }
+
+    /// Draws the panel and open shell elements over the windows.
+    fn draw_shell(&self, s: &mut Surface, look: &mut Look) {
         self.draw_box(s, look, (0, self.h - PANEL, self.w, PANEL), |c| {
+            let at = match self.chrome {
+                Some(Chrome::Panel(i)) => Some(i),
+                _ => None,
+            };
             c.fill(Rect::new(0, 0, self.w, PANEL), ui::pal().panel_bg);
             c.fill(Rect::new(0, 0, self.w, 1), ui::pal().edge);
             ui::button(c, self.element(0), b"Apps", at == Some(0), true);
@@ -2365,80 +2446,8 @@ impl Desk {
                     ui::pal().fg,
                 );
             }
-            for (i, &item) in items.iter().take(layout.visible).enumerate() {
-                let r = self.element(i + 1);
-                let (x, _, w, _) = r.parts();
-                let slot = match item {
-                    Item::Task(slot) => slot,
-                    Item::Pin(_) => {
-                        // A pinned application without a window: no running line (GUI56).
-                        ui::button(c, r, &self.item_label(item), at == Some(i + 1), true);
-                        continue;
-                    }
-                };
-                let mut buf = [0u8; 32];
-                let Some(win) = self.window(slot) else {
-                    continue;
-                };
-                let mut label = [0u8; LABEL];
-                let t = win.task_label(&mut buf, &mut label);
-                // A minimised window's task button is dim (GUI6).
-                ui::button(c, r, t, at == Some(i + 1), !win.minimised);
-                // Running: a line along the bottom; attention: a bar along the top (GUI56).
-                c.fill(Rect::new(x + 4, PANEL - 6, w - 8, 1), ui::pal().dim);
-                if self.wants_attention(slot) {
-                    c.fill(Rect::new(x + 4, 5, w - 8, 2), ui::pal().fault);
-                }
-                if self.focus.map(|s| self.root(s)) == Some(slot) {
-                    // The window with the keyboard focus: a bar under its task's name.
-                    c.fill(Rect::new(x + 10, PANEL - 3, w - 20, 2), ui::pal().focus);
-                }
-            }
-            if n > layout.visible {
-                ui::button(c, self.element(n), b"More", at == Some(n), true);
-            }
-            if self.live_session {
-                let warning = self.live_warning();
-                c.mono(
-                    self.w - self.clock_room() - AGENT_W - self.notice_room(),
-                    (PANEL - LINE) / 2,
-                    warning,
-                    warning.len(),
-                    ui::pal().fg,
-                );
-            }
-            if let Some(d) = self.clock {
-                let label = alloc::format!(
-                    "{:02}:{:02}  {}-{:02}-{:02}",
-                    d.hour,
-                    d.minute,
-                    d.year,
-                    d.month,
-                    d.day
-                );
-                ui::button(
-                    c,
-                    self.element(self.agent_index() - 1),
-                    if self.clock_room() == CLOCK_W {
-                        label.as_bytes()
-                    } else {
-                        &label.as_bytes()[..5]
-                    },
-                    at == Some(self.agent_index() - 1) || self.chrome == Some(Chrome::Calendar),
-                    true,
-                );
-            }
-            let agent = self.agent_index();
-            ui::button(c, self.element(agent), b"Agent", at == Some(agent), true);
-            if self.alerts_button() {
-                ui::button(
-                    c,
-                    self.element(n + 1),
-                    if self.quiet { b"Muted" } else { b"Alerts" },
-                    at == Some(n + 1),
-                    true,
-                );
-            }
+            self.draw_tasks(c, at);
+            self.draw_status(c, at);
         });
         let alerts = self.chrome == Some(Chrome::Alerts) && self.switching.is_none();
         let (x, y, w, h) = self.toast_area();
