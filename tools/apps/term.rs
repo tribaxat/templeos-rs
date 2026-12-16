@@ -140,11 +140,22 @@ struct Pane {
 }
 
 impl Pane {
+    fn publish(term: &mut Term, history: &mut History, log: bool, line: &[u8]) {
+        let saved = history.record(line, load_history, |data| {
+            files_write(&[(HISTORY_FILE, data)]) == 1
+        });
+        term.push(line, false);
+        term.push(b"\n", false);
+        if !saved && log {
+            debug(b"term history memory only");
+        }
+    }
+
     /// Keep the same order as the window events, including a completion list
     /// before a later Enter. Only a released line becomes shell input.
     fn input(&mut self, action: AfterPrompt) {
         if let Some(sh) = &mut self.shell
-            && sh.pending.holding()
+            && (sh.pending.holding() || sh.pending.held() != 0)
         {
             if sh.pending.held() < OUT_MAX {
                 sh.pending.defer(action);
@@ -160,16 +171,10 @@ impl Pane {
             }
             AfterPrompt::Line(mut line) => {
                 let Some(sh) = &mut self.shell else { return };
-                let saved = self.history.record(&line, load_history, |data| {
-                    files_write(&[(HISTORY_FILE, data)]) == 1
-                });
+                Self::publish(&mut self.term, &mut self.history, self.log, &line);
                 line.push(b'\n');
-                self.term.push(&line, false);
                 sh.out.push_back(line);
                 sh.pending.submit();
-                if !saved {
-                    self.note(b"history memory only");
-                }
             }
         }
     }
@@ -206,8 +211,11 @@ impl Pane {
             self.field = TextField::new(field_rect(self.size), FIELD_MAX);
             return self.start_shell();
         };
-        if sh.out.len() + sh.pending.held() >= OUT_MAX {
-            return self.say(b"input waiting: the line stays in the field");
+        if !sh.pending.accept_line(sh.out.len(), OUT_MAX) {
+            if self.log {
+                debug(b"term input full");
+            }
+            return;
         }
         self.input(AfterPrompt::Line(line));
         // A selection left over from before would turn the next Ctrl+C into a copy.
@@ -219,13 +227,14 @@ impl Pane {
     fn cancel(&mut self) {
         self.history.reset_recall();
         let Some(sh) = &mut self.shell else { return };
-        if sh.pending.holding() {
+        if sh.pending.holding() || sh.pending.held() != 0 && !sh.pending.running() {
             sh.pending.discard_input();
             self.field = TextField::new(field_rect(self.size), FIELD_MAX);
             self.input(AfterPrompt::Display(b"^C\n".to_vec(), false));
             self.note(b"cancel idle");
             return;
         }
+        sh.pending.discard_input();
         let cancel = sh.pending.cancel();
         if cancel == Some(true) {
             // The shell did not act on the first: end it and everything it runs.
@@ -449,7 +458,10 @@ impl Pane {
                 };
                 if let Some(sh) = &mut self.shell {
                     sh.pending.request_help(topic);
-                    if sh.pending.running() {
+                    if let Some((topic, cwd)) = sh.pending.idle_help(&sh.clear, sh.errs.is_some()) {
+                        let help = shell::help_with_keys(&topic, settings_get);
+                        self.term.prompt(cwd, Some(&help));
+                    } else if sh.pending.running() {
                         self.note(b"help queued");
                     }
                 } else {
@@ -606,21 +618,39 @@ impl Pane {
         if let Some((topic, cwd)) = sh.pending.take_prompt(&sh.clear, sh.errs.is_some()) {
             let help = topic.map(|q| shell::help_with_keys(&q, settings_get));
             self.term.prompt(cwd, help.as_deref());
-            for action in sh.pending.released() {
-                self.input(action);
-            }
             changed = true;
         } else if changed && self.log && sh.pending.prompt_queued() {
             debug(b"term prompt held");
         }
-        let Some(sh) = &mut self.shell else { return changed };
         while !sh.out.is_empty() && wait_poll(&[sh.to]) == 0 {
+            sh.pending.input_full = false;
             if let Some(m) = sh.out.pop_front()
                 && send(sh.to, &m) < 0
             {
                 sh.out.clear(); // the shell's input is gone
                 sh.pending.discard_input();
             }
+        }
+        // A held prompt masks stdout. After stderr EOF, first let the next
+        // pump observe any queued stdout (including closure) before sending.
+        while sh.out.is_empty() && sh.pending.held() != 0 && !sh.pending.holding() {
+            let live = sh.from.is_some() && wait_poll(&[sh.proc]) == 1;
+            if live && sh.from.is_some_and(|h| wait_poll(&[h]) == 0) {
+                break;
+            }
+            let Some(action) = sh.pending.forward(live, |bytes| {
+                (wait_poll(&[sh.to]) == 0).then(|| send(sh.to, bytes) == 0)
+            }) else {
+                break;
+            };
+            match action {
+                AfterPrompt::Line(line) => {
+                    Self::publish(&mut self.term, &mut self.history, self.log, &line);
+                }
+                AfterPrompt::Display(text, err) => self.term.push(&text, err),
+                AfterPrompt::Eof => {}
+            }
+            changed = true;
         }
         if sh.from.is_none() && sh.errs.is_none() && wait_poll(&[sh.proc]) == 0 {
             let code = wait(sh.proc);
@@ -641,7 +671,7 @@ impl Pane {
         if let Some(sh) = &self.shell {
             hs.extend(sh.clear.readable(sh.from.filter(|_| !sh.pending.prompt_queued())));
             hs.extend(sh.clear.readable(sh.errs));
-            if !sh.out.is_empty() {
+            if !sh.out.is_empty() || sh.pending.held() != 0 && !sh.pending.holding() {
                 hs.push(sh.to);
             }
             if sh.from.is_none() && sh.errs.is_none() {
@@ -706,6 +736,9 @@ impl Pane {
         let Some(sh) = &self.shell else {
             return "ended".into();
         };
+        if sh.pending.input_full {
+            return "Input full".into();
+        }
         if sh.pending.running() {
             return "running".into();
         }

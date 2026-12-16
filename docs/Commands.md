@@ -522,7 +522,7 @@ py -I tools/scripts/test_ad12_editor.py
 # GUI65 (#574) checks examples against the distribution lists, compares Terminal keys with Settings
 # and exercises offline search, remaps, missing topics, Ctrl+K and scrolling on a third boot.
 # target/ad12term keeps help-manifest.txt (ELF source, length, CRC32 and SHA-256),
-# <size>-help.log, <size>-bindings.ppm and <size>-help{,-up,-back}.ppm for each scale.
+# <size>-help.log, <size>-bindings.ppm, <size>-input-full.ppm and <size>-help{,-up,-back}.ppm for each scale.
 # cargo test -p klib --lib offline_help
 # Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host". The scrollback alone:
 # cargo test -p klib --lib term

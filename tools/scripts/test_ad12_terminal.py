@@ -508,7 +508,8 @@ def help_scrolled(initial, up, restored):
 def offline_help(img, display, tag, size, scale):
     paths = [Path(OUT) / f'{tag}-help{suffix}.ppm' for suffix in ('', '-up', '-back')]
     bindings = Path(OUT) / f'{tag}-bindings.ppm'
-    for path in [*paths, bindings]:
+    full = Path(OUT) / f'{tag}-input-full.ppm'
+    for path in [*paths, bindings, full]:
         path.unlink(missing_ok=True)
 
     def seen(event):
@@ -524,7 +525,8 @@ def offline_help(img, display, tag, size, scale):
         '\x01', dump(str(bindings)),
         'spin\n', seen('err spinning'), 'ps', key('ctrl-k'), seen('help queued'),
         key('ctrl-c'), seen('status 130 duration'), seen('out   Example: ps'),
-        'cat\n', seen('out /t/src $ cat'), 'X=1 cat msg', key('ctrl-k'), seen('help queued'),
+        'cat', key('ctrl-k'), key('ret'), seen('out   Example: cat hello.txt'),
+        seen('out /t/src $ cat'), 'X=1 cat msg', key('ctrl-k'), seen('help queued'),
         key('ctrl-d'), seen('status 0 duration'), seen('out   Example: cat hello.txt'),
         '\n', seen('out /t/src $ X=1 cat msg'), seen('out saved'),
         'help keys\n', seen('out Shift+Up / Shift+Down'),
@@ -539,8 +541,14 @@ def offline_help(img, display, tag, size, scale):
         '\x05proc 9: term shell started\n', 'probe\n', '\x05proc 9: term out / $ probe\n',
         '\x05proc 9: term prompt held\n',
         'c', key('tab'), 'at msg', key('ctrl-k'), key('ret'),
+        # Neither a second list nor insertion into a later draft may use the old cwd.
+        'c', key('tab'), key('ctrl-a'), 'ec', key('tab'),
         key('alt-spc'), key('ret'), '\x05proc 9: term out accepted\n',
-        'done\n', '\x05proc 10: held input once\n', key('ctrl-q'),
+        'ho check\n', '\x05proc 9: term out accepted\n',
+        'done\n', '\x05proc 10: held input once\n',
+        'lost\n', '\x05proc 9: term prompt held\n',
+        'x\n' * 16, 'kept\n', '\x05proc 9: term input full\n', '\x01', dump(str(full)),
+        key('alt-spc'), key('ret'), '\x05proc 9: term shell ended with 0\n', key('ctrl-q'),
     ])
     log = run_kernel.run(timeout=100, keys=keys, ready=('termhelp', 1), image=img,
                          boot_profile=b'modern\n', boot_display=display)
@@ -553,7 +561,9 @@ def offline_help(img, display, tag, size, scale):
     if ('held input history intact' not in held or rows[:10] != [
             '/ $ probe', 'partial error', '[Help]', 'Print a file or read standard input.',
             '  Example: cat hello.txt', '/ $ c', 'cat', 'cd', 'clear', '/ $ cat msg']
-            or rows.count('/ $ cat msg') != 1):
+            or rows.count('/ $ cat msg') != 1 or rows.count('/ $ c') != 1
+            or 'exit during held prompt' not in held or 'term input full' not in held
+            or any(row in ('x', '/ $ x', 'kept', '/ $ kept') for row in rows)):
         return [f'held prompt reordered or lost input: {rows}']
     if re.findall(r'^proc 2: term out (\S+)  Desktop: terminal$', log, re.M) != [
             'Super+Enter', 'Super+J', 'Super+Enter', 'Super+Enter']:
@@ -561,7 +571,7 @@ def offline_help(img, display, tag, size, scale):
     wrong = 'proc 2: term status 127 duration Some(0)\n' + log.replace('term status 127 ', 'term status 0 ')
     if not help_status(log) or help_status(wrong):
         return ['nosuch did not report 127 and guidance']
-    if not all(path.exists() for path in [*paths, bindings]):
+    if not all(path.exists() for path in [*paths, bindings, full]):
         return ['missing help view capture']
     initial, up, restored = (help_rows(path, size, scale) for path in paths)
     if not help_scrolled(initial, up, restored) or help_scrolled(initial, initial, restored):

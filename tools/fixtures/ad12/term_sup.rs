@@ -297,7 +297,7 @@ fn split_output() -> bool {
     if !read_file(b"t/release", 1).is_ok() || stderr(b" error") != 0 || stderr(&marker) != 0 {
         return false;
     }
-    for line in [b"cat msg\n".as_slice(), b"done\n"] {
+    for line in [b"cat msg\n".as_slice(), b"echo check\n", b"done\n"] {
         if stdin(&mut buf) != line.len() as i64 || &buf[..line.len()] != line
             || stdout(b"accepted\n") != 0 || stderr(&marker) != 0
             || stdout(&done) != 0 || stdout(b"/ $ ") != 0
@@ -306,7 +306,23 @@ fn split_output() -> bool {
         }
     }
     debug(b"held input once");
-    true
+    // Die without the matching stderr boundary after the window filled its
+    // queue. No queued line should be published when the streams close.
+    if stdin(&mut buf) != 5 || &buf[..5] != b"lost\n"
+        || stdout(&done) != 0 || stderr(b"unfinished") != 0 || stdout(b"/ $ ") != 0
+    {
+        return false;
+    }
+    for _ in 0..500 {
+        if read_file(b"t/exit", 1).is_ok() {
+            debug(b"exit during held prompt");
+            return true;
+        }
+        if wait_timeout(&[block().handles[1]], 50) != 1 {
+            return false;
+        }
+    }
+    false
 }
 
 /// A further boot of the installed disk. Use launcher requests only as barriers.
@@ -347,9 +363,10 @@ fn help_session(writer: (&[u8], &[u8]), shell: (&[u8], &[u8])) -> u32 {
     }
     close(h[1]);
     close(h[2]);
-    if shell_take(&mut [0; 64]) <= 0 || !put(b"t/release", b"1") || wait(h[0]) != 0
+    if shell_take(&mut [0; 64]) <= 0 || !put(b"t/release", b"1")
+        || shell_take(&mut [0; 64]) <= 0 || !put(b"t/exit", b"1") || wait(h[0]) != 0
         || !panes_ended() || app_remove(b"shell") != 0 || !install(b"shell", SHELL, shell.0, shell.1)
-        || !read_file(b"TermHistory.TXT", 8192).is_ok_and(|b| b.ends_with(b"probe\ncat msg\ndone\n"))
+        || !read_file(b"TermHistory.TXT", 8192).is_ok_and(|b| b.ends_with(b"probe\ncat msg\necho check\ndone\nlost\n"))
     {
         return 1;
     }
