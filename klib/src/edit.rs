@@ -9,6 +9,7 @@ use crate::ui::{
     ALT, CTRL, Canvas, Edit, K_DOWN, K_LEFT, K_RIGHT, K_UP, PAD, ROW, Rect, SHIFT, SUPER, pal,
     wheel_top,
 };
+use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::ops::Range;
 
@@ -16,6 +17,189 @@ use core::ops::Range;
 const GUTTER: usize = 6;
 /// Undo records kept; past this the oldest is dropped.
 pub const UNDO_MAX: usize = 256;
+
+// One allocation for the entire frontier. The guest maps a page even for a tiny Vec.
+const FRONTIER: usize = 128;
+const VISITS: usize = 256;
+const PATH_BYTES: usize = 76; // GUI30 service name plus the leading slash
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub struct Entry {
+    bytes: [u8; PATH_BYTES],
+    len: u8,
+    pub dir: bool,
+}
+
+impl Entry {
+    pub fn path(&self) -> &[u8] {
+        &self.bytes[..self.len as usize]
+    }
+}
+
+#[derive(Default)]
+pub struct Scan {
+    pending: Vec<Entry>,
+    scheduled: usize,
+    pub partial: bool,
+}
+
+impl Scan {
+    pub fn active(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    pub fn pop(&mut self) -> Option<Entry> {
+        self.pending.pop()
+    }
+
+    pub fn stop(&mut self) {
+        self.pending.clear();
+        self.partial = true;
+    }
+
+    /// Charge once when queuing, including files that won't match. Continue with
+    /// already scheduled entries when a limit prevents adding another child.
+    pub fn children(&mut self, parent: &[u8], listing: &[u8]) {
+        let start = self.pending.len();
+        for row in listing.split(|&b| b == 0).filter(|r| r.len() > 1) {
+            if self.pending.len() == FRONTIER || self.scheduled == VISITS {
+                self.partial = true;
+                break;
+            }
+            let len = parent.len() + row.len();
+            if len > PATH_BYTES {
+                self.partial = true;
+                continue;
+            }
+            let mut bytes = [0; PATH_BYTES];
+            bytes[..parent.len()].copy_from_slice(parent);
+            bytes[parent.len()] = b'/';
+            bytes[parent.len() + 1..len].copy_from_slice(&row[1..]);
+            self.pending.push(Entry {
+                bytes,
+                len: len as u8,
+                dir: row[0] == b'd',
+            });
+            self.scheduled += 1;
+        }
+        self.pending[start..].sort_unstable_by(|a, b| b.cmp(a));
+    }
+}
+
+/// One row per matching line. All rows for a file share its exact saved bytes.
+pub struct Hit {
+    pub path: Vec<u8>,
+    pub line: usize,
+    pub col: usize,
+    revision: Rc<Vec<u8>>,
+}
+
+impl Hit {
+    pub fn current(&self, bytes: Option<&[u8]>) -> bool {
+        bytes == Some(self.revision.as_slice())
+    }
+}
+
+#[derive(Default)]
+pub struct Results {
+    pub rows: Vec<Hit>,
+    retained: usize,
+}
+
+impl Results {
+    /// None is quick-open. Stop before retaining more than 1 MiB of file data.
+    pub fn add(&mut self, path: &[u8], bytes: Vec<u8>, query: Option<&[u8]>) -> bool {
+        let revision = Rc::new(bytes);
+        let mut first = true;
+        for (i, line) in revision.split(|&b| b == b'\n').enumerate() {
+            let col = match query {
+                None => 1,
+                Some([]) => return true,
+                Some(q) => {
+                    let Some(pos) = line.windows(q.len()).position(|s| s == q) else {
+                        continue;
+                    };
+                    pos + 1
+                }
+            };
+            if first {
+                self.retained += revision.len();
+                first = false;
+            }
+            if self.retained > 1 << 20 || self.rows.len() == 256 {
+                return false;
+            }
+            self.rows.push(Hit {
+                path: path.to_vec(),
+                line: i + 1,
+                col,
+                revision: revision.clone(),
+            });
+            if query.is_none() {
+                break;
+            }
+        }
+        true
+    }
+}
+
+/// A lifetime has no closing quote after its first scalar. Escapes may be longer.
+fn character(s: &[u8]) -> Option<usize> {
+    let end = match s.get(1..)? {
+        [b'\\', b'x', ..] => 5,
+        [b'\\', b'u', b'{', tail @ ..] => 5 + tail.iter().position(|&b| b == b'}')?,
+        [b'\\', _, ..] => 3,
+        [b'\'', ..] | [] => return None,
+        _ => (2..=5).find(|&i| {
+            s.get(i) == Some(&b'\'')
+                && core::str::from_utf8(&s[1..i]).is_ok_and(|c| c.chars().count() == 1)
+        })?,
+    };
+    (s.get(end) == Some(&b'\'')).then_some(end + 1)
+}
+
+pub(crate) fn source_ink(color: u32, selected: bool) -> u32 {
+    if selected { pal().fg } else { color }
+}
+
+/// Line-local Rust tokens. Consume whole identifiers even across a horizontal scroll.
+pub(crate) fn token(s: &[u8]) -> (usize, u32) {
+    let (keyword, string, number, comment) = match crate::ui::theme().0 {
+        crate::ui::Theme::Light => (pal().heading, 0x17613c, 0x884400, pal().dim),
+        crate::ui::Theme::Dark => (0x79caff, 0x91d6a3, 0xffcd78, 0x99a5b8),
+        crate::ui::Theme::Contrast => (pal().heading, 0x91d6a3, 0xffcd78, pal().dim),
+    };
+    if s.starts_with(b"//") {
+        return (s.len(), comment);
+    }
+    if s[0] == b'\''
+        && let Some(n) = character(s)
+    {
+        return (n, string);
+    }
+    if s[0] == b'"' {
+        let mut escaped = false;
+        for (i, &b) in s.iter().enumerate().skip(1) {
+            if !escaped && b == b'"' {
+                return (i + 1, string);
+            }
+            escaped = !escaped && b == b'\\';
+        }
+        return (s.len(), string);
+    }
+    let n = s
+        .iter()
+        .take_while(|b| b.is_ascii_alphanumeric() || **b == b'_')
+        .count();
+    let color = match &s[..n] {
+        b"fn" | b"let" | b"mut" | b"pub" | b"const" | b"struct" | b"impl" | b"enum" | b"match"
+        | b"if" | b"else" | b"for" | b"in" | b"while" | b"loop" | b"return" | b"use" | b"mod"
+        | b"trait" | b"type" | b"as" | b"unsafe" => keyword,
+        [b'0'..=b'9', ..] => number,
+        _ => pal().fg,
+    };
+    (n.max(1), color)
+}
 
 /// One change: at `at`, the bytes `gone` were replaced by `added`, with the cursor and anchor
 /// as they were before it.
@@ -527,6 +711,10 @@ impl TextArea {
     }
 
     pub fn draw(&self, c: &mut Canvas, focused: bool) {
+        self.draw_source(c, focused, false);
+    }
+
+    pub fn draw_source(&self, c: &mut Canvas, focused: bool, rust: bool) {
         c.chrome(self.r, pal().field, focused);
         let (rx, ry, _, _) = self.r.parts();
         let (cols, sel) = (self.cols(), self.selection());
@@ -550,13 +738,28 @@ impl TextArea {
             c.mono(rx + PAD + 1, y, &num, 5, fg);
             // The line's bytes from column `left`, and its line feed as one cell.
             let shown = (start + self.left..=end).take(cols);
+            let (mut next, mut color) = (start, pal().fg);
             for (i, p) in shown.enumerate() {
                 let cx = tx + i as i64 * 8;
                 if sel.contains(&p) {
                     c.fill(Rect::new(cx, y, 8, ROW), pal().sel);
                 }
                 if p < end {
-                    c.mono(cx, y, &self.text[p..p + 1], 1, pal().fg);
+                    while rust && next <= p {
+                        let (len, fg) = token(&self.text[next..end]);
+                        next += len;
+                        color = fg;
+                    }
+                    // Keep the CR cell for byte positions without displaying a fallback '?'.
+                    if !self.text[p..].starts_with(b"\r\n") {
+                        c.mono(
+                            cx,
+                            y,
+                            &self.text[p..p + 1],
+                            1,
+                            source_ink(color, sel.contains(&p)),
+                        );
+                    }
                 }
                 if focused && p == self.cur {
                     c.fill(Rect::new(cx, y, 1, ROW), pal().focus);
@@ -1019,6 +1222,89 @@ mod tests {
         let mut w = area(b"");
         typed(&mut w, &[b'w'; 40]);
         assert_eq!(w.left, 40 + 1 - w.cols());
+    }
+
+    #[test]
+    fn wide_and_sparse_project_limits() {
+        let mut scan = Scan::default();
+        let mut wide = Vec::new();
+        for i in 0..4000 {
+            wide.extend_from_slice(alloc::format!("f{i:04}\0").as_bytes());
+        }
+        scan.children(b"/w", &wide);
+        assert!(scan.partial);
+        assert_eq!(scan.pending.len(), FRONTIER);
+        assert!(scan.pending.capacity() * core::mem::size_of::<Entry>() <= 12 * 1024);
+        let mut hits = Results::default();
+        while let Some(entry) = scan.pop() {
+            assert!(hits.add(entry.path(), b"ok".to_vec(), Some(b"ok")));
+        }
+        assert_eq!(hits.rows.len(), FRONTIER);
+        assert_eq!(hits.rows[0].path, b"/w/0000");
+
+        let mut scan = Scan::default();
+        let mut misses = Results::default();
+        for i in 0..VISITS {
+            let dir = alloc::format!("/w/d{i}");
+            scan.children(dir.as_bytes(), b"fa.rs\0");
+            let entry = scan.pop().unwrap();
+            assert!(misses.add(entry.path(), b"x".to_vec(), Some(b"absent")));
+        }
+        assert!(!scan.partial && misses.rows.is_empty());
+        scan.children(b"/w", b"fone-more\0");
+        assert!(scan.partial && !scan.active());
+    }
+
+    #[test]
+    fn rust_character_does_not_swallow_comment_or_lifetime() {
+        for literal in [
+            "'\"'",
+            "'é'",
+            "'🦀'",
+            r"'\''",
+            r"'\\'",
+            r"'\x22'",
+            r"'\u{22}'",
+        ] {
+            let s = alloc::format!("{literal}; // note");
+            let (len, ink) = token(s.as_bytes());
+            assert_eq!(len, literal.len());
+            assert_eq!(ink, token(b"\"s\"").1);
+            assert_eq!(token(&s.as_bytes()[len + 2..]), token(b"// note"));
+        }
+        assert_eq!(token(b"'a str"), (1, pal().fg));
+        assert_eq!(token(b"'static str"), (1, pal().fg));
+    }
+
+    #[test]
+    fn project_results_and_source_paint() {
+        let mut bytes = vec![b' '; 65536];
+        bytes[..3].copy_from_slice(b"fn\n");
+        bytes[65534..].copy_from_slice(b"fn");
+        let mut r = Results::default();
+        assert!(r.add(b"/w/src/a.rs", bytes.clone(), Some(b"fn")));
+        assert_eq!(r.rows.len(), 2);
+        assert_eq!((r.rows[0].line, r.rows[0].col), (1, 1));
+        let last = &r.rows[1];
+        assert_eq!((last.line, last.col), (2, 65532));
+        assert!(last.current(Some(&bytes)));
+        assert!(!last.current(None));
+        bytes[0] = b'x';
+        assert!(!last.current(Some(&bytes)));
+        assert!(r.add(b"/w/empty", Vec::new(), None));
+        assert!(r.rows[2].current(Some(b"")));
+        assert!(!r.add(b"/w/many", b"x\n".repeat(257), Some(b"x")));
+        assert_eq!(r.rows.len(), 256);
+
+        let src = b"fn foo() { let n = 12; } // note\r\n";
+        let t = area(src);
+        let mut px = vec![0; 200 * 70];
+        t.draw_source(&mut Canvas::new(&mut px, 200).unwrap(), true, true);
+        assert!(px.contains(&0x79caff));
+        assert_eq!(t.text(), src);
+        assert!(!t.modified());
+        assert_eq!(token(b"fn2 "), (3, pal().fg));
+        assert_eq!(token(br#""a\"b"//"#), (6, 0x91d6a3));
     }
 
     #[test]

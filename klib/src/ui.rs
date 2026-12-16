@@ -1572,6 +1572,21 @@ mod tests {
             let min = if t == Theme::Contrast { 700 } else { 450 };
             for a in Accent::ALL {
                 let p = palette(t, a);
+                set_theme(t, a);
+                for src in [
+                    b"fn".as_slice(),
+                    b"12",
+                    b"\"s\"",
+                    b"'a'",
+                    b"// note",
+                    b"name",
+                ] {
+                    let (_, color) = crate::edit::token(src);
+                    for (selected, bg) in [(false, p.field), (true, p.sel)] {
+                        let ink = crate::edit::source_ink(color, selected);
+                        assert!(contrast(ink, bg) >= min, "{t:?} {a:?} {src:?} on {bg:06X}");
+                    }
+                }
                 for bg in [p.bg, p.field, p.sel, p.sel_idle, p.panel_bg, p.bar_on] {
                     assert!(contrast(p.fg, bg) >= min, "{t:?} {a:?} {bg:06X}");
                 }
