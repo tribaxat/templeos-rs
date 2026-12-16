@@ -154,7 +154,7 @@ def inputs(w, h):
         mon(f'screendump {toast_shot(w)}'),
         key('alt-p'), key('left'), key('left'), key('ret'),
         '\x05shell focus calendar\n\x05win screen hash\n',
-        mon(f'screendump {toast_shot(w, calendar=True)}'), key('esc'),
+        mon(f'screendump {toast_shot(w, calendar=True)}'), key('esc'), '\x05shell focus none\n',
         key('alt-p'), key('left'), key('left'), key('left'), key('ret'),   # Agent, clock, Alerts
     ])
 
@@ -591,6 +591,27 @@ def workspace_shot(w):
     return os.path.join(OUT, f'workspace-2-{w}.ppm').replace(os.sep, '/')
 
 
+def workspace_pixels(path, size, scale):
+    """Only Notes and the second workspace should be marked after the switch."""
+    if not os.path.exists(path):
+        return ['missing workspace dump']
+    w, h, px = ppm(path)
+    if (w, h) != size:
+        return ['wrong workspace dump size']
+    left = w // scale - CLOCK_W - AGENT_W - 4 - WORKSPACE_W
+
+    def pixel(x, y):
+        i = ((h - (PANEL - y) * scale) * w + x * scale) * 3
+        return px[i:i + 3]
+
+    focus = pixel(TASK_X + 12, PANEL - 3)
+    if focus == PANEL_BG or [pixel(left + 10 + i * 24, 4) == focus for i in range(4)] != [False, True, False, False]:
+        return ['workspace 2 is not the only highlighted button']
+    if pixel(TASK_X + TASK_W + 12, 6) != PANEL_BG:
+        return ['a second task is visible on workspace 2']
+    return []
+
+
 def launcher_shot(w):
     """The screen dump taken while Super+Space holds the launcher open, for docs/screenshots."""
     return os.path.join(OUT, f'launcher-{w}.ppm').replace('\\', '/')
@@ -848,7 +869,8 @@ def main():
         keylist = keys_shot(size[0] // scale)
         tasks = task_shot(size[0] // scale)
         calendar = calendar_shot(size[0] // scale)
-        for old in (shot, launcher, keylist, tasks, calendar, toast_shot(size[0] // scale),
+        workspace = workspace_shot(size[0] // scale)
+        for old in (shot, launcher, keylist, tasks, workspace, calendar, toast_shot(size[0] // scale),
                     *(capture_shot(size[0] // scale, k) for k in ('window', 'screen', 'saved')),
                     toast_shot(size[0] // scale, calendar=True)):
             if os.path.exists(old):
@@ -860,6 +882,7 @@ def main():
         fails += launcher_open(launcher, size, scale)
         fails += keys_open(keylist, size, scale)
         fails += task_pixels(tasks, size, scale)
+        fails += workspace_pixels(workspace, size, scale)
         fails += calendar_pixels(calendar, size, scale)
         fails += check_captures(log, size, scale, boot, installed)
         if not_run:

@@ -227,8 +227,6 @@ pub const GLOBAL_KEYS: &[(u32, u32, Act)] = &[
     (SUPER | SHIFT, 0x34, Act::SendTo(4)),
 ];
 
-// GUI55 (#563): configurable bindings. Workspace keys (GUI22, #373) add rows here.
-
 /// Each row of `GLOBAL_KEYS` by its name in `C:/Modern/Keys.TXT` and calls 56 and 57.
 pub const KEY_NAMES: &[&[u8]] = &[
     b"launcher",
@@ -1326,9 +1324,7 @@ impl Desk {
             let hung = w.close_at.is_some_and(|t| now.saturating_sub(t) >= HANG_MS);
             if hung != w.hung {
                 w.hung = hung;
-                self.refresh_more();
-                self.damage_window(slot);
-                self.damage_shell();
+                self.title_changed(slot);
             }
         }
     }
@@ -1522,7 +1518,9 @@ impl Desk {
             && crate::app::name(app).is_ok()
         {
             w.app = app.to_vec();
-            self.damage_shell();
+            if self.active(slot) {
+                self.damage_shell();
+            }
         }
     }
 
@@ -2742,7 +2740,9 @@ impl Desk {
         } else {
             self.set_focus(Some(slot));
         }
-        self.damage_shell();
+        if self.active(slot) {
+            self.damage_shell();
+        }
         Ok(slot)
     }
 
@@ -2754,10 +2754,16 @@ impl Desk {
         let win = self.wins.get_mut(slot).and_then(Option::as_mut);
         let win = win.filter(|_| ok).ok_or(E_INVAL)?;
         win.title = t.to_vec();
-        self.refresh_more();
-        self.damage_window(slot);
-        self.damage_shell();
+        self.title_changed(slot);
         Ok(())
+    }
+
+    fn title_changed(&mut self, slot: usize) {
+        if self.active(slot) {
+            self.refresh_more();
+            self.damage_window(slot);
+            self.damage_shell();
+        }
     }
 
     /// Sets the smallest content a resize of `slot` leaves (GUI8); a window already smaller is
@@ -2801,7 +2807,7 @@ impl Desk {
     pub fn close(&mut self, slot: usize) {
         let active = self.active(slot);
         let old_buttons = self.layout().buttons;
-        if self.switching.is_some() {
+        if active && self.switching.is_some() {
             self.damage_shell();
             if self.switching == Some(slot) {
                 self.switching = None;
@@ -2821,6 +2827,9 @@ impl Desk {
     }
 
     fn remove(&mut self, slot: usize) {
+        if self.active(slot) {
+            self.damage_shell();
+        }
         self.damage_window(slot);
         let Some(win) = self.wins.get_mut(slot).and_then(Option::take) else {
             return;
@@ -2831,7 +2840,6 @@ impl Desk {
         if self.back == Some(slot) {
             self.back = None;
         }
-        self.damage_shell();
         if self.click.is_some_and(|c| c.0 == slot) {
             self.click = None; // a new window in this slot must not finish a double click
         }
@@ -4425,9 +4433,10 @@ mod tests {
             put(&mut d, p, 20, 20);
             d.key(0x34, SUPER | SHIFT);
             let a = d.create(2, 100, 60).unwrap();
+            d.compose(&mut s);
             let c = d.create_child(1, p, WS_MODAL, [20, 10, 80, 40]).unwrap();
             assert_eq!(d.focus(), Some(a));
-            d.compose(&mut s);
+            d.set_title(p, b"Hidden").unwrap();
             d.draw(p, (0, 0, 1, 1), &[0x123456]).unwrap();
             assert_eq!(d.compose(&mut s), None);
             d.pointer(23 - d.ptr.0, 44 - d.ptr.1, 0);
