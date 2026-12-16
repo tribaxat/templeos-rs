@@ -7,6 +7,15 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-16 20:59:27 | [2026-12-16-205927-ad26-wasi-terminal.png](2026-12-16-205927-ad26-wasi-terminal.png) | 5199b9e014dc | `target/ad26/terminal.ppm` | #574 AD26 Terminal uses its own supervisor after image helper repair |
+| 2026-12-16 20:52:04 | [2026-12-16-205204-ad12-terminal-1920x1080-input-full.png](2026-12-16-205204-ad12-terminal-1920x1080-input-full.png) | 595d827222a5 | `target/ad12term/1920x1080-input-full.ppm` | #574 Integrated recall after delayed delivery, preserved draft and full queue |
+| 2026-12-16 20:51:46 | [2026-12-16-205146-ad12-terminal-1920x1080-help-up.png](2026-12-16-205146-ad12-terminal-1920x1080-help-up.png) | 0c831b64e1b2 | `target/ad12term/1920x1080-help-up.ppm` | #574 Integrated keyboard scroll by one row |
+| 2026-12-16 20:51:43 | [2026-12-16-205143-ad12-terminal-1920x1080-help.png](2026-12-16-205143-ad12-terminal-1920x1080-help.png) | 4c4c438ffd81 | `target/ad12term/1920x1080-help.ppm` | #574 Integrated offline search, unknown status and quoted draft |
+| 2026-12-16 20:51:25 | [2026-12-16-205125-ad12-terminal-1920x1080-bindings.png](2026-12-16-205125-ad12-terminal-1920x1080-bindings.png) | 0bd1c88698ed | `target/ad12term/1920x1080-bindings.ppm` | #574 Integrated default, changed and restored Terminal shortcut |
+| 2026-12-16 20:45:00 | [2026-12-16-204500-ad12-terminal-1280x800-input-full.png](2026-12-16-204500-ad12-terminal-1280x800-input-full.png) | 51ae0b36ab29 | `target/ad12term/1280x800-input-full.ppm` | #574 Integrated recall after delayed delivery, preserved draft and full queue |
+| 2026-12-16 20:44:42 | [2026-12-16-204442-ad12-terminal-1280x800-help-up.png](2026-12-16-204442-ad12-terminal-1280x800-help-up.png) | a8a51c52a357 | `target/ad12term/1280x800-help-up.ppm` | #574 Integrated keyboard scroll by one row |
+| 2026-12-16 20:44:39 | [2026-12-16-204439-ad12-terminal-1280x800-help.png](2026-12-16-204439-ad12-terminal-1280x800-help.png) | e4330d34f9df | `target/ad12term/1280x800-help.ppm` | #574 Integrated offline search, unknown status and quoted draft |
+| 2026-12-16 20:44:21 | [2026-12-16-204421-ad12-terminal-1280x800-bindings.png](2026-12-16-204421-ad12-terminal-1280x800-bindings.png) | 56e07ce0d039 | `target/ad12term/1280x800-bindings.ppm` | #574 Integrated default, changed and restored Terminal shortcut |
 | 2026-12-16 20:11:17 | [2026-12-16-201117-preview-read-settings.png](2026-12-16-201117-preview-read-settings.png) | d522fcca5338 | `target/preview/read-settings.ppm` | #623 Eve preview installation and desktop checks |
 | 2026-12-16 20:10:39 | [2026-12-16-201039-preview-reopen.png](2026-12-16-201039-preview-reopen.png) | c7084b9d24bc | `target/preview/reopen.ppm` | #623 Eve preview installation and desktop checks |
 | 2026-12-16 20:10:37 | [2026-12-16-201037-preview-reopen-files.png](2026-12-16-201037-preview-reopen-files.png) | ea3d600143a2 | `target/preview/reopen-files.ppm` | #623 Eve preview installation and desktop checks |
