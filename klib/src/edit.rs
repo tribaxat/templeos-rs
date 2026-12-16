@@ -10,12 +10,105 @@ use crate::ui::{
     wheel_top,
 };
 use alloc::vec::Vec;
+use alloc::rc::Rc;
 use core::ops::Range;
 
 /// Columns of the line-number gutter: five digits and a space.
 const GUTTER: usize = 6;
 /// Undo records kept; past this the oldest is dropped.
 pub const UNDO_MAX: usize = 256;
+
+/// One row per matching line. All rows for a file share its exact saved bytes.
+pub struct Hit {
+    pub path: Vec<u8>,
+    pub line: usize,
+    pub col: usize,
+    revision: Rc<Vec<u8>>,
+}
+
+impl Hit {
+    pub fn current(&self, bytes: Option<&[u8]>) -> bool {
+        bytes == Some(self.revision.as_slice())
+    }
+}
+
+#[derive(Default)]
+pub struct Results {
+    pub rows: Vec<Hit>,
+    pub selected: usize,
+    retained: usize,
+}
+
+impl Results {
+    pub fn step(&mut self, down: bool) {
+        self.selected = if down {
+            (self.selected + 1).min(self.rows.len().saturating_sub(1))
+        } else {
+            self.selected.saturating_sub(1)
+        };
+    }
+
+    /// None is quick-open. Stop before retaining more than 1 MiB of file data.
+    pub fn add(&mut self, path: &[u8], bytes: Vec<u8>, query: Option<&[u8]>) -> bool {
+        let revision = Rc::new(bytes);
+        let mut first = true;
+        for (i, line) in revision.split(|&b| b == b'\n').enumerate() {
+            let col = match query {
+                None => 1,
+                Some([]) => return true,
+                Some(q) => {
+                    let Some(pos) = line.windows(q.len()).position(|s| s == q) else {
+                        continue;
+                    };
+                    pos + 1
+                }
+            };
+            if first {
+                self.retained += revision.capacity();
+                first = false;
+            }
+            if self.retained > 1 << 20 || self.rows.len() == 256 {
+                return false;
+            }
+            self.rows.push(Hit {
+                path: path.to_vec(),
+                line: i + 1,
+                col,
+                revision: revision.clone(),
+            });
+            if query.is_none() {
+                break;
+            }
+        }
+        true
+    }
+}
+
+/// Line-local Rust tokens. Consume whole identifiers even across a horizontal scroll.
+fn token(s: &[u8]) -> (usize, u32) {
+    if s.starts_with(b"//") {
+        return (s.len(), pal().dim);
+    }
+    if s[0] == b'"' {
+        let mut escaped = false;
+        for (i, &b) in s.iter().enumerate().skip(1) {
+            if !escaped && b == b'"' {
+                return (i + 1, 0x91d6a3);
+            }
+            escaped = !escaped && b == b'\\';
+        }
+        return (s.len(), 0x91d6a3);
+    }
+    let n = s.iter().take_while(|b| b.is_ascii_alphanumeric() || **b == b'_').count();
+    let color = match &s[..n] {
+        b"fn" | b"let" | b"mut" | b"pub" | b"const" | b"struct" | b"impl" | b"enum"
+        | b"match" | b"if" | b"else" | b"for" | b"in" | b"while" | b"loop" | b"return"
+        | b"use" | b"mod" | b"trait" | b"type" | b"as" | b"unsafe" => 0x79caff,
+        [b'0'..=b'9', ..] => 0xffcd78,
+        _ => pal().fg,
+    };
+    (n.max(1), color)
+}
 
 /// One change: at `at`, the bytes `gone` were replaced by `added`, with the cursor and anchor
 /// as they were before it.
@@ -527,6 +620,10 @@ impl TextArea {
     }
 
     pub fn draw(&self, c: &mut Canvas, focused: bool) {
+        self.draw_source(c, focused, false);
+    }
+
+    pub fn draw_source(&self, c: &mut Canvas, focused: bool, rust: bool) {
         c.chrome(self.r, pal().field, focused);
         let (rx, ry, _, _) = self.r.parts();
         let (cols, sel) = (self.cols(), self.selection());
@@ -550,13 +647,19 @@ impl TextArea {
             c.mono(rx + PAD + 1, y, &num, 5, fg);
             // The line's bytes from column `left`, and its line feed as one cell.
             let shown = (start + self.left..=end).take(cols);
+            let (mut next, mut color) = (start, pal().fg);
             for (i, p) in shown.enumerate() {
                 let cx = tx + i as i64 * 8;
                 if sel.contains(&p) {
                     c.fill(Rect::new(cx, y, 8, ROW), pal().sel);
                 }
                 if p < end {
-                    c.mono(cx, y, &self.text[p..p + 1], 1, pal().fg);
+                    while rust && next <= p {
+                        let (len, fg) = token(&self.text[next..end]);
+                        next += len;
+                        color = fg;
+                    }
+                    c.mono(cx, y, &self.text[p..p + 1], 1, color);
                 }
                 if focused && p == self.cur {
                     c.fill(Rect::new(cx, y, 1, ROW), pal().focus);
