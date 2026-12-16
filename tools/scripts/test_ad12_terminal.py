@@ -274,7 +274,7 @@ def image():
             data = f.read()
         args.append(f'{len(data)} {zlib.crc32(data):08x}')
     with open(os.path.join(over, 'Modern', 'Run.TXT'), 'w', newline='\n') as f:
-        f.write(f'/Modern/{IMAGES[0][0]} {" ".join(args[1:])}\n' + ''.join(f'/Modern/{e}\n' for e, _ in IMAGES[1:]))
+        f.write(f'/Modern/{IMAGES[0][0]} {" ".join(args[1:])} {args[0]}\n' + ''.join(f'/Modern/{e}\n' for e, _ in IMAGES[1:]))
         f.write('/Modern/TermSup.ELF remap\n')
     path = os.path.join(OUT, 'TempleOS.IMG')
     with open(path, 'wb') as f:
@@ -535,7 +535,12 @@ def offline_help(img, display, tag, size, scale):
         key('apostrophe'), 'echo', key('apostrophe'), ' changed >msg', key('ctrl-k'),
         seen('out   Example: echo hello'), '\x01', dump(str(paths[0])),
         key('shift-up'), '\x01', dump(str(paths[1])), key('shift-down'), '\x01', dump(str(paths[2])),
-        key('ctrl-q'),
+        key('ctrl-q'), '\x05proc 1: help draft and history intact\n',
+        '\x05proc 9: term shell started\n', 'probe\n', '\x05proc 9: term out / $ probe\n',
+        '\x05proc 9: term prompt held\n',
+        'c', key('tab'), 'at msg', key('ctrl-k'), key('ret'),
+        key('alt-spc'), key('ret'), '\x05proc 9: term out accepted\n',
+        'done\n', '\x05proc 10: held input once\n', key('ctrl-q'),
     ])
     log = run_kernel.run(timeout=100, keys=keys, ready=('termhelp', 1), image=img,
                          boot_profile=b'modern\n', boot_display=display)
@@ -543,6 +548,13 @@ def offline_help(img, display, tag, size, scale):
     (Path(OUT) / f'{tag}-help.log').write_text(log, encoding='utf-8', newline='\n')
     if 'help draft and history intact' not in log or re.search(r'^fault 0x|panic|halted|draw failed', log, re.M):
         return ['offline help did not preserve draft and history or guest failed']
+    held = log.partition('proc 1: help draft and history intact\n')[2]
+    rows = re.findall(r'^proc 9: term (?:out|err) (.*)$', held, re.M)
+    if ('held input history intact' not in held or rows[:10] != [
+            '/ $ probe', 'partial error', '[Help]', 'Print a file or read standard input.',
+            '  Example: cat hello.txt', '/ $ c', 'cat', 'cd', 'clear', '/ $ cat msg']
+            or rows.count('/ $ cat msg') != 1):
+        return [f'held prompt reordered or lost input: {rows}']
     if re.findall(r'^proc 2: term out (\S+)  Desktop: terminal$', log, re.M) != [
             'Super+Enter', 'Super+J', 'Super+Enter', 'Super+Enter']:
         return ['effective terminal shortcut did not follow remap and reset']

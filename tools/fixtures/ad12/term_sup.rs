@@ -271,8 +271,46 @@ fn reboot((size, crc): (&[u8], &[u8]), edit: (&[u8], &[u8])) -> u32 {
     0
 }
 
+/// At the end of the fixture only, stand in for the shell to force a split
+/// stderr line across window events. The real shell sends the same records.
+fn split_output() -> bool {
+    let mut buf = [0; CHUNK];
+    let marker = [0; 9];
+    let mut done = marker;
+    done[1] = 1;
+    done[8] = 0x80;
+    if stderr(&marker) != 0 || stdout(&marker) != 0 || stdout(b"/ $ ") != 0
+        || stdin(&mut buf) != 6 || &buf[..6] != b"probe\n"
+        || stdout(&done) != 0 || stderr(b"partial") != 0 || stdout(b"/ $ ") != 0
+    {
+        return false;
+    }
+    // Any input before the supervisor's launcher barrier is a failure.
+    for _ in 0..500 {
+        if read_file(b"t/release", 1).is_ok() {
+            break;
+        }
+        if wait_timeout(&[block().handles[1]], 50) != 1 {
+            return false;
+        }
+    }
+    if !read_file(b"t/release", 1).is_ok() || stderr(b" error") != 0 || stderr(&marker) != 0 {
+        return false;
+    }
+    for line in [b"cat msg\n".as_slice(), b"done\n"] {
+        if stdin(&mut buf) != line.len() as i64 || &buf[..line.len()] != line
+            || stdout(b"accepted\n") != 0 || stderr(&marker) != 0
+            || stdout(&done) != 0 || stdout(b"/ $ ") != 0
+        {
+            return false;
+        }
+    }
+    debug(b"held input once");
+    true
+}
+
 /// A further boot of the installed disk. Use launcher requests only as barriers.
-fn help_session() -> u32 {
+fn help_session(writer: (&[u8], &[u8]), shell: (&[u8], &[u8])) -> u32 {
     let mut h = [0; 4];
     if launch(b"\x02\0\0\0Term\0log\0/\0", 0, &mut h) != 0 {
         return 1;
@@ -302,6 +340,20 @@ fn help_session() -> u32 {
         return 1;
     }
     debug(b"help draft and history intact");
+    close(h[0]);
+    if !panes_ended() || app_remove(b"shell") != 0 || !install(b"shell", 7, writer.0, writer.1)
+        || launch(b"\x02\0\0\0Term\0log\0/\0", 0, &mut h) != 0 {
+        return 1;
+    }
+    close(h[1]);
+    close(h[2]);
+    if shell_take(&mut [0; 64]) <= 0 || !put(b"t/release", b"1") || wait(h[0]) != 0
+        || !panes_ended() || app_remove(b"shell") != 0 || !install(b"shell", SHELL, shell.0, shell.1)
+        || !read_file(b"TermHistory.TXT", 8192).is_ok_and(|b| b.ends_with(b"probe\ncat msg\ndone\n"))
+    {
+        return 1;
+    }
+    debug(b"held input history intact");
     debug(b"screen");
     0
 }
@@ -313,13 +365,16 @@ fn main() -> u32 {
         let n = stdin(&mut buf);
         return u32::from(!buf.get(..n as usize).is_some_and(|line| settings_write(line) == 0));
     }
-    if a.len() < 12 {
-        debug(b"session: needs the size and crc of images 1 to 6");
+    if a.first() == Some(&b"shell".as_slice()) {
+        return u32::from(!split_output());
+    }
+    if a.len() < 14 {
+        debug(b"session: needs the size and crc of images 1 to 7");
         return 1;
     }
     let img = |i: u64| (a[2 * i as usize - 2], a[2 * i as usize - 1]);
     if read_file(b"t/msg", 32).is_ok() {
-        return help_session();
+        return help_session(img(7), img(SHELL));
     }
     if read_file(b"t/src/notes.txt", 128).is_ok() {
         return reboot(img(TOOL), img(6));

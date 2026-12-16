@@ -105,6 +105,14 @@ impl Clear {
     }
 }
 
+/// Local effects of keys received between idle stdout and the end of stderr.
+/// Each shell owns its queue, so a replacement cannot inherit accepted lines.
+pub enum AfterPrompt {
+    Line(Vec<u8>),
+    Eof,
+    Display(Vec<u8>, bool),
+}
+
 #[derive(Default)]
 pub struct Pending {
     pub result: Option<ResultInfo>,
@@ -112,6 +120,7 @@ pub struct Pending {
     cancelled: bool,
     expect_prompt: bool,
     prompt_queued: bool,
+    after_prompt: Vec<AfterPrompt>,
     stderr_markers: bool,
     // Either stream can get ahead. A prompt alone does not retire older stderr.
     stderr_lead: i64,
@@ -182,6 +191,29 @@ impl Pending {
         self.prompt_queued
     }
 
+    pub fn holding(&self) -> bool {
+        self.prompt_queued || (self.expect_prompt && !self.running())
+    }
+
+    pub fn held(&self) -> usize {
+        self.after_prompt.len()
+    }
+
+    pub fn defer(&mut self, action: AfterPrompt) {
+        self.after_prompt.push(action);
+    }
+
+    pub fn discard_input(&mut self) {
+        self.after_prompt.clear();
+    }
+
+    pub fn released(&mut self) -> Vec<AfterPrompt> {
+        if self.holding() {
+            return Vec::new();
+        }
+        core::mem::take(&mut self.after_prompt)
+    }
+
     pub fn take_prompt(
         &mut self,
         clear: &Clear,
@@ -221,6 +253,64 @@ impl Pending {
 mod tests {
     use super::*;
     use alloc::vec::Vec;
+
+    #[test]
+    fn window_input_waits_for_rendered_help() {
+        for (cancel, eof) in [(false, false), (true, false), (false, true)] {
+            let mut p = Pending::default();
+            let mut screen = crate::term::Term::new(0, 0, 640, 400);
+            let clear = Clear::default();
+            p.submit();
+            p.request_help(b"cat".to_vec());
+            assert!(p.consume(&boundary(report(1, 0, None)), false));
+            assert!(p.holding());
+            screen.push_shell(b"partial", true);
+            assert!(p.consume(b"/ $ ", false));
+            assert!(p.take_prompt(&clear, true).is_none());
+            // The next window batch precedes the next pump.
+            p.defer(AfterPrompt::Display(b"c\ncat\ncd\n/ $ ".to_vec(), false));
+            p.defer(AfterPrompt::Line(b"cat msg".to_vec()));
+            assert!(p.released().is_empty());
+            assert!(!p.running());
+            if cancel {
+                p.discard_input();
+            }
+            screen.push_shell(b" error", true);
+            if !eof {
+                assert!(p.consume(&boundary(0), true));
+            }
+            let Some((topic, cwd)) = p.take_prompt(&clear, !eof) else {
+                panic!("held prompt")
+            };
+            assert_eq!(topic.as_deref(), Some(b"cat".as_slice()));
+            screen.prompt(cwd, Some(b"cat help\n"));
+            let mut sent = Vec::new();
+            for action in p.released() {
+                match action {
+                    AfterPrompt::Display(text, err) => screen.push(&text, err),
+                    AfterPrompt::Line(line) => {
+                        screen.push(&line, false);
+                        p.submit();
+                        sent.push(line);
+                    }
+                    AfterPrompt::Eof => panic!("unexpected EOF"),
+                }
+            }
+            assert_eq!(screen.line(0), Some((b"partial error".as_slice(), true)));
+            assert_eq!(screen.line(1), Some((b"[Help]".as_slice(), false)));
+            assert_eq!(screen.line(2), Some((b"cat help".as_slice(), false)));
+            assert!(p.released().is_empty());
+            assert_eq!(p.running(), !cancel);
+            if cancel {
+                assert!(sent.is_empty());
+                assert_eq!(screen.line(3), Some((b"/ $ ".as_slice(), false)));
+            } else {
+                assert_eq!(sent, [b"cat msg"]);
+                assert_eq!(screen.line(3), Some((b"/ $ c".as_slice(), false)));
+                assert_eq!(screen.line(6), Some((b"/ $ cat msg".as_slice(), false)));
+            }
+        }
+    }
 
     #[test]
     fn render_prompt_after_split_stderr() {
