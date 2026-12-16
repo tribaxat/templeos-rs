@@ -433,6 +433,9 @@ class ResponsesServer(model_server.Server):
                     return 'tools enabled'
             elif req['parallel_tool_calls'] or req['tools'][0]['name'] != 'workspace':
                 return 'bad tools'
+            if name == 'StreamExpiry':
+                # Agent expires after the write, before receiving a response.
+                return name
             if name == 'Rate':
                 conn.sendall(b'HTTP/1.1 429 Too Many Requests\r\nRetry-After: 56\r\nContent-Length: 0\r\n\r\n')
                 return name
@@ -468,6 +471,12 @@ class ResponsesServer(model_server.Server):
                 name = 'Retry'
             if name == 'Recover':
                 events = responses_stream('list', documented=True)
+            elif name in ('OutputLock', 'OutputExpiry', 'StoreLock'):
+                events = responses_stream(text='first line\n@done stale-done')
+            elif name in ('FeedLock', 'Receipt', 'Unknown'):
+                events = responses_stream('patch proof.txt new\n@with\nwritten')
+            elif name in ('Installed', 'Recovery'):
+                events = responses_stream('install')
             elif name == 'CutRetry':
                 events = responses_stream(text='discard me')
             elif name in ('Live', 'RoundResult', 'Retry', 'Plain', 'Resumed', 'SwitchResult'):
@@ -524,7 +533,23 @@ def judge_responses(a15, log, lines, srv, reboot):
         bad.append('wrong cross-provider invocation or exit count')
     expected = ['SwitchMessages', 'SwitchDrop', 'Switch', 'SwitchResult',
                 'Round', 'RoundResult', 'Replay', 'ReplayResult', 'Broken', 'Rate', 'Late', 'Cut', 'Plain',
-                'Framing', 'Shutdown', 'Cancel', 'Retry', 'Revoke', 'Live', 'Recover', 'DropResult', 'CutRetry', 'Resumed']
+                'Framing', 'Shutdown', 'Cancel', 'Retry', 'Revoke', 'OutputLock', 'OutputExpiry',
+                'StoreLock', 'StreamExpiry', 'FeedLock', 'Receipt', 'Unknown', 'Installed', 'Recovery',
+                'Live', 'Recover', 'DropResult', 'CutRetry', 'Resumed']
+    for name, result in [('OutputLock', 'agent work cancelled'), ('OutputExpiry', 'agent work cancelled'),
+                         ('StoreLock', 'agent work cancelled'), ('StreamExpiry', 'agent work cancelled'),
+                         ('FeedLock', 'agent result 1 cancelled'), ('Receipt', 'agent result 1 success'),
+                         ('Unknown', 'agent result 1 incomplete')]:
+        part = parts.get(name, [])
+        a15.need(bad, part, result, f'sup effects checked {name}')
+        if any((name != 'StoreLock' and 'stale-done' in l) or l.startswith('agent work done') for l in part):
+            bad.append(f'{name}: stale completion published')
+    for name, result in [('Installed', 'success'), ('Recovery', 'unavailable')]:
+        part = parts.get(name, [])
+        ordered = [next((i for i, l in enumerate(part) if l.startswith(p)), -1)
+                   for p in (f'agent result 1 {result}', 'agent native locked', f'sup session {name} exit 0')]
+        if not 0 <= ordered[0] < ordered[1] < ordered[2]:
+            bad.append(f'{name}: lock preceded settlement')
     revoked = parts.get('Revoke', [])
     a15.need(bad, revoked, 'agent work cancelled', 'agent native locked',
              'agent work incomplete model unavailable', 'sup session Revoke exit 0')

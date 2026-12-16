@@ -733,6 +733,9 @@ fn main() -> u32 {
             return 1;
         }
     }
+    if phase == b"expiry" && !put(b"Agent.CFG", b"model dns 443 api.openai.com fixture\nlimits 120 8\n") {
+        return 1;
+    }
     if phase == b"vault" {
         let mut h = [0; 4];
         let req = b"\x02\0\0\0AgentPanel\0probe\0/Demo\0";
@@ -791,13 +794,13 @@ fn main() -> u32 {
             debug(&[b"sup ", &p.name[..], format!(" exit {code}").as_bytes()].concat());
             if p.name == PANEL {
                 panels += 1;
-                if !first && phase != b"vault" && panels == 1 {
+                if !first && !matches!(phase, b"vault" | b"expiry") && panels == 1 {
                     let r = remove(b"Model.KEY");
                     debug(format!("sup model key removed {r}").as_bytes());
                 }
             }
         }
-        if procs.is_empty() && panels == if first || phase == b"vault" { 1 } else { 2 } {
+        if procs.is_empty() && panels == if first || matches!(phase, b"vault" | b"expiry") { 1 } else { 2 } {
             break;
         }
         yield_now();

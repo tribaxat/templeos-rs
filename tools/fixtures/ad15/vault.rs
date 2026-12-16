@@ -2,6 +2,35 @@
 //! in the run manifest, executable, command, serial log or screenshot.
 use super::{Stage, Vault};
 
+pub fn focus_checks() -> bool {
+    let mut v = Vault {
+        stage: Stage::Record, slot: super::Slot::OpenAi,
+        packet: [1; super::model::KEY_MAX + 2], len: 1, code: [1; 32],
+    };
+    v.blur();
+    if v.len != 0 || v.code != [0; 32] || v.packet.iter().any(|b| *b != 0) { return false; }
+    for pending in [Stage::Locking, Stage::Activating(false), Stage::Activating(true),
+                    Stage::Result(b"Saved encrypted. Session ready.")] {
+        v.stage = pending;
+        v.blur();
+        if v.stage != pending { return false; }
+    }
+    true
+}
+
+pub fn ordering(app: &mut super::App) -> bool {
+    let before = app.view.clone();
+    app.vault = Some(Vault {
+        stage: Stage::Locking, slot: super::Slot::OpenAi,
+        packet: [0; super::model::KEY_MAX + 2], len: 0, code: [0; 32],
+    });
+    app.line(b"agent work done obsolete result");
+    app.line(b"agent say obsolete result");
+    if app.view != before || app.history.line(app.history.first()).is_some() { return false; }
+    app.vault = None;
+    true
+}
+
 pub fn code(out: &mut [u8; 32], replacement: bool) {
     for (i, b) in out.iter_mut().enumerate() {
         *b = core::hint::black_box(i as u8).wrapping_mul(73).wrapping_add(if replacement { 97 } else { 49 });

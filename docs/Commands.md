@@ -284,6 +284,8 @@ py -I tools/scripts/test_ad15_ui.py --reading
 # AD34.3. Synthetic panel entry, lock, journal failure, reboot, unlock and forget.
 cargo test --locked -p tls --lib --test credentials
 py -I tools/scripts/test_ad15_ui.py --vault
+# Exercise Session admission and settlement with a synthetic publication callback.
+py -I tools/scripts/test_ad15_ui.py --settlement
 # Subscription bridge (I82d). The model defaults to the active
 # bridge_profile.py profile: claude-sonnet-5-5, or gpt-6.2-sol after `use codex`. With gpt-6.2-sol it
 # starts the Codex bridge from codex_bridge.py's default directory (made and signed in once, see the Codex bridge

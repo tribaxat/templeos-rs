@@ -154,6 +154,25 @@ impl Drop for Vault {
 }
 
 impl Vault {
+    fn blur(&mut self) {
+        if matches!(self.stage, Stage::Session | Stage::Save | Stage::Record | Stage::Unlock | Stage::Forget) {
+            self.finish(b"Entry cancelled on focus loss.");
+        }
+    }
+
+    fn commit(&mut self, to: u64, data: &[u8]) {
+        // E_IO includes a durable journal header followed by a failed home
+        // write. Only replay can settle that case. Never retry automatically.
+        match files_write(&[(self.file(), data)]) {
+            1 if data.is_empty() => self.finish(b"Saved slot forgotten."),
+            1 => self.activate(to),
+            E_IO if data.is_empty() => self.finish(b"Forget uncertain. Keep codes. Reboot and verify the slot."),
+            E_IO => self.finish(b"Save uncertain. Keep both codes. Reboot and verify the slot."),
+            _ if data.is_empty() => self.finish(b"Forget refused. Keep your code."),
+            _ => self.finish(b"Save refused. Keep your previous code."),
+        }
+    }
+
     fn finish(&mut self, message: &'static [u8]) {
         model::wipe(&mut self.packet);
         model::wipe(&mut self.code);
@@ -181,19 +200,21 @@ impl Vault {
         use Stage::*;
         match (self.stage, k) {
             (Choose, 10) => self.stage = Session,
-            (Choose, 115) => self.stage = Save,
+            // No trusted display exclusion exists for GUI25. A fixture can
+            // exercise the transaction with an externally known dummy code.
+            (Choose, 116) if cfg!(vault_fixture) => self.stage = Save,
+            (Choose, 115) => self.finish(b"Save unavailable. Eve cannot protect the code from capture."),
             (Choose, 117) => self.stage = Unlock,
             (Choose, 102) => self.stage = Forget,
-            (Forget, 121) => {
-                let ok = files_write(&[(self.file(), &[])]) == 1;
-                self.finish(if ok { b"Saved slot forgotten." } else { b"Forget failed. Check storage." });
-            }
+            (Forget, 121) => self.commit(to, &[]),
             (Record, 121) => {
                 let mut buf = [0; credentials::MAX];
-                let saved = credentials::seal(self.slot, &self.code, &self.packet[2..2+self.len], &mut buf)
-                    .is_some_and(|n| files_write(&[(self.file(), &buf[..n])]) == 1);
+                if let Some(n) = credentials::seal(self.slot, &self.code, &self.packet[2..2+self.len], &mut buf) {
+                    self.commit(to, &buf[..n]);
+                } else {
+                    self.finish(b"Encryption failed. Nothing saved.");
+                }
                 model::wipe(&mut buf);
-                if saved { self.activate(to); } else { self.finish(b"Save failed. Check storage and entropy."); }
             }
             (Session | Save | Unlock, 8) if self.len > 0 => {
                 self.len -= 1;
@@ -248,25 +269,17 @@ impl Vault {
         let prompt: &[u8] = match self.stage {
             Locking => b"Waiting for Agent to lock...",
             Activating(_) => b"Waiting for Agent...",
-            Choose => b"Locked. Enter session only   s Save encrypted   u Unlock",
+            Choose if cfg!(vault_fixture) => b"Locked. Enter session only   t Fixture save   u Unlock",
+            Choose => b"Locked. Enter session only   u Unlock   Save unavailable",
             Session => b"Session API key. Enter to use until locked or closed.",
             Save => b"New API key. Enter to generate an external unlock code.",
             Unlock => b"Enter the 64 lowercase hex digits of your unlock code.",
-            Record => b"Record this code outside Eve. It cannot be recovered.",
+            Record => b"Fixture only. Code withheld from the desktop.",
             Forget => b"y Forget saved slot? Old disk copies may still exist.",
             Result(msg) => msg,
         };
         c.text(8, 36, prompt, 64, ui::pal().fg);
         if self.stage == Record {
-            let mut hex = [0; 64];
-            for (pair, byte) in hex.chunks_exact_mut(2).zip(&self.code) {
-                let digits = b"0123456789abcdef";
-                pair[0] = digits[(byte >> 4) as usize];
-                pair[1] = digits[(byte & 15) as usize];
-            }
-            c.text(8, 62, &hex[..32], 32, ui::pal().fg);
-            c.text(8, 82, &hex[32..], 32, ui::pal().fg);
-            model::wipe(&mut hex);
             c.text(8, 108, b"y I have the code. Replace the saved slot.", 64, ui::pal().focus);
         } else if self.stage == Choose {
             c.text(8, 62, b"f Forget saved key   Esc Stay signed out", 64, ui::pal().fg);
@@ -299,6 +312,9 @@ struct App {
     armed: bool,
     /// The user confirmed; the supervisor's answer is awaited.
     asked: bool,
+    // Unlike an arm, a submitted install may already have committed. Keep its
+    // sequence until Session answers, even across cancellation and focus loss.
+    installing: Option<u64>,
     launch_tool: Option<(u64, Vec<u8>)>,
     launch: Option<Vec<u8>>,
     install_tool: Option<u64>,
@@ -452,6 +468,9 @@ impl App {
         if product() && line.trim_ascii().starts_with(b"launch ") {
             return self.note(b"Launch replies come only from the session");
         }
+        if product() && matches!(line.trim_ascii(), b"quit" | b"cancel") {
+            control(b"cancel", &self.project);
+        }
         if line.trim_ascii().starts_with(b"install ") {
             return self.note(b"refused: an install is answered only by its confirmation");
         }
@@ -498,6 +517,13 @@ impl App {
             self.asked = true;
             self.note(&[b"confirmed ", &p[..]].concat());
             if product() {
+                let Some(a) = &self.agent else { return };
+                if send(a.to, &[0xfe]) != 0 {
+                    self.asked = false;
+                    control(b"cancel", &p);
+                    return self.note(b"Install not submitted. Agent unavailable.");
+                }
+                self.installing = Some(self.sequence);
                 control(b"install", &[&p[..], format!(" {}", self.sequence).as_bytes()].concat());
             } else {
                 report(&[b"install? ", &p]);
@@ -529,12 +555,12 @@ impl App {
             }
             return;
         } else if ctrl && code | 32 == 0x6b && !self.quitting && let Some(a) = &self.agent {
+            control(b"cancel", &self.project);
             let ok = send(a.to, &[0xff]) == 0;
             self.vault = Some(Vault {
                 stage: if ok { Stage::Locking } else { Stage::Result(b"Agent unavailable.") },
                 slot: Slot::Anthropic, packet: [0; model::KEY_MAX + 2], len: 0, code: [0; 32],
             });
-            control(b"cancel", &self.project);
             self.confirm = false;
             self.asked = false;
             self.launch = None;
@@ -605,7 +631,7 @@ impl App {
                 EV_FOCUS => {
                     self.active = ev[1] == 1;
                     if !self.active && let Some(v) = &mut self.vault {
-                        v.finish(b"Entry cancelled on focus loss.");
+                        v.blur();
                         repaint = true;
                     }
                 }
@@ -625,7 +651,24 @@ impl App {
 
     /// One line of the agent's standard output.
     fn line(&mut self, raw: &[u8]) {
-        if let Some(v) = &mut self.vault && raw.starts_with(b"agent native ") {
+        // Drain old output so a blocked writer can observe revocation. Nothing
+        // from that turn may enter the view, logs or confirmation state.
+        if self.vault.as_ref().is_some_and(|v| v.stage == Stage::Locking)
+            && !(raw.starts_with(b"agent native locked") || raw.starts_with(b"agent native unavailable")) { return; }
+        if raw == b"agent native expired" {
+            self.set(0, b"Session expired. Reopen the project.");
+            if let Some(v) = &mut self.vault {
+                match v.stage {
+                    Stage::Result(b"Session ready.") =>
+                        v.finish(b"Session expired. Reopen the project."),
+                    Stage::Result(b"Saved encrypted. Session ready.") =>
+                        v.finish(b"Saved encrypted. Session expired."),
+                    Stage::Result(_) | Stage::Activating(_) => {}
+                    _ => v.finish(b"Session expired. Reopen the project."),
+                }
+            }
+        }
+        if let Some(v) = &mut self.vault && raw.starts_with(b"agent native ") && raw != b"agent native expired" {
             match (v.stage, raw) {
                 (Stage::Locking, b"agent native locked Anthropic") => { v.slot = Slot::Anthropic; v.stage = Stage::Choose; }
                 (Stage::Locking, b"agent native locked OpenAI") => { v.slot = Slot::OpenAi; v.stage = Stage::Choose; }
@@ -705,7 +748,8 @@ impl App {
         } else if let Some(request) = field(b"install? ") {
             let mut parts = request.split(|&c| c == b' ');
             let Some(p) = parts.next() else { return };
-            if self.vault.is_none() && p == &self.project[..] && !self.asked && !self.confirm && !self.quitting
+            if self.vault.is_none() && self.installing.is_none() && p == &self.project[..]
+                && !self.asked && !self.confirm && !self.quitting
                 && (product() || request == p) {
                 if product() {
                     let (Some(id), Some(until)) = (parts.next().and_then(number), parts.next().and_then(number)) else { return };
@@ -783,9 +827,17 @@ impl App {
             self.input.push(&buf[..n as usize], |l| got.push(l.to_vec()));
             for l in got {
                 if product() && let Some(reply) = l.strip_prefix(b"install ") {
-                    let prefix = format!("{} ", self.sequence);
-                    if let Some(status) = reply.strip_prefix(prefix.as_bytes()) && core::mem::take(&mut self.asked) {
+                    if let Some(id) = self.installing
+                        && let Some(status) = reply.strip_prefix(format!("{id} ").as_bytes()) {
+                        self.installing = None;
+                        self.asked = false;
                         self.send(&[b"install ", status].concat());
+                        self.note(match status {
+                            b"0" => b"Install committed.",
+                            b"recovery" => b"Install uncertain. Reboot and verify the active version.",
+                            _ => b"Install refused.",
+                        });
+                        changed = true;
                     }
                 } else if l.starts_with(b"install ") && core::mem::take(&mut self.asked) {
                     self.send(&l);
@@ -832,7 +884,13 @@ impl App {
             close(a.proc);
             close(a.to);
             self.agent = None;
-            if let Some(v) = &mut self.vault { v.finish(b"Agent closed."); }
+            if let Some(v) = &mut self.vault {
+                match v.stage {
+                    Stage::Result(_) => {}
+                    Stage::Activating(true) => v.finish(b"Saved encrypted. Agent closed."),
+                    _ => v.finish(b"Agent closed."),
+                }
+            }
             self.install_tool = None;
             control(b"end", &self.project);
             let error = self.open_error.take();
@@ -911,6 +969,8 @@ impl App {
 
 fn main() -> u32 {
     #[cfg(vault_fixture)]
+    if !fixture::focus_checks() { return 3; }
+    #[cfg(vault_fixture)]
     if args().nth(1) == Some(b"probe".as_slice()) {
         return fixture::probe();
     }
@@ -935,6 +995,7 @@ fn main() -> u32 {
         confirm: false,
         armed: false,
         asked: false,
+        installing: None,
         launch_tool: None,
         launch: None,
         install_tool: None,
@@ -951,6 +1012,8 @@ fn main() -> u32 {
         ),
     };
     app.set(0, b"no project: type its name and Enter");
+    #[cfg(vault_fixture)]
+    if !fixture::ordering(&mut app) { return 4; }
     if product() {
         app.note(b"new NAME creates a workspace. Type NAME to reopen it.");
         app.note(b"export APP writes APP.XFILE. previous APP rolls back app and source.");
@@ -984,7 +1047,7 @@ fn main() -> u32 {
                         EV_FOCUS => {
                             app.active = ev[1] == 1;
                             if !app.active && let Some(v) = &mut app.vault {
-                                v.finish(b"Entry cancelled on focus loss.");
+                                v.blur();
                             }
                         }
                         EV_RESIZE => app.resize(ev[1] as usize, ev[2] as usize),

@@ -795,6 +795,32 @@ def real(model, step=None):
     return 1 if bad else 0
 
 
+def settlement():
+    """Queue a cancellation before admission, then substitute committed and uncertain results."""
+    ad15.DISK = DISK.replace('disk.img', 'settlement.img')
+    ad15.DRIVE = ad15.DRIVE.replace(DISK, ad15.DISK)
+    compile_app('tools/apps/session.rs', 'Fence.ELF', ['--cfg', 'vault_settlement'])
+    tree = os.environ.get('TOS_TREE') or os.path.join(ROOT, 'extracted', 'TempleOS')
+    over = os.path.join(OUT, 'fence')
+    modern = os.path.join(over, 'Modern')
+    os.makedirs(modern, exist_ok=True)
+    ad15.shutil.copyfile(os.path.join(OUT, 'Fence.ELF'), os.path.join(modern, 'Fence.ELF'))
+    with open(os.path.join(modern, 'Run.TXT'), 'w', newline='\n') as f:
+        f.write('/Modern/Fence.ELF supervisor\n/Modern/Fence.ELF child\n')
+    image_path = os.path.join(OUT, 'Fence.img')
+    with open(image_path, 'wb') as f:
+        f.write(ad15.mkimage.build_image([tree, os.path.join(ROOT, 'patches'), over]))
+    base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
+    ad15.install(base, 'model dns 443 api.anthropic.com fixture\n', key='')
+    os.environ['TOS_QEMU_ARGS'] = base + ad15.DRIVE
+    os.environ['KERNEL_NVME'] = 'qemu'
+    log = run_kernel.run(timeout=120, keys=None, image=image_path, boot_profile=b'modern')
+    if 'settlement queued cancel, committed and recovery passed' not in log:
+        raise SystemExit('Session settlement failed')
+    print('Session settlement passed')
+    return 0
+
+
 def vault():
     """Production Agent, synthetic input panel. No network request, key file or captured code."""
     import mmap
@@ -829,19 +855,24 @@ def vault():
     sample = key('ctrl-j')
     ready = wait('panel agent agent native session ready') + key('esc')
     close = key('ctrl-q')
-    save = lock + 's' + sample + '\n\x01y'
+    save = lock + 't' + sample + '\n\x01' + shot('native-withheld') + 'y'
     unlock = lock + 'u' + sample + '\n'
     absent = wait('panel vault Cannot unlock') + key('esc')
     forget = lock + 'f\x01y'
-    replace = lock + 's' + key('ctrl-l') + '\n\x01y'
+    replace = lock + 't' + key('ctrl-l') + '\n\x01y'
     second = lock + 'u' + key('ctrl-l') + '\n'
-    check('first', start + lock + '\n' + sample + '\x01' + shot('native-masked') + '\n' + ready + close)
+    blocked = lock + 's' + wait('panel vault Save unavailable') + key('esc')
+    check('first', start + blocked + lock + '\n' + sample + '\x01' + shot('native-masked') + '\n' + ready + close)
     check('vault', start + unlock + absent + save + ready + close)
-    check('vault', start + forget + wait('panel vault Forget failed') + close, 'io')
+    check('vault', start + forget + wait('panel vault Forget uncertain') + close, 'io')
+    check('vault', start + replace + wait('panel vault Save uncertain') + close, 'io')
     check('vault', start + replace, 'data')
     check('vault', start + second + absent + unlock + ready + replace, 'commit')
     check('vault', start + unlock + absent + second + ready + forget + wait('panel vault Saved slot forgotten') + close)
-    check('vault', start + unlock + absent + close)
+    check('vault', start + second + absent + close)
+    enter = key('ctrl-k') + wait('panel agent agent native locked OpenAI') + '\n' + sample + '\n'
+    check('expiry', start + enter + ready + wait('panel agent agent native expired') +
+          enter + wait('panel agent agent native refused: session expired') + close)
     return 0
 
 
@@ -849,6 +880,8 @@ def main():
     os.makedirs(OUT, exist_ok=True)
     if sys.argv[1:] == ['--vault']:
         return vault()
+    if sys.argv[1:] == ['--settlement']:
+        return settlement()
     if sys.argv[1:] == ['--widgets']:
         return widgets()
     if sys.argv[1:] == ['--menus']:

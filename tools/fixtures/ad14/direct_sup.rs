@@ -30,6 +30,7 @@ enum Act {
     /// Sends the text after this many seconds of the clock.
     Later(u64, &'static str),
     Lock,
+    Settle(&'static [u8]),
     /// Replaces the test build's `Hosts.TST`, as a DNS answer that changes.
     Hosts(String),
 }
@@ -91,6 +92,12 @@ fn drive(project: &str, steps: &[(&str, Act)]) {
             if l.strip_prefix(b"agent ").is_some_and(|r| r.starts_with(on.as_bytes())) {
                 next += 1;
                 match act {
+                    Act::Settle(receipt) => {
+                        send(h[1], &[0xfe]);
+                        send(h[1], &[0xff]);
+                        pause(1);
+                        send(h[1], receipt);
+                    }
                     Act::Lock => {
                         pause(3);
                         send(h[1], &[0xff]);
@@ -210,6 +217,21 @@ fn main() -> u32 {
                 ("native locked", Act::Send("retry")),
                 ("work incomplete model unavailable", Act::Send("quit")),
             ]);
+            for name in ["OutputLock", "OutputExpiry", "StoreLock", "StreamExpiry", "FeedLock", "Receipt", "Unknown"] {
+                task(name, name);
+                let Ok(work) = read_file(format!("{name}.WRK").as_bytes(), 1 << 20) else { return 6 };
+                let present = read_file(format!("{name}/proof.txt").as_bytes(), 128).is_ok();
+                if present != matches!(name, "Receipt" | "Unknown")
+                    || work.windows(10).any(|w| w == b"stale-done") { return 7; }
+                debug(format!("sup effects checked {name}").as_bytes());
+            }
+            for (name, receipt) in [("Installed", b"install 0\n".as_slice()), ("Recovery", b"install recovery\n")] {
+                session(name, &[
+                    ("work waiting no task yet", Act::Send(name)),
+                    ("install? ", Act::Settle(receipt)),
+                    ("native locked", Act::Send("quit")),
+                ]);
+            }
             put(b"Agent.CFG", b"model dns 443 tls.test openai-fixture text-only\ntokens 256\n");
             task("Live", "Answer in one short sentence: what is TempleOS?");
             put(b"Agent.CFG", b"model dns 443 tls.test openai-fixture\ntokens 256\n");

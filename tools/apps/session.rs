@@ -362,6 +362,14 @@ impl Panel {
     }
 
     fn pump(&mut self) -> bool {
+        self.pump_with(|request, deadline| {
+            #[cfg(session_commit_expiry)]
+            let deadline = clock_time().unwrap_or(0);
+            sc(19, request.as_ptr() as u64, request.len() as u64, 0, deadline)
+        })
+    }
+
+    fn pump_with(&mut self, mut install: impl FnMut(&[u8], u64) -> i64) -> bool {
         let [proc, to, from, _] = self.h;
         let mut buf = [0; CHUNK];
         for _ in 0..16 {
@@ -401,7 +409,16 @@ impl Panel {
                 }
                 Action::Reject => {
                     debug(b"sup rejected panel request");
-                    continue;
+                    // Consume a rejected submission too. The child may be
+                    // waiting for its receipt before it can acknowledge lock.
+                    if let Some(id) = data.strip_prefix(b"install ")
+                        .and_then(|rest| rest.split(|&c| c == b' ').nth(1))
+                        .and_then(|field| core::str::from_utf8(field).ok())
+                        .and_then(|field| field.parse::<u64>().ok()) {
+                        format!("install {id} {E_INVAL}\n")
+                    } else {
+                        continue;
+                    }
                 }
                 Action::Install(p, id, deadline) => {
                     // Pass the original bytes. The kernel compares them with the
@@ -418,18 +435,13 @@ impl Panel {
                             if clock_time().is_none_or(|now| now >= deadline) {
                                 debug(b"sup install expired");
                                 E_INVAL
+                            } else if wait_poll(&[from, proc]) != 2 {
+                                // Admission point for call 19. Leave cancellation
+                                // queued for the normal binding transition.
+                                debug(b"sup install superseded");
+                                E_INVAL
                             } else {
-                                // Test only: expire after Session checks and before the
-                                // kernel publishes the prepared journal transaction.
-                                #[cfg(session_commit_expiry)]
-                                let deadline = clock_time().unwrap_or(0);
-                                sc(
-                                    19,
-                                    request.as_ptr() as u64,
-                                    request.len() as u64,
-                                    0,
-                                    deadline,
-                                )
+                                install(&request, deadline)
                             }
                         }
                         _ => E_INVAL,
@@ -513,7 +525,15 @@ fn installer(h: [u64; 4], panel: &mut Option<Panel>) {
     }
 }
 
+#[cfg(vault_settlement)]
+#[path = "../fixtures/ad15/settlement.rs"]
+mod settlement;
+
 fn main() -> u32 {
+    #[cfg(vault_settlement)]
+    if let Some(mode) = args().next() {
+        return settlement::run(mode);
+    }
     let mut panel = None;
     let restarted = args().next().is_some_and(|a| a == b"restart");
     #[cfg(session_partial)]
