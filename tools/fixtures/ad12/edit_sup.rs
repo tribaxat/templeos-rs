@@ -425,11 +425,60 @@ fn recover() -> u32 {
         open(b"w/r.txt", OPEN_READ) == Err(E_NOENT) && draft() == again,
     );
     debug(b"still missing");
+    // A new autosave and interruption must not turn the missing file into a
+    // trusted base. No file exists until Replace is explicitly accepted.
+    if !signal() || !crash(p) {
+        return 1;
+    }
+    verdict(
+        b"edit.recover.missing_again",
+        open(b"w/r.txt", OPEN_READ) == Err(E_NOENT) && draft().ends_with(b"\nR"),
+    );
+    let Some(p) = edit(b"r.txt") else { return 1 };
     let ended = wait(p) == 0;
     close(p);
     verdict(
         b"edit.recover.created",
-        ended && get(b"w/r.txt") == b"Q" && drafts().is_empty(),
+        ended && get(b"w/r.txt") == b"R" && drafts().is_empty(),
+    );
+    // Clear the saved text and open Unsaved changes immediately. Interrupt
+    // with the dialog still up, allowing the host to capture it first.
+    let Some(p) = edit(b"r.txt") else { return 1 };
+    for _ in 0..200 {
+        if !draft().is_empty() {
+            break;
+        }
+        if wait_timeout(&[p], 100) != 1 {
+            return 1;
+        }
+    }
+    let empty = draft();
+    if wait_timeout(&[p], 5000) != 1 || !crash(p) {
+        return 1;
+    }
+    verdict(
+        b"edit.recover.modal",
+        get(b"w/r.txt") == b"R"
+            && empty.ends_with(b"\ntext 0 cbf29ce484222325\n")
+            && draft() == empty,
+    );
+    if remove(b"w/r.txt") != 0 {
+        return 1;
+    }
+    let Some(p) = edit(b"r.txt") else { return 1 };
+    if !signal() || !crash(p) {
+        return 1;
+    }
+    verdict(
+        b"edit.recover.empty_cancel",
+        open(b"w/r.txt", OPEN_READ) == Err(E_NOENT) && draft() == empty,
+    );
+    let Some(p) = edit(b"r.txt") else { return 1 };
+    let ended = wait(p) == 0;
+    close(p);
+    verdict(
+        b"edit.recover.empty_saved",
+        ended && read_file(b"w/r.txt", FILE_MAX).is_ok_and(|b| b.is_empty()) && drafts().is_empty(),
     );
     verdict(
         b"edit.recover.cleanup",

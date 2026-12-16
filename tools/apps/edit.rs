@@ -375,6 +375,7 @@ impl App {
             // Drain pre-modal parent input. Preserve geometry and focus, never replay a close.
             let mut repaint = false;
             while let Some(ev) = window_event(self.h)? {
+                self.service_deadline();
                 match ev[0] {
                     EV_RESIZE => self.resize(ev[1] as usize, ev[2] as usize),
                     EV_FOCUS => self.active = ev[1] == 1,
@@ -390,6 +391,7 @@ impl App {
             // A wake can mean the surface has already shrunk. Apply queued
             // events in order before sizing the frame, including repeated resizes.
             while let Some(ev) = window_event(child)? {
+                self.service_deadline();
                 let reply = match ev[0] {
                     EV_KEY => d.key(ev[1], ev[2]),
                     EV_POINTER => d.pointer(ev[1] as i32 as i64, ev[2] as i32 as i64, ev[3]),
@@ -429,7 +431,16 @@ impl App {
             if drawn < 0 {
                 return Err(drawn);
             }
-            let r = wait_any(&[child, self.h]);
+            let handles = [child, self.h];
+            let r = if let Some(ms) = self.service_deadline() {
+                let ready = wait_timeout(&handles, ms);
+                if ready == handles.len() as i64 {
+                    self.autosave();
+                }
+                ready
+            } else {
+                wait_any(&handles)
+            };
             if r < 0 {
                 return Err(r);
             }
@@ -642,7 +653,11 @@ impl App {
                 Vec::new(),
             ),
         ) {
-            Reply::Accept if self.area.restore(&text) => {
+            // A missing file starts with an empty buffer. Restoring an empty draft
+            // still requires creating the file, even though there is no text edit.
+            Reply::Accept
+                if (self.original.is_none() && text.is_empty()) || self.area.restore(&text) =>
+            {
                 self.slot = Slot::Ours(h);
                 self.tried = edit::fnv(self.area.text());
                 // The file is not the one the draft started from: Save asks first.
@@ -687,13 +702,35 @@ impl App {
         }
     }
 
+    fn unsaved(&self) -> bool {
+        self.area.modified() || (self.confirm && self.original.is_none() && !self.area.can_redo())
+    }
+
     /// Whether an autosave is due: unsaved text this editor may draft, changed since the last
     /// try.
     fn autosave_due(&self) -> bool {
         !self.path.is_empty()
             && matches!(self.slot, Slot::Free | Slot::Ours(_))
-            && self.area.modified()
+            && self.unsaved()
             && edit::fnv(self.area.text()) != self.tried
+    }
+
+    /// Both event loops use the same deadline, including while draining a busy
+    /// queue. Return the longest idle wait until the next draft attempt.
+    fn service_deadline(&mut self) -> Option<u64> {
+        if !self.autosave_due() {
+            self.due_since = None;
+            return None;
+        }
+        let now = totals().map_or(0, |t| t.uptime_ms);
+        let since = *self.due_since.get_or_insert(now);
+        let left = AUTOSAVE_MAX_MS.saturating_sub(now.saturating_sub(since));
+        if left == 0 {
+            debug(b"autosave deadline");
+            self.autosave();
+            return None;
+        }
+        Some(left.min(AUTOSAVE_MS))
     }
 
     /// Another editor may discard the very draft we restored. Recheck an idle dirty
@@ -806,7 +843,7 @@ impl App {
     /// Whether the current text may be left: saved, or the user saved or discarded it. A
     /// draft this editor wrote goes with it; Cancel keeps both.
     fn may_leave(&mut self) -> bool {
-        if self.area.modified() {
+        if self.unsaved() {
             let p = self.path.clone();
             self.say(&[b"unsaved ", &p]);
             let prompt = [&b"Save changes to "[..], &p, b"?"].concat();
@@ -898,14 +935,14 @@ impl App {
             let now = snapshot(p)?;
             if now != self.original || self.confirm {
                 let what: &[u8] = match &now {
-                    None => b" was deleted",
+                    None => b" is missing. Create it with this text?",
                     Some(_) if now == self.original => {
-                        b" is not the file the restored draft began from"
+                        b" differs from the draft's original. Replace it?"
                     }
-                    Some(_) => b" changed on disk",
+                    Some(_) => b" changed on disk. Replace it with this text?",
                 };
                 self.say(&[b"external change ", p]);
-                let prompt = [p, what, b" after Edit read it. Replace it with this text?"].concat();
+                let prompt = [p, what].concat();
                 let reply = self.modal(
                     b"File changed",
                     Dialog::new(DialogKind::Confirm(b"Replace"), prompt, Vec::new()),
@@ -1119,6 +1156,7 @@ impl App {
     fn draw(&mut self) {
         self.px.fill(ui::pal().bg);
         let (w, h) = self.size;
+        let unsaved = self.unsaved();
         let Some(c) = Canvas::new(&mut self.px, w) else {
             return;
         };
@@ -1150,7 +1188,7 @@ impl App {
             let title = if self.path.is_empty() {
                 b"Ctrl+O  Open a file".to_vec()
             } else {
-                let mark: &[u8] = if self.area.modified() { b" *" } else { b"" };
+                let mark: &[u8] = if unsaved { b" *" } else { b"" };
                 [
                     &self.path[..],
                     mark,
@@ -1220,21 +1258,7 @@ fn main() -> u32 {
     'events: loop {
         app.draw();
         let ev = loop {
-            // Check before dequeuing: a busy window need never return None.
-            let delay = if app.autosave_due() {
-                let now = totals().map_or(0, |t| t.uptime_ms);
-                let since = *app.due_since.get_or_insert(now);
-                let left = AUTOSAVE_MAX_MS.saturating_sub(now.saturating_sub(since));
-                if left == 0 {
-                    debug(b"autosave deadline");
-                    app.autosave();
-                    continue 'events;
-                }
-                Some(left.min(AUTOSAVE_MS))
-            } else {
-                app.due_since = None;
-                None
-            };
+            let delay = app.service_deadline();
             match window_event(h) {
                 Ok(Some(ev)) => break ev,
                 Ok(None) => {
@@ -1252,10 +1276,7 @@ fn main() -> u32 {
                             app.autosave();
                             continue 'events;
                         }
-                    } else if app.area.modified()
-                        && matches!(app.slot, Slot::Ours(_))
-                        && !app.draft_err
-                    {
+                    } else if app.unsaved() && matches!(app.slot, Slot::Ours(_)) && !app.draft_err {
                         if wait_timeout(&[h], AUTOSAVE_MAX_MS) == 1 {
                             app.check_draft();
                             continue 'events;
