@@ -953,7 +953,8 @@ pub fn responses_parts(text: &str) -> Option<(&str, &str)> {
         return None;
     }
     let command = rest.strip_suffix("\n@end")?;
-    (!command.lines().any(|l| l == "@end")).then_some((prose, command))
+    // Match parse_reply even on the last line, where the wrapper supplies LF.
+    (!command.split('\n').any(|l| matches!(l, "@end" | "@end\r"))).then_some((prose, command))
 }
 
 /// The retained work: the conversation, every invocation's record, the task's status.
@@ -2306,6 +2307,20 @@ mod tests {
             panic!()
         };
         assert_eq!(responses_parts(text), Some(("", command)));
+        // AD15 strips one CR per line, but replay preserves the original bytes.
+        let crlf = command.replace('\n', "\r\n");
+        work.msgs[1] = native(format!("\n@tool {crlf}\n@end"));
+        let loaded = Work::load(&work.encode()).unwrap();
+        assert_eq!(
+            responses_parts(&loaded.messages()[1].1),
+            Some(("", crlf.as_str()))
+        );
+        // The wrapper supplies LF after the command's terminal CR. Without
+        // rejection the patch digest still matches, but replay adds a delimiter.
+        let extra = format!("\n@tool {crlf}\r\n@end\r\n@end");
+        work.msgs[1] = native(extra.clone());
+        assert!(Work::load(&work.encode()).is_err());
+        assert!(responses_parts(&extra).is_none());
         // Without that separator the nested patch data must never become the call.
         work.msgs[1] = native(block);
         assert!(Work::load(&work.encode()).is_err());

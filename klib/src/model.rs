@@ -491,7 +491,8 @@ pub mod openai {
                         require(
                             matches!(&args,Value::Obj(a) if a.len()==1)
                                 && !command.is_empty()
-                                && !command.lines().any(|l| l == "@end"),
+                                // AD15 appends LF even after a terminal CR.
+                                && !command.split('\n').any(|l| matches!(l, "@end" | "@end\r")),
                         )?;
                         self.call = Some(Call {
                             id: core::mem::take(&mut self.call_id),
@@ -1566,6 +1567,9 @@ mod tests {
             assert_eq!(r.next().is_some(), complete);
         };
         check(&good, true);
+        // Each fragment and snapshot carries JSON-escaped arguments inside SSE JSON.
+        check(&good.replace("list", r"list\\r\\n@end\\r"), false);
+        check(&good.replace("list", r"list\\r\\n@end\\r\\nextra"), false);
         let omitted = good
             .replace(r#","status":"in_progress"}"#, "}")
             .replace(r#","status":"completed"}"#, "}");
@@ -1590,6 +1594,19 @@ mod tests {
         assert_ne!(json::unique(b"[-1]"), json::unique(b"[-2]"));
 
         let close = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n";
+        let mut patch = Response::responses();
+        patch.feed(close.as_bytes()).unwrap();
+        patch
+            .feed(
+                good.replace("list", r"patch a.rs new\\r\\n@with\\r\\n@tool list")
+                    .as_bytes(),
+            )
+            .unwrap();
+        patch.finish().unwrap();
+        assert_eq!(
+            patch.call().map(|c| c.command.as_str()),
+            Some("patch a.rs new\r\n@with\r\n@tool list")
+        );
         let mut eof = Response::responses();
         eof.feed(close.as_bytes()).unwrap();
         let (prefix, tail) = good.split_at(good.len() - 1);
