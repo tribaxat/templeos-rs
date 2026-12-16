@@ -28,14 +28,15 @@ served, which shows that the credential reached it (a wrong key is refused with 
 and that the cancelled stream ended early.
 4. #622, direct Anthropic from the installed agent: builds tools/apps/agent.rs with the test root
    and tools/fixtures/ad14/direct_sup.rs, installs a second disk (target/ad14direct) and boots the
-   modern profile once. The supervisor installs the agent and drives eight sessions whose
+   modern profile once. The supervisor installs the agent and drives nine sessions whose
    Agent.CFG names the service by `model dns`; the test build's Hosts.TST stands in for DNS
    (QEMU's user network forwards DNS to the host's resolver). Cases: good (text, a tool call, a
-   second reply), wrong (a certificate for another name), stale (a first address serving a leaf
-   from another CA, then the good one), refusal and truncated (stop reasons refusal and
-   max_tokens, the latter after a whole tool call), drop, cancel (a stalled stream cancelled, then
-   retry) and timeout. The oracle: each session's lines, no tool run outside good, and the
-   servers' logs: no request reached the wrong-name or the rogue connection, the cancelled stream
+   second reply after the name moved to a second server), wrong (a certificate for another name),
+   stale (a deaf first address, a leaf from another CA, then the good one), refusal and truncated
+   (stop reasons refusal and max_tokens, the latter after a whole tool call, with tokens 64 and
+   9999), refused (404), drop, cancel (a stalled stream cancelled, then retry) and timeout. The
+   oracle: each session's lines, no tool run outside good, and the servers' logs: no request
+   reached the wrong-name or the rogue connection, each request's max_tokens, the cancelled stream
    ended early and the retry carried no assistant message and none of the cancelled text.
    `--direct` runs only this step.
 `--live KEYFILE MODEL` (billed, needs the user's approval) instead installs the production agent
@@ -44,6 +45,7 @@ and that the cancelled stream ended early.
 the reply redacted and removes the key's test file and the disk.
 Needs TOS_TREE or extracted/TempleOS, QEMU with WHPX, and the x86_64-unknown-none target.
 """
+import json
 import os
 import re
 import socket
@@ -161,6 +163,7 @@ DIRECT = {
     'Direct timeout.': [('never sent\n', 'end_turn')],
 }
 RETRY = 'Retry the last request'
+SERVER_PARTS = (model_server.STREAM_HEAD, model_server.START)
 
 
 def ends(reason):
@@ -177,13 +180,22 @@ def direct_script(req):
     task = msgs[0]['content'].split('\n')[0]
     step = sum(1 for m in msgs if m['role'] == 'assistant')
     retry = RETRY in msgs[-1]['content']
-    note = f'{task} {step} a{step} tick{int(any("tick 0" in m["content"] for m in msgs))}' + (' retry' if retry else '')
+    note = (f'{task} {step} a{step} tick{int(any("tick 0" in m["content"] for m in msgs))} mt{req["max_tokens"]}'
+            + (' retry' if retry else ''))
+    # shortcut: model_server's agent mode always sends STREAM_HEAD, START, the text and END;
+    # requests come one at a time, so those are swapped per reply. Upgrade if two ever overlap.
+    model_server.STREAM_HEAD, model_server.START = SERVER_PARTS
+    if task == 'Direct refused.':
+        model_server.STREAM_HEAD = (b'HTTP/1.1 404 Not Found\r\ncontent-type: application/json\r\n'
+                                    b'transfer-encoding: chunked\r\n\r\n')
+        model_server.START = [json.dumps({'type': 'error', 'error': {
+            'type': 'not_found_error', 'message': 'model: fixture-model'}}).encode()]
+        model_server.END = []
+        return '', note
     if retry:
         text, reason = 'Fresh turn.\n', 'end_turn'
     else:
         text, reason = (DIRECT.get(task) or [('Nothing is scripted.\n', 'end_turn')])[min(step, 1)]
-    # shortcut: model_server's agent mode always ends with model_server.END; requests come one at
-    # a time, so the stop reason is swapped per reply. Upgrade if two requests ever overlap.
     model_server.END = ends(reason or 'end_turn')
     return text, note
 
@@ -200,19 +212,22 @@ def sessions(lines):
     return parts
 
 
-def judge_direct(log, lines, served, rogue_served, ports):
+def judge_direct(log, lines, served, served2, rogue_served, ports):
     import test_ad15_agent as a15
     bad = a15.common(log, lines)
     s = sessions(lines)
-    fail = 'agent model address 10.0.2.2:{} failed before the request: Transport("Tls(InvalidCertificate({}'
+    fail = 'agent model address 10.0.2.2:{} failed before the request: Transport("{}'
     want = {
-        'Good': ['agent tool 1 list location guest', 'agent result 1 success', 'agent say The workspace is listed.',
-                 'agent work waiting'],
-        'Wrong': [fail.format(ports['good'], 'NotValidForName'), 'agent work incomplete model error Transport("Tls('],
-        'Stale': [fail.format(ports['rogue'], 'UnknownIssuer'), 'agent say Reached through the second address.',
-                  'agent work waiting'],
+        'Good': ['agent tool 1 list location guest', 'agent result 1 success', 'sup hosts changed',
+                 'agent say The workspace is listed.', 'agent work waiting'],
+        'Wrong': [fail.format(ports['good'], 'certificate NotValidForName'),
+                  'agent work incomplete model error Transport("certificate NotValidForName'],
+        'Stale': [fail.format(ports['deaf'], 'handshake deadline'), fail.format(ports['rogue'], 'certificate UnknownIssuer'),
+                  'agent say Reached through the second address.', 'agent work waiting'],
         'Refusal': ['agent work incomplete model error Stopped("refusal")'],
         'Truncated': ['agent work incomplete model error Stopped("max_tokens")'],
+        'Refused': ['agent work incomplete model error Refused { status: 404, kind: "not_found_error", '
+                    'message: "model: fixture-model" }'],
         'Drop': ['agent work incomplete model error Disconnected'],
         'Cancel': ['agent work cancelled', 'agent request retry', 'agent say Fresh turn.', 'agent work waiting'],
         'Timeout': ['agent work incomplete model error Transport("deadline")'],
@@ -227,16 +242,23 @@ def judge_direct(log, lines, served, rogue_served, ports):
         if name in ('Refusal', 'Truncated') and any(l.startswith('agent say ') for l in part):
             bad.append(f'{name}: the stopped reply was shown as a reply')
     notes = [n for m, n in served if m == 'agent']
-    for need in ('served Direct good. 0', 'served Direct good. 1', 'served Direct stale. 0', 'served Direct refusal. 0',
-                 'served Direct truncated. 0', 'dropped Direct drop. 0', 'cancelled Direct cancel. 0',
-                 'served Direct cancel. 0 a0 tick0 retry'):
+    # The Good session's name moved to the second server between its two exchanges; the max_tokens
+    # each request carried: 4096 by default, 64 by `tokens 64`, and 4096 again for `tokens 9999`.
+    for need in ('served Direct good. 0 a0 tick0 mt4096', 'served Direct stale. 0',
+                 'served Direct refusal. 0 a0 tick0 mt64', 'served Direct truncated. 0 a0 tick0 mt4096',
+                 'served Direct refused. 0', 'dropped Direct drop. 0', 'cancelled Direct cancel. 0',
+                 'served Direct cancel. 0 a0 tick0 mt4096 retry'):
         if not any(n.startswith(need) for n in notes):
             bad.append(f'server: missing {need!r} in {notes}')
+    if [n for m, n in served2 if m == 'agent'] != ['served Direct good. 1 a1 tick0 mt4096']:
+        bad.append(f'second server: want only Good\'s second exchange, got {served2}')
+    if any(n.startswith('served Direct good. 1') for n in notes):
+        bad.append('server: the second exchange used the stale address')
     # The credential reached only verified connections: the wrong name and the rogue address
-    # never got a request, and the timeout case's request reached the silent port only.
+    # never got a request; a rogue connection may only end in its handshake.
     if any('Direct wrong.' in n for n in notes):
         bad.append('server: the wrong-name case sent a request')
-    if [m for m, n in rogue_served if not n.startswith('error ')]:
+    if [m for m, n in rogue_served if n not in ('error ConnectionError', 'error SSLError')]:
         bad.append(f'rogue server got a request: {rogue_served}')
     if not any(m == 'silent' for m, _ in served):
         bad.append(f'server: the silent port was not reached: {served}')
@@ -284,12 +306,21 @@ def direct_boot(a15, args, base):
 def direct(base):
     """The fixture cases of #622 through the installed agent; the list of failures."""
     srv = model_server.Server(script=direct_script)
+    srv2 = model_server.Server(script=direct_script)
     rogue = model_server.Server(script=direct_script)
     rogue.ctx = model_server.https_server.context(rogue.tmp.name, 'rogue')  # a leaf for tls.test from another CA
+    deaf = socket.socket()  # accepts TCP in its backlog and never answers the handshake
+    deaf.bind(('127.0.0.1', 0))
+    deaf.listen(4)
     a15, agent = direct_build('agent_test_root')
     a15.install(base, 'model dns 443 tls.test fixture-model\n')
-    ports = {'good': srv.ports['agent'], 'rogue': rogue.ports['agent'], 'silent': srv.ports['silent']}
-    log = direct_boot(a15, f'{agent} fixture {ports["good"]} {ports["rogue"]} {ports["silent"]}', base)
+    ports = {'good': srv.ports['agent'], 'good2': srv2.ports['agent'], 'rogue': rogue.ports['agent'],
+             'silent': srv.ports['silent'], 'deaf': deaf.getsockname()[1]}
+    args = ' '.join(str(ports[k]) for k in ('good', 'good2', 'rogue', 'silent', 'deaf'))
+    try:
+        log = direct_boot(a15, f'{agent} fixture {args}', base)
+    finally:
+        deaf.close()
     with open(os.path.join(DIRECT_OUT, 'serial.log'), 'w', newline='\n') as f:
         f.write(log)
     lines = a15.text(log)
@@ -297,26 +328,51 @@ def direct(base):
         if l.startswith(('sup ', 'agent work', 'agent model', 'agent say', 'agent tool', 'agent result')):
             print(' ', l)
     print('  server:', srv.log)
+    print('  second:', srv2.log)
     print('  rogue:', rogue.log)
-    return judge_direct(log, lines, srv.log, rogue.log, ports)
+    return judge_direct(log, lines, srv.log, srv2.log, rogue.log, ports)
+
+
+def holding(key, roots):
+    """Every file under `roots` whose bytes hold `key`."""
+    k = key.encode()
+    found = []
+    for r in roots:
+        for d, _, names in os.walk(r):
+            for n in names:
+                p = os.path.join(d, n)
+                with open(p, 'rb') as f:
+                    if k in f.read():
+                        found.append(p)
+    return found
+
+
+def scrub(key, before=None):
+    """Deletes the install script, the disk and every file of a run directory made after
+    `before` (all run directories when None) that holds `key`, the copies run_kernel makes
+    (esp/Test.HC); the files under target/runs and target/ad14direct that still hold it."""
+    runs = os.path.join(ROOT, run_kernel.RUNS)
+    made = [os.path.join(runs, d) for d in os.listdir(runs) if before is None or d not in before]
+    for p in [os.path.join(DIRECT_OUT, 'Test.HC'), os.path.join(DIRECT_OUT, 'disk.img')] + holding(key, made):
+        if os.path.exists(p):
+            os.remove(p)
+    return holding(key, [runs, DIRECT_OUT])
 
 
 def live(base, key_file, model):
     """One billed turn against api.anthropic.com from the installed agent, no host service
-    running; the key is read from `key_file` and every trace of it is removed afterwards."""
+    running; the key is read from `key_file` and every copy of it is deleted afterwards."""
     with open(key_file, encoding='ascii') as f:
         key = f.read().strip()
     a15, agent = direct_build(None)
-    test = os.path.join(DIRECT_OUT, 'Test.HC')
+    before = set(os.listdir(os.path.join(ROOT, run_kernel.RUNS)))
     try:
-        a15.install(base, f'model dns 443 api.anthropic.com {model}\ntokens 64\n', key=key)
-    finally:
-        if os.path.exists(test):
-            os.remove(test)
-    try:
+        a15.install(base, f'model dns 443 api.anthropic.com {model}\ntokens 256\n', key=key)
         log = direct_boot(a15, f'{agent} live {model}', base)
     finally:
-        os.remove(os.path.join(ROOT, a15.DISK))
+        left = scrub(key, before)
+    if left:
+        return [f'the key is still in {left}']
     lines = a15.text(log)
     said = [l[len('agent say '):] for l in lines if l.startswith('agent say ')]
     shown = [re.sub(r'^agent say .*', lambda m: f'agent say [redacted reply line, {len(m.group(0)) - 10} chars]', l)
@@ -326,6 +382,8 @@ def live(base, key_file, model):
         bad.append('the credential appears in the serial log')
     a15.need(bad, lines, f'agent exchange 1 inference remote model {model} at api.anthropic.com:443',
              'agent work waiting', 'sup session Live exit 0')
+    if any('model error Stopped(' in l for l in lines):
+        bad.append('the reply did not finish its turn (a check failure, not a transport fault)')
     if not said or any(l.startswith('agent tool ') for l in lines):
         bad.append('no reply, or a tool ran')
     if any(l.startswith('agent exchange 2 ') for l in lines):
@@ -347,6 +405,12 @@ def main():
             print('FAIL', b)
         print('test_ad14_model live:', 'FAIL' if bad else 'ok')
         return 1 if bad else 0
+    if '--scrub' in sys.argv:
+        # py -I tools/scripts/test_ad14_model.py --scrub KEY: deletes every copy of KEY under
+        # target/runs and target/ad14direct (the fixture key's copies, or a live run's leftovers).
+        left = scrub(sys.argv[sys.argv.index('--scrub') + 1])
+        print('left:', left)
+        return 1 if left else 0
     if '--direct' in sys.argv:
         bad = direct(os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host'))
         for b in bad:

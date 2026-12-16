@@ -193,11 +193,13 @@ cargo test -p tls --test model_live -- --ignored
 # (good, auth, overload, midstream, drop, early, garbage, cancel, wronghost, refused, silent with its 15 s deadline)
 # and a child process without a key file, from protected applications (docs/AD14-Model.md). A fourth boot on
 # target/ad14direct drives the installed agent by name (#622): good with a tool call, wrong name, stale address,
-# refusal, max_tokens, drop, cancel then retry, timeout; --direct runs only that boot. About 7 minutes.
+# refusal, max_tokens, refused, drop, cancel then retry, timeout; --direct runs only that boot. About 8 minutes.
+# --scrub KEY deletes the fixture key's copies under target/runs (never pass a real key on a command line).
 py -I tools/scripts/model_server.py --selftest
 py -I tools/scripts/test_ad14_model.py
 # Billed, only with the user's approval: one live turn from installed QEMU, no host service, the key read from
-# KEYFILE (outside the repository) and removed from the disk afterwards; the reply is redacted in live.log.
+# KEYFILE (outside the repository), max_tokens 256; afterwards every run copy of the key is deleted and checked
+# gone; the reply is redacted in live.log.
 py -I tools/scripts/test_ad14_model.py --live KEYFILE claude-haiku-5-5
 # AD14 Codex bridge (#540). These checks use no subscription. The last boots the normal agent in WHPX.
 # Set $cli to the absolute path of the native Codex 0.177.3 executable, not a shell wrapper.

@@ -575,7 +575,7 @@ struct ModelCfg {
 }
 
 /// `max_tokens` of a request; an `Agent.CFG` line `tokens <n>` can only lower it (#622's
-/// billed live check uses 256 at most).
+/// billed live check uses 256).
 const TOKENS_MAX: u32 = 4096;
 
 fn ip(s: &str) -> Option<[u8; 4]> {
@@ -600,16 +600,28 @@ fn test_hosts(_: &str) -> Option<Vec<([u8; 4], u16)>> {
 }
 
 /// The addresses to try for the model line: its fixed address, or the host's addresses,
-/// resolved anew for each exchange so that no stale answer outlives one.
-fn addresses(cfg: &ModelCfg) -> Result<Vec<([u8; 4], u16)>, model::Error> {
+/// resolved anew for each exchange so that no stale answer outlives one. A query waits up to
+/// 7 s in the kernel, so it may end that much past `deadline`; while another process's query
+/// runs (`E_LIMIT`) it is retried until the deadline or a cancel.
+fn addresses(cfg: &ModelCfg, deadline: u64, input: &RefCell<Input>) -> Result<Vec<([u8; 4], u16)>, model::Error> {
     if let Some(ip) = cfg.ip {
         return Ok(alloc::vec![(ip, cfg.port)]);
     }
     if let Some(a) = test_hosts(&cfg.host) {
         return Ok(a);
     }
-    let a = tos::dns_resolve(cfg.host.as_bytes()).map_err(|e| model::Error::Transport(format!("dns {e}")))?;
-    Ok(a.into_iter().map(|ip| (ip, cfg.port)).collect())
+    loop {
+        match tos::dns_resolve(cfg.host.as_bytes()) {
+            Ok(a) => return Ok(a.into_iter().map(|ip| (ip, cfg.port)).collect()),
+            Err(tos::E_LIMIT) if now() < deadline => {
+                if input.borrow_mut().cancel() {
+                    return Err(model::Error::Cancelled);
+                }
+                tos::yield_now();
+            }
+            Err(e) => return Err(model::Error::Transport(format!("dns {e}"))),
+        }
+    }
 }
 
 /// A TLS connection to `ip:port` whose certificate is verified for `host`, within its own
@@ -649,6 +661,12 @@ fn fail(e: tls::Error, connected: bool) -> model::Error {
         (2, _) => model::Error::Transport("deadline".into()),
         (3, _) => model::Error::Transport("handshake deadline".into()),
         (_, tls::Error::Truncated | tls::Error::Io) if connected => model::Error::Disconnected,
+        // The kind only: the details name the certificate's hosts, which are no use to the user.
+        (_, tls::Error::Tls(rustls::Error::InvalidCertificate(c))) => {
+            let d = format!("{c:?}");
+            let kind = d.split(['(', ' ', '{']).next().unwrap_or("");
+            model::Error::Transport(format!("certificate {kind}"))
+        }
         (_, e) => model::Error::Transport(format!("{e:?}")),
     }
 }
@@ -661,7 +679,7 @@ fn verified<'a>(
     deadline: u64,
     input: &'a RefCell<Input>,
 ) -> Result<tls::Client<Tcp<'a>>, model::Error> {
-    let addrs = addresses(cfg)?;
+    let addrs = addresses(cfg, deadline, input)?;
     let mut last = model::Error::Transport("no address".into());
     for &a in &addrs {
         // A failed attempt's connection is dropped, which closes its channels, here.
