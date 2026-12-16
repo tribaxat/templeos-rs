@@ -94,7 +94,8 @@ KEYS_FIRST = ''.join([
     'Edit main.rs:9:5\n', proc('edit2', 'open '),
     key('ctrl-left'), key('shift-down'), key('backspace'), key('ctrl-s'), proc('edit2', 'saved '),
     key('esc'), proc('edit2', 'bye'),
-    'build Fixed 1\n', proc('build2', 'build built: '), wait('proc 1: sup installed Fixed'), '\x01',
+    # The supervisor installs once App.TXT appears, which can be before the build prints (#693).
+    'build Fixed 1\n', wait(f'proc {PIDS["build2"]}: build built: \x1fproc 1: sup installed Fixed'), '\x01',
     dump('build-built'),
     key('alt-spc'), key('down'), key('ret'), wait('proc 1: sup Fixed exit'),      # Edit, Fixed, Term...
     'build Fixed 1\n', proc('build3', 'build Build location: '), '\x01\x01', key('ctrl-c'), proc('term', 'term cancel'),
@@ -164,14 +165,17 @@ def adds_network(args):
 
 
 def ordered(fails, lines, wants):
-    """Each of `wants` starts a line, in this order."""
+    """Each of `wants` starts a line, in this order; a tuple's texts in any order among themselves."""
     i = 0
     for w in wants:
-        i = next((j for j in range(i, len(lines)) if lines[j].startswith(w)), None)
-        if i is None:
-            fails.append(f'missing or out of order: {w}')
-            return
-        i += 1
+        ends = []
+        for x in w if isinstance(w, tuple) else (w,):
+            j = next((j for j in range(i, len(lines)) if lines[j].startswith(x)), None)
+            if j is None:
+                fails.append(f'missing or out of order: {x}')
+                return
+            ends.append(j + 1)
+        i = max(ends)
 
 
 def common(log, lines):
@@ -202,7 +206,7 @@ def judge_first(log):
         p['term'] + 'term out main.rs:9:5: error[E0425]: cannot find function `missing` in this scope',
         p['term'] + 'term out build failed: rustc: exit 1',
         p['edit2'] + 'open ', p['edit2'] + 'saved ', p['edit2'] + 'bye',
-        p['build2'] + 'build built: app/App.ELF ', 'proc 1: sup installed Fixed 0',
+        (p['build2'] + 'build built: app/App.ELF ', 'proc 1: sup installed Fixed 0'),
         'proc 1: sup Fixed said built in the guest', 'proc 1: sup Fixed exit 7',
         # The hard cancel of `build` ends the runtime it launched first.
         p['build3'] + 'build Build location: ', p['term'] + 'term cancel', f'proc {PIDS["wasi3"]} cancelled',

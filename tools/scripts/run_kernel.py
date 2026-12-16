@@ -508,7 +508,8 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
     terminal's prompt, byte 0x01 waits two seconds, byte 0x02 starts a QEMU monitor command that
     runs to the next line feed, such as "sendkey alt-tab" or "mouse_move 10 -5", and byte 0x05 waits
     until a line of the log starts with the text up to the next line feed, after the line the previous
-    0x05 found. ps2_flow waits for the previous sendkey's PS/2 reads before sending another
+    0x05 found; texts joined by byte 0x1F must each start such a line, in any order, and the next 0x05
+    searches after the last of them. ps2_flow waits for the previous sendkey's PS/2 reads before sending another
     key. Only for the compatibility matrix's single-byte scan codes.
     `test` is a HolyC file the kernel runs instead of StartOS.HC, or several, each behind a byte 1
     and a name line: it becomes Test.HC of the boot volume, and the kernel halts after it.
@@ -685,12 +686,16 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
                         time.sleep(2)
                         continue
                     if key[0] == '\x05':
-                        while (at := ('\n' + read_log(log)).find('\n' + key[1:], found)) < 0:
-                            if p.poll() is not None or time.monotonic() >= end:
-                                stage = 'keys'
-                                raise SystemExit(f'keys: QEMU ended or the deadline passed before {key[1:]!r} was seen')
-                            time.sleep(0.2)
-                        found = at + len(key)
+                        # Texts joined by 0x1F: every one after the previous wait's line, in any order (#693).
+                        ends = []
+                        for want in key[1:].split('\x1f'):
+                            while (at := ('\n' + read_log(log)).find('\n' + want, found)) < 0:
+                                if p.poll() is not None or time.monotonic() >= end:
+                                    stage = 'keys'
+                                    raise SystemExit(f'keys: QEMU ended or the deadline passed before {want!r} was seen')
+                                time.sleep(0.2)
+                            ends.append(at + 1 + len(want))
+                        found = max(ends)
                         continue
                     # #214: a busy guest can fall behind QEMU's finite PS/2 queue.
                     # Gate the next chord, not the final Return that reboots.
