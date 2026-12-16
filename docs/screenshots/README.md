@@ -7,6 +7,10 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-16 12:47:07 | [2026-12-16-124707-gui55-keylist2.png](2026-12-16-124707-gui55-keylist2.png) | 753261d3185d | `target/gui55/keylist2.ppm` | #563 Settings Shortcuts page after a refused Ctrl+C or Reset all, and the key list with the keys as set, scales 1 and 2 |
+| 2026-12-16 12:47:04 | [2026-12-16-124704-gui55-shortcuts2.png](2026-12-16-124704-gui55-shortcuts2.png) | 3aadb8e9eda3 | `target/gui55/shortcuts2.ppm` | #563 Settings Shortcuts page after a refused Ctrl+C or Reset all, and the key list with the keys as set, scales 1 and 2 |
+| 2026-12-16 12:46:34 | [2026-12-16-124634-gui55-keylist1.png](2026-12-16-124634-gui55-keylist1.png) | 2af08ab3734a | `target/gui55/keylist1.ppm` | #563 Settings Shortcuts page after a refused Ctrl+C or Reset all, and the key list with the keys as set, scales 1 and 2 |
+| 2026-12-16 12:46:31 | [2026-12-16-124631-gui55-shortcuts1.png](2026-12-16-124631-gui55-shortcuts1.png) | 38722101279b | `target/gui55/shortcuts1.ppm` | #563 Settings Shortcuts page after a refused Ctrl+C or Reset all, and the key list with the keys as set, scales 1 and 2 |
 | 2026-12-16 02:31:44 | [2026-12-16-023144-ad12-editor-1920x1080-confined-rust.png](2026-12-16-023144-ad12-editor-1920x1080-confined-rust.png) | 94d9144db82f | `target/ad12edit/1920x1080-confined-rust.ppm` | #578 Confined Editor with higher-contrast Rust comments at 3:9, a7477874 |
 | 2026-12-16 02:30:58 | [2026-12-16-023058-ad12-editor-1280x800-confined-rust.png](2026-12-16-023058-ad12-editor-1280x800-confined-rust.png) | 99e687cf0d86 | `target/ad12edit/1280x800-confined-rust.ppm` | #578 Confined Editor with higher-contrast Rust comments at 3:9, a7477874 |
 | 2026-12-16 02:14:16 | [2026-12-16-021416-ad12-editor-1920x1080-rust.png](2026-12-16-021416-ad12-editor-1920x1080-rust.png) | 42718b9bac92 | `target/ad12edit/1920x1080-rust.ppm` | #578 Nested search and Rust source at line 3, column 9 at scale 2 |
