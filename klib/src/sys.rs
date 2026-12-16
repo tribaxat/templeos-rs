@@ -112,6 +112,22 @@ pub const SETTINGS_MAX: usize = 64;
 pub const APP_OPEN: u64 = 58;
 /// GUI31: workspace(path, len, record, operation). See AD7-Services.
 pub const WORKSPACE: u64 = 59;
+/// Conditional single-file mutation. Low word: expected length, high: replacement.
+/// u32::MAX means absent in either position. Zero means a present empty file.
+pub const FILE_CHANGE: u64 = 60;
+
+pub fn change_lengths(word: u64) -> Result<(Option<usize>, Option<usize>), i64> {
+    let decode = |n: u32| (n != u32::MAX).then_some(n as usize);
+    let old = decode(word as u32);
+    let new = decode((word >> 32) as u32);
+    if old.is_none() && new.is_none() {
+        return Err(E_INVAL);
+    }
+    if old.is_some_and(|n| n > FILE_MAX) || new.is_some_and(|n| n > 1 << 20) {
+        return Err(E_LIMIT);
+    }
+    Ok((old, new))
+}
 pub const WS_STAT: u64 = 0;
 pub const WS_DELETE: u64 = 1;
 pub const WS_COPY: u64 = 2;
@@ -296,6 +312,23 @@ pub fn launch(req: &[u8]) -> Result<(u32, &[u8], &[u8]), i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conditional_file_sizes() {
+        let missing = u64::from(u32::MAX);
+        assert_eq!(FILE_CHANGE, 60);
+        assert_eq!(change_lengths(missing), Ok((None, Some(0))));
+        assert_eq!(change_lengths(missing << 32), Ok((Some(0), None)));
+        assert_eq!(change_lengths(0), Ok((Some(0), Some(0))));
+        assert_eq!(change_lengths(u64::MAX), Err(E_INVAL));
+        let max = FILE_MAX as u64 | ((crate::app::FILES_BYTES as u64) << 32);
+        assert_eq!(
+            change_lengths(max),
+            Ok((Some(FILE_MAX), Some(crate::app::FILES_BYTES)))
+        );
+        assert_eq!(change_lengths(max + 1), Err(E_LIMIT));
+        assert_eq!(change_lengths(max + (1 << 32)), Err(E_LIMIT));
+    }
 
     #[test]
     fn launch_requests() {

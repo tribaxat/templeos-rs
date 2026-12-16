@@ -1358,6 +1358,8 @@ pub enum DialogKind {
     Message,
     Confirm(&'static [u8]),
     Unsaved,
+    /// A choice with its own accept and discard labels, as `Unsaved` with Save and Discard.
+    Choice(&'static [u8], &'static [u8]),
     Open,
     SaveAs,
 }
@@ -1421,7 +1423,7 @@ impl Dialog {
             self.list.selected().is_some() && self.file(),
             self.file(),
             !self.file() || !self.name.text().is_empty() || self.list.selected().is_some(),
-            matches!(self.kind, DialogKind::Unsaved),
+            matches!(self.kind, DialogKind::Unsaved | DialogKind::Choice(..)),
             !matches!(self.kind, DialogKind::Message),
         ]
     }
@@ -1525,11 +1527,15 @@ impl Dialog {
         }
         let primary: &[u8] = match self.kind {
             DialogKind::Message => b"OK",
-            DialogKind::Confirm(label) => label,
+            DialogKind::Confirm(label) | DialogKind::Choice(label, _) => label,
             DialogKind::Open => b"Open",
             _ => b"Save",
         };
-        for (i, label) in [(2, primary), (3, b"Discard"), (4, b"Cancel")] {
+        let discard: &[u8] = match self.kind {
+            DialogKind::Choice(_, label) => label,
+            _ => b"Discard",
+        };
+        for (i, label) in [(2, primary), (3, discard), (4, b"Cancel")] {
             if self.enabled()[i] {
                 button(c, self.button_rect(i), label, self.focus == i, true);
             }
@@ -1658,6 +1664,12 @@ mod tests {
         assert_eq!(d.key(10, 0), None);
         assert_eq!(d.key(27, 0), Some(Reply::Cancel));
         let mut d = Dialog::new(Message, vec![], vec![]);
+        assert_eq!(d.key(10, 0), Some(Reply::Accept));
+        let mut d = Dialog::new(Choice(b"Restore", b"Delete"), vec![], vec![]);
+        assert_eq!(d.key(10, 0), Some(Reply::Cancel));
+        d.key(9, SHIFT);
+        assert_eq!(d.key(10, 0), Some(Reply::Discard));
+        d.key(9, SHIFT);
         assert_eq!(d.key(10, 0), Some(Reply::Accept));
     }
 

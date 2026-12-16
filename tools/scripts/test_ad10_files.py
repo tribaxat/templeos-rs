@@ -185,7 +185,7 @@ def boot(base, files, tool, mode=None, disk=DISK):
     if mode is None:
         # live() reuses this EFI binary. The fault only applies to RAM C.
         os.environ['KERNEL_JOURNAL_FAULT'] = 'files-ram'
-    if mode == 'abort':
+    if mode in ('abort', 'change-abort'):
         os.environ['KERNEL_JOURNAL_FAULT'] = 'files-root'
     os.environ['TOS_QEMU_ARGS'] = f'{base} -drive file={disk},format=raw,if=none,id=nv0 -device nvme,serial=ad10f0,drive=nv0'
     return run_kernel.run(keys=None, timeout=480, image=image(files, tool, mode), boot_profile=b'modern',
@@ -298,20 +298,22 @@ def integrity_cases(base, files, tool, fails):
     volume[512 + bit // 8] &= ~(1 << (bit % 8))
     # Tail slot 3 is the terminator. A new leaf must not expose slot 4.
     volume[slot(child(folder, 3), 4) + 2] = ord('x')
-    check(synthetic_disk('malformed', volume), 'malformed', 'ad10 single append refused')
+    check(synthetic_disk('malformed', volume), 'malformed', 'ad10 single append refused',
+          'ad10 bad extent refused')
 
     # Five leaves put the terminator in the last slot. Keep occupies the
     # adjacent block, forcing a change of root when Modern is first created.
     tree = [('Keep', b'committed')] + [(f'Item{i}', b'') for i in range(4)]
     volume, _ = redsea_mkiso.build_volume(tree, mksdk.START, 8192)
-    disk = synthetic_disk('root', volume)
-    check(disk, 'abort', 'journal: fault files-root after staged root relocation',
-          'drive read-only for this boot', 'journal: committed root readable after abort')
-    with Path(ROOT, disk).open('rb') as f:
-        f.seek(mksdk.START * 512)
-        if f.read(len(volume)) != volume or f.read(512) != bytes(512):
-            fails.append('aborted relocation changed the volume or journal header')
-    check(disk, 'remount')
+    for prefix in ('', 'change-'):
+        disk = synthetic_disk(prefix + 'root', volume)
+        check(disk, prefix + 'abort', 'journal: fault files-root after staged root relocation',
+              'drive read-only for this boot', 'journal: committed root readable after abort')
+        with Path(ROOT, disk).open('rb') as f:
+            f.seek(mksdk.START * 512)
+            if f.read(len(volume)) != volume or f.read(512) != bytes(512):
+                fails.append(f'{prefix}abort changed the volume or journal header')
+        check(disk, prefix + 'remount')
 
 
 def constrain():
@@ -406,6 +408,8 @@ def main():
             Path(OUT, mode + '.log').write_text(result, newline='\n')
             if marker not in result or f'proc 1: ad10 {mode} ok' not in result:
                 fails.append(f'{mode} control failed')
+            if mode == 'budget' and 'proc 1: ad10 conditional ok' not in result:
+                fails.append('conditional write, create, delete or confinement failed')
         constrain()
         tight = boot(base, files, tool, 'tight')
         with open(os.path.join(OUT, 'tight.log'), 'w', newline='\n') as f:

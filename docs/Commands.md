@@ -499,8 +499,10 @@ py -I tools/scripts/test_ad12_shell.py
 # restarted 8 times and then refused (about 7 minutes).
 # Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host".
 py -I tools/scripts/test_gui24_session.py
-# AD12 editor (#52, #366, #386, #578, docs/AD12-Editor.md). Install onto target/ad12edit/disk.img and boot four
-# times at 1280x800 and 1920x1080 without networking. Use --project for only the confined Editor boot
+# AD12 editor (#52, #366, #386, #578, #580, docs/AD12-Editor.md). Install onto target/ad12edit/disk.img and boot five
+# times at 1280x800 and 1920x1080 without networking. Use --recover for GUI71 recovery (600 s timeout)
+# and the Save As conflict boot (150 s). These cover competing writers, crashes and full-drive refusal.
+# Use --project for only the confined Editor boot
 # with active scan cancellation, query replacement, partial results, draft preservation, stale targets,
 # highlighted source and quick-open. Another boot covers find and replace, redo, a typed
 # tab and Save As over an existing file. The others exercise Open, Save As, replacement and dirty prompts,

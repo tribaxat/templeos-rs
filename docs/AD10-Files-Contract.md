@@ -193,6 +193,10 @@ In version 1 each holds through the journal (I59): `file_rename` and the close o
 
 ## Fixtures
 
+The AD10 supervisor takes a snapshot and a confined writer changes one file to different bytes of the same length and creates another. [Call 60](AD7-Services.md#conditional-file-changes) rejects stale replacement, deletion and creation. The controls cover a mismatch beyond the first 4 KiB, empty versus absent, invalid pointers and sizes, confinement, live RAM and a full drive followed by a successful change.
+
+An identical-byte rewrite still matches. Stale content returns `E_EXIST` even when the replacement would exceed available space or journal capacity. A matching-length extent marked free returns `E_IO` before the byte comparison. Separate call 40 and call 60 boots interrupt a staged root relocation, check the unchanged volume and empty journal header, then remount and retry.
+
 These rows are the acceptance target; section "Version 1" says which run today and how. Every row starts from the tree F0, with the current directory `/w`. Each command is one shell command line, written as the shell contract's syntax requires. Where a row has several lines, they are separated by `/` in the table and run in order. The status is the shell's `$?`. `<t>` stands for a modification time. The trees `/g` (F43, F44) and `/t` (F44a to F44c) are generated for their rows. `big` (F27b2, F41, F42) is a generated 64 MiB file in `/w`. `/m` (F27b to F27d, including F27b1 to F27b3) is a second, separately mounted filesystem, so those rows wait for AD8 to provide one. A row marked RedSea applies only where the RedSea name rules hold; under the AD8 filesystem the same row uses that filesystem's documented limit.
 
 Tree F0 (contents in C-string notation):

@@ -347,6 +347,212 @@ def project(img, display, size):
     print(f'ok   {size} project')
 
 
+def recover(img, display, size):
+    """GUI71: autosave, crash, restore, discard, keep, an external change and a full drive."""
+    shots = {part: os.path.join(OUT, f'{size[0]}x{size[1]}-recover-{part}.ppm')
+             for part in ('prompt', 'changed', 'held', 'full', 'refused', 'again', 'missing', 'modal',
+                          'empty', 'blocked', 'stale', 'conflict', 'competing', 'cleanup', 'close', 'open',
+                          'early-close', 'early-open', 'folder', 'unchecked',
+                          'direct-close', 'direct-open', 'idle-retry', 'verified', 'published')}
+    for path in shots.values():
+        if os.path.exists(path):
+            os.remove(path)
+
+    def see(*lines):
+        return '\x05' + '\x1f'.join(lines) + '\n'
+
+    def dump(part):
+        return PAUSE + mon('screendump ' + shots[part].replace(os.sep, '/'))
+    go = keys('alt-spc', 'ret')    # a launcher request: the supervisor's next step
+    actions = ''.join([
+        see('proc 2: open /w/r.txt'), 'X', see('proc 2: draft /w/r.txt'), go,
+        see('proc 1: draft removed elsewhere'), see('proc 2: draft /w/r.txt'), go,
+        see('proc 3: draft found /w/r.txt at 1:1'), dump('prompt'),
+        keys('shift-tab', 'shift-tab', 'ret'), see('proc 3: restored draft of /w/r.txt'),
+        key('ctrl-z'), see('proc 3: undo'), key('ctrl-y'), see('proc 3: redo'),
+        # The file changed after the draft was taken: the first Save asks even so.
+        key('ctrl-s'), see('proc 3: external change /w/r.txt'), PAUSE, keys('tab', 'ret'),
+        see('proc 3: saved /w/r.txt 9 bytes'), go,
+        'Y', go, see('proc 1: changed'),
+        key('ctrl-s'), see('proc 3: external change /w/r.txt'), dump('changed'), key('ret'),
+        see('proc 3: save cancelled /w/r.txt'), go, see('proc 1: asked'),
+        key('ctrl-s'), see('proc 3: external change /w/r.txt'), PAUSE, go, see('proc 1: changed again'),
+        keys('tab', 'ret'), see('proc 3: save failed /w/r.txt: target changed'), dump('conflict'),
+        key('ret'), go, see('proc 1: retry save'),
+        key('ctrl-s'), see('proc 3: external change /w/r.txt'), PAUSE, keys('tab', 'ret'),
+        see('proc 3: saved /w/r.txt 10 bytes'), go,
+        'Z', see('proc 3: draft /w/r.txt'), go,
+        see('proc 4: draft found /w/r.txt'), PAUSE, keys('shift-tab', 'ret'),
+        see('proc 4: discarded draft of /w/r.txt'),
+        'W', see('proc 4: draft /w/r.txt'), go,
+        see('proc 5: draft found /w/r.txt'), PAUSE, key('ret'), see('proc 5: kept draft of /w/r.txt'),
+        'V', PAUSE, dump('held'), key('esc'), see('proc 5: unsaved /w/r.txt'), PAUSE, keys('shift-tab', 'ret'),
+        see('proc 5: bye'),
+        # Restore, undo to the file and close: no prompt, and the draft stays.
+        see('proc 1: redo step', 'proc 6: draft found /w/r.txt'), PAUSE, keys('shift-tab', 'shift-tab', 'ret'),
+        see('proc 6: restored draft of /w/r.txt'), key('ctrl-z'), see('proc 6: undo'), key('esc'),
+        see('proc 6: bye'),
+        see('proc 1: big', 'proc 7: open /w/big.txt'), '!', see('proc 7: draft /w/big.txt'), go,
+        see('proc 1: full '), 'q', key('esc'), see('proc 7: unsaved /w/big.txt'),
+        see('proc 7: draft not saved: io-error; /w/big.txt unchanged'), dump('blocked'), key('esc'), go,
+        see('proc 1: draft intact'), key('ctrl-s'),
+        see('proc 7: save failed /w/big.txt: io-error'), dump('refused'), key('ret'), go,
+        see('proc 1: freed'), key('ctrl-s'), see('proc 7: saved /w/big.txt 65502 bytes'), go,
+        see('proc 1: full again'),
+        'z', see('proc 7: draft not saved: low space; /w/big.txt unchanged'), dump('full'), go,
+        see('proc 1: space again'), 'y', see('proc 7: draft /w/big.txt'),
+        key('ctrl-s'), see('proc 7: saved /w/big.txt 65504 bytes'), key('esc'),
+        see('proc 8: draft found /w/r.txt'), PAUSE, keys('shift-tab', 'shift-tab', 'ret'),
+        see('proc 8: restored draft of /w/r.txt'), key('ctrl-a'), 'Q',
+        # Keep input coming for over ten seconds. Interrupt without waiting for quiet.
+        key('left') * 90, go,
+        see('proc 9: draft found /w/r.txt'), PAUSE, keys('shift-tab', 'shift-tab', 'ret'),
+        see('proc 9: restored draft of /w/r.txt'), key('ctrl-s'),
+        see('proc 9: external change /w/r.txt'), dump('again'), key('ret'),
+        see('proc 9: save cancelled /w/r.txt'), go,
+        see('proc 10: draft found /w/r.txt'), dump('missing'), keys('shift-tab', 'shift-tab', 'ret'),
+        see('proc 10: restored draft of /w/r.txt'), key('ctrl-s'),
+        see('proc 10: external change /w/r.txt'), PAUSE, key('ret'),
+        see('proc 10: save cancelled /w/r.txt'), go, see('proc 1: still missing'),
+        key('ctrl-s'), see('proc 10: external change /w/r.txt'), PAUSE, go, see('proc 1: occupied'),
+        keys('tab', 'ret'), see('proc 10: save failed /w/r.txt: target changed'), PAUSE, key('ret'),
+        go, see('proc 1: missing again'),
+        key('ctrl-a'), 'R', see('proc 10: draft /w/r.txt'), go,
+        see('proc 11: draft found /w/r.txt'), PAUSE, keys('shift-tab', 'shift-tab', 'ret'),
+        see('proc 11: restored draft of /w/r.txt'), key('ctrl-s'),
+        see('proc 11: external change /w/r.txt'), PAUSE, keys('tab', 'ret'),
+        see('proc 11: saved /w/r.txt 1 byte'), key('esc'),
+        # The draft must be committed after the dialog opens, without dismissing it.
+        see('proc 12: open /w/r.txt'), keys('ctrl-a', 'backspace', 'esc'),
+        see('proc 12: unsaved /w/r.txt'), see('proc 12: draft /w/r.txt'), dump('modal'),
+        see('proc 13: draft found /w/r.txt'), PAUSE, keys('shift-tab', 'shift-tab', 'ret'),
+        see('proc 13: restored draft of /w/r.txt'), 'x', see('proc 13: draft /w/r.txt'),
+        key('ctrl-z'), see('proc 13: undo'), see('proc 13: draft /w/r.txt'),
+        key('ctrl-shift-s'), PAUSE, 'r.txt\n',
+        see('proc 13: external change /w/r.txt'), dump('empty'), key('ret'),
+        see('proc 13: save cancelled /w/r.txt'), go,
+        see('proc 14: draft found /w/r.txt'), PAUSE, keys('shift-tab', 'shift-tab', 'ret'),
+        see('proc 14: restored draft of /w/r.txt'), key('ctrl-shift-s'), PAUSE, 'r.txt\n',
+        see('proc 14: external change /w/r.txt'), PAUSE, keys('tab', 'ret'),
+        see('proc 14: saved /w/r.txt 0 bytes'), key('esc'),
+        see('proc 15: draft found /w/r.txt'), PAUSE, go, see('proc 1: draft replaced elsewhere'),
+        keys('shift-tab', 'shift-tab', 'ret'), see('proc 15: draft changed or unavailable'),
+        dump('stale'), key('esc'),
+        see('proc 16: draft found /w/r.txt'), PAUSE, go, see('proc 1: competing discard'),
+        keys('shift-tab', 'ret'), see('proc 16: draft of /w/r.txt changed meanwhile'), key('esc'),
+        see('proc 16: Competing draft kept.'), PAUSE, key('ret'), see('proc 16: bye'),
+        see('proc 17: draft found /w/r.txt'), PAUSE, keys('shift-tab', 'shift-tab', 'ret'),
+        see('proc 17: restored draft of /w/r.txt'), go, see('proc 1: competing draft'),
+        'z', see('proc 17: draft of /w/r.txt changed elsewhere'), dump('competing'),
+        key('esc'), see('proc 17: unsaved /w/r.txt'), PAUSE, keys('shift-tab', 'ret'),
+        see('proc 17: Competing draft kept.'), dump('early-close'), key('ret'), see('proc 17: bye'),
+        see('proc 18: draft found /w/r.txt'), PAUSE, keys('shift-tab', 'shift-tab', 'ret'),
+        see('proc 18: restored draft of /w/r.txt'), key('ctrl-s'), see('proc 18: external change /w/r.txt'),
+        PAUSE, go, see('proc 1: competing cleanup'), keys('tab', 'ret'),
+        see('proc 18: saved /w/r.txt 1 byte; competing draft kept'), dump('cleanup'), key('esc'),
+        see('proc 18: Competing draft kept.'), PAUSE, key('ret'), see('proc 18: bye'),
+        # The host types immediately after removal, before the ten-second idle check.
+        see('proc 19: open /w/r.txt'), 'a', see('proc 19: draft /w/r.txt'), go,
+        see('proc 1: removed before typing'), 'b', see('proc 19: draft missing; retry create'),
+        see('proc 19: draft /w/r.txt'), go, see('proc 1: removed before save'), key('ctrl-s'),
+        see('proc 19: saved /w/r.txt 3 bytes'), 'c', see('proc 19: draft /w/r.txt'),
+        key('esc'), see('proc 19: unsaved /w/r.txt'), PAUSE, go, see('proc 1: close conflict'),
+        keys('tab', 'ret'), see('proc 19: File saved. Competing draft kept.'), dump('close'),
+        key('ret'), see('proc 19: bye'),
+        see('proc 20: open /w/r.txt'), 'z', see('proc 20: draft /w/r.txt'),
+        key('ctrl-o'), PAUSE, key('tab'), 'a.txt\n', see('proc 20: unsaved /w/r.txt'),
+        PAUSE, go, see('proc 1: open conflict'), keys('shift-tab', 'ret'),
+        see('proc 20: Competing draft kept.'), dump('open'), key('ret'),
+        see('proc 20: open /w/a.txt'), key('esc'),
+        see('proc 21: open /w/r.txt'), 'x', see('proc 21: draft /w/r.txt'), go,
+        see('proc 1: early open conflict'), 'y', see('proc 21: draft of /w/r.txt changed elsewhere'),
+        'z', key('ctrl-o'), PAUSE, key('tab'), 'a.txt\n', see('proc 21: unsaved /w/r.txt'),
+        PAUSE, keys('tab', 'ret'), see('proc 21: File saved. Competing draft kept.'), dump('early-open'),
+        key('ret'), see('proc 21: open /w/a.txt'), key('esc'),
+        see('proc 22: open /w/r.txt'), 'x', see('proc 22: draft /w/r.txt'),
+        key('esc'), see('proc 22: unsaved /w/r.txt'), PAUSE, go, see('proc 1: folder on discard'),
+        keys('shift-tab', 'ret'), see('proc 22: Folder at draft path left untouched.'), dump('folder'),
+        key('ret'), see('proc 22: bye'),
+        see('proc 23: open /w/r.txt'), 'x', see('proc 23: draft /w/r.txt'), go,
+        see('proc 1: folder on typing'), 'y', see('proc 23: folder at draft path; autosave off'),
+        key('esc'), see('proc 23: unsaved /w/r.txt'), PAUSE, keys('shift-tab', 'ret'),
+        see('proc 23: Folder at draft path left untouched.'), PAUSE, key('ret'), see('proc 23: bye'),
+        see('proc 24: open /w/r.txt'), 'x', see('proc 24: draft /w/r.txt'), go,
+        see('proc 1: oversized occupant'), 'y', see('proc 24: cannot check draft; autosave off'),
+        key('esc'), see('proc 24: unsaved /w/r.txt'), PAUSE, keys('shift-tab', 'ret'),
+        see('proc 24: Could not remove the draft.'), dump('unchecked'), key('ret'), see('proc 24: bye'),
+        see('proc 25: open /w/r.txt'), 'a', see('proc 25: draft /w/r.txt'), go,
+        see('proc 1: direct close competitor'), key('ctrl-s'),
+        see('proc 25: saved /w/r.txt 8 bytes; competing draft kept'), 'z', key('esc'),
+        see('proc 25: unsaved /w/r.txt'), PAUSE, keys('shift-tab', 'ret'),
+        see('proc 25: Competing draft kept.'), dump('direct-close'), key('ret'), see('proc 25: bye'),
+        see('proc 26: open /w/r.txt'), 'b', see('proc 26: draft /w/r.txt'), go,
+        see('proc 1: direct open competitor'), key('ctrl-s'),
+        see('proc 26: saved /w/r.txt 9 bytes; competing draft kept'), 'c',
+        key('ctrl-o'), PAUSE, key('tab'), 'a.txt\n', see('proc 26: unsaved /w/r.txt'),
+        PAUSE, keys('tab', 'ret'), see('proc 26: File saved. Competing draft kept.'), dump('direct-open'),
+        key('ret'), see('proc 26: open /w/a.txt'), key('esc'),
+        see('proc 27: open /w/r.txt'), 'x', see('proc 27: draft /w/r.txt'), go,
+        see('proc 1: file slots full'), see('proc 27: draft check unavailable; will retry'),
+        dump('idle-retry'), go, see('proc 1: retry verify'),
+        see('proc 27: draft retry cleared'), dump('verified'), go,
+        see('proc 1: file slots full'), see('proc 27: draft check unavailable; will retry'),
+        go, see('proc 1: retry owned'), 'y', see('proc 27: draft retry cleared'),
+        see('proc 27: draft /w/r.txt'), dump('published'), go,
+        see('proc 1: file slots full'), see('proc 27: draft check unavailable; will retry'),
+        go, see('proc 1: retry competing'), 'z', see('proc 27: draft of /w/r.txt changed elsewhere'),
+        key('esc'), see('proc 27: unsaved /w/r.txt'), PAUSE, keys('shift-tab', 'ret'),
+        see('proc 27: Competing draft kept.'), PAUSE, key('ret'), see('proc 27: bye'),
+        see('proc 1: recover done'), mon('quit'),
+    ])
+    log = run_kernel.run(timeout=600, keys=actions, ready=('recover', 1), image=img,
+                         boot_profile=b'modern\n', boot_display=display)
+    for line in log.splitlines():
+        if re.match(r'proc \d+: (open|draft|restored|discarded|kept|external|save|saved|undo|redo|bye|full|'
+                    r'freed|autosave)|test\tedit\.recover', line):
+            print(f'  [recover] {line}')
+    fails = [f'recover: {c} did not pass' for c in
+             ('draft', 'recreated', 'restored', 'asked', 'replaced', 'kept', 'redo', 'full',
+              'refused', 'retry', 'saved', 'again', 'missing', 'missing_again', 'created',
+              'modal', 'empty_cancel', 'empty_saved', 'stale', 'save_race', 'discard_race',
+              'draft_race', 'create_race', 'cleanup_race', 'busy_missing', 'missing_cleanup',
+              'close_kept', 'open_kept', 'early_open', 'folder_discard', 'folder_typing', 'unchecked',
+              'direct_close', 'direct_open', 'idle_retry', 'idle_competing', 'cleanup')
+             if f'test\tedit.recover.{c}\tpass' not in log]
+    # Only the genuinely absent name gets a retry. Reoccupation before
+    # typing keeps the competing bytes and the status must say so.
+    if log.count('draft missing; retry create') != 1 or 'proc 19: saved /w/r.txt 3 bytes;' in log:
+        fails.append('recover: unexpected create retry or missing draft reported as cleanup failure')
+    if log.count('title Draft cleanup') != 12:
+        fails.append('recover: expected cleanup notices before close and navigation')
+    # Drafts only while the text is unsaved; the kept one and a full drive are never written over.
+    if (log.count('proc 5: draft /w/') or log.count('proc 6: draft /w/')
+            or log.count('proc 7: draft /w/big.txt ') != 2):
+        fails.append('recover: a draft was written while held or on the full drive')
+    for bad in ('dialog unavailable', 'draw failed', 'panic', 'halted'):
+        if bad in log:
+            fails.append(f'recover: the log has {bad!r}')
+    if any(not os.path.exists(p) or ppm(p)[:2] != size for p in shots.values()):
+        fails.append('recover: missing capture')
+    else:
+        # The old "unsaved /w/big.txt" ends well before this part of the status
+        # line. The longer failure message must be painted before the next key.
+        win = re.search(r'^win (\d+) open: proc 7 640x400', log, re.M)
+        if not win:
+            fails.append('recover: missing big.txt window')
+        else:
+            k = 1 if size[0] <= 1280 else 2
+            x, y = placed(size, k, 640, 400, int(win[1]))
+            w, _, px = ppm(shots['blocked'])
+            start = ((y + TITLE + 378) * w + x + BORDER + 200) * k * 3
+            if not any(FG in px[i:i + 100 * k * 3]
+                       for i in range(start, start + 16 * k * w * 3, w * 3)):
+                fails.append('recover: modal failed to repaint parent status')
+    if fails:
+        sys.stdout.write(log[-4000:])
+    return fails
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
@@ -357,6 +563,7 @@ def main():
     race = image(app, ' overwrite')
     find = image(app, ' find')
     tree = image(app, ' project')
+    rec = image(app, ' recover')
     for k in ('KERNEL_AHCI', 'KERNEL_NVME_FAULT', 'KERNEL_INSTALL_FAULT', 'KERNEL_JOURNAL_FAULT', 'KERNEL_USB',
               'KERNEL_AD5'):
         os.environ.pop(k, None)
@@ -367,6 +574,16 @@ def main():
     for name, display, size, k in CASES:
         if sys.argv[1:] == ['--project']:
             project(tree, display, size)
+            continue
+        found = recover(rec, display, size)
+        if found:
+            failed = True
+            print(f'FAILED [{name} recover]: ' + '; '.join(found))
+        else:
+            print(f'ok   {name} recover')
+        if sys.argv[1:] == ['--recover']:
+            overwrite(race, display, size)
+            print(f'ok   {name} Save As conflicts')
             continue
         found = finder(find, display, size)
         if found:

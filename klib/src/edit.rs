@@ -492,6 +492,11 @@ impl TextArea {
         true
     }
 
+    /// Whether an undone change can be made again.
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
     /// Makes the last undone change again, with the cursor after it; whether there was one.
     pub fn redo(&mut self) -> bool {
         let Some(u) = self.redo.pop() else {
@@ -616,6 +621,19 @@ impl TextArea {
             return false;
         }
         self.replace(s, &add);
+        true
+    }
+
+    /// Replaces the text with `t` as one change, so undo shows the text before it and redo
+    /// `t` again (GUI71). Only the differing middle is recorded, and the cursor ends after it.
+    /// False, and nothing changes, when `t` is the text already or longer than the bound.
+    pub fn restore(&mut self, t: &[u8]) -> bool {
+        if t.len() > self.max || t == &self.text[..] {
+            return false;
+        }
+        let head = common(&self.text, t);
+        let tail = common_end(&self.text[head..], &t[head..]);
+        self.replace(head..self.text.len() - tail, &t[head..t.len() - tail]);
         true
     }
 
@@ -807,6 +825,175 @@ pub fn location(line: &[u8]) -> Option<(&[u8], u32, u32)> {
         },
         _ => None,
     }
+}
+
+/// Bytes `a` and `b` share at their start.
+fn common(a: &[u8], b: &[u8]) -> usize {
+    a.iter().zip(b).take_while(|(x, y)| x == y).count()
+}
+
+/// Bytes `a` and `b` share at their end.
+fn common_end(a: &[u8], b: &[u8]) -> usize {
+    a.iter()
+        .rev()
+        .zip(b.iter().rev())
+        .take_while(|(x, y)| x == y)
+        .count()
+}
+
+/// Bytes of a draft's header at most: four lines with a path of `PATH_BYTES` (GUI71).
+pub const DRAFT_HEAD: usize = 160;
+
+/// FNV-1a, 64 bits: a draft's name and its checksums.
+pub fn fnv(b: &[u8]) -> u64 {
+    b.iter().fold(0xcbf2_9ce4_8422_2325, |h, &c| {
+        (h ^ u64::from(c)).wrapping_mul(0x100_0000_01b3)
+    })
+}
+
+fn hex(v: u64) -> [u8; 16] {
+    core::array::from_fn(|i| b"0123456789abcdef"[(v >> (60 - 4 * i)) as usize & 15])
+}
+
+fn decimal(v: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut v = v;
+    loop {
+        out.insert(0, b'0' + (v % 10) as u8);
+        v /= 10;
+        if v == 0 {
+            return out;
+        }
+    }
+}
+
+/// The file service name of the draft of the absolute `path`: a top-level file, which belongs
+/// to no project (GUI30). Two paths can share a name; the draft's own path line tells them apart.
+pub fn draft_name(path: &[u8]) -> Vec<u8> {
+    [&b"EditDraft-"[..], &hex(fnv(path)), b".TXT"].concat()
+}
+
+/// A decoded draft: the file it belongs to, the length and checksum of the saved file it
+/// started from (`None` for a file that did not exist), and the unsaved text.
+#[derive(Debug, PartialEq)]
+pub struct Draft<'a> {
+    pub path: &'a [u8],
+    pub base: Option<(usize, u64)>,
+    pub text: &'a [u8],
+}
+
+/// The bytes of a draft of `text` for `path`, started from the saved bytes `base`.
+pub fn draft_encode(path: &[u8], base: Option<&[u8]>, text: &[u8]) -> Vec<u8> {
+    let sum = |b: &[u8]| [&decimal(b.len())[..], b" ", &hex(fnv(b))].concat();
+    let base = base.map_or(b"-".to_vec(), sum);
+    [
+        &b"edit-draft 1\npath "[..],
+        path,
+        b"\nbase ",
+        &base,
+        b"\ntext ",
+        &sum(text),
+        b"\n",
+        text,
+    ]
+    .concat()
+}
+
+/// The value of the header line `key` at the start of `rest`, which then follows the line.
+fn field<'a>(rest: &mut &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
+    let end = rest.iter().take(DRAFT_HEAD).position(|&c| c == b'\n')?;
+    let v = rest[..end].strip_prefix(key)?.strip_prefix(b" ")?;
+    *rest = &rest[end + 1..];
+    Some(v)
+}
+
+/// `<decimal length> <16 hex digits>`, as `draft_encode` writes it.
+fn sum(v: &[u8]) -> Option<(usize, u64)> {
+    let (len, h) = (v.get(..v.len().checked_sub(17)?)?, &v[v.len() - 17..]);
+    // Only the digits `decimal` writes: no leading zero, so one length has one spelling.
+    let digits = len.iter().all(u8::is_ascii_digit) && (len == b"0" || len.first() != Some(&b'0'));
+    if len.is_empty() || len.len() > 9 || !digits || h[0] != b' ' {
+        return None;
+    }
+    let digit = |c: u8| (c as char).to_digit(16).filter(|_| !c.is_ascii_uppercase());
+    let h = h[1..]
+        .iter()
+        .try_fold(0u64, |a, &c| Some(a << 4 | u64::from(digit(c)?)))?;
+    let len = len.iter().fold(0, |a, &d| a * 10 + usize::from(d - b'0'));
+    Some((len, h))
+}
+
+/// Reads a draft, refusing anything `draft_encode` would not write for text of at most `max`
+/// bytes: `unknown format`, `bad header`, `oversize`, `torn` for a text of another length, and
+/// `corrupt` for a text with another checksum.
+pub fn draft_decode(b: &[u8], max: usize) -> Result<Draft<'_>, &'static [u8]> {
+    let mut rest = b;
+    if field(&mut rest, b"edit-draft") != Some(b"1") {
+        return Err(b"unknown format");
+    }
+    let path = field(&mut rest, b"path").ok_or(&b"bad header"[..])?;
+    if !path.starts_with(b"/")
+        || path.len() > PATH_BYTES
+        || !path.iter().all(|c| (0x20..0x7F).contains(c))
+    {
+        return Err(b"bad header");
+    }
+    let base = match field(&mut rest, b"base") {
+        Some(b"-") => None,
+        Some(v) => Some(sum(v).ok_or(&b"bad header"[..])?),
+        None => return Err(b"bad header"),
+    };
+    let (len, h) = field(&mut rest, b"text")
+        .and_then(sum)
+        .ok_or(&b"bad header"[..])?;
+    if len > max {
+        return Err(b"oversize");
+    }
+    if rest.len() != len {
+        return Err(b"torn");
+    }
+    if fnv(rest) != h {
+        return Err(b"corrupt");
+    }
+    Ok(Draft {
+        path,
+        base,
+        text: rest,
+    })
+}
+
+/// What happened to the saved file since a draft was taken.
+#[derive(Debug, PartialEq)]
+pub enum Since {
+    /// It holds the bytes the draft started from.
+    Same,
+    /// Another writer changed it, or created it.
+    Changed,
+    /// It no longer exists.
+    Missing,
+}
+
+/// The line and column, from 1, where the draft's text first differs from the saved bytes
+/// (`None` for a missing file), and what happened to the file since the draft; `None` when
+/// the draft holds exactly the saved bytes.
+pub fn draft_compare(d: &Draft, saved: Option<&[u8]>) -> Option<(usize, usize, Since)> {
+    let file = saved.unwrap_or_default();
+    if saved == Some(d.text) {
+        return None;
+    }
+    let p = common(d.text, file);
+    let line = d.text[..p].iter().filter(|&&c| c == b'\n').count() + 1;
+    let col = p - d.text[..p]
+        .iter()
+        .rposition(|&c| c == b'\n')
+        .map_or(0, |i| i + 1)
+        + 1;
+    let since = match (saved, d.base) {
+        (None, _) => Since::Missing,
+        (Some(f), Some(base)) if base == (f.len(), fnv(f)) => Since::Same,
+        _ => Since::Changed,
+    };
+    Some((line, col, since))
 }
 
 #[cfg(test)]
@@ -1346,5 +1533,128 @@ mod tests {
             t.draw(&mut c, true);
         }
         assert!(px.iter().all(|&p| p == 0));
+    }
+
+    #[test]
+    fn drafts_round_trip_and_refuse_damage() {
+        let d = draft_encode(b"/w/r.txt", Some(b"one\n"), b"one\ntwo\n");
+        assert_eq!(
+            draft_decode(&d, 64),
+            Ok(Draft {
+                path: b"/w/r.txt",
+                base: Some((4, fnv(b"one\n"))),
+                text: b"one\ntwo\n",
+            })
+        );
+        // A new file, an empty text and text that looks like a header.
+        let d2 = draft_encode(b"/n", None, b"");
+        assert_eq!(
+            draft_decode(&d2, 64).map(|d| (d.base, d.text)),
+            Ok((None, &b""[..]))
+        );
+        let d3 = draft_encode(b"/n", None, b"text 1 x\n");
+        assert_eq!(
+            draft_decode(&d3, 64).map(|d| d.text),
+            Ok(&b"text 1 x\n"[..])
+        );
+        // Every cut of a written draft is refused: a torn write never restores.
+        for n in 0..d.len() {
+            assert!(draft_decode(&d[..n], 64).is_err(), "prefix {n}");
+        }
+        assert_eq!(
+            draft_decode(&[&d[..], b"x"].concat(), 64),
+            Err(&b"torn"[..])
+        );
+        let mut bad = d.clone();
+        *bad.last_mut().unwrap() ^= 1;
+        assert_eq!(draft_decode(&bad, 64), Err(&b"corrupt"[..]));
+        assert_eq!(draft_decode(&d, 7), Err(&b"oversize"[..]));
+        for b in [
+            &b""[..],
+            b"edit-draft 2\n",
+            b"edit-draft 1\npath w\nbase -\ntext 0 cbf29ce484222325\n",
+            b"edit-draft 1\npath /w\nbase x\ntext 0 cbf29ce484222325\n",
+            b"edit-draft 1\npath /w\nbase -\ntext 0 CBF29CE484222325\n",
+            b"edit-draft 1\npath /w\nbase -\ntext 9999999999 cbf29ce484222325\n",
+            b"edit-draft 1\npath /a\x01\nbase -\ntext 0 cbf29ce484222325\n",
+            b"edit-draft 1\npath /w\nbase -\ntext 00 cbf29ce484222325\n",
+            b"edit-draft 1\npath /w\nbase 01 cbf29ce484222325\ntext 0 cbf29ce484222325\n",
+        ] {
+            assert!(draft_decode(b, 64).is_err(), "{b:?}");
+        }
+        assert_eq!(
+            draft_decode(
+                b"edit-draft 1\npath /w\nbase -\ntext 0 cbf29ce484222325\n",
+                64
+            )
+            .map(|d| d.path),
+            Ok(&b"/w"[..])
+        );
+        let long = [&b"/"[..], &[b'a'; PATH_BYTES]].concat();
+        assert_eq!(
+            draft_decode(&draft_encode(&long, None, b""), 64),
+            Err(&b"bad header"[..])
+        );
+    }
+
+    #[test]
+    fn draft_names_are_top_level_service_names() {
+        let n = draft_name(b"/w/a.txt");
+        assert_eq!(n.len(), 30);
+        assert!(n.starts_with(b"EditDraft-") && n.ends_with(b".TXT"));
+        assert!(!n.contains(&b'/'));
+        assert_ne!(n, draft_name(b"/w/b.txt"));
+        assert_eq!(n, draft_name(b"/w/a.txt"));
+    }
+
+    #[test]
+    fn drafts_compare_with_the_saved_file() {
+        let d = draft_encode(b"/w/r", Some(b"ab\ncd\n"), b"ab\ncX\n");
+        let d = draft_decode(&d, 64).unwrap();
+        assert_eq!(
+            draft_compare(&d, Some(b"ab\ncd\n")),
+            Some((2, 2, Since::Same))
+        );
+        assert_eq!(
+            draft_compare(&d, Some(b"ab\ncdd\n")),
+            Some((2, 2, Since::Changed))
+        );
+        assert_eq!(draft_compare(&d, None), Some((1, 1, Since::Missing)));
+        // A draft equal to the file needs no question, whatever happened since.
+        assert_eq!(draft_compare(&d, Some(b"ab\ncX\n")), None);
+        let n = draft_encode(b"/w/r", None, b"new");
+        let n = draft_decode(&n, 64).unwrap();
+        assert_eq!(
+            draft_compare(&n, Some(b"other")),
+            Some((1, 1, Since::Changed))
+        );
+        assert_eq!(draft_compare(&n, Some(b"ne")), Some((1, 3, Since::Changed)));
+    }
+
+    #[test]
+    fn restore_is_one_undoable_change() {
+        let mut t = area(b"one\ntwo\nthree\n");
+        assert!(!t.restore(b"one\ntwo\nthree\n"));
+        assert!(!t.modified());
+        assert!(!t.restore(&[b'x'; 65]));
+        assert!(t.restore(b"one\nTWO!\nthree\n"));
+        assert!(t.modified());
+        assert_eq!(t.cursor(), 8);
+        assert!(!t.can_redo());
+        assert!(t.undo());
+        assert_eq!(t.text(), b"one\ntwo\nthree\n");
+        // Unmodified, yet the restored text is reachable only by redo: Edit keeps its draft.
+        assert!(!t.modified() && t.can_redo());
+        assert!(t.redo());
+        assert!(!t.can_redo());
+        assert_eq!(t.text(), b"one\nTWO!\nthree\n");
+        // Shared start and end bytes overlapping: still the draft exactly.
+        let mut t = area(b"aaa");
+        assert!(t.restore(b"aa"));
+        assert_eq!(t.text(), b"aa");
+        assert!(t.restore(b"aaaa"));
+        assert_eq!(t.text(), b"aaaa");
+        assert!(t.restore(b""));
+        assert_eq!(t.text(), b"");
     }
 }

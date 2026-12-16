@@ -402,6 +402,26 @@ pub fn files_write(files: &[(&[u8], &[u8])]) -> i64 {
     sc(40, r.as_ptr() as u64, r.len() as u64, 0, 0)
 }
 
+/// Change one file only if it still has the expected bytes (call 60).
+/// None means absence, Some(&[]) an empty file. Returns 0, E_EXIST on
+/// conflict, or a service error. A deletion requires a present expectation.
+pub fn file_change(path: &[u8], expected: Option<&[u8]>, replacement: Option<&[u8]>) -> i64 {
+    let old = expected.unwrap_or_default();
+    let new = replacement.unwrap_or_default();
+    if old.len() > FILE_MAX || new.len() > FILES_BYTES {
+        return E_LIMIT;
+    }
+    let len = |v: Option<&[u8]>| v.map_or(u32::MAX, |b| b.len() as u32) as u64;
+    let word = len(expected) | (len(replacement) << 32);
+    let mut data = Vec::new();
+    if data.try_reserve_exact(old.len() + new.len()).is_err() {
+        return E_LIMIT;
+    }
+    data.extend_from_slice(old);
+    data.extend_from_slice(new);
+    sc(60, path.as_ptr() as u64, path.len() as u64, data.as_ptr() as u64, word)
+}
+
 /// Supervisor only: removes the installed application `name`.
 pub fn app_remove(name: &[u8]) -> i64 {
     sc(21, name.as_ptr() as u64, name.len() as u64, 0, 0)

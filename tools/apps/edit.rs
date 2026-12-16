@@ -16,6 +16,10 @@ mod font;
 #[allow(dead_code)]
 #[path = "../../klib/src/look.rs"]
 mod look;
+// Only the totals record is used, for uptime and drive space.
+#[allow(dead_code)]
+#[path = "../../klib/src/procs.rs"]
+mod procs;
 // Only `join` is used: the rest of the shell's parser is dead code here.
 #[allow(dead_code)]
 #[path = "../../klib/src/shell/mod.rs"]
@@ -50,6 +54,35 @@ const PATTERN_MAX: usize = 256;
 const BAR_H: i64 = 32;
 /// The width of a field's label in the find bar.
 const LABEL_W: i64 = 64;
+
+/// Quiet time before unsaved text is written to its draft, and the longest a draft waits
+/// while keys keep arriving (GUI71).
+const AUTOSAVE_MS: u64 = 2000;
+const DRAFT_RETRY: &[u8] = b"draft check unavailable; will retry";
+const AUTOSAVE_MAX_MS: u64 = 10_000;
+
+/// The draft of the current file (GUI71). Only `Ours` may be written or removed.
+enum Slot {
+    /// No draft known: the next autosave may create one.
+    Free,
+    /// The exact encoded draft this editor wrote or accepted for recovery.
+    Ours(Vec<u8>),
+    /// Another editor's, another path's or an unreadable draft: left alone, autosave off.
+    Held,
+    /// Autosave detected a conflict or could not verify the occupant.
+    /// Keep this outcome until the user leaves the document.
+    Blocked(Cleanup),
+    /// The file service refuses drafts (a confined editor): autosave off.
+    Off,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Cleanup {
+    Done,
+    Kept,
+    Directory,
+    Failed,
+}
 
 /// The find bar of Ctrl+F: what Enter finds, what Enter in the second field replaces it with,
 /// and which of the two fields, or the text (2), has the keys.
@@ -151,6 +184,31 @@ struct App {
     project: Option<Project>,
     /// Whether the left button is held, so that only its press moves the focus.
     pressed: bool,
+    slot: Slot,
+    /// The checksum of the text the last autosave tried, and the clock when one became due.
+    tried: u64,
+    due_since: Option<u64>,
+    /// Restored over a file that changed or vanished since the draft: Save asks first.
+    confirm: bool,
+    /// Empty recovery has no undo entry. Undoing later typing still leaves a file to create.
+    pending_create: bool,
+    /// The last autosave failed: the title says so until a draft is written or dropped.
+    draft_err: bool,
+}
+
+fn totals() -> Option<procs::Totals> {
+    let mut b = [0u8; procs::TOTALS];
+    if system_totals(&mut b) < 0 {
+        return None;
+    }
+    procs::Totals::parse(&b)
+}
+
+/// Leave headroom for explicit saves. Call 40 checks actual allocation and journal capacity.
+fn room_for(len: usize) -> bool {
+    totals().is_some_and(|t| {
+        t.flags & procs::DRIVE_C != 0 && t.drive_free >= 2 * len as u64 + (1 << 20)
+    })
 }
 /// The file service's name of an absolute path: without its leading `/`.
 fn service(p: &[u8]) -> &[u8] {
@@ -202,8 +260,8 @@ fn field_clipboard(f: &mut TextField, e: Edit) {
 }
 
 /// Read the current file without treating service errors as a missing target.
-fn snapshot(path: &[u8]) -> Result<Option<Vec<u8>>, i64> {
-    match read_file(service(path), TEXT_MAX) {
+fn snapshot(path: &[u8], max: usize) -> Result<Option<Vec<u8>>, i64> {
+    match read_file(service(path), max) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(E_NOENT) => Ok(None),
         Err(e) => Err(e),
@@ -292,7 +350,11 @@ impl App {
     }
 
     /// A child is live only inside this call. Never act on a reply after a failed close.
-    fn modal(&mut self, title: &[u8], mut d: Dialog) -> Reply {
+    fn modal(&mut self, title: &[u8], d: Dialog) -> Reply {
+        self.try_modal(title, d, false).unwrap_or(Reply::Cancel)
+    }
+
+    fn try_modal(&mut self, title: &[u8], mut d: Dialog, notice: bool) -> Option<Reply> {
         self.pointer(0, 0, 0);
         self.active = false;
         self.draw();
@@ -307,27 +369,35 @@ impl App {
         let Ok(child) = window_child(self.h, WS_MODAL, rect) else {
             self.active = true;
             self.say(&[b"cannot open dialog"]);
-            return Reply::Cancel;
+            return None;
         };
-        let result = self.run_dialog(child, title, &mut d);
+        let result = self.run_dialog(child, title, &mut d, notice);
         let closed = close(child);
         if closed != 0 || result.is_err() {
             self.say(&[b"dialog unavailable"]);
-            return Reply::Cancel;
+            return None;
         }
-        result.unwrap_or(Reply::Cancel)
+        result.ok()
     }
 
-    fn run_dialog(&mut self, child: u64, title: &[u8], d: &mut Dialog) -> Result<Reply, i64> {
+    fn run_dialog(
+        &mut self,
+        child: u64,
+        title: &[u8],
+        d: &mut Dialog,
+        notice: bool,
+    ) -> Result<Reply, i64> {
         if window_title(child, title) < 0 {
             return Err(E_BADHANDLE);
         }
         let mut px = Vec::new();
         let mut rejected_size = false;
-        loop {
+        let mut armed = false;
+        'dialog: loop {
             // Drain pre-modal parent input. Preserve geometry and focus, never replay a close.
             let mut repaint = false;
             while let Some(ev) = window_event(self.h)? {
+                self.service_deadline();
                 match ev[0] {
                     EV_RESIZE => self.resize(ev[1] as usize, ev[2] as usize),
                     EV_FOCUS => self.active = ev[1] == 1,
@@ -342,13 +412,20 @@ impl App {
             }
             // A wake can mean the surface has already shrunk. Apply queued
             // events in order before sizing the frame, including repeated resizes.
+            let mut pending = None;
             while let Some(ev) = window_event(child)? {
+                self.service_deadline();
+                // Always feed pointer edges to the widget. A suppressed press
+                // must remain held across redraws until the button goes up.
                 let reply = match ev[0] {
                     EV_KEY => d.key(ev[1], ev[2]),
                     EV_POINTER => d.pointer(ev[1] as i32 as i64, ev[2] as i32 as i64, ev[3]),
                     EV_CLOSE => Some(Reply::Cancel),
                     EV_RESIZE => {
                         d.layout(ev[1] as i64, ev[2] as i64);
+                        // Desk may coalesce shrink/key/grow into key/resize.
+                        pending = None;
+                        armed = false;
                         rejected_size = false;
                         None
                     }
@@ -359,8 +436,23 @@ impl App {
                     _ => None,
                 };
                 if let Some(r) = reply {
-                    return Ok(r);
+                    if !notice {
+                        return Ok(r);
+                    }
+                    if armed && pending.is_none() {
+                        // Match ui::Dialog::fits for Message. Dismissing the
+                        // enlarge prompt must keep the parent document open.
+                        let (w, h) = d.size();
+                        pending = Some(if w >= 344 && h >= 152 {
+                            Ok(r)
+                        } else {
+                            Err(E_INVAL)
+                        });
+                    }
                 }
+            }
+            if let Some(result) = pending {
+                return result;
             }
             if rejected_size {
                 return Err(E_INVAL);
@@ -377,12 +469,40 @@ impl App {
                 // A shrink can race the draw itself. Retry only if the next
                 // drain actually delivers a resize. Never wait on a bad frame.
                 rejected_size = true;
+                armed = false;
                 continue;
             }
             if drawn < 0 {
                 return Err(drawn);
             }
-            let r = wait_any(&[child, self.h]);
+            if notice && !armed {
+                // A successful copy is not a compositor acknowledgement.
+                // Discard replies queued while building or copying this frame.
+                while let Some(ev) = window_event(child)? {
+                    self.service_deadline();
+                    match ev[0] {
+                        EV_POINTER => {
+                            d.pointer(ev[1] as i32 as i64, ev[2] as i32 as i64, ev[3]);
+                        }
+                        EV_RESIZE => {
+                            d.layout(ev[1] as i64, ev[2] as i64);
+                            continue 'dialog;
+                        }
+                        _ => {}
+                    }
+                }
+                armed = true;
+            }
+            let handles = [child, self.h];
+            let r = if let Some(ms) = self.service_deadline() {
+                let ready = wait_timeout(&handles, ms);
+                if ready == handles.len() as i64 {
+                    self.autosave();
+                }
+                ready
+            } else {
+                wait_any(&handles)
+            };
             if r < 0 {
                 return Err(r);
             }
@@ -430,7 +550,7 @@ impl App {
                 continue;
             }
             if save {
-                self.save(target, true);
+                let _ = self.save(target, true);
             } else {
                 self.open(target, 1, 1, false);
             }
@@ -438,12 +558,18 @@ impl App {
         }
     }
 
-    fn set_path(&mut self, path: Vec<u8>) {
-        let keep = path.len().saturating_sub(TITLE_MAX - 7);
-        if window_title(self.h, &[&path[keep..], b" - Edit"].concat()) < 0 {
+    fn update_title(&self) {
+        let prefix: &[u8] = if matches!(self.slot, Slot::Held | Slot::Blocked(_) | Slot::Off) {
+            b"(autosave off) "
+        } else if self.draft_err {
+            b"(draft not saved) "
+        } else {
+            b""
+        };
+        let keep = self.path.len().saturating_sub(TITLE_MAX - 7 - prefix.len());
+        if window_title(self.h, &[prefix, &self.path[keep..], b" - Edit"].concat()) < 0 {
             debug(b"title failed");
         }
-        self.path = path;
     }
 
     fn open(&mut self, path: Vec<u8>, line: u32, col: u32, create: bool) {
@@ -461,7 +587,7 @@ impl App {
         if !self.may_leave() {
             return;
         }
-        let data = match snapshot(&path) {
+        let data = match snapshot(&path, TEXT_MAX) {
             Ok(None) if !create => {
                 return self.error(&[b"cannot open ", &path, b": ", class(E_NOENT)]);
             }
@@ -476,43 +602,455 @@ impl App {
         }
         self.original = data;
         self.area.goto(line as usize, col as usize);
-        self.set_path(path.clone());
+        self.path = path.clone();
+        (self.slot, self.tried, self.confirm, self.draft_err) = (Slot::Free, 0, false, false);
+        self.pending_create = false;
+        self.update_title();
         if self.original.is_none() {
-            return self.say(&[b"new ", &path]);
+            self.say(&[b"new ", &path]);
+        } else {
+            let (l, c) = self.area.position();
+            self.say(&[
+                b"open ",
+                &path,
+                b" line ",
+                &num(l as i64),
+                b" col ",
+                &num(c as i64),
+            ]);
         }
-        let (l, c) = self.area.position();
+        self.recover();
+        if matches!(self.slot, Slot::Held | Slot::Off) {
+            self.update_title();
+        }
+    }
+
+    /// The service name of the current file's draft.
+    fn draft_name(&self) -> Vec<u8> {
+        edit::draft_name(&self.path)
+    }
+
+    /// A file-only open cannot distinguish a missing name from a directory.
+    /// Confirm absence with a complete root listing. If a file appeared
+    /// between calls, read it once and propagate any further lookup failure.
+    fn read_draft(&self) -> Result<Option<Vec<u8>>, i64> {
+        let name = self.draft_name();
+        let read = || read_file(&name, TEXT_MAX + edit::DRAFT_HEAD);
+        match read() {
+            Ok(b) => Ok(Some(b)),
+            Err(E_NOENT) => {
+                let mut buf = vec![0; LIST_MAX];
+                let n = dir_list(b"", &mut buf);
+                if n < 0 {
+                    return Err(n);
+                }
+                for entry in buf[..n as usize].split(|&b| b == 0) {
+                    if entry.get(1..) == Some(name.as_slice()) {
+                        return match entry[0] {
+                            b'd' => Err(E_EXIST),
+                            b'f' => read().map(Some),
+                            _ => Err(E_IO),
+                        };
+                    }
+                }
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// After a file is opened: offer a draft an earlier session left for it. Restore loads
+    /// the draft as one unsaved change over the file, Discard removes it, and Cancel keeps it
+    /// and leaves it alone while this file stays open. The saved file is never written here.
+    fn recover(&mut self) {
+        let p = self.path.clone();
+        let bytes = match self.read_draft() {
+            Ok(None) => return,
+            Ok(Some(b)) => b,
+            Err(E_RIGHTS) => {
+                self.slot = Slot::Off;
+                debug(b"autosave off: permission-denied");
+                return;
+            }
+            Err(E_EXIST) => return self.block_draft(Cleanup::Directory),
+            Err(e) => return self.unreadable(&p, class(e), None),
+        };
+        let d = match edit::draft_decode(&bytes, TEXT_MAX) {
+            Ok(d) if d.path == &p[..] => d,
+            Ok(d) => {
+                self.slot = Slot::Held;
+                let other = d.path.to_vec();
+                return self.say(&[b"draft name of ", &p, b" holds ", &other, b"; autosave off"]);
+            }
+            Err(why) => return self.unreadable(&p, why, Some(bytes)),
+        };
+        let Some((l, c, since)) = edit::draft_compare(&d, self.original.as_deref()) else {
+            // It holds the saved text: nothing to recover.
+            self.slot = Slot::Ours(bytes);
+            self.drop_draft();
+            return;
+        };
+        let text = d.text.to_vec();
+        let at = [&b" line "[..], &num(l as i64), b" col ", &num(c as i64)].concat();
+        let file: &[u8] = match since {
+            edit::Since::Same => b"differs from the file at",
+            edit::Since::Changed => {
+                b"differs from the file, which changed on disk after the draft was taken, at"
+            }
+            edit::Since::Missing => b"belongs to a file that no longer exists; it has",
+        };
+        let undo: &[u8] = if since == edit::Since::Missing {
+            b" Restore opens it unsaved, and Save creates the file again. Discard deletes it."
+        } else {
+            b" Restore opens it unsaved; Ctrl+Z then shows the file. Discard deletes it."
+        };
+        let prompt = [
+            &b"Unsaved draft of "[..],
+            &p,
+            b" (",
+            &num(text.len() as i64),
+            if text.len() == 1 {
+                b" byte) "
+            } else {
+                b" bytes) "
+            },
+            file,
+            if since == edit::Since::Missing {
+                b" no saved text"
+            } else {
+                &at
+            },
+            b".",
+            undo,
+        ]
+        .concat();
         self.say(&[
-            b"open ",
-            &path,
-            b" line ",
+            b"draft found ",
+            &p,
+            b" at ",
             &num(l as i64),
-            b" col ",
+            b":",
             &num(c as i64),
         ]);
+        match self.modal(
+            b"Recover draft",
+            Dialog::new(
+                DialogKind::Choice(b"Restore", b"Discard"),
+                prompt,
+                Vec::new(),
+            ),
+        ) {
+            Reply::Accept => {
+                // The prompt may have been open while another editor saved or discarded.
+                if !matches!(self.read_draft(), Ok(Some(current)) if current == bytes) {
+                    self.slot = Slot::Held;
+                    return self.say(&[b"draft changed or unavailable; reopen to recover"]);
+                }
+                self.pending_create = self.original.is_none() && text.is_empty();
+                if !self.pending_create && !self.area.restore(&text) {
+                    self.slot = Slot::Held;
+                    return self.say(&[b"cannot restore draft; autosave off"]);
+                }
+                self.slot = Slot::Ours(bytes);
+                self.tried = edit::fnv(self.area.text());
+                // The file is not the one the draft started from: Save asks first.
+                self.confirm = since != edit::Since::Same;
+                self.say(&[b"restored draft of ", &p]);
+            }
+            Reply::Discard => {
+                self.slot = Slot::Ours(bytes);
+                if self.drop_draft() == Cleanup::Done {
+                    self.say(&[b"discarded draft of ", &p]);
+                }
+            }
+            _ => {
+                self.slot = Slot::Held;
+                self.say(&[b"kept draft of ", &p, b"; autosave off"]);
+            }
+        }
     }
 
-    fn may_leave(&mut self) -> bool {
-        if !self.area.modified() {
-            return true;
+    /// A draft that cannot be read or decoded: offer to delete it (only when its bytes are
+    /// known), otherwise leave it and autosave off.
+    fn unreadable(&mut self, p: &[u8], why: &[u8], bytes: Option<Vec<u8>>) {
+        self.slot = Slot::Held;
+        self.say(&[b"draft of ", p, b" unreadable: ", why]);
+        let Some(bytes) = bytes else {
+            return;
+        };
+        let prompt = [
+            &b"The draft of "[..],
+            p,
+            b" is unreadable (",
+            why,
+            b"). Discard it? Cancel keeps it and turns autosave off for this file.",
+        ]
+        .concat();
+        let d = Dialog::new(DialogKind::Confirm(b"Discard"), prompt, Vec::new());
+        if self.modal(b"Draft unreadable", d) == Reply::Accept {
+            self.slot = Slot::Ours(bytes);
+            if self.drop_draft() == Cleanup::Done {
+                self.say(&[b"discarded draft of ", p]);
+            }
+        }
+    }
+
+    fn unsaved(&self) -> bool {
+        self.area.modified() || self.pending_create
+    }
+
+    /// Whether an autosave is due: unsaved text this editor may draft, changed since the last
+    /// try.
+    fn autosave_due(&self) -> bool {
+        !self.path.is_empty()
+            && matches!(self.slot, Slot::Free | Slot::Ours(_))
+            && self.unsaved()
+            && edit::fnv(self.area.text()) != self.tried
+    }
+
+    /// Both event loops use the same deadline, including while draining a busy
+    /// queue. Return the longest idle wait until the next draft attempt.
+    fn service_deadline(&mut self) -> Option<u64> {
+        if !self.autosave_due() {
+            self.due_since = None;
+            return None;
+        }
+        let now = totals().map_or(0, |t| t.uptime_ms);
+        let since = *self.due_since.get_or_insert(now);
+        let left = AUTOSAVE_MAX_MS.saturating_sub(now.saturating_sub(since));
+        if left == 0 {
+            debug(b"autosave deadline");
+            self.autosave();
+            return None;
+        }
+        Some(left.min(AUTOSAVE_MS))
+    }
+
+    /// Another editor may discard the very draft we restored. Recheck an idle dirty
+    /// buffer even when its text has not changed, without rewriting an intact draft.
+    fn check_draft(&mut self) {
+        let Slot::Ours(old) = &self.slot else { return };
+        match self.read_draft() {
+            Ok(Some(b)) if b == *old => self.clear_draft_retry(),
+            Ok(Some(_)) => self.block_draft(Cleanup::Kept),
+            Ok(None) => {
+                self.slot = Slot::Free;
+                self.autosave();
+            }
+            Err(E_EXIST) => self.block_draft(Cleanup::Directory),
+            // A temporary read failure is not evidence of a competing
+            // writer. Keep the old bytes for the next conditional write.
+            Err(_) => self.say(&[DRAFT_RETRY]),
+        }
+    }
+
+    fn clear_draft_retry(&mut self) {
+        if self.status == DRAFT_RETRY {
+            self.status.clear();
+            self.draw();
+            debug(b"draft retry cleared");
+        }
+    }
+
+    fn block_draft(&mut self, reason: Cleanup) {
+        self.slot = Slot::Blocked(reason);
+        self.update_title();
+        let p = self.path.clone();
+        match reason {
+            Cleanup::Kept => self.say(&[b"draft of ", &p, b" changed elsewhere; autosave off"]),
+            Cleanup::Directory => self.say(&[b"folder at draft path; autosave off"]),
+            _ => self.say(&[b"cannot check draft; autosave off"]),
+        }
+        self.draw();
+    }
+
+    /// Writes unsaved text to the draft, never to the file. A draft this editor did not write
+    /// is left alone. A failure says so and is tried again after the next change.
+    fn autosave(&mut self) {
+        self.due_since = None;
+        self.tried = edit::fnv(self.area.text());
+        let (p, name) = (self.path.clone(), self.draft_name());
+        // No trusted base after a conflicting restore. A second interruption must
+        // still ask for Replace, even if the external file has not changed again.
+        let base = if self.confirm {
+            None
+        } else {
+            self.original.as_deref()
+        };
+        let bytes = edit::draft_encode(&p, base, self.area.text());
+        let expected = match &self.slot {
+            Slot::Free if !room_for(bytes.len()) => return self.draft_failed(E_LIMIT),
+            Slot::Free => None,
+            Slot::Ours(old) => Some(old.as_slice()),
+            Slot::Off | Slot::Held | Slot::Blocked(_) => return,
+        };
+        let mut result = file_change(&name, expected, Some(&bytes));
+        if result == E_EXIST && expected.is_some() {
+            match self.read_draft() {
+                Ok(None) => {}
+                Ok(Some(_)) => return self.block_draft(Cleanup::Kept),
+                Err(E_EXIST) => return self.block_draft(Cleanup::Directory),
+                Err(_) => return self.block_draft(Cleanup::Failed),
+            }
+            // Another editor removed our draft before the idle check. A writer
+            // reclaiming the name during this one retry must still win.
+            self.slot = Slot::Free;
+            if !room_for(bytes.len()) {
+                return self.draft_failed(E_LIMIT);
+            }
+            debug(b"draft missing; retry create");
+            result = file_change(&name, None, Some(&bytes));
+        }
+        match result {
+            E_EXIST => match self.read_draft() {
+                Ok(Some(_)) => self.block_draft(Cleanup::Kept),
+                Err(E_EXIST) => self.block_draft(Cleanup::Directory),
+                Ok(None) => self.draft_failed(E_IO),
+                Err(_) => self.block_draft(Cleanup::Failed),
+            },
+            0 => {
+                self.draft_err = false;
+                self.update_title();
+                let len = bytes.len();
+                self.slot = Slot::Ours(bytes);
+                self.clear_draft_retry();
+                debug(&[&b"draft "[..], &p, b" ", &num(len as i64), b" bytes"].concat());
+            }
+            e => self.draft_failed(e),
+        }
+    }
+
+    fn draft_failed(&mut self, e: i64) {
+        if e == E_RIGHTS {
+            self.slot = Slot::Off;
+            self.update_title();
+            debug(b"autosave off: permission-denied");
+            return;
         }
         let p = self.path.clone();
-        self.say(&[b"unsaved ", &p]);
-        let prompt = [&b"Save changes to "[..], &p, b"?"].concat();
-        match self.modal(
-            b"Unsaved changes",
-            Dialog::new(DialogKind::Unsaved, prompt, Vec::new()),
-        ) {
-            Reply::Accept => self.save(p, false),
-            Reply::Discard => true,
-            _ => false,
-        }
+        let why: &[u8] = if e == E_LIMIT { b"low space" } else { class(e) };
+        self.draft_err = true;
+        self.update_title();
+        self.say(&[b"draft not saved: ", why, b"; ", &p, b" unchanged"]);
+        // A modal or the main loop may block again before the next input.
+        self.draw();
     }
 
-    fn save(&mut self, p: Vec<u8>, save_as: bool) -> bool {
+    /// Only remove the exact owned draft. Absence already satisfies cleanup.
+    fn drop_draft(&mut self) -> Cleanup {
+        if let Slot::Blocked(reason) = self.slot {
+            return reason;
+        }
+        let Slot::Ours(old) = &self.slot else {
+            return Cleanup::Done;
+        };
+        let p = self.path.clone();
+        let r = file_change(&self.draft_name(), Some(old), None);
+        if r == E_EXIST {
+            match self.read_draft() {
+                Ok(None) => {}
+                Ok(Some(_)) => {
+                    self.slot = Slot::Blocked(Cleanup::Kept);
+                    self.update_title();
+                    self.say(&[
+                        b"draft of ",
+                        &p,
+                        b" changed meanwhile; competing draft kept",
+                    ]);
+                    return Cleanup::Kept;
+                }
+                Err(E_EXIST) => {
+                    self.slot = Slot::Held;
+                    self.update_title();
+                    self.say(&[b"folder at draft path; left untouched"]);
+                    return Cleanup::Directory;
+                }
+                Err(e) => {
+                    self.slot = Slot::Held;
+                    self.update_title();
+                    self.say(&[b"cannot check draft of ", &p, b": ", class(e)]);
+                    return Cleanup::Failed;
+                }
+            }
+        } else if r != 0 {
+            self.say(&[b"draft of ", &p, b" not removed: ", class(r)]);
+            return Cleanup::Failed;
+        }
+        (self.slot, self.tried, self.draft_err) = (Slot::Free, 0, false);
+        Cleanup::Done
+    }
+
+    /// Whether the current text may be left: saved, or the user saved or discarded it. A
+    /// draft this editor wrote goes with it; Cancel keeps both.
+    fn may_leave(&mut self) -> bool {
+        let (saved, cleanup) = if self.unsaved() {
+            let p = self.path.clone();
+            self.say(&[b"unsaved ", &p]);
+            let prompt = [&b"Save changes to "[..], &p, b"?"].concat();
+            match self.modal(
+                b"Unsaved changes",
+                Dialog::new(DialogKind::Unsaved, prompt, Vec::new()),
+            ) {
+                Reply::Accept => match self.save(p, false) {
+                    Some(result) => (true, result),
+                    None => return false,
+                },
+                Reply::Discard => (false, self.drop_draft()),
+                _ => return false,
+            }
+        } else if self.area.can_redo() && !matches!(self.slot, Slot::Blocked(_)) {
+            // Restored and undone back to the file: the draft is the only copy of that text.
+            return true;
+        } else {
+            (false, self.drop_draft())
+        };
+        // The parent status will disappear on close or navigation. An autosave
+        // can also discover a competing draft while Unsaved changes has focus.
+        let notice: &[u8] = if cleanup == Cleanup::Failed {
+            b"Could not remove the draft."
+        } else if cleanup == Cleanup::Directory {
+            b"Folder at draft path left untouched."
+        } else if cleanup == Cleanup::Kept {
+            if saved {
+                b"File saved. Competing draft kept."
+            } else {
+                b"Competing draft kept."
+            }
+        } else {
+            return true;
+        };
+        self.say(&[notice]);
+        if self
+            .try_modal(
+                b"Draft cleanup",
+                Dialog::new(DialogKind::Message, notice.to_vec(), Vec::new()),
+                true,
+            )
+            .is_none()
+        {
+            self.slot = Slot::Blocked(cleanup);
+            self.update_title();
+            self.say(&[notice]);
+            return false;
+        }
+        self.slot = Slot::Held;
+        true
+    }
+
+    fn save(&mut self, p: Vec<u8>, save_as: bool) -> Option<Cleanup> {
         let result = self.write_target(&p, save_as);
         match result {
             Ok(true) => {
-                self.set_path(p.clone());
+                // The text is saved: this editor's draft of the old name has served.
+                let cleanup = self.drop_draft();
+                if p != self.path {
+                    (self.slot, self.tried) = (Slot::Free, 0);
+                }
+                self.path = p.clone();
+                self.draft_err = false;
+                self.update_title();
+                self.confirm = false;
+                self.pending_create = false;
                 self.original = Some(self.area.text().to_vec());
                 self.area.mark_saved();
                 self.say(&[
@@ -520,54 +1058,68 @@ impl App {
                     &p,
                     b" ",
                     &num(self.area.text().len() as i64),
-                    b" bytes",
+                    if self.area.text().len() == 1 {
+                        b" byte"
+                    } else {
+                        b" bytes"
+                    },
+                    match cleanup {
+                        Cleanup::Kept => b"; competing draft kept",
+                        Cleanup::Directory => b"; folder at draft path kept",
+                        Cleanup::Failed => b"; draft cleanup failed",
+                        Cleanup::Done => b"",
+                    },
                 ]);
-                true
+                Some(cleanup)
             }
-            Ok(false) => false,
+            Ok(false) => None,
             Err(e) => {
-                self.error(&[b"save failed ", &p, b": ", class(e)]);
-                false
+                let why: &[u8] = if e == E_EXIST {
+                    b"target changed. Retry Save."
+                } else {
+                    class(e)
+                };
+                self.error(&[b"save failed ", &p, b": ", why]);
+                None
             }
         }
     }
 
     fn write_target(&mut self, p: &[u8], save_as: bool) -> Result<bool, i64> {
-        if save_as {
-            match open(service(p), OPEN_READ) {
-                Ok(h) => {
-                    let prompt = [&b"Replace "[..], p, b"?"].concat();
-                    let reply = self.modal(
-                        b"Replace file",
-                        Dialog::new(DialogKind::Confirm(b"Replace"), prompt, Vec::new()),
-                    );
-                    let probe = read_at(h, 0, &mut [0]);
-                    close(h);
-                    if reply != Reply::Accept {
-                        return Ok(false);
-                    }
-                    if probe < 0 {
-                        return Err(probe);
-                    }
-                    // An empty handle can report EOF before AD7 checks its identity.
-                    // Reopen through the same confined service and require an empty file.
-                    if probe == 0 {
-                        let current = open(service(p), OPEN_READ)?;
-                        let n = read(current, &mut [0]);
-                        close(current);
-                        if n != 0 {
-                            return Err(if n < 0 { n } else { E_IO });
-                        }
-                    }
-                }
-                Err(E_NOENT) => {}
-                Err(e) => return Err(e),
+        let choose = save_as && !(self.confirm && p == self.path);
+        let now = snapshot(p, if choose { FILE_MAX } else { TEXT_MAX })?;
+        if choose && now.is_some() {
+            let prompt = [&b"Replace "[..], p, b"?"].concat();
+            if self.modal(
+                b"Replace file",
+                Dialog::new(DialogKind::Confirm(b"Replace"), prompt, Vec::new()),
+            ) != Reply::Accept
+            {
+                return Ok(false);
             }
-        } else if snapshot(p)? != self.original {
-            return Err(E_IO);
+        } else if !choose && (now != self.original || self.confirm) {
+            let what: &[u8] = match &now {
+                None => b" is missing. Create it with this text?",
+                Some(_) if now == self.original => {
+                    b" differs from the draft's original. Replace it?"
+                }
+                Some(_) => b" changed on disk. Replace it with this text?",
+            };
+            self.say(&[b"external change ", p]);
+            let prompt = [p, what].concat();
+            let reply = self.modal(
+                b"File changed",
+                Dialog::new(DialogKind::Confirm(b"Replace"), prompt, Vec::new()),
+            );
+            if reply != Reply::Accept {
+                self.say(&[b"save cancelled ", p]);
+                return Ok(false);
+            }
         }
-        match files_write(&[(service(p), self.area.text())]) {
-            1 => Ok(true),
+        // The service compares the exact version the user was asked about,
+        // including absence, in the same transaction that publishes the new text.
+        match file_change(service(p), now.as_deref(), Some(self.area.text())) {
+            0 => Ok(true),
             e => Err(e),
         }
     }
@@ -747,7 +1299,7 @@ impl App {
             if shift {
                 self.choose(true);
             } else {
-                self.save(self.path.clone(), false);
+                let _ = self.save(self.path.clone(), false);
             }
             return;
         }
@@ -766,6 +1318,7 @@ impl App {
     fn draw(&mut self) {
         self.px.fill(ui::pal().bg);
         let (w, h) = self.size;
+        let unsaved = self.unsaved();
         let Some(c) = Canvas::new(&mut self.px, w) else {
             return;
         };
@@ -797,7 +1350,7 @@ impl App {
             let title = if self.path.is_empty() {
                 b"Ctrl+O  Open a file".to_vec()
             } else {
-                let mark: &[u8] = if self.area.modified() { b" *" } else { b"" };
+                let mark: &[u8] = if unsaved { b" *" } else { b"" };
                 [
                     &self.path[..],
                     mark,
@@ -841,6 +1394,12 @@ fn main() -> u32 {
         bar: None,
         project: None,
         pressed: false,
+        slot: Slot::Free,
+        tried: 0,
+        due_since: None,
+        confirm: false,
+        pending_create: false,
+        draft_err: false,
     };
     app.layout();
     match args().nth(1) {
@@ -862,6 +1421,7 @@ fn main() -> u32 {
     'events: loop {
         app.draw();
         let ev = loop {
+            let delay = app.service_deadline();
             match window_event(h) {
                 Ok(Some(ev)) => break ev,
                 Ok(None) => {
@@ -874,7 +1434,19 @@ fn main() -> u32 {
                         }
                         continue;
                     }
-                    wait_any(&[h]); // until an event is queued (GUI11)
+                    if let Some(ms) = delay {
+                        if wait_timeout(&[h], ms) == 1 {
+                            app.autosave();
+                            continue 'events;
+                        }
+                    } else if app.unsaved() && matches!(app.slot, Slot::Ours(_)) && !app.draft_err {
+                        if wait_timeout(&[h], AUTOSAVE_MAX_MS) == 1 {
+                            app.check_draft();
+                            continue 'events;
+                        }
+                    } else {
+                        wait_any(&[h]);
+                    }
                 }
                 Err(_) => return 1,
             }
