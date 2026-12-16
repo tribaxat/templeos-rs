@@ -1652,10 +1652,14 @@ pub(super) fn files_write(ptr: u64, len: u64) -> Result<i64, i64> {
             .zip(&files)
             .map(|(path, (_, data))| (path.as_slice(), *data))
             .collect();
-        let required = dsk::red_sea_write_plan(cx, &writes)?;
+        let required = dsk::red_sea_write_plan(cx, &writes, false)?;
         let bd = dsk::drv_is_writable(cx, b'C')?;
         if crate::journal::reserve_files(bd, required) == Some(false) {
-            return Err(dsk::Throw::Drv);
+            // A rejected begin_single leaves the journal empty and unreserved.
+            let exact = dsk::red_sea_write_plan(cx, &writes, true)?;
+            if crate::journal::reserve_files(bd, exact) != Some(true) {
+                return Err(dsk::Throw::Drv);
+            }
         }
         for (path, data) in writes {
             if dsk::file_write(cx, path, data, 0, 0)? == 0 {

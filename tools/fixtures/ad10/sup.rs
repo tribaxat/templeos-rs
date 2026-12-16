@@ -416,9 +416,12 @@ fn main() -> u32 {
         return 0;
     }
     if a.first() == Some(&b"budget".as_slice()) {
-        // The data alone fills all 79 journal slots. Metadata cannot fit.
-        if files_write(&[(b"Grow/b", &[9; 79 * 512])]) == E_IO
-            && get(b"Grow/b").as_deref() == Some(b"probe")
+        // One directory and one bitmap block leave exactly 77 data slots.
+        if files_write(&[(b"Grow/b", &[8; 77 * 512])]) == 1
+            && get(b"Grow/b").as_deref() == Some(&[8; 77 * 512])
+            && files_write(&[(b"Grow/b", &[9; 78 * 512])]) == E_IO
+            && get(b"Grow/b").as_deref() == Some(&[8; 77 * 512])
+            && get(b"Grow/a").as_deref() == Some(b"adjacent")
             && files_write(&[(b"Grow/b", b"next")]) == 1
             && get(b"Grow/b").as_deref() == Some(b"next")
         {

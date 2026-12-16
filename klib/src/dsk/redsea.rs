@@ -857,14 +857,19 @@ unsafe fn drv_fat_blk_clean(cx: &Ctx, dv: *mut CDrv) -> Result<(), Throw> {
     // SAFETY: `cur_fat_blk` is the block `RedSeaInit` allocated.
     unsafe {
         if (*dv).fat_blk_dirty & 1 != 0 {
-            blk_write(
+            let result = blk_write(
                 cx,
                 dv,
                 (*dv).cur_fat_blk.cast(),
                 (*dv).fat1 + (*dv).cur_fat_blk_num,
                 1,
-            )?;
+            );
             (*dv).fat_blk_dirty &= !1;
+            if let Err(e) = result {
+                // Never retry a failed call's dirty bytes on a later switch.
+                (*dv).cur_fat_blk_num = -1;
+                return Err(e);
+            }
         }
     }
     Ok(())
@@ -952,14 +957,17 @@ unsafe fn red_sea_free_lst_build(cx: &Ctx, dv: *mut CDrv) -> Result<(), Throw> {
         while first < max_blk {
             let mut i = 0;
             while first + i < max_blk {
-                let bit = drv_fat_blk_set(cx, dv, first + i)?;
+                let bit = drv_fat_blk_set(cx, dv, first + i).inspect_err(|_| {
+                    // A partial scan is not a valid allocation queue.
+                    red_sea_free_free_lst(dv);
+                })?;
                 if bt((*dv).cur_fat_blk, bit) {
                     break;
                 }
                 i += 1;
             }
             if i != 0 {
-                free_lst_add(cx, dv, first, i)?;
+                free_lst_add(cx, dv, first, i).inspect_err(|_| red_sea_free_free_lst(dv))?;
             }
             first += i + 1;
         }
@@ -1199,12 +1207,7 @@ pub unsafe fn red_sea_cd(cx: &Ctx, name: &[u8], cur_dir_clus: i64) -> Result<boo
 
 /// `RedSeaFreeClus` (FileSysRedSea.HC:248): marks `cnt` blocks from `c` free. Not in the
 /// original: blocks outside the data area are an error.
-pub unsafe fn red_sea_free_clus(
-    cx: &Ctx,
-    dv: *mut CDrv,
-    mut c: i64,
-    cnt: i64,
-) -> Result<(), Throw> {
+pub unsafe fn red_sea_free_clus(cx: &Ctx, dv: *mut CDrv, c: i64, cnt: i64) -> Result<(), Throw> {
     // SAFETY: the drive is checked; the free list is well formed.
     unsafe {
         if c == 0 || (*drv_chk(dv)?).fs_type as i64 != FSt_REDSEA {
@@ -1219,11 +1222,22 @@ pub unsafe fn red_sea_free_clus(
         if (*dv).next_free.is_null() {
             red_sea_free_lst_build(cx, dv)?;
         }
+        // An empty-file insertion can reach DirGrow with an empty journal.
+        // Until the bitmap succeeds the directory still owns its entire run.
+        for block in c..end {
+            let bit = drv_fat_blk_set(cx, dv, block)?;
+            lbtr((*dv).cur_fat_blk, bit);
+            (*dv).fat_blk_dirty |= 1;
+        }
+        drv_fat_blk_clean(cx, dv)?;
         let head = (&raw mut (*dv).next_free).cast::<CFreeLst>();
         let mut tmpf = (*dv).next_free;
         loop {
             if tmpf == head {
-                free_lst_add(cx, dv, c, cnt)?;
+                if let Err(e) = free_lst_add(cx, dv, c, cnt) {
+                    red_sea_free_free_lst(dv);
+                    return Err(e);
+                }
                 break;
             }
             if (*tmpf).start + (*tmpf).size == c {
@@ -1237,13 +1251,71 @@ pub unsafe fn red_sea_free_clus(
             }
             tmpf = (*tmpf).next;
         }
-        while c < end {
-            let bit = drv_fat_blk_set(cx, dv, c)?;
-            lbtr((*dv).cur_fat_blk, bit);
-            (*dv).fat_blk_dirty |= 1;
-            c += 1;
-        }
-        drv_fat_blk_clean(cx, dv)
+        Ok(())
+    }
+}
+
+#[test]
+fn failed_bitmap_read_keeps_directory_owned() {
+    let mut disk = [[0u8; BLK]; 5];
+    disk[1][0] = 0b11; // bitmap and directory allocated, blocks 3 and 4 free
+    disk[2][..CDIR].copy_from_slice(&ent(RS_ATTR_DIR, b"dir", 2, BLK_SIZE, 0));
+    let original = disk[2];
+    let mut bytes = [0u8; BLK];
+    let mut bounds = [Bound::NONE; DRVS_NUM as usize];
+    // SAFETY: the C records contain only integers and pointers. All storage
+    // stays live, and the single adjacent node is neither allocated nor removed.
+    unsafe {
+        let mut drive: CDrv = core::mem::zeroed();
+        let mut device: CBlkDev = core::mem::zeroed();
+        let mut globals: CBlkDevGlbls = core::mem::zeroed();
+        let mut run: CFreeLst = core::mem::zeroed();
+        let dv = &raw mut drive;
+        let bd = &raw mut device;
+        globals.drvs = dv;
+        globals.let_to_drv[0] = dv;
+        bounds[0] = Bound {
+            bd,
+            start: 0,
+            end: 5,
+            read_only: false,
+        };
+        let cx = Ctx {
+            fs: null_mut(),
+            adam: null_mut(),
+            blkdev: &raw mut globals,
+            now: || 0,
+            bounds: &raw mut bounds,
+            hw: Some(|_, _, _, _, _| Err(Throw::BlkDev)),
+        };
+        (*bd).first_drv_let = b'A';
+        (*bd).bd_signature = BD_SIGNATURE_VAL as u32;
+        (*bd).flags = BDF_INITIALIZED as u32;
+        (*bd).max_blk = 4;
+        (*bd).r#type = BDT_ATA as u32;
+        (*dv).dv_signature = DRV_SIGNATURE_VAL as u32;
+        (*dv).bd = bd;
+        (*dv).size = 5;
+        (*dv).fs_type = FSt_REDSEA as u16;
+        (*dv).data_area = 1;
+        (*dv).fat1 = 1;
+        (*dv).cur_fat_blk = bytes.as_mut_ptr().cast();
+        (*dv).cur_fat_blk_num = -1;
+        let head = (&raw mut (*dv).next_free).cast::<CFreeLst>();
+        que_init(head);
+        run.start = 3;
+        run.size = 2;
+        que_ins(&raw mut run, head);
+        assert_eq!(red_sea_free_clus(&cx, dv, 2, 1), Err(Throw::BlkDev));
+        assert_eq!((run.start, run.size), (3, 2));
+        (*bd).r#type = BDT_RAM as u32;
+        (*bd).RAM_dsk = disk.as_mut_ptr().cast();
+        let block = red_sea_alloc_clus(&cx, dv, 1).unwrap();
+        assert_eq!(block, 3);
+        assert_eq!(blk_write(&cx, dv, [42; BLK].as_ptr(), block, 1), Ok(true));
+        assert_eq!(disk[1][0], 0b111);
+        assert_eq!(disk[2], original);
+        assert_eq!(disk[3], [42; BLK]);
     }
 }
 
@@ -1345,7 +1417,7 @@ impl Replacement {
 
     /// Mirror FreeClus (join the first neighbour only) and AllocClus (first
     /// smallest fit, consume from the front). Queue order matters on ties.
-    fn place(&self, runs: &mut Vec<WorkspaceRun>) -> bool {
+    fn place(&self, runs: &mut Vec<WorkspaceRun>) -> Option<WorkspaceRun> {
         if !self.old.is_empty() {
             if let Some(r) = runs
                 .iter_mut()
@@ -1358,175 +1430,347 @@ impl Replacement {
             }
         }
         if self.blocks == 0 {
-            return true;
+            return Some(0..0);
         }
-        let Some((i, r)) = runs
+        let (i, r) = runs
             .iter_mut()
             .enumerate()
             .filter(|(_, r)| r.end - r.start >= self.blocks)
-            .min_by_key(|(_, r)| r.end - r.start)
-        else {
-            return false;
-        };
+            .min_by_key(|(_, r)| r.end - r.start)?;
+        let first = r.start;
         r.start += self.blocks;
         if r.is_empty() {
             runs.remove(i);
         }
-        true
+        Some(first..first + self.blocks)
     }
 }
 
-/// One scan per distinct destination. A replacement creates a deleted
-/// slot before DirNew, so does not advance the terminator. Even reusing
-/// a hole grows the directory if the terminator is in the last slot.
-fn plan_directory<'a>(
-    buf: &[u8],
+fn delete_match(e: &[u8], mask: &[u8], flags: i64, directories: bool) -> bool {
+    let attr = ent_attr(e);
+    attr & RS_ATTR_DELETED == 0
+        && e[NAME] != b'.'
+        && (directories || attr & RS_ATTR_DIR == 0)
+        && files_find_match(ent_name(e), mask, flags)
+}
+
+/// Scratch copy of a destination or ancestor, never written to the device.
+/// A created or relocated directory is already charged in full by its allocation.
+struct WriteDir {
     clus: i64,
-    writes: impl Iterator<Item = (usize, &'a [u8])>,
-    plan: &mut [[Replacement; 2]],
-) -> Result<(), Throw> {
-    let mut slots = buf.len() / CDIR;
-    let mut used = entries(buf).count();
-    if used < 2 || used >= slots {
-        return Err(Throw::Drv);
-    }
-    let mut holes = entries(buf)
-        .filter(|e| ent_attr(e) & RS_ATTR_DELETED != 0)
-        .count();
-    for (i, name) in writes {
-        if let Some(e) = entries(buf)
-            .skip(2)
-            .find(|e| ent_attr(e) & RS_ATTR_DELETED == 0 && ent_name(e) == name)
-        {
-            let start = ent_i64(e, CLUS);
-            let n = blk_cnt(ent_i64(e, SIZE));
-            if ent_i64(e, SIZE) < 0 || n < 0 || (n > 0 && start <= 0) {
-                return Err(Throw::Drv);
-            }
-            plan[i][0].old = start..start.checked_add(n).ok_or(Throw::Drv)?;
-            holes += 1;
-        }
-        if used + 1 == slots {
-            let n = (slots / (BLK / CDIR)) as i64;
-            plan[i][1] = Replacement {
-                old: clus..clus.checked_add(n).ok_or(Throw::Drv)?,
-                blocks: n + 1,
-            };
-            slots += BLK / CDIR;
-        }
-        if holes == 0 {
-            used += 1;
-        } else {
-            holes -= 1;
-        }
-    }
-    Ok(())
+    buf: Vec<u8>,
+    allocation: Option<usize>,
 }
 
-/// Call 40 only. Return a journal bound, or refuse before the first deletion.
-/// # Safety
-/// The caller holds C locked from path validation through the final write.
-/// Paths are distinct validated absolute C paths, paired with their payloads.
-pub unsafe fn red_sea_write_plan(cx: &Ctx, files: &[crate::app::File<'_>]) -> Result<usize, Throw> {
-    let mut plan = alloc::vec![[Replacement::default(), Replacement::default()]; files.len()];
-    let split = |p: &[u8]| p.iter().rposition(|&b| b == b'/').unwrap_or(0);
-    // SAFETY: the drive and free list are checked and initialized by red_sea_free.
-    // Only owned copies are changed. No reference into the queue survives a disk call.
-    unsafe {
-        let (largest, _, sectors) = red_sea_free(cx, b'C')?;
-        let dv = let2drv(cx, b'C')?;
-        let mut creation = 0;
-        for (i, &(path, data)) in files.iter().enumerate() {
-            plan[i][0].blocks = data.len().div_ceil(BLK) as i64;
-            let dir = &path[2..split(path)];
-            if files[..i].iter().any(|(p, _)| &p[2..split(p)] == dir) {
-                continue;
-            }
-            let clus = name2dir_clus(cx, dv, dir)?;
-            if clus == 0 {
-                // Only the service root can be missing. FileWrite creates
-                // each missing component with one block. Its first existing
-                // ancestor may grow, as may Files on the sixth insertion.
-                let mut ancestor = dir;
-                let mut root = 0;
-                while root == 0 && !ancestor.is_empty() {
-                    creation += 1;
-                    ancestor = &ancestor[..split(ancestor)];
-                    root = name2dir_clus(cx, dv, ancestor)?;
-                }
-                let buf = dir_read(cx, dv, root)?;
-                if buf.is_empty() || entries(&buf).count() == buf.len() / CDIR {
-                    return Err(Throw::Drv);
-                }
-                if entries(&buf).count() + 1 == buf.len() / CDIR {
-                    creation += buf.len() / BLK + 1;
-                }
-                if files.len() > BLK / CDIR - 3 {
-                    creation += 2;
-                }
-                continue;
-            }
-            let buf = dir_read(cx, dv, clus)?;
-            let writes = files.iter().enumerate().filter_map(|(j, (p, _))| {
-                let at = split(p);
-                (&p[2..at] == dir).then_some((j, &p[at + 1..]))
-            });
-            plan_directory(&buf, clus, writes, &mut plan)?;
-        }
-        let end = (*dv).drv_offset.checked_add(sectors).ok_or(Throw::Drv)?;
-        if plan
-            .iter()
-            .flatten()
-            .any(|r| !r.old.is_empty() && (r.old.start <= (*dv).data_area || r.old.end > end))
+impl WriteDir {
+    fn checked(
+        clus: i64,
+        buf: Vec<u8>,
+        data: i64,
+        end: i64,
+        ranges: &mut WorkspaceRanges,
+    ) -> Result<Self, Throw> {
+        if buf.len() < BLK
+            || clus <= data
+            || ent_i64(&buf, CLUS) != clus
+            || ent_i64(&buf, SIZE) != buf.len() as i64
+            || ent_attr(&buf) & (RS_ATTR_DIR | RS_ATTR_DELETED) != RS_ATTR_DIR
+            || ent_name(&buf[CDIR..]) != b".."
+            || ent_attr(&buf[CDIR..]) & (RS_ATTR_DIR | RS_ATTR_DELETED) != RS_ATTR_DIR
+            || entries(&buf).count() < 2
         {
             return Err(Throw::Drv);
         }
-        let total = creation
-            + plan
-                .iter()
-                .flatten()
-                .map(|r| r.blocks as usize)
-                .sum::<usize>();
-        // A single run covering all requests suffices in any order: allocation
-        // only shortens its front, and releases never split it. On a fragmented
-        // disk try the actual queue before refusing a feasible growth.
-        if total > largest as usize {
-            if creation != 0 {
-                return Err(Throw::Drv);
-            }
-            let mut runs = Vec::new();
-            let head = (&raw mut (*dv).next_free).cast::<CFreeLst>();
-            let mut node = (*dv).next_free;
-            while node != head {
-                runs.try_reserve(1).map_err(|_| Throw::OutMem)?;
-                let start = (*node).start;
-                runs.push(start..start.checked_add((*node).size).ok_or(Throw::Drv)?);
-                node = (*node).next;
-            }
-            runs.try_reserve(2 * files.len())
-                .map_err(|_| Throw::OutMem)?;
-            if !plan.iter().flatten().all(|r| r.place(&mut runs)) {
-                return Err(Throw::Drv);
+        // Keep unrelated compatibility names and attributes. The shared
+        // scanner rejects duplicates, unterminated lists and aliased runs.
+        let scan =
+            workspace_slots(&buf, buf.len() / CDIR, data, end, Some(b""), &[]).ok_or(Throw::Drv)?;
+        if !ranges.directory(clus, &scan.entries) {
+            return Err(Throw::Drv);
+        }
+        Ok(Self {
+            clus,
+            buf,
+            allocation: None,
+        })
+    }
+
+    fn touch(&self, slot: usize, homes: &mut Vec<WorkspaceRun>) {
+        if self.allocation.is_none() {
+            let block = self.clus + (slot * CDIR / BLK) as i64;
+            homes.push(block..block + 1);
+        }
+    }
+
+    /// FileWrite deletes before insertion. DirGrow's parent update instead
+    /// stops at the existing directory entry, even after filling a hole.
+    fn insert(
+        &mut self,
+        name: &[u8],
+        directory: bool,
+        parent_update: bool,
+        plan: &mut WritePlan,
+    ) -> Result<bool, Throw> {
+        let mut hole = None;
+        let mut found = None;
+        let mut used = 0;
+        for (i, e) in entries(&self.buf).enumerate().skip(2) {
+            used = i + 1;
+            if ent_attr(e) & RS_ATTR_DELETED != 0 {
+                hole.get_or_insert(i);
+            } else if ent_name(e) == name || delete_match(e, name, 0, false) {
+                if found.is_some()
+                    || ent_name(e) != name
+                    || parent_update != (ent_attr(e) & RS_ATTR_DIR != 0)
+                    || !parent_update && (directory || !delete_match(e, name, 0, false))
+                {
+                    return Err(Throw::Drv);
+                }
+                found = Some(i);
             }
         }
-        // Deletion, a reused slot and the terminator can be distinct. A
-        // move also replaces an existing parent entry (at most two blocks).
-        // Bound bitmap traffic by the touched extents even on large drives.
-        let metadata = plan
-            .iter()
-            .map(|[_, growth]| if growth.blocks > 0 { 5 } else { 3 })
-            .sum::<usize>();
-        let bitmap = plan
-            .iter()
-            .flatten()
-            .map(Replacement::bitmap_writes)
-            .sum::<usize>();
-        // Implicit MkDir also writes the directory and parent links. The old
-        // directory freed on growth is shorter than its replacement.
-        Ok(total
-            + metadata
-            + 4 * creation
-            + (bitmap + 2 * creation).min((sectors as usize).div_ceil(BLK_BITS as usize)))
+        let used = used.max(2);
+        if parent_update && found.is_none() {
+            return Err(Throw::Drv);
+        }
+        let mut old = 0..0;
+        if let Some(i) = found {
+            self.touch(i, &mut plan.homes);
+            let e = &mut self.buf[i * CDIR..][..CDIR];
+            if !parent_update {
+                let start = ent_i64(e, CLUS);
+                old = start
+                    ..start
+                        .checked_add(blk_cnt(ent_i64(e, SIZE)))
+                        .ok_or(Throw::Drv)?;
+            }
+            e[1] |= (RS_ATTR_DELETED >> 8) as u8;
+        }
+        let at = hole.into_iter().chain(found).min().unwrap_or(used);
+        if at < used {
+            self.touch(at, &mut plan.homes);
+        }
+        let slot = &mut self.buf[at * CDIR..][..CDIR];
+        slot.copy_from_slice(&ent(
+            if directory { RS_ATTR_DIR } else { 0 },
+            name,
+            INVALID_CLUS,
+            0,
+            0,
+        ));
+        if parent_update {
+            return Ok(false);
+        }
+        plan.steps.last_mut().ok_or(Throw::Drv)?.old = old;
+        if (used + 1) * CDIR < self.buf.len() {
+            self.touch(used, &mut plan.homes);
+            return Ok(false);
+        }
+        let n = (self.buf.len() / BLK) as i64;
+        plan.steps.push(Replacement {
+            old: self.clus..self.clus + n,
+            blocks: n + 1,
+        });
+        if let Some(previous) = self.allocation {
+            plan.created_growth = Some((plan.steps.len() - 1, previous));
+        }
+        self.allocation = Some(plan.steps.len() - 1);
+        self.buf.try_reserve_exact(BLK).map_err(|_| Throw::OutMem)?;
+        self.buf.resize(self.buf.len() + BLK, 0);
+        Ok(true)
+    }
+}
+
+#[derive(Default)]
+struct WritePlan {
+    steps: Vec<Replacement>,
+    homes: Vec<WorkspaceRun>,
+    // Only a newly created Files can grow again within eight writes.
+    created_growth: Option<(usize, usize)>,
+    created: bool,
+}
+
+fn distinct_blocks(mut homes: Vec<WorkspaceRun>) -> usize {
+    homes.sort_unstable_by_key(|r| r.start);
+    let mut end = 0;
+    let mut count = 0;
+    for r in homes {
+        count += (r.end - r.start.max(end)).max(0) as usize;
+        end = end.max(r.end);
+    }
+    count
+}
+
+impl WritePlan {
+    fn insert(
+        &mut self,
+        dirs: &mut alloc::collections::BTreeMap<Vec<u8>, WriteDir>,
+        path: &[u8],
+        directory: bool,
+        blocks: i64,
+    ) -> Result<(), Throw> {
+        let at = path.iter().rposition(|&b| b == b'/').ok_or(Throw::Drv)?;
+        let dir = &path[..at];
+        self.steps.push(Replacement { old: 0..0, blocks });
+        if dirs
+            .get_mut(dir)
+            .ok_or(Throw::Drv)?
+            .insert(&path[at + 1..], directory, false, self)?
+        {
+            if let Some(i) = dir.iter().rposition(|&b| b == b'/') {
+                dirs.get_mut(&dir[..i]).ok_or(Throw::Drv)?.insert(
+                    &dir[i + 1..],
+                    true,
+                    true,
+                    self,
+                )?;
+            } else {
+                // Only implicit creation can grow the root.
+                self.homes.push(0..1);
+            }
+        }
+        Ok(())
+    }
+
+    fn simulate(
+        mut self,
+        mut runs: Vec<WorkspaceRun>,
+        data: i64,
+        fat: i64,
+    ) -> Result<usize, Throw> {
+        runs.try_reserve(self.steps.len())
+            .map_err(|_| Throw::OutMem)?;
+        let mut created = 0..0;
+        for (i, step) in self.steps.iter_mut().enumerate() {
+            if self.created_growth.is_some_and(|(growth, _)| i == growth) {
+                step.old = created.clone();
+            }
+            let new = step.place(&mut runs).ok_or(Throw::Drv)?;
+            if self.created_growth.is_some_and(|(_, first)| i == first) {
+                created = new.clone();
+            }
+            for r in [&step.old, &new] {
+                if !r.is_empty() {
+                    self.homes.push(
+                        fat + (r.start - data) / BLK_BITS..fat + (r.end - 1 - data) / BLK_BITS + 1,
+                    );
+                }
+            }
+            self.homes.push(new);
+        }
+        Ok(distinct_blocks(self.homes))
+    }
+}
+
+/// Call 40 only. A failed coarse reservation may retry with distinct home blocks.
+/// # Safety
+/// Hold C locked from validation through the last write. Paths are the
+/// distinct validated absolute C paths of one app::files request.
+pub unsafe fn red_sea_write_plan(
+    cx: &Ctx,
+    files: &[crate::app::File<'_>],
+    exact: bool,
+) -> Result<usize, Throw> {
+    let mut plan = WritePlan::default();
+    let mut dirs = alloc::collections::BTreeMap::<Vec<u8>, WriteDir>::new();
+    let mut ranges = WorkspaceRanges::default();
+    // SAFETY: red_sea_free checks C and initializes its queue. Only owned
+    // copies change. No pointer into the queue survives a disk call.
+    unsafe {
+        let (largest, _, sectors) = red_sea_free(cx, b'C')?;
+        let dv = let2drv(cx, b'C')?;
+        let data = (*dv).data_area;
+        let end = (*dv).drv_offset.checked_add(sectors).ok_or(Throw::Drv)?;
+        // Load ancestors before modelling any moves. Their directory entries
+        // claim each child run, including branches shared by several paths.
+        for &(path, _) in files {
+            let p = &path[2..];
+            for (at, _) in p.iter().enumerate().filter(|(_, b)| **b == b'/') {
+                let dir = &p[..at];
+                if dirs.contains_key(dir) {
+                    continue;
+                }
+                let (clus, expected) = if let Some(i) = dir.iter().rposition(|&b| b == b'/') {
+                    let parent = dirs.get(&dir[..i]).ok_or(Throw::Drv)?;
+                    let name = &dir[i + 1..];
+                    let entry = entries(&parent.buf)
+                        .skip(2)
+                        .find(|e| ent_attr(e) & RS_ATTR_DELETED == 0 && ent_name(e) == name);
+                    let Some(e) = entry else {
+                        if !matches!(dir, b"/Modern" | b"/Modern/Files") {
+                            return Err(Throw::Drv);
+                        }
+                        let allocation = plan.steps.len();
+                        plan.insert(&mut dirs, dir, true, 1)?;
+                        plan.created = true;
+                        let mut buf = zeroed(BLK)?;
+                        buf[..CDIR].copy_from_slice(&ent(RS_ATTR_DIR, name, 0, BLK_SIZE, 0));
+                        buf[CDIR..2 * CDIR].copy_from_slice(&ent(RS_ATTR_DIR, b"..", 0, 0, 0));
+                        dirs.insert(
+                            dir.to_vec(),
+                            WriteDir {
+                                clus: 0,
+                                buf,
+                                allocation: Some(allocation),
+                            },
+                        );
+                        continue;
+                    };
+                    if ent_attr(e) & RS_ATTR_DIR == 0 {
+                        return Err(Throw::Drv);
+                    }
+                    (ent_i64(e, CLUS), Some(ent_i64(e, SIZE)))
+                } else {
+                    ((*dv).root_clus, None)
+                };
+                let buf = dir_read(cx, dv, clus)?;
+                let stop = clus
+                    .checked_add((buf.len() / BLK) as i64)
+                    .ok_or(Throw::Drv)?;
+                if stop > end
+                    || expected.is_some_and(|size| size != buf.len() as i64)
+                    || expected.is_none() && !ranges.claim(clus..stop, 0, 0)
+                {
+                    return Err(Throw::Drv);
+                }
+                dirs.insert(
+                    dir.to_vec(),
+                    WriteDir::checked(clus, buf, data, end, &mut ranges)?,
+                );
+            }
+        }
+        for &(path, bytes) in files {
+            plan.insert(
+                &mut dirs,
+                &path[2..],
+                false,
+                bytes.len().div_ceil(BLK) as i64,
+            )?;
+        }
+        let total = plan.steps.iter().map(|r| r.blocks as usize).sum::<usize>();
+        if total > largest as usize && plan.created {
+            return Err(Throw::Drv);
+        }
+        // A single run suffices in any order. When the journal bound fits
+        // too, no queue copy or exact placement is needed.
+        if !exact && total <= largest as usize {
+            let bitmap = plan
+                .steps
+                .iter()
+                .map(Replacement::bitmap_writes)
+                .sum::<usize>();
+            return Ok(total + plan.homes.len() + bitmap);
+        }
+        let mut runs = Vec::new();
+        let head = (&raw mut (*dv).next_free).cast::<CFreeLst>();
+        let mut node = (*dv).next_free;
+        while node != head {
+            runs.try_reserve(1).map_err(|_| Throw::OutMem)?;
+            let start = (*node).start;
+            runs.push(start..start.checked_add((*node).size).ok_or(Throw::Drv)?);
+            node = (*node).next;
+        }
+        plan.simulate(runs, data, (*dv).fat1)
     }
 }
 
@@ -1541,40 +1785,74 @@ fn write_plan_best_fit_and_first_neighbour() {
         blocks: 2,
     };
     let mut runs = alloc::vec![50..52, 10..11, 12..13];
-    assert!(data.place(&mut runs));
-    assert!(!grow.place(&mut runs)); // three singles, no pair
+    assert_eq!(data.place(&mut runs), Some(50..52));
+    assert!(grow.place(&mut runs).is_none()); // three singles, no pair
     let mut runs = alloc::vec![29..30, 10..12, 31..32];
-    assert!(data.place(&mut runs));
-    assert!(grow.place(&mut runs));
+    assert_eq!(data.place(&mut runs), Some(10..12));
+    assert_eq!(grow.place(&mut runs), Some(29..31));
     assert_eq!(runs, [31..32]); // never joins both neighbours
     let mut runs = alloc::vec![29..31, 10..12, 15..18];
-    assert!(data.place(&mut runs));
+    assert_eq!(data.place(&mut runs), Some(29..31));
     assert_eq!(runs, [10..12, 15..18]);
     assert_eq!(data.bitmap_writes(), 2);
 }
 
-#[test]
-fn write_plan_tracks_slots_in_request_order() {
-    let mut buf = [0; BLK];
-    for (i, slot) in buf.chunks_exact_mut(CDIR).take(6).enumerate() {
+#[cfg(test)]
+fn write_fixture() -> Vec<u8> {
+    let mut buf = alloc::vec![0; BLK];
+    buf[..CDIR].copy_from_slice(&ent(RS_ATTR_DIR, b"dir", 40, BLK_SIZE, 0));
+    buf[CDIR..2 * CDIR].copy_from_slice(&ent(RS_ATTR_DIR, b"..", 20, 0, 0));
+    for (i, slot) in buf.chunks_exact_mut(CDIR).take(6).enumerate().skip(2) {
         slot.copy_from_slice(&ent(0, &[b'a' + i as u8], 100 + i as i64, 1, 0));
     }
+    buf
+}
+
+#[test]
+fn write_plan_tracks_slots_in_request_order() {
+    let mut buf = write_fixture();
     let scan = |buf: &[u8]| {
-        let mut plan = alloc::vec![[Replacement::default(), Replacement::default()]; 3];
-        let writes = [b"c".as_slice(), b"x", b"y"].into_iter().enumerate();
-        assert!(plan_directory(buf, 40, writes, &mut plan).is_ok());
-        plan
+        let mut dir =
+            WriteDir::checked(40, buf.to_vec(), 10, 500, &mut WorkspaceRanges::default()).unwrap();
+        let mut plan = WritePlan::default();
+        let grows = [b"c", b"x", b"y"].map(|name| {
+            plan.steps.push(Replacement::default());
+            dir.insert(name, false, false, &mut plan).unwrap()
+        });
+        assert_eq!(plan.steps[0].old, 102..103);
+        grows
     };
-    let plan = scan(&buf);
-    assert_eq!(plan[0][0].old, 102..103);
-    assert_eq!(
-        plan.iter().map(|pair| pair[1].blocks).collect::<Vec<_>>(),
-        [0, 0, 2]
-    );
+    assert_eq!(scan(&buf), [false, false, true]);
     buf[4 * CDIR + 1] |= (RS_ATTR_DELETED >> 8) as u8;
-    assert!(scan(&buf).iter().all(|pair| pair[1].blocks == 0));
+    assert_eq!(scan(&buf), [false; 3]);
     buf[6 * CDIR..7 * CDIR].copy_from_slice(&ent(0, b"g", 106, 1, 0));
-    assert_eq!(scan(&buf)[0][1].blocks, 2);
+    assert_eq!(scan(&buf), [true, false, false]);
+}
+
+#[test]
+fn write_plan_rejects_ambiguous_ownership_before_admission() {
+    let check = |buf| {
+        let mut ranges = WorkspaceRanges::default();
+        assert!(ranges.claim(40..41, 20, 0));
+        assert!(ranges.claim(60..62, 20, 1));
+        WriteDir::checked(40, buf, 10, 500, &mut ranges)
+    };
+    let mut dir = check(write_fixture()).unwrap();
+    let mut plan = WritePlan::default();
+    plan.steps.push(Replacement {
+        old: 0..0,
+        blocks: 77,
+    });
+    assert_eq!(dir.insert(b"c", false, false, &mut plan), Ok(false));
+    assert_eq!(plan.simulate(alloc::vec![200..300], 10, 1), Ok(79));
+    for (name, start) in [(b"c", 110), (b"x", 102), (b"x", 40), (b"x", 61)] {
+        let mut buf = write_fixture();
+        buf[6 * CDIR..7 * CDIR].copy_from_slice(&ent(0, name, start, 1, 0));
+        assert!(matches!(check(buf), Err(Throw::Drv)));
+    }
+    let mut buf = write_fixture();
+    buf[6 * CDIR..7 * CDIR].copy_from_slice(&ent(RS_ATTR_DELETED, b"c", 102, 1, 0));
+    assert!(check(buf).is_ok());
 }
 
 /// `RedSeaDirNew` (FileSysRedSea.HC:350): writes `tmpde` into the directory `cur_dir`,
@@ -1701,11 +1979,7 @@ pub unsafe fn red_sea_files_del(
             if e[NAME] == 0 {
                 break;
             }
-            if attr & RS_ATTR_DELETED == 0
-                && e[NAME] != b'.'
-                && (del_dir || attr & RS_ATTR_DIR == 0)
-                && files_find_match(ent_name(e), files_find_mask, fuf_flags)
-            {
+            if delete_match(e, files_find_mask, fuf_flags, del_dir) {
                 if attr & RS_ATTR_DIR == 0 {
                     res += 1;
                 }
