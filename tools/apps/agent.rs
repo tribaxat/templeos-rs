@@ -778,7 +778,7 @@ fn converse(
                 }
                 model::Event::End(reason) => {
                     let _ = c.close();
-                    if input.borrow_mut().cancel() {
+                    if cfg.responses && input.borrow_mut().cancel() {
                         return Err(model::Error::Cancelled);
                     }
                     if cfg.responses {
@@ -795,6 +795,9 @@ fn converse(
                             if !matches!(agent::parse_reply(&text), Ok(r) if r.call.is_some()) {
                                 return Err(model::Error::Protocol("workspace arguments"));
                             }
+                        }
+                        if key.redact(&text) != text {
+                            return Err(model::Error::Protocol("credential in reply"));
                         }
                     }
                     return model::finished(&reason).map(|()| text);

@@ -197,10 +197,15 @@ cargo test -p tls --test model_live -- --ignored
 # --scrub KEY deletes the fixture key's copies under target/runs (never pass a real key on a command line).
 py -I tools/scripts/model_server.py --selftest
 py -I tools/scripts/test_ad14_model.py
+# Run just the installed Responses portion with a disposable dummy and local TLS fixture.
+py -I tools/scripts/test_ad14_model.py --responses
 # Billed, only with the user's approval: one live turn from installed QEMU, no host service, the key read from
 # KEYFILE (outside the repository), max_tokens 256; afterwards every run copy of the key is deleted and checked
 # gone; the reply is redacted in live.log.
 py -I tools/scripts/test_ad14_model.py --live KEYFILE claude-haiku-5-5
+# Separate OpenAI API billing. Only after scoped approval, with an external key file.
+# One text-only turn on gpt-4.1-nano, max_output_tokens 256. Same cleanup and redaction.
+py -I tools/scripts/test_ad14_model.py --openai --live KEYFILE
 # AD14 Codex bridge (#540). These checks use no subscription. The last boots the normal agent in WHPX.
 # Set $cli to the absolute path of the native Codex 0.177.3 executable, not a shell wrapper.
 py -I tools/scripts/test_ad14_codex.py --host

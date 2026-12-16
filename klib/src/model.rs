@@ -221,7 +221,7 @@ pub mod openai {
         result: Option<(&Call, &str)>,
         tools: bool,
     ) -> Result<Vec<u8>, Error> {
-        if host != HOST && !(host == "tls.test") {
+        if host != HOST && !(host == "tls.test" && req.model == "openai-fixture") {
             return Err(Error::Invalid("OpenAI host"));
         }
         if req.messages.is_empty() || req.max_tokens == 0 {
@@ -276,7 +276,13 @@ pub mod openai {
             alloc::format!("POST /v1/responses HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer ")
                 .into_bytes();
         out.extend_from_slice(&key.0);
-        out.extend_from_slice(alloc::format!("\r\nContent-Type: application/json\r\nAccept: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes());
+        let headers = alloc::format!(
+            "\r\nContent-Type: application/json\r\nAccept: text/event-stream\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        out.extend_from_slice(headers.as_bytes());
+        out.extend_from_slice(body.as_bytes());
         Ok(out)
     }
 
@@ -295,6 +301,7 @@ pub mod openai {
     #[derive(Debug, Default)]
     pub(super) struct Stream {
         seq: u32,
+        first: u32,
         response: String,
         item: String,
         phase: Phase,
@@ -342,7 +349,11 @@ pub mod openai {
             let v = json::unique(data).ok_or(BAD)?;
             let kind = field(&v, "type")?;
             require(!self.completed && self.seq < 65536)?;
-            number(&v, "sequence_number", self.seq)?;
+            // The reference examples start at 1. A zero-based stream is also valid.
+            if self.seq == 0 && v.get("sequence_number") == Some(&Value::Num(Some(1))) {
+                self.first = 1;
+            }
+            number(&v, "sequence_number", self.seq + self.first)?;
             self.seq += 1;
             if let Some(r) = v.get("response_id") {
                 require(r.str() == Some(&self.response))?
@@ -350,7 +361,7 @@ pub mod openai {
             if kind == "error"
                 && matches!(
                     field(&v, "code")?,
-                    "rate_limit_exceeded" | "rate_limit_error"
+                    "rate_limit_exceeded" | "rate_limit_error" | "slow_down"
                 )
             {
                 return Err(Error::RateLimited {
@@ -782,6 +793,9 @@ pub mod anthropic {
                     stream =
                         value.len() >= 17 && value[..17].eq_ignore_ascii_case(b"text/event-stream");
                 }
+            }
+            if self.responses.is_some() && body != Body::Close && length.is_some() {
+                return Err(Error::Protocol("ambiguous framing"));
             }
             if let (Body::Close, Some(n)) = (body, length) {
                 body = Body::Length(n);
@@ -1340,7 +1354,41 @@ mod tests {
             assert_eq!(r.next().is_some(), complete);
         };
         check(&good, true);
+        let mut cut = Response::responses();
+        let wire = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{good}",
+            good.len() + 1
+        );
+        assert_eq!(cut.feed(wire.as_bytes()), Ok(()));
+        assert_eq!(cut.finish(), Err(Error::Disconnected));
+        assert!(cut.call().is_none() && cut.next().is_none());
+        let mut limited = Response::responses();
+        let wire = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n{}data: {{\"type\":\"error\",\"code\":\"slow_down\",\"sequence_number\":6}}\n\n",
+            good.split("data: {\"type\":\"response.completed")
+                .next()
+                .unwrap_or_default()
+        );
+        assert_eq!(
+            limited.feed(wire.as_bytes()),
+            Err(Error::RateLimited {
+                retry_after_seconds: None
+            })
+        );
+        assert!(limited.call().is_none() && limited.next().is_none());
         for bad in [
+            format!(
+                "data: {}\n\ndata: {{\"type\":\"response.completed\",\"sequence_number\":1,\"response\":{{\"id\":\"r\",\"status\":\"completed\",\"output\":[]}}}}\n\n",
+                events[0]
+            ),
+            good.replace("response.completed", "response.refusal.done"),
+            good.replace(r#"\"command\":"#, r#"\"command\":\"bad\",\"command\":"#),
+            good.replace(
+                &events[6],
+                &events[1]
+                    .replace("number\":1", "number\":6")
+                    .replace("index\":0", "index\":1"),
+            ),
             good.replace("number\":3", "number\":2"),
             good.replacen("list", "lost", 1),
             good.replace("arguments.delta", "unknown"),

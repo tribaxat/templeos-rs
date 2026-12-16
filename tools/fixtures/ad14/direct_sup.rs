@@ -166,6 +166,28 @@ fn main() -> u32 {
             hosts(&format!("tls.test 10.0.2.2:{silent}"));
             task("Timeout", "Direct timeout.");
         }
+        [b"responses", port] => {
+            hosts(&format!("tls.test 10.0.2.2:{}", txt(port)));
+            put(b"Agent.CFG", b"model dns 443 tls.test openai-fixture\ntokens 256\n");
+            task("Round", "Round");
+            task("Replay", "Replay");
+            task("Broken", "Broken");
+            task("Rate", "Rate");
+            task("Late", "Late");
+            task("Cut", "Cut");
+            task("Plain", "Plain");
+            session("Cancel", &[
+                ("work waiting no task yet", Act::Send("Cancel")),
+                ("exchange 1 inference", Act::Later(3, "cancel")),
+                ("work cancelled", Act::Send("retry")),
+                ("work ", Act::Send("quit")),
+            ]);
+            put(b"Agent.CFG", b"model dns 443 tls.test openai-fixture text-only\ntokens 256\n");
+            task("Live", "Answer in one short sentence: what is TempleOS?");
+        }
+        [b"openai"] => {
+            task("Live", "Answer in one short sentence: what is TempleOS?");
+        }
         [b"live", model] => {
             let line = format!("model dns 443 api.anthropic.com {}\ntokens 256\nthinking off\n", txt(model));
             if !put(b"Agent.CFG", line.as_bytes()) {

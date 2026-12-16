@@ -1,6 +1,6 @@
-# AD14: the model contract, the Anthropic adapter and credentials
+# AD14: the model contract, provider adapters and credentials
 
-This document describes the model service of the modern profile ([issue #56](https://github.com/AMisljenovic/templeos-rs/issues/56)): the provider-neutral contract of a request and its streamed response, cancellation and errors, the one adapter (Anthropic's Messages API), how a credential is held, and how they are tested. The design decision is I79 in section 10 of [RustPort-Plan.md](RustPort-Plan.md). The TLS client and the TCP service under it are [AD13-TLS.md](AD13-TLS.md).
+This document describes the model service of the modern profile ([issue #56](https://github.com/AMisljenovic/templeos-rs/issues/56)): the provider-neutral contract of a request and its streamed response, cancellation and errors, the Anthropic Messages and OpenAI Responses adapters, how a credential is held, and how they are tested. The design decision is I79 in section 10 of [RustPort-Plan.md](RustPort-Plan.md). The TLS client and the TCP service under it are [AD13-TLS.md](AD13-TLS.md).
 
 ## Status
 
@@ -41,6 +41,16 @@ Deadlines also belong to the caller. The decoder never waits, and call 6 `recv` 
 4. Each event's data is a JSON object whose `type` selects the event, read by the in-house reader `klib::model::json` (RFC 8259; nesting at most 32; strings with escapes and surrogate pairs checked; numbers checked and dropped). Text comes from `text_delta` deltas and from a text block's initial text; thinking blocks, signatures and tool input deltas are skipped; `message_delta` gives the stop reason and `message_stop` ends the response. Unknown event types are ignored, as the documentation asks of clients, and `error` becomes `Failed`.
 
 `Response::finish` is called when the connection ended cleanly. It returns `Ok` only after `message_stop`; an error body read up to the end of the connection becomes `Refused` there.
+
+## OpenAI Responses
+
+AD34.2 uses [Responses streaming events](https://developers.openai.com/api/reference/resources/responses/streaming-events/) and [function calls](https://developers.openai.com/api/docs/guides/function-calling/). The installed agent posts to `/v1/responses` with Bearer authentication after the same verified handshake as Messages. Each exchange resolves the host again. The request sets `store: false`, disables parallel calls and uses the [agent's token limit](AD15-Agent.md#starting-the-agent). This adapter targets non-reasoning text models such as [GPT-4.1 nano](https://developers.openai.com/api/docs/models/gpt-4.1-nano/).
+
+`Response::responses()` uses the existing HTTP and SSE reader. It checks consecutive sequence numbers, response and item IDs, output and content indices and the order of part, argument and item completions. It accepts one assistant text part and an optional `workspace` call, or the call alone. Text streams as `Event::Text`. The agent buffers it until success. Argument deltas must reconstruct the complete JSON object with one string field `command`. Both text and argument buffers have a 32 KiB limit, IDs have a 256-byte limit and the exchange accepts at most 65,536 events. The assembled AD15 reply must also fit 32 KiB.
+
+Only matching completed output and a complete HTTP body expose `call()` and `End("end_turn")`. Unknown events, duplicate keys, missing or late fragments, empty output, refusals and interruptions fail closed. A cancel discards the pending exchange. HTTP 429 reports `RateLimited` with [Retry-After seconds](https://developers.openai.com/api/docs/guides/rate-limits/) when present. There is no automatic retry.
+
+`--responses` exercises the installed agent against a local TLS endpoint, including a fragmented call, its result, a replay, malformed and late data, 429, interruption, text impersonating a tool and cancellation followed by retry. The final session uses a disposable dummy with the text-only profile and checks cleanup. The [billed command](Commands.md#ad13-and-ad14-tls-network-model-bridge-and-remote-build) uses guest DNS and Mozilla roots with no host fixture. It requires separate approval. ChatGPT sign-in is outside this path.
 
 ## Credentials
 
