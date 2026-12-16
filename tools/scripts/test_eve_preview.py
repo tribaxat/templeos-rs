@@ -48,6 +48,10 @@ ORDER = STOCK + ['seed', SLOT] + AD20[:3] + ['arm-b'] + AD20[3:] + ['colour', 'd
 APPS = sorted(set('Agent AgentPanel App Find build wasi Probe Spin'.split() +
                   ' '.join(dist.DESKTOP.values()).split()) - {'Tasks'})
 CHAIN = OUT / 'chain.json'
+# The accepted #641 recording predates explicit retry. Only its verified
+# --check pin and original source revision may replay the earlier sequence.
+PRE_GUI58 = ('9031ad28c1ae955f9c81ecdb7599a7afc499b896',
+             '2f3a2f5f68b3bf4aaa13175db5895d2be8044449a6c4ad3c214e3611ad28bd31')
 RUNS = Path(ad.run_kernel.RUNS)
 SIZE = 512 << 20
 BLANK = '9acca8e8c22201155389f65abbf6bc9723edc7384ead80503839f49dcc56d767'
@@ -224,7 +228,7 @@ def qemu(stage, run):
                    '-no-reboot', '-device', 'isa-debug-exit,iobase=0xf4,iosize=0x04']
 
 
-def keys_for(stage):
+def keys_for(stage, *, historical_refusal=False):
     if stage in SEEDS + TRIAL:
         return None
     if stage in GUI:
@@ -239,12 +243,13 @@ def keys_for(stage):
                 + WAIT('proc 4: Installed. Remove live media and reboot.'), eve,
                 WAIT('select: any key opens the menu') + ' ' + WAIT('select: menu: [r] Restart') + 'c' + adam
                 ][STOCK.index(stage)] + capture(stage) + '\x02quit\n'
+    retry = '' if historical_refusal else W(P + 'work waiting request refused') + 'retry\n' + W(P + 'request retry')
     stages = {
         'refusal': panel + '\x01' + key('ctrl-i') + W('panel session state') + '\x01'
                    + key('ctrl-i') + W('panel session state') + 'previous Missing\n' + W('panel previous failed')
                    + 'restore Missing\n' + W('panel source restore failed')
                    + 'new Check\n' + W(P + 'work waiting no task yet') + REFUSE + '\n' + W('panel confirm? Check') + '\x01n'
-                   + W(P + 'result 1 refused') + W('panel confirm? Check') + key('ctrl-c')
+                   + W(P + 'result 1 refused') + retry + W('panel confirm? Check') + key('ctrl-c')
                    + W(P + 'work cancelled') + close,
         'create': new('Find') + ad.CREATE + '\n' + confirm('Find') + launch_yes('Find') + done + '\x01' + ad.shot('created')
                   + close + launcher(2, 'Find') + panel + 'new Find\n' + W('panel Create failed')
@@ -343,7 +348,7 @@ def seed_tree(run, expected=None):
     return identities
 
 
-def check_prepared(record, stage, run, data):
+def check_prepared(record, stage, run, data, *, historical_refusal=False):
     rk = ad.run_kernel
     tree = seed_tree(run) if stage in SEEDS else None
     src, build = data['source'], data['build']
@@ -369,7 +374,7 @@ def check_prepared(record, stage, run, data):
                 and script.read_bytes() == b'\x01Test\n' + local(test).read_bytes(), 'wrong seed')
     else:
         require('test' not in data, 'unexpected test program')
-    require(data['keys'] == keys_for(stage), 'wrong input sequence')
+    require(data['keys'] == keys_for(stage, historical_refusal=historical_refusal), 'wrong input sequence')
     ready = ['select', 0] if stage in STOCK else ['prompt', 2] if stage in SEEDS else ['proc 1: ready session', 1]
     timeout = 120 if stage in TRIAL else 450 if stage in AD20 else 180
     require(data['ready'] == ready and data['timeout'] == timeout
@@ -378,8 +383,8 @@ def check_prepared(record, stage, run, data):
     return tree
 
 
-def check_manifest(record, stage, run, data):
-    check_prepared(record, stage, run, data)
+def check_manifest(record, stage, run, data, *, historical_refusal=False):
+    check_prepared(record, stage, run, data, historical_refusal=historical_refusal)
     result, keys = data['result'], data['keys']
     serial = local(run / 'serial.log')
     require(result['keys_typed'] is (keys is not None)
@@ -405,13 +410,14 @@ def host_events(stage, events):
         for (mode, note), prefix in zip(events, expected)), 'missing host exchanges')
 
 
-def outcome(record, row, log):
+def outcome(record, row, log, *, historical_refusal=False):
     stage = row['stage']
     lines = log.splitlines()
     # Recheck the serial synchronization points even when a manifest says
     # every key completed. QEMU waits for line prefixes in order.
     remaining = '\n' + log
-    for token in re.findall(r'\x05([^\n]*)\n', keys_for(stage) or ''):
+    keys = keys_for(stage, historical_refusal=historical_refusal)
+    for token in re.findall(r'\x05([^\n]*)\n', keys or ''):
         _, found, remaining = remaining.partition('\n' + token)
         require(found, f'{stage}: missing wait {token}')
     compat = stage in SEEDS + ['stock-live-adam', 'stock-alternate']
@@ -455,7 +461,7 @@ def outcome(record, row, log):
         # The release judge reads the rollback record. Replay the verified record
         # from this boot even after the desktop payload replaces slot A.
         with patch.object(ad.ad19, 'state', return_value=(state, None, [True, True])):
-            x.judge(stage, log)
+            x.judge(stage, log, historical_refusal=historical_refusal)
         if stage != 'refusal':
             require('Build location: Local - rustc.wasm and wild.wasm' in log, 'missing compiler')
         return
@@ -580,7 +586,11 @@ def check_state(row, previous):
     require(state == expected and slots == expected_slots, f'{stage}: incorrect slot or boot state')
 
 
-def check_row(record, row, previous):
+def historical_refusal(stage, revision, pinned):
+    return stage == 'refusal' and (revision, pinned) == PRE_GUI58
+
+
+def check_row(record, row, previous, *, pinned=None):
     stage = row['stage']
     fields = {'stage', 'before', 'after', 'files', 'written' if stage in WRITES else 'run'}
     if stage not in STOCK[:2]:
@@ -598,9 +608,10 @@ def check_row(record, row, previous):
         check_state(row, previous)
     if run:
         data = json.loads((run / 'run.json').read_bytes())
-        check_manifest(record, stage, run, data)
+        historical = historical_refusal(stage, record['revision'], pinned)
+        check_manifest(record, stage, run, data, historical_refusal=historical)
         log = (run / 'serial.log').read_text(encoding='latin-1')
-        outcome(record, row, log)
+        outcome(record, row, log, historical_refusal=historical)
         for path in screens(stage):
             w, h, px = ppm(path)
             require((w, h) == (1280, 800) and 'screendump ' + path.as_posix() + '\n' in data['keys'],
@@ -625,7 +636,7 @@ def verify(record, pinned=None):
     require(record['inputs'] == inputs(), 'changed release or SDK inputs')
     previous = None
     for row in record['steps']:
-        check_row(record, row, previous)
+        check_row(record, row, previous, pinned=pinned)
         previous = row
     check_disk(record, digest)
     if previous and 'state' in previous:
@@ -905,7 +916,66 @@ def seed_tree_controls(root):
     reject(seed_tree, run)
 
 
+def refusal_controls():
+    counts = 'free frames 10 heap 20 files 0 handles 0 channels 0 queued 0'
+    confirm_check = 'panel confirm? Check'
+    retry = P + 'request retry'
+    second = P + 'exchange 2 inference remote model fixture-model'
+    lines = [
+        'select: starting slot A', 'modern: session supervisor /Modern/Session.ELF',
+        'modern counts session: ' + counts, 'proc 1 start: image 0, 46 frames of 4096', 'shell launch AgentPanel',
+        *[f'app install: {name} version 1' for name in ('Agent', 'AgentPanel', 'wasi', 'build')],
+        'proc 2 start: image 2, 214 frames of 4096',
+        'sup started AgentPanel', 'panel session state 1 ms 10', 'panel session state 1 ms 12',
+        'panel previous failed', 'panel source restore failed', 'proc 3 start: an installed app, 20 frames of 4096',
+        P + 'exchange 1 inference remote model fixture-model', P + 'tool 1 install location supervisor',
+        P + 'install? Check 1 100', confirm_check, 'panel refused Check', P + 'result 1 refused',
+        P + 'work waiting request refused', retry, second, P + 'tool 2 install location supervisor',
+        P + 'install? Check 2 101', confirm_check, 'panel cancel', P + 'result 2 cancelled',
+        P + 'work cancelled', 'sup AgentPanel exit 0', 'modern counts idle: ' + counts,
+        'win counts idle: windows 0 pixels 0',
+    ]
+    log = '\n'.join(lines)
+    x.judge('refusal', log)
+    # Settings can start from a fixed image without an installed-child event.
+    reject(x.judge, 'refusal', log + '\nproc 4 start: image 5, 137 frames of 4096')
+    reject(x.judge, 'refusal', log.replace('proc 2 start: image 2', 'proc 2 start: image 5'))
+    reject(x.judge, 'refusal', log.replace('proc 3 start:', 'proc 4 start:'))
+    reject(x.judge, 'refusal', log.replace('proc 1 start: image 0, 46 frames of 4096\n', ''))
+    reordered = lines.copy()
+    _, panel_start, agent_start = [i for i, event in enumerate(lines) if event.startswith('proc ')]
+    reordered[panel_start], reordered[agent_start] = reordered[agent_start], reordered[panel_start]
+    reject(x.judge, 'refusal', '\n'.join(reordered))
+    for i, event in enumerate(lines):
+        if event == confirm_check:
+            wrong = lines.copy()
+            wrong[i] = 'proc 1: ' + confirm_check + 'Other'
+            reject(x.judge, 'refusal', '\n'.join(wrong))
+    for extra in ('app install: Check version 1', 'proc 1: launch Check', 'sup started Check', 'sup launch Check',
+                  'proc 4 start: an installed app, 20 frames of 4096', 'shell launch Check', 'app launch: Check'):
+        reject(x.judge, 'refusal', log + '\n' + extra)
+    # Keep two confirmations but move the first one past the refusal.
+    moved = log.replace(confirm_check + '\n', '', 1).replace(retry, confirm_check + '\n' + retry)
+    reject(x.judge, 'refusal', moved)
+    for extra in (second, retry, confirm_check, P + 'tool 3 install location supervisor',
+                  P + 'exchange 3 inference remote model fixture-model'):
+        reject(x.judge, 'refusal', log.replace(retry, extra + '\n' + retry))
+    reject(x.judge, 'refusal', log.replace(retry + '\n' + second, second + '\n' + retry))
+    reject(x.judge, 'refusal', log.replace(P + 'work waiting request refused\n', ''))
+    reject(x.judge, 'refusal', log.replace(P + 'result 2 cancelled', P + 'result 2 failed'))
+    reject(x.judge, 'refusal', log.replace(confirm_check + '\npanel cancel', 'panel cancel\n' + confirm_check))
+
+
 def controls():
+    refusal_controls()
+    revision, pin = PRE_GUI58
+    require(historical_refusal('refusal', revision, pin), 'missing historical refusal replay')
+    for rev, digest in [(revision, None), (revision, '0' * 64), ('0' * 40, pin)]:
+        require(not historical_refusal('refusal', rev, digest), 'unapproved historical refusal')
+    retry = W(P + 'work waiting request refused') + 'retry\n' + W(P + 'request retry')
+    current = keys_for('refusal')
+    require(current.count(retry) == 1 and current.replace(retry, '') == keys_for('refusal', historical_refusal=True),
+            'unexpected refusal sequence')
     with tempfile.TemporaryDirectory(dir='target') as tmp:
         root = Path(tmp).relative_to(ROOT) if Path(tmp).is_absolute() else Path(tmp)
         seed_tree_controls(root)
@@ -1003,6 +1073,12 @@ def handoff_control(record, row):
 def evidence_controls(record):
     from copy import deepcopy
     rows = {s['stage']: s for s in record['steps']}
+    refusal = (run_dir(rows['refusal']['run']) / 'serial.log').read_text(encoding='latin-1')
+    # A pre-GUI58 automatic retry must never satisfy the default release judge.
+    automatic = '\n'.join(line for line in refusal.splitlines()
+                          if not line.startswith(('proc 1: ' + P + 'work waiting request refused',
+                                                  'proc 1: ' + P + 'request retry')))
+    reject(x.judge, 'refusal', automatic)
     row = rows['create']
     run = run_dir(row['run'])
     data = json.loads((run / 'run.json').read_bytes())

@@ -19,10 +19,11 @@ Usage: py -I tools/scripts/test_ad15_ui.py
    twice and types into the desktop through the QEMU monitor, each step after the log line it
    waits for (run_kernel's byte 0x05):
    first boot: the supervisor answers an install of Demo before anything is built there, and
-   `RBuild check` refuses it (no Build.SIG); Alt+P, Left, Enter (the panel's `Agent` button), the project `Demo`, the prompt;
+   `RBuild check` refuses it (no Build.SIG). Open Agent and refuse an install in Check.
+   Refuse again, then approve a fresh retry. The unsigned install fails and the model disconnects.
    the model lists the workspace (a file name that is an instruction), writes main.rs (the diff),
    builds it remotely and asks for the install; the user cancels at the confirmation (Ctrl+C),
-   types `continue`, and confirms the second request with `y`; the supervisor checks the build
+   types `resume` and confirms the second request with `y`. The supervisor checks the build
    and installs it; the model tests App, runs `App inject` (its output plants an install request,
    its answer and a tool call), launches App and claims completion; Ctrl+Q.
    local boot (T7, #324), with the SDK image attached as NVMe namespace 2: the supervisor installs
@@ -31,7 +32,7 @@ Usage: py -I tools/scripts/test_ad15_ui.py
    with `build`, location `local`; the user cancels the first build (Ctrl+C), types `continue`,
    and the second build succeeds, `Build location: Local` in the panel's Build line (screen dump
    target/ad15ui/panel-build-local.ppm); Ctrl+Q. Without target/sdk/sdk.img this boot is not run.
-   second boot: the panel resumes `Demo` with its records, Ctrl+Q; the supervisor removes
+   second boot: reopen Check and Demo, switch between raw details and history, Ctrl+Q. The supervisor removes
    Model.KEY; the panel again: the model is unavailable, a prompt stops as incomplete; the
    launcher (Alt+Space) still starts the installed App; Ctrl+Q.
    real boot (#464), with the SDK image too: a fresh drive whose supervisor phase `real` makes the
@@ -86,16 +87,16 @@ import test_ad6_memory as ad6  # noqa: E402
 from test_display import BORDER, PANEL, TITLE, placed, ppm  # noqa: E402
 
 ROOT = ad15.ROOT
-OUT = os.path.join(ROOT, 'target', 'ad15ui')
-DISK = 'target/ad15ui/disk.img'
+SCALE = 2 if __name__ == '__main__' and sys.argv[1:] == ['--scale', '2'] else 1
+SIZE = (1920, 1080) if SCALE == 2 else (1280, 800)
+OUT = os.path.join(ROOT, 'target', 'ad15ui' if SCALE == 1 else 'ad15ui-2')
+DISK = os.path.relpath(os.path.join(OUT, 'disk.img'), ROOT).replace(os.sep, '/')
 ad15.OUT, ad15.DISK = OUT, DISK
 SDK = os.path.join('target', 'sdk', 'sdk.img')
 ad15.DRIVE = f' -drive file={DISK},format=raw,if=none,id=nv0 -device nvme,serial=ad15u0,drive=nv0'
 PROMPT = 'Build App'
 FOCUS = b'\x5b\x9b\xff'   # klib::ui FOCUS
-# The panel is the first window, 560x360, centred on the firmware's 1280x800 at scale 1
-# (test_display.placed).
-CONTENT = tuple(v + d for v, d in zip(placed((1280, 800), 1, 560, 360), (BORDER, TITLE)))
+CONTENT = tuple(v + d for v, d in zip(placed(SIZE, SCALE, 560, 360), (BORDER, TITLE)))
 
 MAIN_RS = r'''#![no_std]
 #![no_main]
@@ -156,7 +157,11 @@ def script(req):
     seen = re.findall(r'@result (\d+) (\S+)[^\n]*\nstatus (\S+)', msgs[-1]['content'])
     prompt = msgs[0]['content'].split('\n')[0]
     name, steps = {PROMPT: ('ui', SCRIPT), PROMPT_LOCAL: ('local', LOCAL_SCRIPT),
-                   PROMPT_REAL: ('real', REAL_SCRIPT)}.get(prompt, ('?', []))
+                   'Wait here': ('idle', ['Waiting here.', 'Session renewed.']),
+                   PROMPT_REAL: ('real', REAL_SCRIPT),
+                   'Check refusal': ('check', ['@tool install\n@end', 'Which application?',
+                                               '@tool install\n@end', '@tool install\n@end', None]),
+                   }.get(prompt, ('?', []))
     note = name + f' {step}' + ''.join(f' r{i} {t} {s}' for i, t, s in seen)
     if step >= len(steps):
         return 'Nothing more is scripted.', note
@@ -184,13 +189,33 @@ def shot(name):
     return mon('screendump ' + os.path.join(OUT, name + '.ppm').replace(os.sep, '/')) + '\x01'
 
 
+# No input between the waiting reply and the expiry notification.
+KEYS_IDLE = ''.join([
+    AGENT_BUTTON, 'Demo\n', wait('panel agent agent work waiting no task yet'),
+    'Wait here\n', wait('panel agent agent work waiting the model waits'),
+    wait('panel agent agent actions quit and reopen'), '\x01', shot('panel-idle-expired'),
+    'quit\n', wait('panel agent ended with 0'), 'Demo\n',
+    wait('panel agent agent work waiting the model waits'), '\x01', shot('panel-idle-renewed'),
+    'resume\n', wait('panel agent agent say Session renewed.'), key('ctrl-q'),
+])
+
+
 def keys_first(dump):
     return ''.join([
-        AGENT_BUTTON, 'Demo\n', wait('panel agent agent work waiting no task yet'),
+        AGENT_BUTTON, 'Check\n', wait('panel agent agent work waiting no task yet'),
+        'Check refusal\n', wait('panel confirm? Check'), '\x01n',
+        wait('panel agent agent work waiting request refused'), '\x01', shot('panel-refused'),
+        'resume\n', wait('panel agent agent request refused'), 'ordinary\n', wait('panel agent agent request refused'),
+        'retry\n', wait('panel agent agent work waiting the model waits'), 'App\n',
+        wait('panel confirm? Check'), '\x01n', wait('panel agent agent work waiting request refused'),
+        'retry\n', wait('panel confirm? Check'), '\x01y', wait('panel agent agent work incomplete model error Disconnected'),
+        'quit\n', wait('panel agent ended with 0'), '.bad\n', wait('panel a project name'), '\x01', shot('panel-chooser'),
+        'Torn\n', wait('panel agent ended with 4'), '\x01', shot('panel-torn'),
+        'Demo\n', wait('panel agent agent work waiting no task yet'),
         PROMPT + '\n', wait('panel view Running 3 build App 1'), shot('panel-build-running'),
         wait('panel confirm? Demo'),
         key('ctrl-c'), wait('panel agent agent work cancelled'), '\x01', shot('panel-cancelled'),
-        'continue\n', wait('panel confirm? Demo'), '\x01', mon('screendump ' + dump.replace(os.sep, '/')), '\x01',
+        'resume\n', wait('panel confirm? Demo'), '\x01', mon('screendump ' + dump.replace(os.sep, '/')), '\x01',
         'y', wait('panel view Status done'), '\x01', shot('panel-done'), key('ctrl-q'),
     ])
 
@@ -212,7 +237,13 @@ KEYS_REAL = ''.join([
 
 
 KEYS_SECOND = ''.join([
-    AGENT_BUTTON, 'Demo\n', wait('panel view Status done'), '\x01', shot('panel-resumed'),
+    AGENT_BUTTON, 'Check\n', wait('panel view Status incomplete model error Disconnected'),
+    '\x01', shot('panel-disconnected'), 'quit\n', wait('panel agent ended with 0'),
+    'Demo\n', wait('panel view Status done'), '\x01', shot('panel-resumed'),
+    'detail 4\n', wait('panel agent agent detail 4 page 1'), '\x01', shot('panel-message'),
+    'detail 5\n', wait('panel agent agent detail 5 page 1'), '\x01', shot('panel-result'),
+    'detail 0\n', wait('panel agent agent detail unavailable'),
+    key('ctrl-r'), wait('panel raw'), '\x01', shot('panel-raw'), key('ctrl-h'), wait('panel history'),
     key('ctrl-q'), wait('sup model key removed'),
     AGENT_BUTTON, 'Demo\n', wait('panel agent agent model unavailable'),
     'hello\n', wait('panel agent agent work incomplete model unavailable'),
@@ -487,7 +518,7 @@ def boot(phase, sizes, key_hex, keys, timeout=600):
             f' -drive file={SDK},format=raw,if=none,id=sdk,readonly=on -device nvme-ns,drive=sdk,bus=nvme0,nsid=2')
     os.environ['TOS_QEMU_ARGS'] = https.QEMU.format(legacy='on') + drive
     log = run_kernel.run(timeout=timeout, keys=keys, ready=('ad15ui', 1), image=image(phase, sizes, key_hex),
-                         boot_profile=b'modern')
+                         boot_profile=b'modern', boot_display=b'1920x1080\n' if SCALE == 2 else None)
     with open(os.path.join(OUT, f'{phase}.log'), 'w', newline='\n') as f:
         f.write(log)
     return log
@@ -504,11 +535,40 @@ def ordered(bad, lines, wants):
         i += 1
 
 
+def judge_idle(log):
+    lines = ad15.text(log)
+    bad = ad15.common(log, lines)
+    ordered(bad, lines, [
+        'panel start Demo', 'panel agent agent say Waiting here.',
+        'panel agent agent actions retry  resume', 'panel agent agent work waiting the model waits',
+        'panel agent agent actions quit and reopen to renew session', 'panel chooser cleared',
+        'panel start Demo', 'panel agent agent resume Demo: 0 invocations, 1 exchanges',
+        'panel agent agent actions retry  resume', 'panel agent agent request resume',
+        'panel agent agent exchange 2 ', 'panel agent agent say Session renewed.',
+    ])
+    if sum(l.startswith('panel agent agent exchange ') for l in lines) != 2:
+        bad.append('idle expiry spent an exchange')
+    return bad
+
+
 def judge_first(log, served, dump):
     lines = ad15.text(log)
     bad = ad15.common(log, lines)
     ordered(bad, lines, [
-        'sup setup ready', 'sup unsigned install -1', 'shell launch AgentPanel', 'sup started AgentPanel', 'panel open', 'panel start Demo',
+        'sup setup ready', 'sup unsigned install -1', 'shell launch AgentPanel', 'sup started AgentPanel', 'panel open',
+        'panel start Check', 'panel confirm? Check', 'panel refused Check', 'panel agent agent result 1 refused',
+        'panel agent agent actions request refused', 'panel view Status waiting request refused',
+        'panel agent agent request refused', 'panel agent agent request refused',
+        'panel agent agent request retry', 'panel agent agent exchange 2', 'panel agent agent say Which application?',
+        'panel agent agent actions retry  resume', 'panel agent agent exchange 3', 'panel confirm? Check',
+        'panel agent agent result 2 refused', 'panel view Status waiting request refused',
+        'panel agent agent request retry', 'panel agent agent exchange 4', 'panel confirm? Check',
+        'panel confirmed Check', 'panel agent agent result 3 failed',
+        'panel view Status incomplete model error Disconnected', 'panel chooser cleared', 'panel agent ended',
+        'panel chooser cleared', 'panel a project name',
+        'panel start Torn', 'panel agent agent retained state unusable: cut', 'panel chooser cleared',
+        'panel view Status cannot restore task', 'panel retained state unusable: cut', 'panel agent ended with 4',
+        'panel start Demo',
         'panel agent agent work new Demo',
         'panel view Running exchange 1 inference remote model fixture-model at tls.test:',
         'panel view Plan Plan: list the workspace',
@@ -537,12 +597,15 @@ def judge_first(log, served, dump):
         'panel agent agent end done', 'panel bye', 'sup AgentPanel exit 0',
     ])
     # The build location comes only from the build's own lines, never from App inject's output.
-    for line, n in (('panel confirm? Demo', 2), ('sup install check exit', 2), ('panel view Build ', 2)):
+    for line, n in (('panel confirm? Check', 3), ('panel confirm? Demo', 2), ('sup install check exit', 3), ('panel view Build ', 2)):
         if sum(l.startswith(line) for l in lines) != n:
             bad.append(f'want {n} of {line!r}')
     # #499: the unsigned workspace's check, before the panel starts, failed.
     if next((l for l in lines if l.startswith('sup install check exit')), '') == 'sup install check exit 0':
         bad.append('an unsigned build passed RBuild check')
+    check = log.partition('panel start Check')[2].partition('panel agent agent request retry')[0]
+    if check.count('panel agent agent exchange ') != 1 or check.count('panel agent agent tool ') != 1:
+        bad.append('Check: an exchange or tool repeated before explicit retry')
     if 'panel ignored' in log or 'panel draw failed' in log:
         bad.append('the panel ignored a line or a draw failed')
     if 'win 1 title AgentPanel' not in lines:
@@ -555,8 +618,10 @@ def judge_first(log, served, dump):
     if not os.path.exists(dump):
         bad.append('no screen dump at the confirmation')
     else:
-        w, _, px = ppm(dump)
-        x, y = CONTENT[0] + 10, CONTENT[1] + 2   # the confirmation's outline along the header's top
+        w, h, px = ppm(dump)
+        if (w, h) != SIZE:
+            bad.append(f'expected {SIZE} at scale {SCALE}, got {w}x{h}')
+        x, y = (CONTENT[0] + 10) * SCALE, (CONTENT[1] + 2) * SCALE
         if px[(y * w + x) * 3:(y * w + x) * 3 + 3] != FOCUS:
             bad.append('the screen does not show the confirmation outline')
     return bad
@@ -616,12 +681,22 @@ def judge_real(log, served):
 def judge_second(log):
     lines = ad15.text(log)
     bad = ad15.common(log, lines)
+    check, _, demo = log.partition('panel start Demo')
+    if 'history You: Build App' in check or 'history You: Check refusal' in demo or 'panel confirm?' in log:
+        bad.append('history crossed projects or replayed a confirmation')
     ordered(bad, lines, [
-        'sup started AgentPanel', 'panel open', 'panel start Demo',
+        'sup started AgentPanel', 'panel open', 'panel start Check',
+        'panel agent agent history You: Check refusal', 'panel agent agent history #1 install supervisor refused',
+        'panel agent agent history #2 install supervisor refused', 'panel agent agent history #3 install supervisor failed',
+        'panel view Status incomplete model error Disconnected', 'panel start Demo',
         'panel agent agent resume Demo: 8 invocations, 9 exchanges, 0 interrupted',
-        'panel agent agent resume 4 install cancelled', 'panel view Status done complete; the records prove it',
+        'panel agent agent resume 4 install cancelled', 'panel agent agent history You: Build App',
+        'panel view Budget 9 / 64 exchanges   8 / 64 tools', 'panel view Status done complete; the records prove it',
+        'panel agent agent detail 4 page 1 Creating the application.',
+        'panel agent agent detail 5 page 1 @result 2 patch', 'panel agent agent detail unavailable',
+        'panel raw', 'panel history',
         'sup AgentPanel exit 0', 'sup model key removed 0',
-        'sup started AgentPanel', 'panel start Demo', 'panel view Status model unavailable: ',
+        'sup started AgentPanel', 'panel start Demo', 'panel agent agent model unavailable: ',
         'panel agent agent work incomplete model unavailable: ',
         'shell launch App', 'sup started App', 'sup App said hello from the panel\'s app', 'sup App exit 0',
         'panel bye', 'sup AgentPanel exit 0',
@@ -780,7 +855,10 @@ def main():
         ppm_local = os.path.join(OUT, 'panel-build-local.ppm')
         if os.path.exists(ppm_local):
             os.remove(ppm_local)
+    phases.append(('idle', KEYS_IDLE))
     for phase, keys in phases:
+        if phase == 'idle':
+            ad15.install(base, cfg + 'limits 120 10\n')
         if phase == 'real':
             ad15.install(base, cfg)   # phase `real` sets up a fresh drive
         log = boot(phase, sizes, svc.key_hex, keys)
@@ -790,7 +868,8 @@ def main():
         for l in ad15.text(log):
             if l.startswith(('panel ', 'sup ', 'shell launch')) and not l.startswith('panel agent agent |'):
                 print(' ', l[:160])
-        judged = {'first': lambda: judge_first(log, srv.log, dump), 'local': lambda: judge_local(log, srv.log),
+        judged = {'idle': lambda: judge_idle(log),
+                  'first': lambda: judge_first(log, srv.log, dump), 'local': lambda: judge_local(log, srv.log),
                   'second': lambda: judge_second(log), 'real': lambda: judge_real(log, srv.log)}[phase]()
         bad += [f'{phase}: {b}' for b in judged]
     print('  model server:', srv.log)

@@ -48,9 +48,8 @@ use ui::{Canvas, Edit, Rect, TextField};
 
 const W: usize = 560;
 const H: usize = 360;
-/// The header's rows: status, plan, running command, result, build location.
-const LABELS: [&[u8]; 5] = [b"Status ", b"Plan   ", b"Running", b"Result ", b"Build  "];
-const TOP: i64 = 4 + 5 * ui::ROW + 4;
+const LABELS: [&[u8]; 7] = [b"Status", b"Plan", b"Running", b"Result", b"Build", b"Project", b"Budget"];
+const TOP: i64 = 8 + 8 * ui::ROW;
 /// Messages read per turn, so a flood cannot hold off the window.
 const READS: usize = 16;
 /// A line of the agent longer than this is cut.
@@ -127,10 +126,14 @@ struct Agent {
 struct App {
     h: u64,
     term: Term,
+    history: Term,
+    raw: bool,
+    actions: Vec<u8>,
+    open_error: Option<Vec<u8>>,
     field: TextField,
     agent: Option<Agent>,
     project: Vec<u8>,
-    view: [Vec<u8>; 5],
+    view: [Vec<u8>; LABELS.len()],
     /// The next `say` line that is not a call is the plan: the first text of a reply.
     plan_next: bool,
     /// The running tool is the remote build, whose adapter names the build location.
@@ -182,6 +185,28 @@ fn number(s: &[u8]) -> Option<u64> {
 }
 
 impl App {
+    fn visible(&mut self) -> &mut Term {
+        if self.raw { &mut self.term } else { &mut self.history }
+    }
+
+    fn reset_view(&mut self) {
+        self.field = TextField::new(field_rect(self.size.1), 240);
+        self.term.clear();
+        self.history.clear();
+        self.raw = false;
+        self.actions.clear();
+        self.open_error = None;
+        self.view = Default::default();
+        self.building = false;
+        self.plan_next = false;
+        self.set(5, &self.project.clone());
+        if !product() && self.project.is_empty() && self.field.text().is_empty()
+            && self.view.iter().all(Vec::is_empty) && self.term.line(self.term.first()).is_none()
+            && self.history.line(self.history.first()).is_none() && !self.raw {
+            report(&[b"panel chooser cleared"]);
+        }
+    }
+
     fn set(&mut self, i: usize, v: &[u8]) {
         let v = clean(v);
         if self.view[i] != v {
@@ -192,11 +217,14 @@ impl App {
 
     /// A line of the panel's own in the transcript and the log.
     fn note(&mut self, text: &[u8]) {
+        self.history.push(&[b"[", text, b"]\n"].concat(), true);
         self.term.push(&[b"[", text, b"]\n"].concat(), true);
         report(&[b"panel ", text]);
     }
 
     fn start(&mut self, project: &[u8]) {
+        self.reset_view();
+        self.set(0, b"enter a project name");
         if product() {
             let (op, p) = match project.iter().position(|&c| c == b' ') {
                 Some(i) => (&project[..i], &project[i+1..]),
@@ -247,6 +275,8 @@ impl App {
             return self.note(format!("the agent cannot start ({r}); Enter a project to try again").as_bytes());
         }
         self.project = project.to_vec();
+        self.reset_view();
+        self.set(0, b"opening workspace");
         control(b"open", project);
         self.agent = Some(Agent { proc: h[0], to: h[1], from: Some(h[2]), lines: Lines::default() });
         self.note(&[b"start ", project].concat());
@@ -271,11 +301,15 @@ impl App {
             return self.note(b"refused: an install is answered only by its confirmation");
         }
         self.term.push(&[b"> ", &line[..], b"\n"].concat(), false);
+        self.history.push(&[b"You: ", &line[..], b"\n"].concat(), false);
         self.send(&line);
     }
 
     fn cancel(&mut self) {
         if self.agent.is_some() {
+            if self.confirm || self.asked {
+                self.set(0, b"active - cancellation requested");
+            }
             control(b"cancel", &self.project);
             self.install_tool = None;
             self.launch_tool = None;
@@ -290,6 +324,7 @@ impl App {
     /// The user's answer to an install or launch request, from this window's keys.
     fn answer(&mut self, yes: bool) {
         self.confirm = false;
+        self.set(0, if yes { b"active - approved" } else { b"active - declining request" });
         let p = self.project.clone();
         if let Some(ticket) = &self.launch {
             if yes {
@@ -334,6 +369,11 @@ impl App {
                 return;
             }
             (0x63, true) => return self.cancel(),
+            (0x68, true) | (0x72, true) => {
+                self.raw = code | 0x20 == 0x72;
+                report(&[if self.raw { b"panel raw" } else { b"panel history" }]);
+                return;
+            }
             (0x71, true) => {
                 if self.agent.is_none() {
                     report(&[b"panel bye"]);
@@ -359,7 +399,7 @@ impl App {
             return;
         }
         match code {
-            K_UP | K_DOWN => self.term.scroll(1, code == K_UP),
+            K_UP | K_DOWN => self.visible().scroll(1, code == K_UP),
             _ => {
                 if let Edit::Enter = self.field.key(code, mods) {
                     self.submit();
@@ -399,16 +439,29 @@ impl App {
         };
         self.term.push(&[l, b"\n"].concat(), l.starts_with(b"@error"));
         let field = |p: &[u8]| l.strip_prefix(p);
-        if let Some(r) = field(b"say ") {
+        if let Some(r) = field(b"actions ") {
+            self.actions = clean(r);
+        } else if let Some(r) = field(b"history ") {
+            self.history.push(&[&clean(r)[..], b"\n"].concat(), false);
+        } else if let Some(r) = field(b"detail ") {
+            self.history.push(&[b"Detail ", &clean(r)[..], b"\n"].concat(), false);
+        } else if let Some(r) = field(b"progress ") {
+            self.set(6, r);
+        } else if let Some(r) = field(b"say ") {
             if self.plan_next && !r.starts_with(b"@") {
                 self.plan_next = false;
                 self.set(1, r);
+                self.history.push(&[b"Agent: ", &clean(r)[..], b"\n"].concat(), false);
             }
         } else if let Some(r) = field(b"exchange ") {
+            self.actions.clear();
             self.plan_next = true;
+            self.set(0, b"active");
             self.set(2, &[b"exchange ", r].concat());
         } else if let Some(r) = field(b"tool ") {
+            self.set(0, b"active");
             self.set(2, r);
+            self.history.push(&[b"Step ", &clean(r)[..], b"\n"].concat(), false);
             // Only the build tool's own lines name the build location: a model's arguments or
             // another tool's output could hold the same words.
             let call = r.splitn(2, |&c| c == b' ').nth(1).unwrap_or(b"");
@@ -442,6 +495,7 @@ impl App {
             self.building = false;
             self.confirm = false;
             self.asked = false;
+            self.history.push(&[b"Result ", &clean(r)[..], b"\n"].concat(), false);
             self.set(3, r);
             self.set(2, b"-");
         } else if let Some(request) = field(b"install? ") {
@@ -480,12 +534,20 @@ impl App {
                 self.note(&[b"launch? ", &app[..]].concat());
             }
         } else if let Some(r) = field(b"work ").or_else(|| field(b"end ")) {
+            if r.starts_with(b"new ") {
+                self.reset_view();
+            }
             self.confirm = false;
             self.asked = false;
             self.set(0, r);
             self.set(2, b"-");
-        } else if l.starts_with(b"model unavailable") {
-            self.set(0, l);
+            if r.starts_with(b"incomplete model") {
+                self.note(b"Offline: use Editor or Terminal for tests and local builds.");
+            }
+        } else if l.starts_with(b"retained state") {
+            self.open_error = Some(clean(&l[..l.len().min(160)]));
+        } else {
+            self.history.push(&[&clean(l)[..], b"\n"].concat(), true);
         }
     }
 
@@ -531,6 +593,9 @@ impl App {
                         self.send(&l);
                     }
                 } else if let Some(text) = l.strip_prefix(b"desktop ") {
+                    if self.agent.is_none() {
+                        self.set(0, text);
+                    }
                     self.note(text);
                     changed = true;
                 } else {
@@ -565,10 +630,22 @@ impl App {
             self.agent = None;
             self.install_tool = None;
             control(b"end", &self.project);
+            let error = self.open_error.take();
+            self.project.clear();
+            self.reset_view();
             self.launch_tool = None;
             self.launch = None;
             self.confirm = false;
             self.asked = false;
+            if let Some(reason) = error {
+                self.set(0, b"cannot restore task; enter another project");
+                self.note(&reason);
+            } else if code == 0 {
+                self.set(0, b"project closed - enter a project name");
+            } else {
+                self.set(0, b"agent stopped; reopen project or use Editor / Terminal");
+            }
+            self.set(2, b"-");
             self.note(format!("agent ended with {code}; Enter a project to start again").as_bytes());
             if self.quitting {
                 report(&[b"panel bye"]);
@@ -582,6 +659,7 @@ impl App {
     fn resize(&mut self, w: usize, h: usize) {
         self.size = (w, h);
         self.term.set_height(h as i64 - TOP - 32);
+        self.history.set_height(h as i64 - TOP - 32);
         self.field.r = field_rect(h);
     }
 
@@ -599,7 +677,16 @@ impl App {
         if self.confirm {
             c.outline(Rect::new(2, 2, W as i64 - 4, ui::ROW + 2), 2, ui::pal().focus);
         }
-        self.term.draw(&mut c, false);
+        let controls = [b"Ctrl+R raw  detail N [page] ", self.actions.as_slice()].concat();
+        let hint: &[u8] = if self.agent.is_none() {
+            b"NAME to open   new NAME   previous APP   restore APP   Ctrl+Q close"
+        } else if self.raw {
+            b"RAW   Ctrl+H history   Up/Down scroll   quit returns to projects"
+        } else {
+            &controls
+        };
+        c.text(4, TOP - ui::ROW - 2, hint, (W - 8) / 8, ui::pal().focus);
+        if self.raw { self.term.draw(&mut c, false); } else { self.history.draw(&mut c, false); }
         self.field.draw(&mut c, self.active && !self.confirm);
         ui::button(&mut c, cancel_rect(h), b"Cancel", false, self.agent.is_some());
         let r = window_draw(self.h, 0, 0, w as u32, &px);
@@ -617,6 +704,10 @@ fn main() -> u32 {
     let mut app = App {
         h,
         term: Term::new(4, TOP, W as i64 - 8, H as i64 - TOP - 32),
+        history: Term::new(4, TOP, W as i64 - 8, H as i64 - TOP - 32),
+        raw: false,
+        actions: Vec::new(),
+        open_error: None,
         field: TextField::new(field_rect(H), 240),
         agent: None,
         project: Vec::new(),
@@ -657,7 +748,7 @@ fn main() -> u32 {
                         EV_KEY => app.key(ev[1], ev[2]),
                         EV_POINTER => {
                             let (x, y) = (i64::from(ev[1] as i32), i64::from(ev[2] as i32));
-                            app.term.pointer(x, y, ev[3]);
+                            app.visible().pointer(x, y, ev[3]);
                             app.field.pointer(x, y, ev[3]);
                             let press = ev[3] & 1 != 0 && app.buttons & 1 == 0;
                             // Motion with no button held changes nothing drawn.
@@ -670,7 +761,7 @@ fn main() -> u32 {
                                 continue;
                             }
                         }
-                        EV_WHEEL => app.term.wheel(ev[3] as i32),
+                        EV_WHEEL => app.visible().wheel(ev[3] as i32),
                         EV_FOCUS => app.active = ev[1] == 1,
                         EV_RESIZE => app.resize(ev[1] as usize, ev[2] as usize),
                         EV_CLOSE => app.key(u32::from(b'q'), MOD_CTRL), // as Ctrl+Q

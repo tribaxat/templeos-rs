@@ -1,6 +1,6 @@
 """AD15 guest agent acceptance in QEMU (#59, docs/AD15-Agent.md); WHPX, four boots.
 
-Usage: py -I tools/scripts/test_ad15_agent.py
+Usage: py -I tools/scripts/test_ad15_agent.py [--scale 2]
 
 1. Starts the host fixtures: the build service (build_server.py) and the model server
    (model_server.py) with an `agent` mode whose replies come from SCRIPTS below, chosen by the
@@ -60,8 +60,9 @@ import test_ad6_memory as ad6  # noqa: E402
 import test_ad7_services as ad7  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(HERE))
-OUT = os.path.join(ROOT, 'target', 'ad15agent')
-DISK = 'target/ad15agent/disk.img'
+SCALE2 = __name__ == '__main__' and sys.argv[1:] == ['--scale', '2']
+OUT = os.path.join(ROOT, 'target', 'ad15agent-2' if SCALE2 else 'ad15agent')
+DISK = 'target/ad15agent-2/disk.img' if SCALE2 else 'target/ad15agent/disk.img'
 DRIVE = f' -drive file={DISK},format=raw,if=none,id=nv0 -device nvme,serial=ad15a0,drive=nv0'
 GUEST_TARGET = os.path.join(ROOT, 'target', 'ad15guest')
 MODEL = 'fixture-model'
@@ -286,7 +287,15 @@ SCRIPTS['Race the cancel.'] = ['@tool run App tree\n@end', '@tool run App sleep 
 SCRIPTS['Build for a deaf service.'] = ['@tool build App 1\n@end', 'Deaf done.']
 # F16: a reply that arrives a line every 0.25 s, its tool call after the user's cancel at 2 s.
 SCRIPTS['Reply late.'] = [('late', 'Plan: list late.\n' + ''.join(f'tick {i}\n' for i in range(16)) + '@tool list\n@end\n')]
-SCRIPTS['Outlast the session.'] = ['@tool run App sleep 7\n@end', 'Not reached.']
+SCRIPTS['Outlast the session.'] = ['@tool run App sleep 7\n@end', 'Session renewed.']
+SCRIPTS['Decline install.'] = ['@tool install\n@end'] * 2 + ['Which app?', '@tool install\n@end']
+SCRIPTS['Recover store.'] = ['@tool list\n@end'] * 3 + ['@done recovered']
+SCRIPTS['Cancel edit.'] = ['@tool list\n@end', ('late', 'Waiting for cancellation.')]
+SCRIPTS['Drop edit.'] = ['@tool list\n@end', None]
+SCRIPTS['Read edit.'] = ['@tool list\n@end', '@tool read stall.flag 0 4\n@end']
+SCRIPTS['Admit edit.'] = ['@tool list\n@end', '@tool build App 1\n@end']
+SCRIPTS['Retry the patch.'] = ['@tool patch new.txt new\n@with\nsaved\n@end'] * 3 + ['Patch applied.']
+SCRIPTS['Check drift.'] = ['@tool list\n@end', '@done listed', '@done stale']
 # F21: a patch cut after its write; on resume, an inspection and the same patch again.
 ONE = fnv(b'one' + bytes([10]))
 SCRIPTS['Change x.'] = [f'@tool patch x.txt {ONE}\none\n@with\ntwo\n@end', '@tool inspect\n@end',
@@ -352,6 +361,8 @@ def script(req):
     if any('[output omitted from the retained record]' in m['content'] for m in msgs):
         note += ' omitted'
     replies = SCRIPTS.get(task, [])
+    if task in ('Cancel edit.', 'Drop edit.', 'Read edit.', 'Admit edit.') and msgs[-1]['content'].endswith('prove'):
+        return '@done stale', note
     if step >= len(replies):
         return 'Nothing more is scripted.', note
     return replies[step], note
@@ -827,8 +838,69 @@ def judge_followups(lines, served, built):
         bad.append(f'late: the model server did not serve the late reply: {served}')
     if (p := session('Session', ['success'])) is not None:
         need(bad, p, 'agent work limited the session deadline passed')
-        if any(l.startswith('agent exchange 2') for l in p):
+        need(bad, p, 'agent actions quit and reopen to renew session')
+        if any(l.startswith(('agent exchange 2', 'agent request resume', 'agent request retry')) for l in p):
             bad.append('session: an exchange started after the session deadline')
+    if (p := session('Renew', [])) is not None:
+        need(bad, p, 'agent work waiting session renewed', 'agent request resume', 'agent say Session renewed.')
+    if (p := session('Decline', ['refused'])) is not None:
+        need(bad, p, 'sup session Decline exit -200')
+    if (p := session('Decline2', [])) is not None:
+        need(bad, p, 'agent work waiting request refused')
+        if sum(l.startswith('agent request refused') for l in p) != 2 or any(l.startswith('agent exchange ') for l in p):
+            bad.append('refusal did not survive restart, resume or ordinary input')
+    if (p := session('NoRetry', [])) is not None:
+        need(bad, p, 'agent work waiting request refused; retry not saved', 'agent request refused')
+        if any(l.startswith(('agent request retry', 'agent exchange ')) for l in p):
+            bad.append('retry ran without a durable transition')
+    if (p := session('Clarify', [])) is not None:
+        need(bad, p, 'agent request retry', 'agent say Which app?', 'agent actions retry  resume')
+    if (p := session('Answer', ['refused'], first=3)) is not None:
+        need(bad, p, 'agent exchange 4', 'agent install? Decline', 'agent work waiting request refused')
+    if (p := session('Queue', ['refused'], first=2)) is not None:
+        need(bad, p, 'agent request retry', 'agent work waiting request refused')
+        if sum(l.startswith('agent exchange ') for l in p) != 1:
+            bad.append('queued input bypassed refusal')
+    for project, result, reason in [
+        ('Pending', 'unavailable', 'install recovery pending; reboot and check the version before retrying'),
+        ('Failed', 'failed', 'result not saved; inspect workspace before retrying'),
+    ]:
+        if (p := session(project, [result])) is not None:
+            need(bad, p, f'agent install? {project}', 'agent state not saved: error ', f'agent end incomplete {reason}')
+            if [l for l in p if l.startswith('agent work incomplete')] != [f'agent work incomplete {reason}']:
+                bad.append(f'{project}: wrong recovery action after failed result save')
+    if (p := session('Unsaved', ['unavailable'])) is not None:
+        need(bad, p, 'agent state not saved', 'agent work incomplete result not saved')
+        if any(l.startswith('agent install?') for l in p):
+            bad.append('unsaved invocation reached approval')
+    if (p := session('Recover', ['unavailable', 'unavailable', 'success'])) is not None:
+        need(bad, p, 'agent work done complete')
+    for name, status in [('CancelEdit', 'cancelled'), ('DropEdit', 'incomplete model error Disconnected'),
+                         ('ReadEdit', 'cancelled'), ('AdmitEdit', 'cancelled')]:
+        if (p := session(name, ['success'] + (['cancelled'] if name in ('ReadEdit', 'AdmitEdit') else []))) is not None:
+            need(bad, p, 'sup manual edit committed', 'agent work ' + status)
+            if name == 'AdmitEdit':
+                need(bad, p, 'agent | cancelled before it started; nothing ran')
+        if (p := session(name + 'Again', [])) is not None:
+            need(bad, p, 'agent say @done stale', 'agent work unverified')
+            if any(l.startswith('agent resume the workspace') for l in p):
+                bad.append(f'{name}: the edit was only observed after reopening')
+    if (p := session('RetryPatch', ['cancelled', 'cancelled'])) is not None:
+        if p.count('agent | cancelled before it started; nothing ran') != 2:
+            bad.append('RetryPatch: both attempts must stop before child launch')
+    if (p := session('RetryPatchAgain', ['success'], first=3)) is not None:
+        need(bad, p, 'agent resume RetryPatch: 2 invocations, 2 exchanges, 0 interrupted',
+             'agent request retry', 'agent tool 3 patch new.txt new body ', 'agent say Patch applied.')
+    need(bad, lines, 'sup before retry files RetryPatch/new.txt=absent',
+         f'sup after retry files RetryPatch/new.txt="saved{chr(92)}n"')
+    if (p := session('BeforeEdit', ['success'])) is not None:
+        need(bad, p, 'agent work done')
+    if (p := session('AfterEdit', [])) is not None:
+        need(bad, p, "agent work incomplete the workspace's files changed")
+    if (p := session('Reopen', [])) is not None:
+        need(bad, p, 'agent say @done stale', 'agent work unverified')
+        if any(l.startswith('agent work done') for l in p):
+            bad.append('stale evidence accepted after reopen')
     if (p := session('Cut', [])) is not None:
         need(bad, p, 'agent tool 1 patch x.txt ', 'sup session Cut exit -200')
     changed = "the workspace's files and the profiles in Agent.CFG changed"
@@ -850,6 +922,8 @@ def judge_second(log):
          'agent work done complete; the records prove it',
          'agent resume Lab: 4 invocations, 6 exchanges, 0 interrupted',
          'agent resume 4 run App spin slowly incomplete: interrupted',
+         'agent history #4 run guest incomplete',
+         'agent progress 6 / 64 exchanges   4 / 64 tools',
          'agent work incomplete model error Disconnected',
          'sup record Demo.WRK canary absent',
          'sup record Lab.WRK canary absent',
@@ -886,9 +960,13 @@ def main():
     for phase in ('first', 'second'):
         log = ad14m.boot(env, net + DRIVE, timeout=1500, image=image(phase, sizes, svc.key_hex, svc.ports['slow'],
                                                                  svc.ports['deaf'], srv.ports['silent']),
-                         boot_profile=b'modern', ready=('modern', 1))
+                         boot_profile=b'modern', ready=('modern', 1),
+                         boot_display=b'1920x1080\n' if SCALE2 else None)
         with open(os.path.join(OUT, f'{phase}.log'), 'w', newline='\n') as f:
             f.write(log)
+        scale = 2 if SCALE2 else 1
+        if not re.search(rf'^modern display: .* scale {scale},', log, re.M):
+            bad.append(f'{phase}: missing scale {scale} display')
         if 'refused: CPU lacks' in log:
             print('not run: the CPU lacks a feature the modern profile needs')
             return 2

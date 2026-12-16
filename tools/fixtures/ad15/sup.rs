@@ -39,6 +39,8 @@ const LAB: &str = "Exercise the bounds of the tools.";
 /// What the supervisor does when a session reaches a step's line.
 enum Act {
     Send(&'static str),
+    Edit(bool),
+    RestoreStore,
     /// Ends the agent process, as a crash or power cut would.
     Kill,
     /// Sends the text after this many seconds of the clock, so a remote job has started.
@@ -136,6 +138,16 @@ fn session(name: &str, project: &[u8], key: &[u8], steps: &[(&str, Act)]) {
         debug(l);
         let l = core::str::from_utf8(l).unwrap_or("");
         if let Some(p) = l.strip_prefix("agent install? ") {
+            // Fail only the result save, after the durable Started mark.
+            if matches!(p, "Pending" | "Failed") {
+                put(b"Save.FAIL", format!("{p}.WRK\n").as_bytes());
+                send(h[1], if p == "Pending" { b"install recovery\n" } else { b"install -1\n" });
+                return;
+            }
+            if p == "Decline" {
+                send(h[1], b"resume\nretry\nqueued work\ninstall refused\n");
+                return;
+            }
             // F15: in Stall the user cancels the wait; the launcher's answer comes too late.
             if p == "Stall" {
                 send(h[1], b"cancel\n");
@@ -152,6 +164,16 @@ fn session(name: &str, project: &[u8], key: &[u8], steps: &[(&str, Act)]) {
             next += 1;
             match act {
                 Act::Send(t) => _ = send(h[1], format!("{t}\n").as_bytes()),
+                Act::Edit(cancel) => {
+                    if put(&[project, b"/manual.txt"].concat(), b"edited") {
+                        debug(b"sup manual edit committed");
+                    }
+                    if *cancel { send(h[1], b"cancel\n"); }
+                }
+                Act::RestoreStore => {
+                    remove(b"Save.FAIL");
+                    send(h[1], b"retry\n");
+                }
                 Act::Kill => _ = cancel(h[0]),
                 Act::Later(secs, t) => {
                     pause(*secs);
@@ -271,7 +293,11 @@ fn followups(key: &'static [u8], deaf: &'static [u8], silent: &'static [u8]) {
     }
     if workspace("Session", &[]) {
         with_cfg(&cfg, &rewrite(&cfg, |_| true, b"limits 120 5\n"), || {
-            session("Session", b"Session", key, &task("Outlast the session."))
+            session("Session", b"Session", key, &[
+                ("work waiting", Act::Send("Outlast the session.")),
+                ("work limited", Act::Send("resume\nretry\nquit")),
+            ]);
+            session("Renew", b"Session", key, &[("work ", Act::Send("resume")), ("work ", Act::Send("quit"))]);
         });
     }
     // After Session, whose 7 s run outlasts the connection's TIME-WAIT, so the reply is under
@@ -305,6 +331,80 @@ fn followups(key: &'static [u8], deaf: &'static [u8], silent: &'static [u8]) {
             session("Cut2", b"Cut", key, &steps);
         });
         show("cut", &["Cut/x.txt", "Cut/keep.txt"]);
+    }
+    // Kill on publication of the result. The durable state must already
+    // describe a refusal, even if the later work line is never consumed.
+    if workspace("Decline", &[]) {
+        session("Decline", b"Decline", key, &[("work ", Act::Send("Decline install.")), ("result 1", Act::Kill)]);
+        session("Decline2", b"Decline", key, &[("work ", Act::Send("resume\nordinary\nquit"))]);
+        if put(b"Save.FAIL", b"Decline.WRK\n") {
+            session("NoRetry", b"Decline", key, &[("work ", Act::Send("retry\nordinary\nquit"))]);
+            remove(b"Save.FAIL");
+        }
+        session("Queue", b"Decline", key, &[("work ", Act::Send("retry")), ("work ", Act::Send("quit"))]);
+        session("Clarify", b"Decline", key, &[("work ", Act::Send("retry")), ("work ", Act::Send("quit"))]);
+        session("Answer", b"Decline", key, &[("work ", Act::Send("App")), ("work ", Act::Send("quit"))]);
+    }
+    for project in ["Pending", "Failed"] {
+        if workspace(project, &[]) {
+            session(project, project.as_bytes(), key, &task("Decline install."));
+            remove(b"Save.FAIL");
+        }
+    }
+    if workspace("Unsaved", &[]) && put(b"Save.FAIL", b"Unsaved.WRK\n") {
+        session("Unsaved", b"Unsaved", key, &task("Decline install."));
+        remove(b"Save.FAIL");
+    }
+    if workspace("Recover", &[]) && put(b"Save.FAIL", b"Recover.WRK\n") {
+        session("Recover", b"Recover", key, &[
+            ("work waiting", Act::Send("Recover store.")),
+            ("work incomplete", Act::Send("retry")),
+            ("work incomplete", Act::RestoreStore),
+            ("work ", Act::Send("quit")),
+        ]);
+    }
+    for (p, prompt, event, cancel) in [
+        ("CancelEdit", "Cancel edit.", "exchange 2 ", true),
+        ("DropEdit", "Drop edit.", "exchange 2 ", false),
+        ("ReadEdit", "Read edit.", "tool 2 read ", true),
+        ("AdmitEdit", "Admit edit.", "tool 2 build ", true),
+    ] {
+        if workspace(p, &[("stall.flag", b"work read\nadmit build\n")]) {
+            session(p, p.as_bytes(), key, &[
+                ("work waiting", Act::Send(prompt)),
+                (event, Act::Edit(cancel)),
+                ("work ", Act::Send("quit")),
+            ]);
+            session(&format!("{p}Again"), p.as_bytes(), key, &[
+                ("work ", Act::Send("prove")),
+                ("work ", Act::Send("quit")),
+            ]);
+        }
+    }
+    if workspace("RetryPatch", &[("stall.flag", b"admit patch\n")]) {
+        session("RetryPatch", b"RetryPatch", key, &[
+            ("work waiting", Act::Send("Retry the patch.")),
+            ("tool 1 patch", Act::Send("cancel")),
+            ("work cancelled", Act::Send("retry")),
+            ("tool 2 patch", Act::Send("cancel")),
+            ("work cancelled", Act::Send("quit")),
+        ]);
+        show("before retry", &["RetryPatch/new.txt"]);
+        // Release the fixture stall. The two stopped invocations remain at revision zero.
+        if remove(b"RetryPatch/stall.flag") == 0 {
+            session("RetryPatchAgain", b"RetryPatch", key, &[
+                ("work ", Act::Send("retry")),
+                ("work ", Act::Send("quit")),
+            ]);
+            show("after retry", &["RetryPatch/new.txt"]);
+        }
+    }
+    if workspace("Drift", &[]) {
+        session("BeforeEdit", b"Drift", key, &task("Check drift."));
+        if put(b"Drift/manual.txt", b"changed") {
+            session("AfterEdit", b"Drift", key, &[("work ", Act::Send("quit"))]);
+            session("Reopen", b"Drift", key, &[("work ", Act::Send("resume")), ("work ", Act::Send("quit"))]);
+        }
     }
 }
 

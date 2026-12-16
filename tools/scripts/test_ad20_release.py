@@ -331,12 +331,16 @@ def launcher(row, name):
     return key('alt-spc') + key('down') * row + key('ret') + W('launch ' + name) + '\x01'
 
 
-def judge(stage, log):
+def judge(stage, log, *, historical_refusal=False):
     lines = [l.removeprefix('proc 1: ') for l in log.splitlines()]
     bad = []
+    retry = [] if historical_refusal else [P + 'work waiting request refused', P + 'request retry']
     wants = {
-        'refusal': ['panel previous failed', 'panel source restore failed', 'panel refused Check',
-                    P + 'result 1 refused', 'panel cancel', P + 'work cancelled'],
+        'refusal': ['panel previous failed', 'panel source restore failed',
+                    P + 'exchange 1 ', P + 'tool 1 install ', P + 'install? Check 1 ',
+                    'panel confirm? Check', 'panel refused Check', P + 'result 1 refused',
+                    *retry, P + 'exchange 2 ', P + 'tool 2 install ', P + 'install? Check 2 ',
+                    'panel confirm? Check', 'panel cancel', P + 'result 2 cancelled', P + 'work cancelled'],
         'create': [P + 'tool 4 build Find 1 location local', 'panel confirmed Find', 'sup install 0',
                    P + 'result 6 success', P + '| notes.txt:2: the needle is here', P + 'tool 9 launch Find needle',
                    P + 'result 9 success', 'panel view Status done', 'shell launch Find', 'launch Find',
@@ -364,9 +368,29 @@ def judge(stage, log):
     for app in ('Agent', 'AgentPanel', 'wasi', 'build'):
         if log.count(f'app install: {app} version ') != int(stage == 'refusal'):
             bad.append(f'unexpected provisioning count for {app}')
-    if stage == 'refusal' and 'sup install ' in log:
-        bad.append('unexpected install')
     if stage == 'refusal':
+        # The fixture provisions four packages, starts the panel and runs Agent
+        # as its sole installed child. Check the entire boot, including teardown.
+        installs = [s for s in lines if s.startswith('app install:')]
+        expected = [f'app install: {name} version 1' for name in ('Agent', 'AgentPanel', 'wasi', 'build')]
+        if sorted(installs) != sorted(expected) or 'sup install ' in log:
+            bad.append('unexpected install')
+        launches = [s for s in lines if s.startswith(('shell launch ', 'sup started ', 'sup launch ',
+                                                     'launch ', 'app launch:'))]
+        # Compare kernel events before stripping the supervisor prefix. Frame
+        # counts vary between builds, but the process and image sequence is fixed.
+        starts = [s.partition(',')[0] for s in log.splitlines() if re.match(r'proc \d+ start:', s)]
+        if starts != ['proc 1 start: image 0', 'proc 2 start: image 2', 'proc 3 start: an installed app']:
+            bad.append(f'unexpected refusal process starts: {starts}')
+        if (launches != ['shell launch AgentPanel', 'sup started AgentPanel']
+                or 'panel confirmed Check' in lines or 'panel launch confirmed' in lines):
+            bad.append('unexpected launch or approval')
+        confirmations = [s for s in lines if s.startswith('panel confirm?')]
+        if (confirmations != ['panel confirm? Check'] * 2
+                or sum(s.startswith(P + 'exchange ') for s in lines) != 2
+                or sum(s.startswith(P + 'tool ') for s in lines) != 2
+                or sum(s.startswith(P + 'request retry') for s in lines) != int(not historical_refusal)):
+            bad.append('unexpected confirmation, exchange or retry')
         samples = [int(m[1]) for line in lines if (m := re.fullmatch(r'panel session state 1 ms (\d+)', line))]
         if len(samples) != 2 or not 0 <= samples[1] - samples[0] < 50:
             bad.append(f'expected a blocked session across two idle seconds, got {samples}')
@@ -674,7 +698,8 @@ def main():
                    + key('ctrl-i') + W('panel session state') + 'previous Missing\n' + W('panel previous failed')
                    + 'restore Missing\n' + W('panel source restore failed')
                    + 'new Check\n' + W(P + 'work waiting no task yet') + REFUSE + '\n' + W('panel confirm? Check') + '\x01n'
-                   + W(P + 'result 1 refused') + W('panel confirm? Check') + key('ctrl-c')
+                   + W(P + 'result 1 refused') + W(P + 'work waiting request refused') + 'retry\n'
+                   + W(P + 'request retry') + W('panel confirm? Check') + key('ctrl-c')
                    + W(P + 'work cancelled') + close,
         'create': new('Find') + ad.CREATE + '\n' + confirm('Find') + launch_yes('Find') + done + '\x01' + ad.shot('created')
                   + close + launcher(2, 'Find') + panel + 'new Find\n' + W('panel Create failed')

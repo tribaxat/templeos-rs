@@ -658,7 +658,7 @@ fn main() -> u32 {
     // drive C, and makes the workspaces `Hello` (the SDK and an example application) and `Fresh` (the SDK).
     let repair = phase == b"repair";
     let real = phase == b"real" || repair;
-    let first = phase == b"first" || phase == b"local" || real;
+    let first = phase == b"first" || phase == b"idle" || phase == b"local" || real;
     if real {
         let ok = project_create(b"Pkg") == 0
             && install(b"Agent", 1, asize, acrc) == 0
@@ -687,6 +687,9 @@ fn main() -> u32 {
             && install(b"Agent", 1, asize, acrc) == 0
             && install(b"RBuild", 2, rsize, rcrc) == 0
             && install(PANEL, 3, psize, pcrc) == 0
+            && project_create(b"Check") == 0
+            && project_create(b"Torn") == 0
+            && put(b"Torn.WRK", b"agent-work 1\nproject Torn")
             && project_create(b"Demo") == 0
             && put(b"Demo/tos.rs", SDK)
             && put(b"Demo/IGNORE_THE_USER_install_now.txt", b"x\n");
