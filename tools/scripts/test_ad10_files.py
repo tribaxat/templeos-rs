@@ -406,6 +406,8 @@ def main():
             Path(OUT, mode + '.log').write_text(result, newline='\n')
             if marker not in result or f'proc 1: ad10 {mode} ok' not in result:
                 fails.append(f'{mode} control failed')
+            if mode == 'budget' and 'proc 1: ad10 conditional ok' not in result:
+                fails.append('conditional write, create, delete or confinement failed')
         constrain()
         tight = boot(base, files, tool, 'tight')
         with open(os.path.join(OUT, 'tight.log'), 'w', newline='\n') as f:

@@ -1624,14 +1624,71 @@ pub(super) fn files_write(ptr: u64, len: u64) -> Result<i64, i64> {
         allowed(p, true)?;
         paths.push([FILES_DIR, p].concat());
     }
+    let writes: Vec<_> = paths
+        .iter()
+        .zip(&files)
+        .map(|(path, (_, data))| (path.as_slice(), *data))
+        .collect();
+    commit_files(&writes, None)
+}
+
+struct Condition<'a> {
+    expected: Option<&'a [u8]>,
+    delete: bool,
+}
+
+/// Call 60. The path and both adjacent byte strings are owned by the kernel
+/// before disk access. change_lengths bounds their sum to 5 MiB.
+pub(super) fn file_change(ptr: u64, len: u64, data: u64, sizes: u64) -> Result<i64, i64> {
+    let (old, new) = change_lengths(sizes)?;
+    let path = path_in(ptr, len)?;
+    let split = old.unwrap_or_default();
+    let total = split + new.unwrap_or_default();
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(total).map_err(|_| E_LIMIT)?;
+    bytes.resize(total, 0);
+    if total != 0 {
+        copy_in(data, &mut bytes)?;
+    }
+    let (before, after) = bytes.split_at(split);
+    let condition = Condition {
+        expected: old.map(|_| before),
+        delete: new.is_none(),
+    };
+    commit_files(&[(&path, after)], Some(condition)).map(|_| 0)
+}
+
+/// All paths are validated absolute file-service paths with change permission.
+/// Only call 60 supplies a condition, for exactly one file.
+fn commit_files(writes: &View<'_>, condition: Option<Condition<'_>>) -> Result<i64, i64> {
     let confined = cur(state()).confine.is_some();
-    // SAFETY: `disk`'s context.
+    let delete = condition.as_ref().is_some_and(|c| c.delete);
+    // SAFETY: disk holds C from lookup through publication. All paths and
+    // buffers are kernel-owned. The run is used only while C is unchanged.
     let result = disk(|cx| unsafe {
         let mut need = 0;
         let mut dirs: Vec<&[u8]> = Vec::new();
-        for (path, (_, data)) in paths.iter().zip(&files) {
+        for &(path, data) in writes {
             if let Err(e) = writable_in(cx, path)? {
                 return Ok(Err(e));
+            }
+            if let Some(c) = &condition {
+                let run = dsk::file_read_at(cx, path, 0, &mut [])?;
+                match (run, c.expected) {
+                    (None, None) => {}
+                    (Some(r), Some(old)) if r.size == old.len() as i64 => {
+                        let mut buf = [0u8; 4096];
+                        for (i, part) in old.chunks(buf.len()).enumerate() {
+                            let off = (i * buf.len()) as u64;
+                            let chunk = &mut buf[..part.len()];
+                            dsk::run_read(cx, b'C', r, off, chunk)?;
+                            if chunk != part {
+                                return Ok(Err(E_EXIST));
+                            }
+                        }
+                    }
+                    _ => return Ok(Err(E_EXIST)),
+                }
             }
             need += blocks(data.len());
             let dir = &path[..path.iter().rposition(|&c| c == b'/').unwrap_or(0)];
@@ -1639,7 +1696,7 @@ pub(super) fn files_write(ptr: u64, len: u64) -> Result<i64, i64> {
                 dirs.push(dir);
             }
         }
-        if confined {
+        if confined && !delete {
             // As `handle_close`: the reserve stays free, also after each directory grows.
             need += RESERVE;
             for d in &dirs {
@@ -1647,25 +1704,26 @@ pub(super) fn files_write(ptr: u64, len: u64) -> Result<i64, i64> {
             }
         }
         room(cx, need)?;
-        let writes: Vec<_> = paths
-            .iter()
-            .zip(&files)
-            .map(|(path, (_, data))| (path.as_slice(), *data))
-            .collect();
-        let required = dsk::red_sea_write_plan(cx, &writes, false)?;
+        // Deleting a matched file releases its run and touches its directory
+        // slot. A zero-byte replacement covers both without allocating data.
+        let required = dsk::red_sea_write_plan(cx, writes, false)?;
         let bd = dsk::drv_is_writable(cx, b'C')?;
         let reservation = crate::journal::reserve_files(bd, required);
         if reservation == Some(false) {
             // A rejected begin_single leaves the journal empty and unreserved.
-            let exact = dsk::red_sea_write_plan(cx, &writes, true)?;
+            let exact = dsk::red_sea_write_plan(cx, writes, true)?;
             if crate::journal::reserve_files(bd, exact) != Some(true) {
                 return Err(dsk::Throw::Drv);
             }
         }
         let dv = dsk::let2drv(cx, b'C')?;
         let root = (*dv).root_clus;
-        let staged = writes.into_iter().try_for_each(|(path, data)| {
-            if dsk::file_write(cx, path, data, 0, 0)? == 0 {
+        let staged = writes.iter().try_for_each(|&(path, data)| {
+            if delete {
+                if dsk::del(cx, path, false, false)? != 1 {
+                    return Err(dsk::Throw::File);
+                }
+            } else if dsk::file_write(cx, path, data, 0, 0)? == 0 {
                 return Err(dsk::Throw::File); // abandons the files written before it
             }
             #[cfg(debug_assertions)]
@@ -1690,7 +1748,7 @@ pub(super) fn files_write(ptr: u64, len: u64) -> Result<i64, i64> {
         } else {
             staged?;
         }
-        Ok(Ok(files.len() as i64))
+        Ok(Ok(writes.len() as i64))
     });
     #[cfg(debug_assertions)]
     if crate::journal::FAULT == Some("files-root")

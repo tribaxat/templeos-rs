@@ -376,10 +376,48 @@ fn confined(mode: &[u8]) -> bool {
     status == 0
 }
 
+// The supervisor has already read both targets when an ordinary confined
+// writer changes one without changing its size and creates the other.
+fn conditional() -> bool {
+    let p = b"Grow/c";
+    let q = b"Grow/race";
+    let Some(old) = get(p) else { return false };
+    let mut tail = alloc::vec![7; 4097];
+    tail[4096] = 8;
+    let raw = |sizes| sc(60, p.as_ptr() as u64, p.len() as u64, 0, sizes);
+    old == b"c"
+        && read_file(q, FILE_MAX) == Err(E_NOENT)
+        && confined(b"race")
+        && file_change(p, Some(&old), Some(b"late")) == E_EXIST
+        && file_change(p, Some(&old), None) == E_EXIST
+        && file_change(q, None, Some(b"late")) == E_EXIST
+        && get(p).as_deref() == Some(b"C")
+        && get(q).as_deref() == Some(b"new")
+        && raw(u64::MAX) == E_INVAL
+        && raw((FILE_MAX + 1) as u64) == E_LIMIT
+        && raw(((FILES_BYTES + 1) as u64) << 32) == E_LIMIT
+        && raw(1) == E_FAULT
+        && file_change(b"Grow/../bad", None, Some(b"")) == E_INVAL
+        && file_change(p, Some(b"C"), Some(b"c")) == 0
+        && file_change(q, Some(b"new"), Some(&tail)) == 0
+        && file_change(q, Some(&[7; 4097]), Some(b"stale")) == E_EXIST
+        && file_change(q, Some(&tail), Some(b"")) == 0
+        && file_change(q, None, Some(b"occupied")) == E_EXIST
+        && file_change(q, Some(b""), None) == 0
+        && file_change(q, Some(b""), None) == E_EXIST
+        && file_change(q, None, Some(b"")) == 0
+        && get(q).as_deref() == Some(b"")
+        && file_change(q, Some(b""), None) == 0
+        && read_file(q, FILE_MAX) == Err(E_NOENT)
+}
+
 fn tight() -> bool {
     // Only a two-block run and isolated singles remain. The payload fits,
     // but the old directory cannot extend into its allocated neighbours.
     confined(b"full")
+        && file_change(b"Tight/new", None, Some(&[7; 513])) == E_IO
+        && read_file(b"Tight/new", FILE_MAX) == Err(E_NOENT)
+        && file_change(b"Grow/h", Some(b""), Some(&[7; 1025])) == E_IO
         && files_write(&[(b"Grow/i", b""), (b"Tight/new", &[7; 513])]) == E_IO
         && read_file(b"Grow/i", FILE_MAX) == Err(E_NOENT)
         && files_write(&[(b"Tight/new", &[7; 513])]) == E_IO
@@ -394,6 +432,8 @@ fn tight() -> bool {
         && get(b"Tight/new").as_deref() == Some(b"fits")
         && get(b"Tight/f4").as_deref() == Some(b"keep")
         && get(b"Grow/a").as_deref() == Some(b"adjacent")
+        && file_change(b"Grow/h", Some(b"ok"), Some(b"")) == 0
+        && get(b"Grow/h").as_deref() == Some(b"")
 }
 
 fn drive_free() -> Option<u64> {
@@ -473,6 +513,14 @@ fn main() -> u32 {
         return 1;
     }
     if a.first() == Some(&b"Probe".as_slice()) {
+        if a.get(1) == Some(&b"race".as_slice()) {
+            return u32::from(
+                file_change(b"Tight/f0", Some(b"keep"), None) != E_RIGHTS
+                    || file_change(b"Tight/x", None, Some(b"x")) != E_RIGHTS
+                    || !put(b"Grow/c", b"C")
+                    || !put(b"Grow/race", b"new"),
+            );
+        }
         let want = if a.get(1) == Some(&b"full".as_slice()) {
             E_IO
         } else {
@@ -480,11 +528,18 @@ fn main() -> u32 {
         };
         return u32::from(
             files_write(&[(b"Tight/x", b"x")]) != E_RIGHTS
+                || (want == E_IO && file_change(b"Grow/b", Some(b"probe"), Some(b"x")) != E_IO)
                 || files_write(&[(b"Grow/b", b"probe")]) != want,
         );
     }
     if a.first() == Some(&b"live".as_slice()) {
-        if live_replacement() {
+        if live_replacement()
+            && file_change(b"First", Some(b"retry"), Some(b"live")) == 0
+            && file_change(b"First", Some(b"retry"), None) == E_EXIST
+            && get(b"First").as_deref() == Some(b"live")
+            && file_change(b"First", Some(b"live"), None) == 0
+            && read_file(b"First", FILE_MAX) == Err(E_NOENT)
+        {
             debug(b"ad10 live replacement retry ok");
             debug(b"ad10 live ok");
         }
@@ -514,6 +569,11 @@ fn main() -> u32 {
             && get(b"Grow/g").as_deref() == Some(b"next")
         {
             debug(b"ad10 budget ok");
+            // The writer creates and deletes entries. Run it only after the
+            // journal control has measured the original directory layout.
+            if conditional() {
+                debug(b"ad10 conditional ok");
+            }
         }
         return 0;
     }
@@ -629,6 +689,11 @@ fn main() -> u32 {
         && install(b"Probe", 4, a[4], a[5])
         && confined(b"room")
         && get(b"Grow/b").as_deref() == Some(b"probe")
+        // Seed the exact-fit target in a run that can hold the replacement.
+        // An isolated one-block file and a distant 77-block allocation can
+        // touch two bitmap blocks as the installed images change size.
+        && files_write(&[(b"Grow/g", &[7; 77 * 512])]) == 1
+        && get(b"Grow/g").as_deref() == Some(&[7; 77 * 512])
     {
         debug(b"ad10 growth ok");
     }

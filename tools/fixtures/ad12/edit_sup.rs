@@ -303,6 +303,16 @@ fn recover() -> u32 {
     }
     verdict(b"edit.recover.asked", get(b"w/r.txt") == b"external\n");
     debug(b"asked");
+    // Same length, but a different version from the one in Replace.
+    if !signal() || !put(b"w/r.txt", b"competed\n") {
+        return 1;
+    }
+    debug(b"changed again");
+    if !signal() {
+        return 1;
+    }
+    verdict(b"edit.recover.save_race", get(b"w/r.txt") == b"competed\n");
+    debug(b"retry save");
     // Replaced after the question; then Z typed and drafted: crash, and Discard on reopening.
     if !signal() {
         return 1;
@@ -425,6 +435,22 @@ fn recover() -> u32 {
         open(b"w/r.txt", OPEN_READ) == Err(E_NOENT) && draft() == again,
     );
     debug(b"still missing");
+    // An empty file created while the question waits is not absence.
+    if !signal() || !put(b"w/r.txt", b"") {
+        return 1;
+    }
+    debug(b"occupied");
+    if !signal() {
+        return 1;
+    }
+    verdict(
+        b"edit.recover.create_race",
+        read_file(b"w/r.txt", FILE_MAX).is_ok_and(|b| b.is_empty()) && draft() == again,
+    );
+    if remove(b"w/r.txt") != 0 {
+        return 1;
+    }
+    debug(b"missing again");
     // A new autosave and interruption must not turn the missing file into a
     // trusted base. No file exists until Replace is explicitly accepted.
     if !signal() || !crash(p) {
@@ -495,6 +521,40 @@ fn recover() -> u32 {
     verdict(
         b"edit.recover.stale",
         ended && draft() == again && read_file(b"w/r.txt", FILE_MAX).is_ok_and(|b| b.is_empty()),
+    );
+    // Discard must compare the bytes offered, not whatever now occupies the name.
+    let Some(p) = edit(b"r.txt") else { return 1 };
+    if !signal() || !put(name, &d) {
+        return 1;
+    }
+    debug(b"competing discard");
+    let ended = wait(p) == 0;
+    close(p);
+    verdict(b"edit.recover.discard_race", ended && draft() == d);
+    // The same condition applies to autosave after Restore, and to cleanup
+    // when leaving a buffer that lost ownership.
+    let Some(p) = edit(b"r.txt") else { return 1 };
+    if !signal() || !put(name, &again) {
+        return 1;
+    }
+    debug(b"competing draft");
+    let ended = wait(p) == 0;
+    close(p);
+    verdict(
+        b"edit.recover.draft_race",
+        ended && draft() == again && read_file(b"w/r.txt", FILE_MAX).is_ok_and(|b| b.is_empty()),
+    );
+    // Save can succeed while removal of the old draft correctly loses the race.
+    let Some(p) = edit(b"r.txt") else { return 1 };
+    if !signal() || !put(name, &d) {
+        return 1;
+    }
+    debug(b"competing cleanup");
+    let ended = wait(p) == 0;
+    close(p);
+    verdict(
+        b"edit.recover.cleanup_race",
+        ended && draft() == d && get(b"w/r.txt") == b"Q",
     );
     verdict(
         b"edit.recover.cleanup",

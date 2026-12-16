@@ -351,7 +351,7 @@ def recover(img, display, size):
     """GUI71: autosave, crash, restore, discard, keep, an external change and a full drive."""
     shots = {part: os.path.join(OUT, f'{size[0]}x{size[1]}-recover-{part}.ppm')
              for part in ('prompt', 'changed', 'held', 'full', 'refused', 'again', 'missing', 'modal',
-                          'empty', 'blocked', 'stale')}
+                          'empty', 'blocked', 'stale', 'conflict', 'competing', 'cleanup')}
     for path in shots.values():
         if os.path.exists(path):
             os.remove(path)
@@ -374,6 +374,9 @@ def recover(img, display, size):
         'Y', go, see('proc 1: changed'),
         key('ctrl-s'), see('proc 3: external change /w/r.txt'), dump('changed'), key('ret'),
         see('proc 3: save cancelled /w/r.txt'), go, see('proc 1: asked'),
+        key('ctrl-s'), see('proc 3: external change /w/r.txt'), PAUSE, go, see('proc 1: changed again'),
+        keys('tab', 'ret'), see('proc 3: save failed /w/r.txt: target changed'), dump('conflict'),
+        key('ret'), go, see('proc 1: retry save'),
         key('ctrl-s'), see('proc 3: external change /w/r.txt'), PAUSE, keys('tab', 'ret'),
         see('proc 3: saved /w/r.txt 10 bytes'), go,
         'Z', see('proc 3: draft /w/r.txt'), go,
@@ -409,6 +412,9 @@ def recover(img, display, size):
         see('proc 10: restored draft of /w/r.txt'), key('ctrl-s'),
         see('proc 10: external change /w/r.txt'), PAUSE, key('ret'),
         see('proc 10: save cancelled /w/r.txt'), go, see('proc 1: still missing'),
+        key('ctrl-s'), see('proc 10: external change /w/r.txt'), PAUSE, go, see('proc 1: occupied'),
+        keys('tab', 'ret'), see('proc 10: save failed /w/r.txt: target changed'), PAUSE, key('ret'),
+        go, see('proc 1: missing again'),
         key('ctrl-a'), 'R', see('proc 10: draft /w/r.txt'), go,
         see('proc 11: draft found /w/r.txt'), PAUSE, keys('shift-tab', 'shift-tab', 'ret'),
         see('proc 11: restored draft of /w/r.txt'), key('ctrl-s'),
@@ -430,6 +436,16 @@ def recover(img, display, size):
         see('proc 15: draft found /w/r.txt'), PAUSE, go, see('proc 1: draft replaced elsewhere'),
         keys('shift-tab', 'shift-tab', 'ret'), see('proc 15: draft changed or unavailable'),
         dump('stale'), key('esc'),
+        see('proc 16: draft found /w/r.txt'), PAUSE, go, see('proc 1: competing discard'),
+        keys('shift-tab', 'ret'), see('proc 16: draft of /w/r.txt changed meanwhile'), key('esc'),
+        see('proc 17: draft found /w/r.txt'), PAUSE, keys('shift-tab', 'shift-tab', 'ret'),
+        see('proc 17: restored draft of /w/r.txt'), go, see('proc 1: competing draft'),
+        'z', see('proc 17: draft of /w/r.txt changed elsewhere'), dump('competing'),
+        key('esc'), see('proc 17: unsaved /w/r.txt'), PAUSE, keys('shift-tab', 'ret'),
+        see('proc 18: draft found /w/r.txt'), PAUSE, keys('shift-tab', 'shift-tab', 'ret'),
+        see('proc 18: restored draft of /w/r.txt'), key('ctrl-s'), see('proc 18: external change /w/r.txt'),
+        PAUSE, go, see('proc 1: competing cleanup'), keys('tab', 'ret'),
+        see('proc 18: saved /w/r.txt 1 bytes; draft cleanup failed'), dump('cleanup'), key('esc'),
         see('proc 1: recover done'), mon('quit'),
     ])
     log = run_kernel.run(timeout=600, keys=actions, ready=('recover', 1), image=img,
@@ -441,7 +457,8 @@ def recover(img, display, size):
     fails = [f'recover: {c} did not pass' for c in
              ('draft', 'recreated', 'restored', 'asked', 'replaced', 'kept', 'redo', 'full',
               'refused', 'retry', 'saved', 'again', 'missing', 'missing_again', 'created',
-              'modal', 'empty_cancel', 'empty_saved', 'stale', 'cleanup')
+              'modal', 'empty_cancel', 'empty_saved', 'stale', 'save_race', 'discard_race',
+              'draft_race', 'create_race', 'cleanup_race', 'cleanup')
              if f'test\tedit.recover.{c}\tpass' not in log]
     # Drafts only while the text is unsaved; the kept one and a full drive are never written over.
     if (log.count('proc 5: draft /w/') or log.count('proc 6: draft /w/')
@@ -500,6 +517,8 @@ def main():
         else:
             print(f'ok   {name} recover')
         if sys.argv[1:] == ['--recover']:
+            overwrite(race, display, size)
+            print(f'ok   {name} Save As conflicts')
             continue
         found = finder(find, display, size)
         if found:

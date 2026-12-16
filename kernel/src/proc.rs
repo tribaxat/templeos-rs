@@ -1221,6 +1221,7 @@ pub extern "sysv64" fn syscall(f: &mut SysFrame) {
         FILE_REMOVE => workspace::file_remove(a[0], a[1]),
         FILE_RENAME => workspace::file_rename(a[0], a[1], a[2], a[3]),
         FILES_WRITE => workspace::files_write(a[0], a[1]),
+        FILE_CHANGE => workspace::file_change(a[0], a[1], a[2], a[3]),
         TCP_CONNECT => tcp_connect(a[0], a[1], a[2]),
         DNS_RESOLVE => dns_resolve(a[0], a[1], a[2]),
         PROCESS_LIST => process_list(a[0], a[1]),
