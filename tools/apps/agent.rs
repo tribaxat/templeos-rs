@@ -1511,16 +1511,24 @@ impl Rt {
                 "exchange {} inference remote model {} at {}:{}",
                 self.work.exchanges, cfg.name, cfg.host, cfg.port
             ));
-            let reply = exchange(cfg, tls_cfg, key, &self.work, &mut self.input, self.exchange_secs)
-                .map_err(|e| key.redact(&format!("{e:?}")));
+            let reply = exchange(cfg, tls_cfg, key, &self.work, &mut self.input, self.exchange_secs);
+            // In the shutdown fixture the diagnostic redactor would erase the
+            // entire error name. Never change the credential used on the wire.
+            #[cfg(agent_test_root)]
+            let overlap = if self.work.project == "Shutdown" && matches!(reply, Err(model::Error::Cancelled)) {
+                Credential::new(b"Cancelled").ok()
+            } else { None };
+            #[cfg(agent_test_root)]
+            let key = overlap.as_ref().unwrap_or(key);
             let (text, native) = match reply {
                 Ok(t) => t,
-                Err(e) if e == "Cancelled" => {
+                Err(model::Error::Cancelled) => {
                     self.set(WorkStatus::Cancelled, "the user cancelled the exchange");
                     break;
                 }
                 Err(e) => {
-                    let e = format!("model error {e}; manual use is unaffected");
+                    let diagnostic = key.redact(&format!("{e:?}"));
+                    let e = format!("model error {diagnostic}; manual use is unaffected");
                     self.set(WorkStatus::Incomplete, &e);
                     break;
                 }

@@ -1128,11 +1128,19 @@ pub mod anthropic {
     // Media parameters require a value. Chunk extensions also allow a bare token.
     // Quoted strings can contain semicolons and escaped characters.
     fn parameters(mut rest: &[u8], media: bool) -> bool {
+        // Chunk BWS belongs to a following ';' or '=' production. Trimming
+        // while parsing must not consume whitespace after the last extension.
+        if !media && matches!(rest.last(), Some(b' ' | b'\t')) {
+            return false;
+        }
         while !rest.is_empty() {
             let Some(next) = rest.strip_prefix(b";") else {
                 return false;
             };
             rest = trim(next);
+            if media && (rest.is_empty() || rest.starts_with(b";")) {
+                continue; // RFC 9110 §5.6.6 permits an empty parameter slot.
+            }
             let n = rest.iter().take_while(|&&b| token(b)).count();
             if n == 0 {
                 return false;
@@ -1610,7 +1618,23 @@ mod tests {
             )
             .unwrap();
         assert!(extension.call().is_some());
+        for media in [
+            "text/event-stream;",
+            "text/event-stream; ; charset=utf-8;\t;",
+        ] {
+            let mut r = Response::responses();
+            r.feed(
+                chunked
+                    .replace("text/event-stream; charset=utf-8", media)
+                    .as_bytes(),
+            )
+            .unwrap();
+            assert!(r.call().is_some());
+        }
         for malformed in [
+            chunked.replace("\r\n0\r\n", "\r\n0;flag \r\n"),
+            chunked.replace("\r\n0\r\n", "\r\n0;extra=value\t\r\n"),
+            chunked.replace("\r\n0\r\n", "\r\n0;extra=\"value\" \r\n"),
             chunked.replace("charset=utf-8", "charset = utf-8"),
             chunked.replace("charset=utf-8", "charset\t=utf-8"),
             chunked.replace("charset=utf-8", "charset= \"utf-8\""),

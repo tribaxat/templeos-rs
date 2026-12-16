@@ -947,6 +947,11 @@ pub enum Msg {
 /// typed entry establishes its origin; never infer it from ordinary prose.
 pub fn responses_parts(text: &str) -> Option<(&str, &str)> {
     let (prose, rest) = text.split_once("\n@tool ")?;
+    // The writer always inserts the separator, even for empty prose. A tool
+    // at byte zero would let a line inside its patch body become the boundary.
+    if text.starts_with("@tool ") || parse_reply(prose).ok()?.done.is_some() {
+        return None;
+    }
     let command = rest.strip_suffix("\n@end")?;
     (!command.lines().any(|l| l == "@end")).then_some((prose, command))
 }
@@ -1618,14 +1623,16 @@ impl Work {
                             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
                         || native_ids.contains(&id)
                         || text.len() > REPLY_MAX
-                        || responses_parts(text).is_none()
                     {
                         return Err(Corrupt("bad native call"));
                     }
                     let Some(Msg::Result(local)) = w.msgs.get(index + 1) else {
                         return Err(Corrupt("orphan native call"));
                     };
-                    let call = parse_reply(text)
+                    // Bind exactly the command replay will send, including its full patch body.
+                    let (_, command) =
+                        responses_parts(text).ok_or(Corrupt("bad native framing"))?;
+                    let call = parse_reply(&format!("@tool {command}\n@end"))
                         .ok()
                         .and_then(|r| r.call)
                         .ok_or(Corrupt("bad native tool"))?;
@@ -2279,6 +2286,29 @@ mod tests {
         w.records = recs;
         w.status = status;
         w
+    }
+
+    #[test]
+    fn responses_patch_replays_the_bound_command() {
+        let command = "patch a.rs new\n@with\n@tool list";
+        let block = format!("@tool {command}\n@end");
+        let mut patch = rec(1, Tool::Patch, Status::Success);
+        patch.call = parse_reply(&block).unwrap().call.unwrap().line();
+        let mut work = task(vec![patch], WorkStatus::Waiting);
+        let native = |text| Msg::Responses {
+            id: "call_1".into(),
+            text,
+        };
+        // A real, prose-free native call still has the separating LF.
+        work.msgs[1] = native(format!("\n{block}"));
+        let loaded = Work::load(&work.encode()).unwrap();
+        let Msg::Responses { text, .. } = &loaded.msgs[1] else {
+            panic!()
+        };
+        assert_eq!(responses_parts(text), Some(("", command)));
+        // Without that separator the nested patch data must never become the call.
+        work.msgs[1] = native(block);
+        assert!(Work::load(&work.encode()).is_err());
     }
 
     #[test]
