@@ -98,22 +98,9 @@ fn get(name: &[u8]) -> Result<Option<Vec<u8>>, i64> {
     }
 }
 
-/// Replaces a file; the journal makes the new bytes durable when the close succeeds.
-fn put(name: &[u8], data: &[u8]) -> i64 {
-    let h = match tos::open(name, tos::OPEN_WRITE) {
-        Ok(h) => h,
-        Err(e) => return e,
-    };
-    let w = tos::write(h, data);
-    let c = tos::close(h);
-    if w < 0 {
-        w
-    } else if w != data.len() as i64 {
-        tos::E_IO
-    } else {
-        c
-    }
-}
+// A .WRK replacement fits one AD7 transaction. No open write handle can
+// publish an empty file after a refused append.
+const _: () = assert!(agent::STATE_MAX <= tos::FILES_BYTES);
 
 // ---- The confined file tools ----
 
@@ -947,6 +934,9 @@ struct Ran {
 type Model = Result<(ModelCfg, Credential, Arc<rustls::ClientConfig>), String>;
 
 struct Rt {
+    // An ambiguous publication can only be resolved by remounting. Never
+    // issue a second transaction over the evidence in the same session.
+    uncertain_store: bool,
     // Prior lengths until the reply or its Started record is admitted to disk.
     provisional: Option<(usize, usize)>,
     session: bool,
@@ -1083,6 +1073,7 @@ impl Rt {
     /// Only dispatch supplies a terminal result. The Started record has
     /// already consumed the provisional reply by then.
     fn store(&mut self, terminal: Option<bool>) -> bool {
+        if self.uncertain_store { return false; }
         let name = self.state_name();
         #[cfg(agent_test_root)]
         if self.project == "EditLock" && self.provisional.is_some() {
@@ -1093,10 +1084,25 @@ impl Rt {
         if stale {
             self.drift = "since the last save: workspace or profiles changed; verify again".into();
         }
-        let mut encoded = self.work.save();
+        // Work::save may evict earlier payloads. Keep those changes private
+        // until the candidate passes the fence AND the transaction succeeds.
+        #[cfg(agent_test_root)]
+        if self.project == "KeepOutput" && self.work.exchanges == 2 && self.provisional.is_some() {
+            // Fill the provisional snapshot just beyond the limit. It must
+            // evict the older read in the candidate but not on disk.
+            if let Some(bytes) = self.work.clone().save() {
+                self.work.msgs.push(Msg::User("z".repeat(agent::STATE_MAX.saturating_sub(bytes.len()))));
+            }
+        }
+        let mut candidate = self.work.clone();
+        let mut encoded = candidate.save();
+        #[cfg(agent_test_root)]
+        if self.project == "KeepOutput" && candidate.records.first().is_some_and(|r| r.omitted) {
+            self.input.change = Some(Change::Lock);
+        }
         #[cfg(agent_test_root)]
         if (matches!(self.project.as_str(), "StoreLock" | "EditLock") && self.provisional.is_some())
-            || (self.project == "ResultLock" && terminal.is_some()) {
+            || (matches!(self.project.as_str(), "ResultLock" | "ConflictLock" | "FailedLock") && terminal.is_some()) {
             self.input.change = Some(Change::Lock);
         }
         #[cfg(agent_test_root)]
@@ -1110,22 +1116,39 @@ impl Rt {
                 self.work.records.truncate(records);
                 // checkpoint may have counted the discarded Started record.
                 if stale { self.work.invalidate(self.drift.clone()); }
-                self.set(WorkStatus::Cancelled, "authorization ended");
+                self.end_turn("authorization ended");
             } else if let Some(started) = terminal {
                 self.revoke_result(started);
-                if self.input.expired && !self.work.reason.starts_with("install recovery pending") {
-                    self.set(WorkStatus::Limited, "the session deadline passed; inspect recorded effects");
-                }
             }
-            encoded = self.work.save();
+            candidate = self.work.clone();
+            encoded = candidate.save();
         }
         match encoded {
             Some(bytes) => {
-                let r = if save_fails(&name) { tos::E_IO } else { put(&name, &bytes) };
-                if r != 0 {
-                    say(&format!("state not saved: error {r}"));
+                let file = (name.as_slice(), bytes.as_slice());
+                let set = [file];
+                // Duplicate targets force an actual call 40 refusal before
+                // staging. The Started record must still load on restart.
+                #[cfg(agent_test_root)]
+                let set = if self.project == "RefuseResult" && terminal.is_some() {
+                    &[file, file][..]
+                } else { &set[..] };
+                let r = if save_fails(&name) { tos::E_LIMIT } else { tos::files_write(&set) };
+                #[cfg(agent_test_root)]
+                let r = if self.project == "UncertainStore" && terminal.is_some() && r == 1 { tos::E_IO } else { r };
+                match r {
+                    1 => { self.work = candidate; true }
+                    tos::E_IO => {
+                        self.uncertain_store = true;
+                        self.recovery();
+                        say("work record commit uncertain; reboot and inspect before retry");
+                        false
+                    }
+                    _ => {
+                        say(&format!("state not saved: error {r}"));
+                        false
+                    }
                 }
-                r == 0
             }
             None => {
                 say("state not saved: the record is over its bound");
@@ -1144,23 +1167,45 @@ impl Rt {
             // The supervisor owns the transaction. Keep the settled receipt
             // and any stronger recovery instruction.
             if r.status == Status::Unavailable { return; }
+        } else if started && r.tool == Tool::Patch {
+            // Complete patch headers are trusted receipts, including conflicts
+            // and definite refusal. Missing or ambiguous headers are Incomplete.
+            if r.status == Status::Incomplete {
+                self.work.invalidate("patch outcome uncertain; remount and inspect before retry".into());
+                if !self.input.expired { return; }
+            }
         } else if started && r.tool.writes() {
             if r.status != Status::Success {
                 r.status = Status::Incomplete;
                 r.detail = String::from("effects uncertain; inspect workspace before retry");
                 self.work.invalidate("effects uncertain; inspect workspace before retry".into());
-                return;
-            }
-            r.detail = if r.tool == Tool::Patch {
-                format!("completed before revocation: {}", r.detail)
+                if !self.input.expired { return; }
             } else {
-                String::from("completed before revocation; inspect workspace")
-            };
+                r.detail = String::from("completed before revocation; inspect workspace");
+            }
         } else {
             r.status = Status::Cancelled;
             r.detail = String::from("authorization ended; inspect workspace");
         }
-        self.set(WorkStatus::Cancelled, "authorization ended; inspect recorded effects");
+        self.end_turn("authorization ended; inspect recorded effects");
+    }
+
+    fn recovery(&mut self) {
+        if !self.work.reason.starts_with("install recovery pending") {
+            self.set(WorkStatus::Incomplete, "work record commit uncertain; reboot and inspect before retry");
+        }
+    }
+
+    fn end_turn(&mut self, reason: &str) {
+        if self.uncertain_store {
+            self.recovery();
+        } else if !self.work.reason.starts_with("install recovery pending") {
+            if self.input.expired() {
+                self.set(WorkStatus::Limited, "the session deadline passed; inspect recorded effects");
+            } else {
+                self.set(WorkStatus::Cancelled, reason);
+            }
+        }
     }
 
     fn set(&mut self, status: WorkStatus, reason: &str) {
@@ -1424,33 +1469,34 @@ impl Rt {
         if ran.child_started && Work::changed(r) && matches!(call.tool, Tool::Patch | Tool::Build) {
             self.work.rev += 1;
         }
-        let mut stop = self.work.stop_after();
+        self.work.stop_after();
         // A pending install can take the drive offline. Preserve its reboot
         // instruction even when store reports that the result could not be saved.
-        let recovery_pending = stop && call.tool == Tool::Install && status == Status::Unavailable;
+        let recovery_pending = self.work.reason.starts_with("install recovery pending");
         if call.tool == Tool::Patch && status == Status::Incomplete {
             self.work.invalidate("patch outcome uncertain; remount and inspect before retry".into());
             if ran.stopped == Some(Status::Cancelled) {
                 self.work.status = WorkStatus::Cancelled;
             }
-            stop = true;
-        } else if call.tool == Tool::Patch && status == Status::Success && ran.stopped.is_some() {
-            // A receipt proves publication, not permission for another turn.
-            self.set(WorkStatus::Cancelled, "patch committed before stop; inspect before retry");
-            stop = true;
+        } else if call.tool == Tool::Patch && ran.stopped.is_some() {
+            self.end_turn(if status == Status::Success {
+                "patch committed before stop; inspect before retry"
+            } else {
+                "patch stopped; inspect the recorded outcome"
+            });
         }
         if !marked {
             self.set(WorkStatus::Incomplete, "cannot save invocation; nothing ran");
-            stop = true;
         }
         // A restart sees either Started or the result AND its stop state.
-        if !self.store(Some(ran.child_started)) && !recovery_pending {
-            self.set(WorkStatus::Incomplete, "result not saved; inspect workspace before retrying");
-            stop = true;
+        let stored = self.store(Some(ran.child_started));
+        if !stored && !recovery_pending {
+            if self.uncertain_store { self.recovery(); }
+            else { self.set(WorkStatus::Incomplete, "result not saved; inspect workspace before retrying"); }
         }
         // A terminal fence can replace the proposed result and stop state.
         // Never overwrite that decision after sending the receipt.
-        stop |= self.work.status != WorkStatus::Active;
+        let stop = self.work.status != WorkStatus::Active;
         if self.work.retry_required {
             // Drop even a queued retry or partial command. Closing still works.
             self.input.pump();
@@ -1464,8 +1510,11 @@ impl Rt {
             say(&format!("| {l}"));
         }
         say(&format!("result {id} {}", status.label()));
-        if !stop && self.input.revoked() {
-            self.set(WorkStatus::Cancelled, "authorization ended after result");
+        #[cfg(agent_test_root)]
+        if self.project == "AfterResult" { self.input.session_end = now(); }
+        if stored && !recovery_pending && self.input.revoked()
+            && (!stop || self.input.expired && self.work.status != WorkStatus::Limited) {
+            self.end_turn("authorization ended after result");
             self.save();
             return true;
         }
@@ -1484,7 +1533,9 @@ impl Rt {
                 let feed = (call.tool == Tool::Patch).then_some(call.body.as_bytes());
                 let mut ran = self.child(&args, flags, feed, call.tool, false);
                 #[cfg(agent_test_root)]
-                if self.project == "ReceiptCancel" { ran.stopped = Some(Status::Cancelled); }
+                if matches!(self.project.as_str(), "ReceiptCancel" | "ConflictCancel" | "FailedCancel") {
+                    ran.stopped = Some(Status::Cancelled);
+                }
                 let (head, rest) = ran.out.split_once('\n').unwrap_or((ran.out.as_str(), ""));
                 let (word, detail) = head.split_once(' ').unwrap_or((head, ""));
                 let (status, detail) = match (ran.stopped, word) {
@@ -1711,7 +1762,9 @@ impl Rt {
         self.work.retry_required = false;
         self.work.msgs.push(Msg::User(instruction.into()));
         self.set(WorkStatus::Active, "running");
-        if !self.save() && consume {
+        let saved = self.save();
+        if self.uncertain_store { self.publish(); return; }
+        if !saved && consume {
             self.work.msgs.pop();
             self.work.retry_required = true;
             self.set(WorkStatus::Waiting, "request refused; retry not saved");
@@ -1747,7 +1800,7 @@ impl Rt {
             ));
             let reply = exchange(cfg, tls_cfg, key, &self.work, &mut self.input, self.exchange_secs);
             if self.input.revoked() {
-                self.set(WorkStatus::Cancelled, "authorization ended");
+                self.end_turn("authorization ended");
                 break;
             }
             // In the shutdown fixture the diagnostic redactor would erase the
@@ -1761,7 +1814,7 @@ impl Rt {
             let (text, native) = match reply {
                 Ok(t) => t,
                 Err(model::Error::Cancelled) => {
-                    self.set(WorkStatus::Cancelled, "the user cancelled the exchange");
+                    self.end_turn("the user cancelled the exchange");
                     break;
                 }
                 Err(e) => {
@@ -1779,7 +1832,7 @@ impl Rt {
                 break;
             }
             if self.input.revoked() {
-                self.set(WorkStatus::Cancelled, "authorization ended");
+                self.end_turn("authorization ended");
                 break;
             }
             let parsed = agent::parse_reply(&text);
@@ -1797,7 +1850,7 @@ impl Rt {
             // recheck after the last send, including the single-line case.
             let proof = self.work.verify();
             if self.input.revoked() {
-                self.set(WorkStatus::Cancelled, "authorization ended");
+                self.end_turn("authorization ended");
                 break;
             }
             self.provisional = Some((self.work.msgs.len(), self.work.records.len()));
@@ -1829,7 +1882,11 @@ impl Rt {
                 }
             }
             self.save();
-            if self.input.revoked() { break; }
+            if self.uncertain_store { self.publish(); return; }
+            if self.input.revoked() {
+                self.end_turn("authorization ended");
+                break;
+            }
         }
         self.save();
         self.publish();
@@ -1875,6 +1932,7 @@ fn runtime(project: &[u8]) -> u32 {
     let input = Input { h: tos::block().handles[1], open: true,
         session_end: now().saturating_add(session_secs), ..Input::default() };
     let mut rt = Rt {
+        uncertain_store: false,
         provisional: None,
         session: (cfg!(session_agent) && tos::env().any(|v| v == b"TOS_SESSION=1"))
             || (cfg!(agent_test_root) && matches!(project, "Installed" | "Recovery" | "ClosedInstall")),
@@ -1978,6 +2036,10 @@ fn runtime(project: &[u8]) -> u32 {
         let confirmed = new_asked;
         new_asked &= l.is_empty();
         match l.as_str() {
+            _ if rt.uncertain_store && !matches!(l.as_str(), "quit" | "stop") => {
+                rt.recovery();
+                rt.publish();
+            }
             "" => {}
             "quit" => break,
             "cancel" => say("nothing to cancel"),
@@ -2010,9 +2072,9 @@ fn runtime(project: &[u8]) -> u32 {
                     say(&format!("work new {project}"));
                     rt.progress();
                 } else {
-                    // The disk keeps the old record, so memory does too; a restart would bring it back.
                     rt.work = old;
-                    say("new refused: the new record was not stored; the old record stays");
+                    if rt.uncertain_store { rt.recovery(); }
+                    else { say("new refused: the new record was not stored; the old record stays"); }
                 }
                 rt.publish();
             }

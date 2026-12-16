@@ -36,6 +36,31 @@ pub fn ordering(app: &mut super::App) -> bool {
         || app.building || app.plan_next || !app.actions.is_empty() { return false; }
     app.vault = None;
     app.reset_view();
+    // Reuse the same synthetic handles to ensure the launch, rather than
+    // the numeric handle or currently displayed project, owns a submission.
+    let agent = |id| super::Agent {
+        installing: id, proc: 0, to: 0, from: None, lines: Default::default(),
+    };
+    app.project = b"Former".to_vec();
+    app.agent = Some(agent(Some(41)));
+    app.detach();
+    app.project = b"Next".to_vec();
+    app.agent = Some(agent(None));
+    let Some(a) = &mut app.agent else { return false };
+    if a.installing.is_some() { return false; }
+    a.installing = Some(42);
+    app.asked = true;
+    if !app.install_reply(b"41 0") || app.install_reply(b"41 recovery")
+        || app.settlement != b"Closed Former install committed"
+        || !app.asked || app.agent.as_ref().and_then(|a| a.installing) != Some(42)
+        || app.history.line(app.history.first()).is_some() { return false; }
+    app.detach();
+    if !app.install_reply(b"42 recovery") || app.settlement != b"Closed Next reboot and verify install"
+        || !app.detached.is_empty() { return false; }
+    app.settlement.clear();
+    app.asked = false;
+    app.project.clear();
+    app.reset_view();
     true
 }
 

@@ -224,8 +224,10 @@ fn main() -> u32 {
                 ("work incomplete model unavailable", Act::Send("quit")),
             ]);
             for name in ["OutputLock", "OutputExpiry", "StoreLock", "StreamExpiry", "FeedLock", "Receipt", "Unknown",
-                         "EditLock", "ResultLock", "ResultExpiry", "ReceiptCancel", "SingleIo", "BatchIo"] {
-                if matches!(name, "ResultLock" | "ResultExpiry") {
+                         "EditLock", "ResultLock", "ResultExpiry", "ReceiptCancel", "SingleIo", "BatchIo",
+                         "ConflictLock", "FailedLock", "ConflictCancel", "FailedCancel", "AfterResult",
+                         "RefuseResult", "UncertainStore", "KeepOutput"] {
+                if matches!(name, "ResultLock" | "ResultExpiry" | "KeepOutput") {
                     if project_create(name.as_bytes()) != 0 ||
                         !put(format!("{name}/proof.txt").as_bytes(), b"private-result-marker") { return 8; }
                     drive(name, &[("work waiting no task yet", Act::Send(name)), ("work ", Act::Send("quit"))]);
@@ -234,14 +236,17 @@ fn main() -> u32 {
                 }
                 let Ok(work) = read_file(format!("{name}.WRK").as_bytes(), 1 << 20) else { return 6 };
                 let present = read_file(format!("{name}/proof.txt").as_bytes(), 128).is_ok();
-                if present != matches!(name, "Receipt" | "Unknown" | "ResultLock" | "ResultExpiry" | "ReceiptCancel" | "SingleIo" | "BatchIo")
-                    || work.windows(b"private-result-marker".len()).any(|w| w == b"private-result-marker")
+                if present != matches!(name, "Receipt" | "Unknown" | "ResultLock" | "ResultExpiry" | "ReceiptCancel" | "SingleIo" | "BatchIo" | "RefuseResult" | "UncertainStore" | "KeepOutput")
+                    || work.windows(b"private-result-marker".len()).any(|w| w == b"private-result-marker") != (name == "KeepOutput")
                     || work.windows(10).any(|w| w == b"stale-done") { return 7; }
                 if name == "EditLock" {
                     if read_file(b"EditLock/concurrent.txt", 128).as_deref() != Ok(b"outside edit") { return 9; }
                     drive(name, &[("work ", Act::Send("quit"))]);
                 }
                 if name == "BatchIo" && read_file(b"BatchIo/also.txt", 128).is_err() { return 10; }
+                if matches!(name, "RefuseResult" | "UncertainStore" | "AfterResult" | "ResultExpiry" | "KeepOutput") {
+                    drive(name, &[("work ", Act::Send("quit"))]);
+                }
                 debug(format!("sup effects checked {name}").as_bytes());
             }
             session("ClosedInstall", &[

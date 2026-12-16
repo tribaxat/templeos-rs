@@ -125,6 +125,8 @@ impl Lines {
 }
 
 struct Agent {
+    // Owned by this launch, never inherited by a replacement Agent.
+    installing: Option<u64>,
     proc: u64,
     to: u64,
     from: Option<u64>,
@@ -312,9 +314,10 @@ struct App {
     armed: bool,
     /// The user confirmed; the supervisor's answer is awaited.
     asked: bool,
-    // Unlike an arm, a submitted install may already have committed. Keep its
-    // sequence until Session answers, even across cancellation and focus loss.
-    installing: Option<u64>,
+    // Sequence numbers never repeat on this panel's Session channel. Detached
+    // receipts go to the panel notice, never another workspace's transcript.
+    detached: Vec<(u64, Vec<u8>)>,
+    settlement: Vec<u8>,
     launch_tool: Option<(u64, Vec<u8>)>,
     launch: Option<Vec<u8>>,
     install_tool: Option<u64>,
@@ -449,7 +452,7 @@ impl App {
         self.reset_view();
         self.set(0, b"opening workspace");
         control(b"open", project);
-        self.agent = Some(Agent { proc: h[0], to: h[1], from: Some(h[2]), lines: Lines::default() });
+        self.agent = Some(Agent { installing: None, proc: h[0], to: h[1], from: Some(h[2]), lines: Lines::default() });
         self.note(&[b"start ", project].concat());
     }
 
@@ -517,13 +520,13 @@ impl App {
             self.asked = true;
             self.note(&[b"confirmed ", &p[..]].concat());
             if product() {
-                let Some(a) = &self.agent else { return };
+                let Some(a) = &mut self.agent else { return };
                 if send(a.to, &[0xfe]) != 0 {
                     self.asked = false;
                     control(b"cancel", &p);
                     return self.note(b"Install not submitted. Agent unavailable.");
                 }
-                self.installing = Some(self.sequence);
+                a.installing = Some(self.sequence);
                 control(b"install", &[&p[..], format!(" {}", self.sequence).as_bytes()].concat());
             } else {
                 report(&[b"install? ", &p]);
@@ -536,6 +539,7 @@ impl App {
     }
 
     fn key(&mut self, code: u32, mods: u32) {
+        self.settlement.clear();
         let ctrl = mods & (MOD_CTRL | MOD_ALT) == MOD_CTRL;
         if ctrl && code | 32 == 0x71 {
             self.vault = None;
@@ -754,13 +758,14 @@ impl App {
         } else if let Some(request) = field(b"install? ") {
             let mut parts = request.split(|&c| c == b' ');
             let Some(p) = parts.next() else { return };
-            if self.vault.is_none() && self.installing.is_none() && p == &self.project[..]
+            if self.vault.is_none() && self.agent.as_ref().is_some_and(|a| a.installing.is_none()) && p == &self.project[..]
                 && !self.asked && !self.confirm && !self.quitting
                 && (product() || request == p) {
                 if product() {
                     let (Some(id), Some(until)) = (parts.next().and_then(number), parts.next().and_then(number)) else { return };
                     if parts.next().is_some() || self.install_tool.take() != Some(id) { return; }
-                    self.sequence = self.sequence.saturating_add(1);
+                    let Some(seq) = self.sequence.checked_add(1) else { return };
+                    self.sequence = seq;
                     control(b"arm", &[p, format!(" {} {until}", self.sequence).as_bytes()].concat());
                 }
                 self.confirm = true;
@@ -817,6 +822,39 @@ impl App {
         hs
     }
 
+    fn detach(&mut self) {
+        if let Some(id) = self.agent.take().and_then(|a| a.installing) {
+            self.detached.push((id, self.project.clone()));
+        }
+    }
+
+    fn install_reply(&mut self, reply: &[u8]) -> bool {
+        let Some(space) = reply.iter().position(|&b| b == b' ') else { return false };
+        let Some(id) = number(&reply[..space]) else { return false };
+        let status = &reply[space + 1..];
+        if let Some(i) = self.detached.iter().position(|(seq, _)| *seq == id) {
+            let (_, project) = self.detached.remove(i);
+            let outcome: &[u8] = match status {
+                b"0" => b" install committed",
+                b"recovery" => b" reboot and verify install",
+                _ => b" install refused",
+            };
+            self.settlement = [b"Closed ".as_slice(), &project, outcome].concat();
+            return true;
+        }
+        let Some(a) = &mut self.agent else { return false };
+        if a.installing != Some(id) { return false; }
+        a.installing = None;
+        self.asked = false;
+        self.send(&[b"install ", status].concat());
+        self.note(match status {
+            b"0" => b"Install committed.",
+            b"recovery" => b"Install uncertain. Reboot and verify the active version.",
+            _ => b"Install refused.",
+        });
+        true
+    }
+
     /// Reads what the agent and the supervisor wrote, without blocking; whether anything did.
     fn pump(&mut self) -> bool {
         let mut changed = false;
@@ -833,18 +871,7 @@ impl App {
             self.input.push(&buf[..n as usize], |l| got.push(l.to_vec()));
             for l in got {
                 if product() && let Some(reply) = l.strip_prefix(b"install ") {
-                    if let Some(id) = self.installing
-                        && let Some(status) = reply.strip_prefix(format!("{id} ").as_bytes()) {
-                        self.installing = None;
-                        self.asked = false;
-                        self.send(&[b"install ", status].concat());
-                        self.note(match status {
-                            b"0" => b"Install committed.",
-                            b"recovery" => b"Install uncertain. Reboot and verify the active version.",
-                            _ => b"Install refused.",
-                        });
-                        changed = true;
-                    }
+                    changed |= self.install_reply(reply);
                 } else if l.starts_with(b"install ") && core::mem::take(&mut self.asked) {
                     self.send(&l);
                 } else if let Some(reply) = l.strip_prefix(b"launch ") {
@@ -889,7 +916,7 @@ impl App {
             let code = wait(a.proc);
             close(a.proc);
             close(a.to);
-            self.agent = None;
+            self.detach();
             if let Some(v) = &mut self.vault {
                 match v.stage {
                     Stage::Result(_) => {}
@@ -955,7 +982,9 @@ impl App {
             c.outline(Rect::new(2, 2, W as i64 - 4, ui::ROW + 2), 2, ui::pal().focus);
         }
         let controls = [b"Ctrl+K keys/lock  Ctrl+R raw  ", self.actions.as_slice()].concat();
-        let hint: &[u8] = if self.agent.is_none() {
+        let hint: &[u8] = if !self.settlement.is_empty() {
+            &self.settlement
+        } else if self.agent.is_none() {
             b"NAME to open   new NAME   previous APP   restore APP   Ctrl+Q close"
         } else if self.raw {
             b"RAW   Ctrl+H history   Up/Down scroll   quit returns to projects"
@@ -1001,7 +1030,8 @@ fn main() -> u32 {
         confirm: false,
         armed: false,
         asked: false,
-        installing: None,
+        detached: Vec::new(),
+        settlement: Vec::new(),
         launch_tool: None,
         launch: None,
         install_tool: None,

@@ -473,11 +473,17 @@ class ResponsesServer(model_server.Server):
                 events = responses_stream('list', documented=True)
             elif name in ('OutputLock', 'OutputExpiry', 'StoreLock'):
                 events = responses_stream(text='first line\n@done stale-done')
-            elif name in ('ResultLock', 'ResultExpiry'):
+            elif name == 'KeepOutput' and len(history) > 1:
+                events = responses_stream(text='Discard this candidate.')
+            elif name in ('ResultLock', 'ResultExpiry', 'KeepOutput'):
                 events = responses_stream('read proof.txt')
+            elif name in ('FailedCancel', 'FailedLock'):
+                events = responses_stream('patch proof.txt new\nold\n@with\nwritten')
+            elif name in ('ConflictCancel', 'ConflictLock'):
+                events = responses_stream('patch proof.txt 0123456789abcdef\nold\n@with\nwritten')
             elif name == 'BatchIo':
                 events = responses_stream('patch proof.txt new also.txt new\n@with\nwritten\n@next\n@with\nsecond')
-            elif name in ('FeedLock', 'Receipt', 'Unknown', 'ReceiptCancel', 'SingleIo'):
+            elif name in ('FeedLock', 'Receipt', 'Unknown', 'ReceiptCancel', 'SingleIo', 'RefuseResult', 'UncertainStore'):
                 events = responses_stream('patch proof.txt new\n@with\nwritten')
             elif name in ('Installed', 'Recovery', 'ClosedInstall'):
                 events = responses_stream('install')
@@ -540,14 +546,20 @@ def judge_responses(a15, log, lines, srv, reboot):
                 'Framing', 'Shutdown', 'Cancel', 'Retry', 'Revoke', 'OutputLock', 'OutputExpiry',
                 'StoreLock', 'StreamExpiry', 'FeedLock', 'Receipt', 'Unknown', 'EditLock',
                 'ResultLock', 'ResultExpiry', 'ReceiptCancel', 'SingleIo', 'BatchIo',
+                'ConflictLock', 'FailedLock', 'ConflictCancel', 'FailedCancel', 'AfterResult',
+                'RefuseResult', 'UncertainStore', 'KeepOutput', 'KeepOutput',
                 'ClosedInstall', 'Installed', 'Recovery',
                 'Live', 'Recover', 'DropResult', 'CutRetry', 'Resumed']
-    for name, result in [('OutputLock', 'agent work cancelled'), ('OutputExpiry', 'agent work cancelled'),
-                         ('StoreLock', 'agent work cancelled'), ('StreamExpiry', 'agent work cancelled'),
+    for name, result in [('OutputLock', 'agent work cancelled'), ('OutputExpiry', 'agent work limited'),
+                         ('StoreLock', 'agent work cancelled'), ('StreamExpiry', 'agent work limited'),
                          ('FeedLock', 'agent result 1 cancelled'), ('Receipt', 'agent result 1 success'),
                          ('Unknown', 'agent result 1 incomplete'), ('EditLock', 'agent resume EditLock: 0 invocations'),
                          ('ResultLock', 'agent result 1 cancelled'), ('ResultExpiry', 'agent result 1 cancelled'),
                          ('ReceiptCancel', 'agent result 1 success'), ('SingleIo', 'agent result 1 incomplete'),
+                         ('ConflictCancel', 'agent result 1 conflict'), ('ConflictLock', 'agent result 1 conflict'),
+                         ('FailedCancel', 'agent result 1 failed'), ('FailedLock', 'agent result 1 failed'),
+                         ('AfterResult', 'agent result 1 success'), ('RefuseResult', 'agent resume 1 patch proof.txt'),
+                         ('UncertainStore', 'agent work incomplete work record commit uncertain'),
                          ('BatchIo', 'agent result 1 incomplete')]:
         part = parts.get(name, [])
         a15.need(bad, part, result, f'sup effects checked {name}')
@@ -557,8 +569,20 @@ def judge_responses(a15, log, lines, srv, reboot):
             a15.need(bad, part, 'agent work incomplete patch outcome uncertain')
         if name == 'ReceiptCancel':
             a15.need(bad, part, 'agent work cancelled patch committed before stop')
+        if name in ('ConflictCancel', 'FailedCancel', 'ConflictLock', 'FailedLock'):
+            a15.need(bad, part, 'agent work cancelled')
+            if any('effects uncertain' in l for l in part):
+                bad.append(f'{name}: definite rejection lost')
+        if name in ('AfterResult', 'ResultExpiry'):
+            a15.need(bad, part, 'agent work limited the session deadline passed', 'agent work waiting session renewed')
+        if name == 'RefuseResult':
+            a15.need(bad, part, 'agent resume RefuseResult: 1 invocations, 1 exchanges, 1 interrupted')
+        if name == 'UncertainStore':
+            a15.need(bad, part, 'agent resume UncertainStore: 1 invocations, 1 exchanges, 0 interrupted')
         if any((name != 'StoreLock' and 'stale-done' in l) or l.startswith('agent work done') for l in part):
             bad.append(f'{name}: stale completion published')
+    a15.need(bad, parts.get('KeepOutput', []), 'agent resume KeepOutput: 1 invocations, 2 exchanges',
+             'agent work cancelled', 'sup effects checked KeepOutput')
     a15.need(bad, parts.get('ClosedInstall', []), 'agent result 1 success', 'sup session ClosedInstall exit 0')
     for name, result in [('Installed', 'success'), ('Recovery', 'unavailable')]:
         part = parts.get(name, [])
