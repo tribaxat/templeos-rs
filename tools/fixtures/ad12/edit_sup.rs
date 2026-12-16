@@ -264,12 +264,22 @@ fn recover() -> u32 {
         return 1;
     }
     let d = draft();
+    let [name] = &drafts()[..] else { return 1 };
     verdict(
         b"edit.recover.draft",
         get(b"w/r.txt") == R0
             && d.starts_with(b"edit-draft 1\npath /w/r.txt\n")
             && d.ends_with(b"\nXone\ntwo\n"),
     );
+    // Simulate a second editor discarding the same bytes while the first is idle.
+    if remove(name) != 0 {
+        return 1;
+    }
+    debug(b"draft removed elsewhere");
+    if !signal() {
+        return 1;
+    }
+    verdict(b"edit.recover.recreated", draft() == d);
     if !crash(p) || !put(b"w/r.txt", R1) {
         return 1;
     }
@@ -352,7 +362,18 @@ fn recover() -> u32 {
             && draft() == first,
     );
     debug(b"draft intact");
-    // Save gave the draft's blocks to the file; a new draft was refused for low space.
+    // Refusal must leave the last committed draft intact, even if Edit dies now.
+    if !signal() {
+        return 1;
+    }
+    verdict(
+        b"edit.recover.refused",
+        get(b"w/big.txt") == big && draft() == first,
+    );
+    if !unfill() {
+        return 1;
+    }
+    debug(b"freed");
     if !signal() {
         return 1;
     }
@@ -360,16 +381,55 @@ fn recover() -> u32 {
         b"edit.recover.retry",
         get(b"w/big.txt") == [&b"!q"[..], &big].concat() && drafts().is_empty(),
     );
-    if !unfill() {
+    if fill().is_none() {
         return 1;
     }
-    debug(b"freed");
+    debug(b"full again");
+    if !signal() || !unfill() {
+        return 1;
+    }
+    debug(b"space again");
     let ended = wait(p) == 0;
     close(p);
     let saved = [&b"!qzy"[..], &big].concat();
     verdict(
         b"edit.recover.saved",
         ended && get(b"w/big.txt") == saved && drafts().is_empty(),
+    );
+    // Restore over changed bytes, edit, interrupt again and cancel Replace.
+    if !put(b"w/r.txt", R1) || !put(name, &d) {
+        return 1;
+    }
+    let Some(p) = edit(b"r.txt") else { return 1 };
+    if !signal() || !crash(p) {
+        return 1;
+    }
+    let again = draft();
+    let Some(p) = edit(b"r.txt") else { return 1 };
+    if !signal() || !crash(p) {
+        return 1;
+    }
+    verdict(
+        b"edit.recover.again",
+        get(b"w/r.txt") == R1 && again.ends_with(b"\nQ") && draft() == again,
+    );
+    if remove(b"w/r.txt") != 0 {
+        return 1;
+    }
+    let Some(p) = edit(b"r.txt") else { return 1 };
+    if !signal() {
+        return 1;
+    }
+    verdict(
+        b"edit.recover.missing",
+        open(b"w/r.txt", OPEN_READ) == Err(E_NOENT) && draft() == again,
+    );
+    debug(b"still missing");
+    let ended = wait(p) == 0;
+    close(p);
+    verdict(
+        b"edit.recover.created",
+        ended && get(b"w/r.txt") == b"Q" && drafts().is_empty(),
     );
     verdict(
         b"edit.recover.cleanup",

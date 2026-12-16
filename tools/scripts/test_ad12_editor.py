@@ -350,7 +350,7 @@ def project(img, display, size):
 def recover(img, display, size):
     """GUI71: autosave, crash, restore, discard, keep, an external change and a full drive."""
     shots = {part: os.path.join(OUT, f'{size[0]}x{size[1]}-recover-{part}.ppm')
-             for part in ('prompt', 'changed', 'held', 'full')}
+             for part in ('prompt', 'changed', 'held', 'full', 'refused', 'again', 'missing')}
     for path in shots.values():
         if os.path.exists(path):
             os.remove(path)
@@ -363,6 +363,7 @@ def recover(img, display, size):
     go = keys('alt-spc', 'ret')    # a launcher request: the supervisor's next step
     actions = ''.join([
         see('proc 2: open /w/r.txt'), 'X', see('proc 2: draft /w/r.txt'), go,
+        see('proc 1: draft removed elsewhere'), see('proc 2: draft /w/r.txt'), go,
         see('proc 3: draft found /w/r.txt at 1:1'), dump('prompt'),
         keys('shift-tab', 'shift-tab', 'ret'), see('proc 3: restored draft of /w/r.txt'),
         key('ctrl-z'), see('proc 3: undo'), key('ctrl-y'), see('proc 3: redo'),
@@ -388,10 +389,26 @@ def recover(img, display, size):
         see('proc 1: big', 'proc 7: open /w/big.txt'), '!', see('proc 7: draft /w/big.txt'), go,
         see('proc 1: full '), 'q', see('proc 7: draft not saved: io-error; /w/big.txt unchanged'), go,
         see('proc 1: draft intact'), key('ctrl-s'),
-        see('proc 7: draft removed to save /w/big.txt', 'proc 7: saved /w/big.txt 65502 bytes'),
+        see('proc 7: save failed /w/big.txt: io-error'), dump('refused'), key('ret'), go,
+        see('proc 1: freed'), key('ctrl-s'), see('proc 7: saved /w/big.txt 65502 bytes'), go,
+        see('proc 1: full again'),
         'z', see('proc 7: draft not saved: low space; /w/big.txt unchanged'), dump('full'), go,
-        see('proc 1: freed'), 'y', see('proc 7: draft /w/big.txt'),
+        see('proc 1: space again'), 'y', see('proc 7: draft /w/big.txt'),
         key('ctrl-s'), see('proc 7: saved /w/big.txt 65504 bytes'), key('esc'),
+        see('proc 8: draft found /w/r.txt'), PAUSE, keys('shift-tab', 'shift-tab', 'ret'),
+        see('proc 8: restored draft of /w/r.txt'), key('ctrl-a'), 'Q',
+        # Keep input coming for over ten seconds. Interrupt without waiting for quiet.
+        key('left') * 90, go,
+        see('proc 9: draft found /w/r.txt'), PAUSE, keys('shift-tab', 'shift-tab', 'ret'),
+        see('proc 9: restored draft of /w/r.txt'), key('ctrl-s'),
+        see('proc 9: external change /w/r.txt'), dump('again'), key('ret'),
+        see('proc 9: save cancelled /w/r.txt'), go,
+        see('proc 10: draft found /w/r.txt'), dump('missing'), keys('shift-tab', 'shift-tab', 'ret'),
+        see('proc 10: restored draft of /w/r.txt'), key('ctrl-s'),
+        see('proc 10: external change /w/r.txt'), PAUSE, key('ret'),
+        see('proc 10: save cancelled /w/r.txt'), go, see('proc 1: still missing'),
+        key('ctrl-s'), see('proc 10: external change /w/r.txt'), PAUSE, keys('tab', 'ret'),
+        see('proc 10: saved /w/r.txt 1 bytes'), key('esc'),
         see('proc 1: recover done'), mon('quit'),
     ])
     log = run_kernel.run(timeout=600, keys=actions, ready=('recover', 1), image=img,
@@ -401,7 +418,8 @@ def recover(img, display, size):
                     r'freed|autosave)|test\tedit\.recover', line):
             print(f'  [recover] {line}')
     fails = [f'recover: {c} did not pass' for c in
-             ('draft', 'restored', 'asked', 'replaced', 'kept', 'redo', 'full', 'retry', 'saved', 'cleanup')
+             ('draft', 'recreated', 'restored', 'asked', 'replaced', 'kept', 'redo', 'full',
+              'refused', 'retry', 'saved', 'again', 'missing', 'created', 'cleanup')
              if f'test\tedit.recover.{c}\tpass' not in log]
     # Drafts only while the text is unsaved; the kept one and a full drive are never written over.
     if (log.count('proc 5: draft /w/') or log.count('proc 6: draft /w/')

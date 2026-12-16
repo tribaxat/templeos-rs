@@ -16,7 +16,7 @@ mod font;
 #[allow(dead_code)]
 #[path = "../../klib/src/look.rs"]
 mod look;
-// Only the totals record is used, for the drive's free bytes.
+// Only the totals record is used, for uptime and drive space.
 #[allow(dead_code)]
 #[path = "../../klib/src/procs.rs"]
 mod procs;
@@ -58,7 +58,7 @@ const LABEL_W: i64 = 64;
 /// Quiet time before unsaved text is written to its draft, and the longest a draft waits
 /// while keys keep arriving (GUI71).
 const AUTOSAVE_MS: u64 = 2000;
-const AUTOSAVE_MAX_S: u64 = 10;
+const AUTOSAVE_MAX_MS: u64 = 10_000;
 
 /// The draft of the current file (GUI71). Only `Ours` may be written or removed.
 #[derive(Clone, Copy, PartialEq)]
@@ -183,15 +183,21 @@ struct App {
     draft_err: bool,
 }
 
+fn totals() -> Option<procs::Totals> {
+    let mut b = [0u8; procs::TOTALS];
+    if system_totals(&mut b) < 0 {
+        return None;
+    }
+    procs::Totals::parse(&b)
+}
+
 /// Whether drive C can take a new draft of `len` bytes and still grow the top-level directory
 /// afterwards: free bytes for the draft twice over and 1 MiB. Not a promise, since free space
 /// may be fragmented; false when the totals are unavailable.
 fn room_for(len: usize) -> bool {
-    let mut b = [0u8; procs::TOTALS];
-    system_totals(&mut b) >= 0
-        && procs::Totals::parse(&b).is_some_and(|t| {
-            t.flags & procs::DRIVE_C != 0 && t.drive_free >= 2 * len as u64 + (1 << 20)
-        })
+    totals().is_some_and(|t| {
+        t.flags & procs::DRIVE_C != 0 && t.drive_free >= 2 * len as u64 + (1 << 20)
+    })
 }
 /// The file service's name of an absolute path: without its leading `/`.
 fn service(p: &[u8]) -> &[u8] {
@@ -482,6 +488,8 @@ impl App {
     fn update_title(&self) {
         let prefix: &[u8] = if matches!(self.slot, Slot::Held | Slot::Off) {
             b"(autosave off) "
+        } else if self.draft_err {
+            b"(draft not saved) "
         } else {
             b""
         };
@@ -688,16 +696,39 @@ impl App {
             && edit::fnv(self.area.text()) != self.tried
     }
 
+    /// Another editor may discard the very draft we restored. Recheck an idle dirty
+    /// buffer even when its text has not changed, without rewriting an intact draft.
+    fn check_draft(&mut self) {
+        let Slot::Ours(h) = self.slot else { return };
+        match self.read_draft() {
+            Ok(Some(b)) if edit::fnv(&b) == h => return,
+            Ok(Some(_)) => {
+                self.slot = Slot::Held;
+                self.update_title();
+                self.say(&[b"draft changed elsewhere; autosave off"]);
+            }
+            Ok(None) => {
+                self.slot = Slot::Free;
+                self.autosave();
+            }
+            Err(e) => self.draft_failed(e),
+        }
+    }
+
     /// Writes unsaved text to the draft, never to the file. A draft this editor did not write
     /// is left alone. A failure says so and is tried again after the next change.
     fn autosave(&mut self) {
         self.due_since = None;
-        if !self.autosave_due() {
-            return;
-        }
         self.tried = edit::fnv(self.area.text());
         let (p, name) = (self.path.clone(), self.draft_name());
-        let bytes = edit::draft_encode(&p, self.original.as_deref(), self.area.text());
+        // No trusted base after a conflicting restore. A second interruption must
+        // still ask for Replace, even if the external file has not changed again.
+        let base = if self.confirm {
+            None
+        } else {
+            self.original.as_deref()
+        };
+        let bytes = edit::draft_encode(&p, base, self.area.text());
         match self.read_draft() {
             Ok(Some(b)) if self.slot != Slot::Ours(edit::fnv(&b)) => {
                 self.slot = Slot::Held;
@@ -715,6 +746,7 @@ impl App {
         match files_write(&[(&name, &bytes)]) {
             1 => {
                 self.draft_err = false;
+                self.update_title();
                 self.slot = Slot::Ours(edit::fnv(&bytes));
                 debug(
                     &[
@@ -741,6 +773,7 @@ impl App {
         let p = self.path.clone();
         let why: &[u8] = if e == E_LIMIT { b"low space" } else { class(e) };
         self.draft_err = true;
+        self.update_title();
         self.say(&[b"draft not saved: ", why, b"; ", &p, b" unchanged"]);
     }
 
@@ -806,6 +839,7 @@ impl App {
                     (self.slot, self.tried) = (Slot::Free, 0);
                 }
                 self.path = p.clone();
+                self.draft_err = false;
                 self.update_title();
                 self.confirm = false;
                 self.original = Some(self.area.text().to_vec());
@@ -887,15 +921,6 @@ impl App {
         }
         match files_write(&[(service(p), self.area.text())]) {
             1 => Ok(true),
-            // A full drive, and this editor's draft only repeats text still in the buffer:
-            // give its blocks to the file and try once more. A draft that stays is reported.
-            E_IO if p == &self.path[..] && self.drop_draft() => {
-                debug(&[&b"draft removed to save "[..], p].concat());
-                match files_write(&[(service(p), self.area.text())]) {
-                    1 => Ok(true),
-                    e => Err(e),
-                }
-            }
             e => Err(e),
         }
     }
@@ -1126,15 +1151,9 @@ impl App {
                 b"Ctrl+O  Open a file".to_vec()
             } else {
                 let mark: &[u8] = if self.area.modified() { b" *" } else { b"" };
-                let draft: &[u8] = if self.draft_err {
-                    b"  (draft not saved)"
-                } else {
-                    b""
-                };
                 [
                     &self.path[..],
                     mark,
-                    draft,
                     b"  ",
                     &num(l as i64),
                     b":",
@@ -1201,6 +1220,21 @@ fn main() -> u32 {
     'events: loop {
         app.draw();
         let ev = loop {
+            // Check before dequeuing: a busy window need never return None.
+            let delay = if app.autosave_due() {
+                let now = totals().map_or(0, |t| t.uptime_ms);
+                let since = *app.due_since.get_or_insert(now);
+                let left = AUTOSAVE_MAX_MS.saturating_sub(now.saturating_sub(since));
+                if left == 0 {
+                    debug(b"autosave deadline");
+                    app.autosave();
+                    continue 'events;
+                }
+                Some(left.min(AUTOSAVE_MS))
+            } else {
+                app.due_since = None;
+                None
+            };
             match window_event(h) {
                 Ok(Some(ev)) => break ev,
                 Ok(None) => {
@@ -1213,18 +1247,21 @@ fn main() -> u32 {
                         }
                         continue;
                     }
-                    if !app.autosave_due() {
-                        app.due_since = None;
-                        wait_any(&[h]); // until an event is queued (GUI11)
-                        continue;
-                    }
-                    // Draft after a quiet moment, or now when keys have kept coming.
-                    let now = clock_time().unwrap_or(0);
-                    let since = *app.due_since.get_or_insert(now);
-                    let late = now >= since.saturating_add(AUTOSAVE_MAX_S);
-                    if late || wait_timeout(&[h], AUTOSAVE_MS) == 1 {
-                        app.autosave();
-                        continue 'events;
+                    if let Some(ms) = delay {
+                        if wait_timeout(&[h], ms) == 1 {
+                            app.autosave();
+                            continue 'events;
+                        }
+                    } else if app.area.modified()
+                        && matches!(app.slot, Slot::Ours(_))
+                        && !app.draft_err
+                    {
+                        if wait_timeout(&[h], AUTOSAVE_MAX_MS) == 1 {
+                            app.check_draft();
+                            continue 'events;
+                        }
+                    } else {
+                        wait_any(&[h]);
                     }
                 }
                 Err(_) => return 1,
