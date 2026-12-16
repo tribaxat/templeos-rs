@@ -7,6 +7,50 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-16 20:11:17 | [2026-12-16-201117-preview-read-settings.png](2026-12-16-201117-preview-read-settings.png) | d522fcca5338 | `target/preview/read-settings.ppm` | #623 Eve preview installation and desktop checks |
+| 2026-12-16 20:10:39 | [2026-12-16-201039-preview-reopen.png](2026-12-16-201039-preview-reopen.png) | c7084b9d24bc | `target/preview/reopen.ppm` | #623 Eve preview installation and desktop checks |
+| 2026-12-16 20:10:37 | [2026-12-16-201037-preview-reopen-files.png](2026-12-16-201037-preview-reopen-files.png) | ea3d600143a2 | `target/preview/reopen-files.ppm` | #623 Eve preview installation and desktop checks |
+| 2026-12-16 20:09:58 | [2026-12-16-200958-preview-tasks.png](2026-12-16-200958-preview-tasks.png) | b17608af4750 | `target/preview/tasks.ppm` | #623 Eve preview installation and desktop checks |
+| 2026-12-16 20:09:51 | [2026-12-16-200951-preview-hung.png](2026-12-16-200951-preview-hung.png) | 051021bc1d35 | `target/preview/hung.ppm` | #623 Eve preview installation and desktop checks |
+| 2026-12-16 20:09:06 | [2026-12-16-200906-preview-logs.png](2026-12-16-200906-preview-logs.png) | 952e67d9aa79 | `target/preview/logs.ppm` | #623 Eve preview installation and desktop checks |
+| 2026-12-16 20:08:23 | [2026-12-16-200823-preview-settings.png](2026-12-16-200823-preview-settings.png) | 1318cc460bce | `target/preview/settings.ppm` | #623 Eve preview installation and desktop checks |
+| 2026-12-16 20:07:41 | [2026-12-16-200741-preview-edit.png](2026-12-16-200741-preview-edit.png) | 04dacf79359b | `target/preview/edit.ppm` | #623 Eve preview installation and desktop checks |
+| 2026-12-16 20:07:36 | [2026-12-16-200736-preview-edit-files.png](2026-12-16-200736-preview-edit-files.png) | a38a4756a8db | `target/preview/edit-files.ppm` | #623 Eve preview installation and desktop checks |
+| 2026-12-16 20:06:57 | [2026-12-16-200657-preview-history.png](2026-12-16-200657-preview-history.png) | 1743fbfae6a3 | `target/preview/history.ppm` | #623 Eve preview installation and desktop checks |
+| 2026-12-16 20:06:20 | [2026-12-16-200620-preview-terminal.png](2026-12-16-200620-preview-terminal.png) | 9c27ff041263 | `target/preview/terminal.ppm` | #623 Eve preview installation and desktop checks |
+| 2026-12-16 20:02:37 | [2026-12-16-200237-preview-repaired.png](2026-12-16-200237-preview-repaired.png) | ef7cfb3d9d7b | `target/preview/repaired.ppm` | #623 Eve preview installation and desktop checks |
+| 2026-12-16 19:57:50 | [2026-12-16-195750-preview-created.png](2026-12-16-195750-preview-created.png) | f42c34d480ef | `target/preview/created.ppm` | #623 Eve preview installation and desktop checks |
+| 2026-12-16 19:54:39 | [2026-12-16-195439-preview-stock-alternate.png](2026-12-16-195439-preview-stock-alternate.png) | 2b2e2a27eb33 | `target/preview/stock-alternate.ppm` | #623 Eve preview installation and desktop checks |
+| 2026-12-16 19:54:14 | [2026-12-16-195414-preview-stock-default.png](2026-12-16-195414-preview-stock-default.png) | b06e2a164529 | `target/preview/stock-default.ppm` | #623 Eve preview installation and desktop checks |
+| 2026-12-16 19:53:49 | [2026-12-16-195349-preview-stock-install.png](2026-12-16-195349-preview-stock-install.png) | 699c6713ab83 | `target/preview/stock-install.ppm` | #623 Eve preview installation and desktop checks |
+| 2026-12-16 19:53:14 | [2026-12-16-195314-preview-stock-live-eve.png](2026-12-16-195314-preview-stock-live-eve.png) | 9e7dc11b987e | `target/preview/stock-live-eve.ppm` | #623 Eve preview installation and desktop checks |
+| 2026-12-16 19:52:37 | [2026-12-16-195237-preview-stock-live-adam.png](2026-12-16-195237-preview-stock-live-adam.png) | 5ed996524054 | `target/preview/stock-live-adam.ppm` | #623 Eve preview installation and desktop checks |
+| 2026-12-16 19:48:59 | [2026-12-16-194859-ad25repair-panel-1920.png](2026-12-16-194859-ad25repair-panel-1920.png) | 019184a66cb2 | `target/ad25repair/panel-1920.ppm` | #623 Agent repair panel |
+| 2026-12-16 19:47:30 | [2026-12-16-194730-ad25repair-panel-1280.png](2026-12-16-194730-ad25repair-panel-1280.png) | c380b5ea61fb | `target/ad25repair/panel-1280.ppm` | #623 Agent repair panel |
+| 2026-12-16 19:43:18 | [2026-12-16-194318-ad20release-repaired.png](2026-12-16-194318-ad20release-repaired.png) | 4cdc31a21867 | `target/ad20release/repaired.ppm` | #623 Installed release workflow |
+| 2026-12-16 19:28:58 | [2026-12-16-192858-ad20release-created.png](2026-12-16-192858-ad20release-created.png) | 98c5f97f71c9 | `target/ad20release/created.ppm` | #623 Installed release workflow |
+| 2026-12-16 19:21:24 | [2026-12-16-192124-ad20-offline-done.png](2026-12-16-192124-ad20-offline-done.png) | b0ef4bfd0847 | `target/ad20/offline-done.ppm` | #623 Agent project creation, repair and offline operation |
+| 2026-12-16 19:20:32 | [2026-12-16-192032-ad20-offline-model-down.png](2026-12-16-192032-ad20-offline-model-down.png) | 94cc12e2c152 | `target/ad20/offline-model-down.ppm` | #623 Agent project creation, repair and offline operation |
+| 2026-12-16 19:19:53 | [2026-12-16-191953-ad20-fault-repaired.png](2026-12-16-191953-ad20-fault-repaired.png) | d1a306b5e834 | `target/ad20/fault-repaired.ppm` | #623 Agent project creation, repair and offline operation |
+| 2026-12-16 19:18:07 | [2026-12-16-191807-ad20-reboot-failed.png](2026-12-16-191807-ad20-reboot-failed.png) | 6f6ee700d760 | `target/ad20/reboot-failed.ppm` | #623 Agent project creation, repair and offline operation |
+| 2026-12-16 19:16:39 | [2026-12-16-191639-ad20-create-done.png](2026-12-16-191639-ad20-create-done.png) | 4526e4ada871 | `target/ad20/create-done.ppm` | #623 Agent project creation, repair and offline operation |
+| 2026-12-16 19:15:59 | [2026-12-16-191559-ad20-create-diff.png](2026-12-16-191559-ad20-create-diff.png) | 0092a48ea986 | `target/ad20/create-diff.ppm` | #623 Agent project creation, repair and offline operation |
+| 2026-12-16 19:13:43 | [2026-12-16-191343-ad15ui-panel-idle-renewed.png](2026-12-16-191343-ad15ui-panel-idle-renewed.png) | 673485595503 | `target/ad15ui/panel-idle-renewed.ppm` | #623 Agent panel task and recovery controls |
+| 2026-12-16 19:13:38 | [2026-12-16-191338-ad15ui-panel-idle-expired.png](2026-12-16-191338-ad15ui-panel-idle-expired.png) | 292221afc8fb | `target/ad15ui/panel-idle-expired.ppm` | #623 Agent panel task and recovery controls |
+| 2026-12-16 19:09:38 | [2026-12-16-190938-ad15ui-panel-model-unavailable.png](2026-12-16-190938-ad15ui-panel-model-unavailable.png) | 17e473328ddf | `target/ad15ui/panel-model-unavailable.ppm` | #623 Agent panel task and recovery controls |
+| 2026-12-16 19:09:30 | [2026-12-16-190930-ad15ui-panel-raw.png](2026-12-16-190930-ad15ui-panel-raw.png) | b35d30c23f7a | `target/ad15ui/panel-raw.ppm` | #623 Agent panel task and recovery controls |
+| 2026-12-16 19:09:24 | [2026-12-16-190924-ad15ui-panel-result.png](2026-12-16-190924-ad15ui-panel-result.png) | 5ae6e817bb55 | `target/ad15ui/panel-result.ppm` | #623 Agent panel task and recovery controls |
+| 2026-12-16 19:09:19 | [2026-12-16-190919-ad15ui-panel-message.png](2026-12-16-190919-ad15ui-panel-message.png) | 0543e1ab3c17 | `target/ad15ui/panel-message.ppm` | #623 Agent panel task and recovery controls |
+| 2026-12-16 19:09:13 | [2026-12-16-190913-ad15ui-panel-resumed.png](2026-12-16-190913-ad15ui-panel-resumed.png) | 5d2228fbb104 | `target/ad15ui/panel-resumed.ppm` | #623 Agent panel task and recovery controls |
+| 2026-12-16 19:09:08 | [2026-12-16-190908-ad15ui-panel-disconnected.png](2026-12-16-190908-ad15ui-panel-disconnected.png) | 7127ee2ea344 | `target/ad15ui/panel-disconnected.ppm` | #623 Agent panel task and recovery controls |
+| 2026-12-16 19:08:33 | [2026-12-16-190833-ad15ui-panel-build-local.png](2026-12-16-190833-ad15ui-panel-build-local.png) | ae95d89d631c | `target/ad15ui/panel-build-local.ppm` | #623 Agent panel task and recovery controls |
+| 2026-12-16 19:07:21 | [2026-12-16-190721-ad15ui-panel-done.png](2026-12-16-190721-ad15ui-panel-done.png) | 2fb267ef360f | `target/ad15ui/panel-done.ppm` | #623 Agent panel task and recovery controls |
+| 2026-12-16 19:07:15 | [2026-12-16-190715-ad15ui-confirm.png](2026-12-16-190715-ad15ui-confirm.png) | 3c49f9049611 | `target/ad15ui/confirm.ppm` | #623 Agent panel task and recovery controls |
+| 2026-12-16 19:07:10 | [2026-12-16-190710-ad15ui-panel-cancelled.png](2026-12-16-190710-ad15ui-panel-cancelled.png) | 03b1f1eda66a | `target/ad15ui/panel-cancelled.ppm` | #623 Agent panel task and recovery controls |
+| 2026-12-16 19:07:02 | [2026-12-16-190702-ad15ui-panel-build-running.png](2026-12-16-190702-ad15ui-panel-build-running.png) | a46c7c9ffcc0 | `target/ad15ui/panel-build-running.ppm` | #623 Agent panel task and recovery controls |
+| 2026-12-16 19:06:57 | [2026-12-16-190657-ad15ui-panel-torn.png](2026-12-16-190657-ad15ui-panel-torn.png) | 6b9d3d91037f | `target/ad15ui/panel-torn.ppm` | #623 Agent panel task and recovery controls |
+| 2026-12-16 19:06:51 | [2026-12-16-190651-ad15ui-panel-chooser.png](2026-12-16-190651-ad15ui-panel-chooser.png) | d250a130cf0c | `target/ad15ui/panel-chooser.ppm` | #623 Agent panel task and recovery controls |
+| 2026-12-16 19:06:36 | [2026-12-16-190636-ad15ui-panel-refused.png](2026-12-16-190636-ad15ui-panel-refused.png) | 9b94def3419d | `target/ad15ui/panel-refused.ppm` | #623 Agent panel task and recovery controls |
 | 2026-12-16 17:13:10 | [2026-12-16-171310-gui56-pins-third640.png](2026-12-16-171310-gui56-pins-third640.png) | 1e60b63983c1 | `target/gui56/third640.ppm` | #564 9070a2d0 third boot at 640x480 after removal and clear |
 | 2026-12-16 17:12:40 | [2026-12-16-171240-gui56-pins-cleared2.png](2026-12-16-171240-gui56-pins-cleared2.png) | 8f5157b606bb | `target/gui56/cleared2.ppm` | #564 9070a2d0 scale 2 confirmed removal and cleared history |
 | 2026-12-16 17:12:36 | [2026-12-16-171236-gui56-pins-pins2.png](2026-12-16-171236-gui56-pins-pins2.png) | 08f0842de39c | `target/gui56/pins2.ppm` | #564 9070a2d0 scale 2 restored pins |

@@ -1,5 +1,5 @@
 """AD14 model streaming, cancellation, errors and the credential file in QEMU (#56,
-docs/AD14-Model.md); WHPX, three boots.
+docs/AD14-Model.md); WHPX, deterministic fixtures by default.
 
 Usage: py -I tools/scripts/test_ad14_model.py
 
@@ -39,9 +39,12 @@ and that the cancelled stream ended early.
    reached the wrong-name or the rogue connection, each request's max_tokens, the cancelled stream
    ended early and the retry carried no assistant message and none of the cancelled text.
    `--direct` runs only this step.
+5. #623, --responses runs the installed Responses sessions, including a disposable dummy
+   through the text-only profile. --openai --live KEYFILE instead uses api.openai.com and
+   gpt-4.1-nano with tools disabled. Both live commands require separate billing approval.
 `--live KEYFILE MODEL` (billed, needs the user's approval) instead installs the production agent
 (Mozilla's roots, no test hooks) with the key and `model dns 443 api.anthropic.com MODEL`,
-`tokens 64`, starts no host service and runs one turn; it writes target/ad14direct/live.log with
+`tokens 256`, starts no host service and runs one turn; it writes target/ad14direct/live.log with
 the reply redacted and removes the key's test file and the disk.
 Needs TOS_TREE or extracted/TempleOS, QEMU with WHPX, and the x86_64-unknown-none target.
 """
@@ -335,6 +338,234 @@ def direct(base):
     return judge_direct(log, lines, srv.log, srv2.log, rogue.log, ports)
 
 
+def responses_stream(command=None, text=None, *, documented=False):
+    """Real item and part snapshots, with arguments split inside a JSON string."""
+    response = dict(id='resp_1', status='in_progress', output=[])
+    events = []
+
+    def emit(kind, **fields):
+        if documented and 'output_index' in fields:
+            fields['response_id'] = response['id']
+        events.append(model_server.sse(dict(type='response.' + kind, sequence_number=len(events), **fields)))
+
+    emit('created', response=response)
+    emit('in_progress', response=response)
+    if text:
+        item = dict(type='message', id='msg_1', role='assistant', status='in_progress', content=[])
+        emit('output_item.added', output_index=0, item=item)
+        part = dict(type='output_text', text='', annotations=[])
+        pos = dict(item_id=item['id'], output_index=0, content_index=0)
+        emit('content_part.added', part=part, **pos)
+        for delta in (text[:3], text[3:]):
+            emit('output_text.delta', delta=delta, **pos)
+        emit('output_text.done', text=text, **pos)
+        part['text'] = text
+        emit('content_part.done', part=part, **pos)
+        item.update(status='completed', content=[part])
+        emit('output_item.done', output_index=0, item=item)
+        response['output'].append(item)
+    if command:
+        index = len(response['output'])
+        item = dict(type='function_call', id='fc_1', name='workspace', call_id='call_1',
+                    status='in_progress', arguments='')
+        if documented:
+            # OpenAI's function-calling guide, Streaming: both item events omit status.
+            del item['status']
+        emit('output_item.added', output_index=index, item=item)
+        args = json.dumps({'command': command})
+        for delta in (args[:-4], args[-4:]):
+            emit('function_call_arguments.delta', output_index=index, item_id='fc_1', delta=delta)
+        emit('function_call_arguments.done', output_index=index, item_id='fc_1', arguments=args, name='workspace')
+        item['arguments'] = args
+        if not documented:
+            item['status'] = 'completed'
+        emit('output_item.done', output_index=index, item=item)
+        response['output'].append(dict(reversed(item.items())) if documented else item)
+    response['status'] = 'completed'
+    emit('completed', response=response)
+    return events
+
+
+class ResponsesServer(model_server.Server):
+    def handle(self, sock, mode):
+        import time
+        with self.ctx.wrap_socket(sock, server_side=True) as conn:
+            f = conn.makefile('rb')
+            route = f.readline()
+            headers = {}
+            while line := f.readline().strip():
+                k, v = line.split(b':', 1)
+                headers[k.lower()] = v.strip()
+            if route == b'POST /v1/messages HTTP/1.1\r\n':
+                if headers.get(b'x-api-key') != self.script.encode() or b'authorization' in headers:
+                    return 'bad Messages authentication'
+                msgs = json.loads(f.read(int(headers[b'content-length'])))['messages']
+                if msgs[0]['content'] != 'Switch':
+                    return 'bad Messages task'
+                if len(msgs) > 1:
+                    return 'SwitchDrop'  # retain an ordinary assistant/result pair
+                prose = '@openai call_1\nListing.\n@tool list\n@end'
+                stream = SERVER_PARTS[1] + model_server.text_events(prose) + ends('end_turn')
+                conn.sendall(SERVER_PARTS[0] + model_server.chunk(b''.join(stream), 73) + b'0\r\n\r\n')
+                return 'SwitchMessages'
+            if route != b'POST /v1/responses HTTP/1.1\r\n':
+                return 'wrong route'
+            if headers.get(b'authorization') != b'Bearer ' + self.script.encode() or b'x-api-key' in headers:
+                return 'bad authentication'
+            req = json.loads(f.read(int(headers[b'content-length'])))
+            history = req['input']
+            name = history[0]['content'].splitlines()[0]
+            if name == 'Switch':
+                if (len(history) not in (3, 6) or history[1].get('role') != 'assistant'
+                        or not history[1]['content'].startswith('@openai call_1\n')
+                        or history[2].get('role') != 'user' or not history[2]['content'].startswith('@result 1 list')
+                        or 'Retry the last request' not in history[2]['content']):
+                    return 'ordinary history became a native call'
+                if len(history) == 6:
+                    call, result = history[-2:]
+                    if (call['type'] != 'function_call' or call['call_id'] != 'call_1'
+                            or result['type'] != 'function_call_output' or result['call_id'] != 'call_1'
+                            or not result['output'].startswith('@result 2 list\nstatus success')):
+                        return 'bad native result after switch'
+                    name = 'SwitchResult'
+            if name.startswith('Answer in one short sentence'):
+                name = 'Live'
+            if (req['model'] != 'openai-fixture' or req['max_output_tokens'] != 256 or not req['stream']
+                    or req['store'] or headers[b'host'] != b'tls.test'):
+                return 'bad request'
+            if name == 'Live':
+                if 'tools' in req:
+                    return 'tools enabled'
+            elif req['parallel_tool_calls'] or req['tools'][0]['name'] != 'workspace':
+                return 'bad tools'
+            if name == 'Rate':
+                conn.sendall(b'HTTP/1.1 429 Too Many Requests\r\nRetry-After: 56\r\nContent-Length: 0\r\n\r\n')
+                return name
+            if name == 'Recover' and len(history) > 3:
+                if len(history) != 4 or 'discard me' in str(history):
+                    return 'bad recovery history'
+                pair = history[1:3]
+                if pair != self.saved_pair or history[3].get('role') != 'user':
+                    return 'lost call association'
+                instruction = history[3]['content']
+                if instruction.startswith('Retry the last request') and 'Resume from' not in instruction:
+                    name = 'CutRetry'
+                elif instruction.startswith('Retry the last request') and '\n\nResume from' in instruction:
+                    name = 'Resumed'
+                else:
+                    return 'bad instruction order'
+            if name in ('Round', 'Replay', 'Recover') and len(history) > 1:
+                call, result = history[-2:]
+                if (call['type'] != 'function_call' or call['name'] != 'workspace'
+                        or json.loads(call['arguments']) != {'command': 'list'}
+                        or result['type'] != 'function_call_output' or result['call_id'] != call['call_id']
+                        or result['call_id'] != 'call_1' or not result['output'].startswith('@result 1 list\nstatus success')):
+                    return 'bad result'
+                if name == 'Recover':
+                    if len(history) != 3:
+                        return 'bad recovery history'
+                    self.saved_pair = [call, result]
+                    return 'DropResult'  # no response bytes
+                name += 'Result'
+            if name == 'Cancel' and 'Retry the last request' in str(history):
+                if 'discard me' in str(history) or 'call_1' in str(history):
+                    return 'cancel leaked'
+                name = 'Retry'
+            if name == 'Recover':
+                events = responses_stream('list', documented=True)
+            elif name == 'CutRetry':
+                events = responses_stream(text='discard me')
+            elif name in ('Live', 'RoundResult', 'Retry', 'Plain', 'Resumed', 'SwitchResult'):
+                events = responses_stream(text='@tool list\n@end' if name == 'Plain' else 'Verified reply.')
+            else:
+                events = responses_stream('list', 'discard me' if name == 'Cancel' else 'Listing.')
+            if name == 'Broken':
+                events.insert(-2, events[-3])
+            if name == 'Late':
+                events.append(events[-3])
+            if name == 'Framing':
+                conn.sendall(SERVER_PARTS[0] + model_server.chunk(b''.join(events), 73)
+                             + b'0\r\nbad trailer\r\n\r\n')
+                return name
+            conn.sendall(SERVER_PARTS[0])
+            conn.sendall(model_server.chunk(b''.join(events[:-1]), 73))
+            if name in ('Cut', 'CutRetry'):
+                return name
+            if name == 'Cancel':
+                # Complete the SSE response but hold the HTTP commit boundary past cancel.
+                conn.sendall(model_server.chunk(events[-1], 73))
+                time.sleep(4)
+            try:
+                last = b'' if name == 'Cancel' else model_server.chunk(events[-1], 73)
+                conn.sendall(last + b'0\r\n\r\n')
+            except OSError:
+                if name != 'Cancel':
+                    raise
+            return name
+
+
+def responses(base):
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, 'dummy')
+        with open(path, 'w', newline='\n') as f:
+            f.write('fixture-' + os.urandom(16).hex())
+        return live(base, path, 'gpt-4.1-nano', openai=True, fixture=True)
+
+
+def judge_responses(a15, log, lines, srv, reboot):
+    bad = a15.common(log, lines)
+    resumed = a15.text(reboot)
+    bad += a15.common(reboot, resumed)
+    a15.need(bad, resumed, 'agent resume Recover: 1 invocations, 3 exchanges', 'agent request resume',
+             'agent say Verified reply.', 'sup session Recover exit 0')
+    if any(l.startswith('agent tool ') for l in resumed):
+        bad.append('reboot repeated a tool')
+    parts = sessions(lines)
+    recover = parts.get('Recover', [])
+    a15.need(bad, recover, 'agent result 1 success', 'agent request retry', 'sup session Recover exit 0')
+    if (sum(l.startswith('agent tool ') for l in recover) != 1
+            or sum(l.startswith('agent work incomplete model error') for l in recover) != 2
+            or any('discard me' in l for l in recover)):
+        bad.append('wrong recovery attempts or partial text retained')
+    switch = parts.get('Switch', [])
+    a15.need(bad, switch, 'agent resume Switch: 1 invocations, 2 exchanges', 'agent result 1 success',
+             'agent result 2 success', 'agent say Verified reply.')
+    if sum(l.startswith('agent tool ') for l in switch) != 2 or switch.count('sup session Switch exit 0') != 2:
+        bad.append('wrong cross-provider invocation or exit count')
+    expected = ['SwitchMessages', 'SwitchDrop', 'Switch', 'SwitchResult',
+                'Round', 'RoundResult', 'Replay', 'ReplayResult', 'Broken', 'Rate', 'Late', 'Cut', 'Plain',
+                'Framing', 'Shutdown', 'Cancel', 'Retry', 'Live', 'Recover', 'DropResult', 'CutRetry', 'Resumed']
+    if [note for mode, note in srv.log] != expected:
+        bad.append('unexpected Responses exchanges')
+    for name in ('Round', 'Replay', 'Broken', 'Rate', 'Late', 'Cut', 'Plain', 'Framing', 'Shutdown', 'Cancel', 'Live'):
+        part = parts.get(name, [])
+        a15.need(bad, part, f'sup session {name} exit 0')
+        tools = [l for l in part if l.startswith('agent tool ')]
+        if len(tools) != int(name in ('Round', 'Replay')):
+            bad.append(f'{name}: wrong tool count')
+        if tools:
+            a15.need(bad, part, 'agent tool 1 list', 'agent result 1 success')
+        if name == 'Shutdown':
+            a15.need(bad, part, 'agent transport consumed cancel during shutdown', 'agent work cancelled')
+            if any(l.startswith('agent say ') for l in part):
+                bad.append('shutdown cancellation published a reply')
+        elif name in ('Round', 'Cancel', 'Live'):
+            a15.need(bad, part, 'agent say Verified reply.', 'agent work waiting')
+        else:
+            a15.need(bad, part, 'agent work incomplete model error')
+        if name == 'Rate':
+            a15.need(bad, part, 'agent work incomplete model error RateLimited { retry_after_seconds: Some(56)')
+        if name == 'Framing':
+            a15.need(bad, part, 'agent work incomplete model error Protocol("trailer")')
+        if name == 'Cancel':
+            a15.need(bad, part, 'agent work cancelled', 'agent request retry')
+            if any('discard me' in l for l in part):
+                bad.append('cancelled text shown')
+    return bad
+
+
+
 def holding(key, roots):
     """Every file under `roots` whose bytes hold `key`."""
     k = key.encode()
@@ -361,28 +592,49 @@ def scrub(key, before=None):
     return holding(key, [runs, DIRECT_OUT])
 
 
-def live(base, key_file, model):
-    """One billed turn against api.anthropic.com from the installed agent, no host service
-    running; the key is read from `key_file` and every copy of it is deleted afterwards."""
+def live(base, key_file, model, *, openai=False, fixture=False):
+    """One approved turn, or the isolated Responses fixture with a disposable dummy."""
+    import contextlib
+    import io
     with open(key_file, encoding='ascii') as f:
         key = f.read().strip()
-    a15, agent = direct_build(None)
-    before = set(os.listdir(os.path.join(ROOT, run_kernel.RUNS)))
+    if not re.fullmatch(r'[A-Za-z0-9_.-]{8,512}', key) or not re.fullmatch(r'[A-Za-z0-9_.-]+', model):
+        return ['invalid credential or model format']
+    host = 'api.openai.com' if openai else 'api.anthropic.com'
+    config = (f'model dns 443 {host} {model} text-only\ntokens 256\n' if openai else
+              f'model dns 443 {host} {model}\ntokens 256\nthinking off\n')
+    args = 'openai' if openai else f'live {model}'
+    if fixture:
+        srv = ResponsesServer(script=key)
+        args = f'responses {srv.ports["agent"]}'
+        config = 'model dns 443 tls.test openai-fixture\ntokens 256\n'
+    a15, agent = direct_build('agent_test_root' if fixture else None)
+    runs = os.path.join(ROOT, run_kernel.RUNS)
+    os.makedirs(runs, exist_ok=True)
+    before = set(os.listdir(runs))
     try:
-        a15.install(base, f'model dns 443 api.anthropic.com {model}\ntokens 256\nthinking off\n', key=key)
-        log = direct_boot(a15, f'{agent} live {model}', base)
+        with contextlib.redirect_stdout(io.StringIO()):
+            a15.install(base, config, key=key)
+            log = direct_boot(a15, f'{agent} {args}', base)
+            reboot = direct_boot(a15, f'{agent} resume', base) if fixture else ''
     finally:
         left = scrub(key, before)
     if left:
         return [f'the key is still in {left}']
     lines = a15.text(log)
+    if key in log or key in reboot:
+        return ['the credential appears in the serial log']
+    if fixture:
+        print('Responses:', srv.log)
+        for line in lines + a15.text(reboot):
+            if line.startswith(('sup ', 'agent work', 'agent tool', 'agent result', 'agent say')):
+                print(' ', line)
+        return judge_responses(a15, log, lines, srv, reboot)
     said = [l[len('agent say '):] for l in lines if l.startswith('agent say ')]
     shown = [re.sub(r'^agent say .*', lambda m: f'agent say [redacted reply line, {len(m.group(0)) - 10} chars]', l)
              for l in lines]
     bad = []
-    if key in log:
-        bad.append('the credential appears in the serial log')
-    a15.need(bad, lines, f'agent exchange 1 inference remote model {model} at api.anthropic.com:443',
+    a15.need(bad, lines, f'agent exchange 1 inference remote model {model} at {host}:443',
              'agent work waiting', 'sup session Live exit 0')
     if any('model error Stopped(' in l for l in lines):
         bad.append('the reply did not finish its turn (a check failure, not a transport fault)')
@@ -399,10 +651,18 @@ def live(base, key_file, model):
 
 
 def main():
+    if '--responses' in sys.argv:
+        bad = responses(os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host'))
+        for b in bad:
+            print('FAIL', b)
+        print('test_ad14_model responses:', 'FAIL' if bad else 'ok')
+        return 1 if bad else 0
     if '--live' in sys.argv:
         # py -I tools/scripts/test_ad14_model.py --live KEYFILE MODEL: billed; needs approval.
         i = sys.argv.index('--live')
-        bad = live('-accel whpx -cpu host', sys.argv[i + 1], sys.argv[i + 2])
+        openai = '--openai' in sys.argv
+        bad = live('-accel whpx -cpu host', sys.argv[i + 1],
+                   'gpt-4.1-nano' if openai else sys.argv[i + 2], openai=openai)
         for b in bad:
             print('FAIL', b)
         print('test_ad14_model live:', 'FAIL' if bad else 'ok')
@@ -438,7 +698,7 @@ def main():
         if 'model ' in l or l.startswith(('net: ', 'nvme: ', 'modern counts', 'modern CPU:')):
             print(' ', l)
     print('  server:', srv.log)
-    bad = judge(log, srv.log) + direct(base)
+    bad = judge(log, srv.log) + direct(base) + responses(base)
     for b in bad:
         print('FAIL', b)
     print('test_ad14_model:', 'FAIL' if bad else 'ok')
