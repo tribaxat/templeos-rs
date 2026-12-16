@@ -22,7 +22,7 @@ The dark theme starts with desk `#10141D`, windows `#1B202B`, raised surfaces `#
 
 Open the same focused search from the launcher or Super+Space. Browse recent apps and projects, then type to filter. Search installed apps, settings and permitted project files locally. Use arrows, Enter and Esc throughout. Examples include `term`, `main.rs`, `network`, `logs`, `build`, `> restart`, `= 128 * 64` and `?`. Show the target and effect before a consequential action. Selecting `@ fix compiler error` opens an editable draft. Typing never sends a request.
 
-Keep the existing global keys and Alt alternatives. Super+K lists actual bindings with search, categories and focused application actions. Resolve collisions visibly before saving a remap. Provide equivalent menu actions and a reset to defaults.
+Keep the existing global keys and Alt alternatives. Super+K lists actual bindings with search, categories and focused application actions. Resolve collisions visibly before saving a remap. Provide equivalent menu actions and a reset to defaults. Implemented so far ([GUI55](AD12-Shell.md#shortcuts-gui55)): Super+Enter, E, I and A, the existing window keys, remapping with refused collisions and reset in Settings' Shortcuts page, which also lists the terminal's keys. A remap keeps Super or Alt, so application keys always reach the focused window.
 
 | Target keys | Behaviour |
 |---|---|

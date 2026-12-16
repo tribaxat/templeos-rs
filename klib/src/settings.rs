@@ -5,6 +5,7 @@ use crate::app;
 use crate::kbd::Layout;
 use crate::sys::{E_INVAL, E_LIMIT, E_NOENT, SETTINGS_MAX};
 use crate::ui::{Accent, Theme};
+use crate::win::Bindings;
 use alloc::format;
 use alloc::vec::Vec;
 
@@ -37,6 +38,10 @@ impl Default for Input {
     }
 }
 pub const APPEARANCE: &[u8] = b"C:/Modern/Appearance.TXT";
+/// The global keys that differ from their defaults (GUI55), in one block as `journal_blocks`
+/// counts.
+pub const KEYS: &[u8] = b"C:/Modern/Keys.TXT";
+const KEYS_HEADER: &[u8] = b"keys=1\n";
 const HEADER: &[u8] = b"settings=1\n";
 const APPEARANCE_HEADER: &[u8] = b"appearance=1\ntheme=";
 
@@ -87,6 +92,7 @@ pub struct Settings {
     pub offset: i16,
     pub theme: Theme,
     pub accent: Accent,
+    pub keys: Bindings,
     choices: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
@@ -102,6 +108,10 @@ pub enum Change {
     Accent(Accent),
     Offset(i16),
     Open(Vec<u8>, Option<Vec<u8>>),
+    /// A global key's row and key, or its default (GUI55).
+    Key(usize, Option<(u32, u32)>),
+    /// Every global key at its default.
+    KeysDefault,
 }
 
 impl Settings {
@@ -124,6 +134,18 @@ impl Settings {
             Change::Theme(t) => Ok(core::mem::replace(&mut self.theme, t) != t),
             Change::Accent(a) => Ok(core::mem::replace(&mut self.accent, a) != a),
             Change::Offset(o) => Ok(core::mem::replace(&mut self.offset, o) != o),
+            Change::Key(row, key) => {
+                let mut keys = self.keys.clone();
+                let changed = keys.set(row, key)?;
+                if keys_file(&keys).len() > BLOCK {
+                    return Err(E_LIMIT);
+                }
+                self.keys = keys;
+                Ok(changed)
+            }
+            Change::KeysDefault => {
+                Ok(core::mem::replace(&mut self.keys, Bindings::default()) != Bindings::default())
+            }
             Change::Open(e, app) => {
                 let at = self.choices.binary_search_by(|(k, _)| k.cmp(&e));
                 match (at, app) {
@@ -170,6 +192,22 @@ impl Settings {
             b"accent" => return Ok(format!("accent={}\n", self.accent.name()).into_bytes()),
             _ => {}
         }
+        // GUI55: `key.<name>`, or `keys.<n>` for the nth row that is not fixed.
+        if let Some(name) = key.strip_prefix(b"key.") {
+            let row = Bindings::row(name).ok_or(E_INVAL)?;
+            return Ok(Bindings::text(row, self.keys.key(row)));
+        }
+        if let Some(n) = key.strip_prefix(b"keys.") {
+            let n: usize = core::str::from_utf8(n)
+                .ok()
+                .and_then(|n| n.parse().ok())
+                .ok_or(E_INVAL)?;
+            let row = (0..crate::win::KEY_ROWS)
+                .filter(|&r| !Bindings::fixed(r))
+                .nth(n)
+                .ok_or(E_NOENT)?;
+            return Ok(Bindings::text(row, self.keys.key(row)));
+        }
         let e = key.strip_prefix(b"open.").filter(|e| app::ending_ok(e));
         let e = e.ok_or(E_INVAL)?;
         let a = self.choice(e).ok_or(E_NOENT)?;
@@ -203,6 +241,20 @@ impl Settings {
             file.extend(self.read(key)?);
         }
         Ok(file)
+    }
+
+    pub fn encode_keys(&self) -> Vec<u8> {
+        keys_file(&self.keys)
+    }
+
+    /// Takes the global keys of a file with the header and at most `FILE_MAX` bytes; a cut,
+    /// unknown or conflicting line leaves its key at the default (`Bindings::load`).
+    pub fn load_keys(&mut self, file: &[u8]) {
+        if file.len() <= FILE_MAX
+            && let Some(body) = file.strip_prefix(KEYS_HEADER)
+        {
+            self.keys = Bindings::load(body);
+        }
     }
 
     /// Require all four rows in order before publishing any input value.
@@ -247,6 +299,10 @@ impl Settings {
     }
 }
 
+fn keys_file(keys: &Bindings) -> Vec<u8> {
+    [KEYS_HEADER, &keys.encode()].concat()
+}
+
 fn choice_line(e: &[u8], a: &[u8]) -> Vec<u8> {
     [b"open.", e, b"=", a, b"\n"].concat()
 }
@@ -271,6 +327,12 @@ pub fn change(line: &[u8]) -> Result<Change, i64> {
     }
     if let Some(v) = bare.strip_prefix(b"keyboard_layout=") {
         return Layout::from_name(v).map(Change::Layout).ok_or(E_INVAL);
+    }
+    if bare == b"keys=default" {
+        return Ok(Change::KeysDefault);
+    }
+    if bare.starts_with(b"key.") {
+        return Bindings::line(bare).map(|(row, key)| Change::Key(row, key));
     }
     let number = |v: &[u8]| core::str::from_utf8(v).ok()?.parse::<u16>().ok();
     if let Some(v) = bare.strip_prefix(b"key_repeat_delay_ms=") {
@@ -730,5 +792,75 @@ mod tests {
         }
         assert_eq!(parse(&[0; OFFSET_MAX + 1]), Err(E_LIMIT));
         assert_eq!(parse(b"utc_offset_minutes=+60\r\n"), Ok(60));
+    }
+
+    /// GUI55: call 57 sets, resets and refuses global keys; Keys.TXT keeps them in one block
+    /// and a bad file leaves the defaults.
+    #[test]
+    fn gui55_keys() {
+        use crate::sys::E_EXIST;
+        let mut s = Settings::default();
+        let set = |s: &mut Settings, l: &[u8]| change(l).and_then(|c| s.apply(c));
+        assert_eq!(s.read(b"key.keys").unwrap(), b"key.keys=Super+K\n");
+        assert_eq!(set(&mut s, b"key.keys=Super+J\n"), Ok(true));
+        assert_eq!(set(&mut s, b"key.close=Super+J"), Err(E_EXIST));
+        for bad in [
+            &b"key.close=Ctrl+C"[..],
+            b"key.next=Super+N",
+            b"key.nope=Super+N",
+            b"key.close=Super+",
+            b"key.close",
+            b"keys=defaults",
+        ] {
+            assert_eq!(set(&mut s, bad), Err(E_INVAL), "{bad:?}");
+        }
+        assert_eq!(s.read(b"key.keys").unwrap(), b"key.keys=Super+J\n");
+        assert_eq!(s.read(b"key.nope"), Err(E_INVAL));
+        // keys.<n> lists the rows that are not fixed: Alt+Tab and Alt+Shift+Tab are skipped.
+        assert_eq!(s.read(b"keys.3").unwrap(), b"key.move_left=Alt+Left\n");
+        assert_eq!(s.read(b"keys.24").unwrap(), b"key.agent=Super+A\n");
+        assert_eq!(s.read(b"keys.25"), Err(E_NOENT));
+        assert_eq!(s.read(b"keys.x"), Err(E_INVAL));
+        let file = s.encode_keys();
+        assert_eq!(file, b"keys=1\nkey.keys=Super+J\n");
+        let mut back = Settings::default();
+        back.load_keys(&file);
+        assert_eq!(back.keys, s.keys);
+        // No header, or past FILE_MAX: all defaults.
+        for bad in [
+            &file[1..],
+            &[&file[..], &[b'\n'; FILE_MAX][..]].concat()[..],
+        ] {
+            let mut back = Settings::default();
+            back.load_keys(bad);
+            assert_eq!(back.keys, Bindings::default());
+        }
+        assert_eq!(set(&mut s, b"keys=default\r\n"), Ok(true));
+        assert_eq!(set(&mut s, b"keys=default"), Ok(false));
+        assert_eq!(s.encode_keys(), b"keys=1\n");
+        // Each change keeps the file in one block; the one past it is refused and changes nothing.
+        let mut refused = 0;
+        for (i, name) in crate::win::KEY_NAMES.iter().enumerate() {
+            let line = [
+                b"key.",
+                *name,
+                b"=Super+Ctrl+Alt+",
+                &[b"0123456789ABCDEFGHIJKLMNOPQ"[i]],
+            ]
+            .concat();
+            let before = s.clone();
+            match set(&mut s, &line) {
+                Ok(true) => {}
+                Err(E_LIMIT) => {
+                    refused += 1;
+                    assert_eq!(s, before);
+                }
+                r => assert_eq!(r, Err(E_INVAL), "{line:?}"), // Alt+Tab and Alt+Shift+Tab
+            }
+            assert!(s.encode_keys().len() <= BLOCK);
+        }
+        assert!(refused > 0);
+        // A reset needs no room.
+        assert_eq!(set(&mut s, b"key.launcher="), Ok(true));
     }
 }

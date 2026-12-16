@@ -568,6 +568,10 @@ py -I tools/scripts/test_gui33_themes.py
 # A granted culprit passes bad arguments to calls 56 and 57 in both boots (about 2 minutes).
 # Use --host for the klib rules alone. Screen dumps and logs go to target/gui37/.
 py -I tools/scripts/test_gui37_input.py
+# GUI55 (#563). Two boots on one blank journaled NVMe C: scale 1 moves keys with Settings'
+# Shortcuts page by keyboard alone and checks refusals and the keys a window gets; scale 2
+# loads them at boot and resets all. Use --host for the klib rules alone. Output: target/gui55/.
+py -I tools/scripts/test_gui55_keys.py
 # GUI36 (#387). Use --host for the viewer and controlled window event tests alone.
 # The full run also installs a disposable desktop with a synthetic fault fixture,
 # launches Logs from Eve and the shell, and checks its initial filter and minimum

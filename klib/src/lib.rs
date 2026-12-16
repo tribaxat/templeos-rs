@@ -30,6 +30,7 @@ pub mod hda;
 pub mod install;
 pub mod journal;
 pub mod kbd;
+pub mod keys;
 pub mod look;
 pub mod madt;
 pub mod math;

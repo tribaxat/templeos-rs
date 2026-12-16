@@ -15,7 +15,7 @@ The settings store of [GUI28](AD12-Shell.md#settings-gui28) accepts call 57 only
 
 ## Pages
 
-The window opens at 600 by 300 logical pixels with a minimum of 560 by 260. A list on the left selects the page: Date and time, Network, About, Appearance, Keyboard and pointer, Display. Up and Down move through it, Tab and Shift+Tab move between the list and the active page’s controls, Esc closes the window.
+The window opens at 600 by 300 logical pixels with a minimum of 560 by 260. A list on the left selects the page: Date and time, Network, About, Appearance, Keyboard and pointer, Display, Shortcuts ([GUI55](AD12-Shell.md#shortcuts-gui55)). Up and Down move through it, Tab and Shift+Tab move between the list and the active page’s controls, Esc closes the window.
 
 **Date and time.** The page shows the local time, UTC and the saved time zone, for example `UTC+05:30`. Tab into the field selects the whole offset, so typing replaces it. The field accepts an optional `UTC`, a sign, one or two hour digits and optional minutes, with or without a colon: `+5:30`, `utc-3`, `0545`. Enter or Apply writes it. A value outside -12:00 to +14:00, or one that does not parse, is refused before any call and the saved value stays. A successful write updates the page, the panel clock and every window that listens for event 7. Each result has one message: saved; not allowed; refused; drive C cannot save; or interrupted, which asks for a restart. The application rereads the store after every attempt and on event 7, so the page always shows what is saved.
 

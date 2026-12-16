@@ -36,15 +36,17 @@ use alloc::{
 use tos::*;
 use ui::{Canvas, Edit, List, Rect, TextField};
 
-const PAGES: [&str; 6] = [
+const PAGES: [&str; 7] = [
     "Date and time",
     "Network",
     "About",
     "Appearance",
     "Keyboard and pointer",
     "Display",
+    "Shortcuts",
 ];
 const DISPLAY: usize = 5;
+const SHORTCUTS: usize = 6;
 const INPUT: usize = 4;
 const INPUT_KEYS: [&str; 4] = [
     "keyboard_layout",
@@ -285,7 +287,201 @@ impl DisplayPage {
     }
 }
 
+/// A key as the desk names it. shortcut: copies `klib::keys::name`, which the SDK does not
+/// export; call 57 refuses any other text, so a drift shows as a refusal. Share it through
+/// `sdk/shared` when the SDK gains the module.
+fn key_text(mods: u32, code: u32) -> String {
+    let mut s = String::new();
+    for (bit, name) in [
+        (ui::SUPER, "Super+"),
+        (ui::CTRL, "Ctrl+"),
+        (ui::ALT, "Alt+"),
+        (ui::SHIFT, "Shift+"),
+    ] {
+        if mods & bit != 0 {
+            s.push_str(name);
+        }
+    }
+    match code {
+        0x20 => s.push_str("Space"),
+        9 => s.push_str("Tab"),
+        10 => s.push_str("Enter"),
+        0x1B => s.push_str("Esc"),
+        K_UP => s.push_str("Up"),
+        K_DOWN => s.push_str("Down"),
+        K_LEFT => s.push_str("Left"),
+        K_RIGHT => s.push_str("Right"),
+        0x104 => s.push_str("F4"),
+        0x105 => s.push_str("Print Screen"),
+        0x21..0x7F => s.push((code as u8).to_ascii_uppercase() as char),
+        _ => s.push('?'),
+    }
+    s
+}
+
+/// Keys the terminal takes while it has the focus (tools/apps/term.rs). shortcut: listed by
+/// hand; derive them from the applications when they declare their keys.
+const APP_KEYS: [(&str, &str); 15] = [
+    ("Ctrl+C", "copy or cancel"),
+    ("Ctrl+D", "end of input"),
+    ("Ctrl+Left, Right", "word left or right"),
+    ("Ctrl+T", "new tab"),
+    ("Ctrl+W", "close pane"),
+    ("Ctrl+Tab", "next tab"),
+    ("Ctrl+Shift+Tab", "previous tab"),
+    ("Ctrl++, Ctrl+=", "larger text"),
+    ("Ctrl+-, Ctrl+0", "normal text"),
+    ("Ctrl+H, Ctrl+J", "split pane"),
+    ("Ctrl+O", "next pane"),
+    ("Ctrl+R", "search history"),
+    ("Ctrl+F", "find"),
+    ("Ctrl+G", "open location"),
+    ("Ctrl+Q", "quit"),
+];
+
+/// The Shortcuts page (GUI55): the desk's keys that can change, then the terminal's keys,
+/// which the desk never takes. Enter waits for a new key, Backspace restores the default.
+struct KeysPage {
+    /// Each row's name and key, as call 56 gives them (`keys.<n>`).
+    rows: Vec<(String, String)>,
+    list: List,
+    recording: bool,
+    status: String,
+}
+
+fn keys_h(h: usize) -> i64 {
+    (h as i64 - 150).max(60)
+}
+
+fn keys_rect(h: usize) -> Rect {
+    Rect::new(X, 48, 360, keys_h(h))
+}
+
+/// The top of `Reset all`, below the list.
+fn reset_y(h: usize) -> i64 {
+    48 + keys_h(h) + 8
+}
+
+fn reset_rect(h: usize) -> Rect {
+    Rect::new(X, reset_y(h), 96, 28)
+}
+
+impl KeysPage {
+    fn new(h: usize) -> Self {
+        let mut p = Self {
+            rows: Vec::new(),
+            list: List::new(keys_rect(h), Vec::new()),
+            recording: false,
+            status: String::new(),
+        };
+        p.reload(h);
+        p
+    }
+
+    fn reload(&mut self, h: usize) {
+        self.rows.clear();
+        // `keys.<n>` answers `key.<name>=<key>`; E_NOENT ends the rows.
+        for n in 0..64 {
+            let mut buf = [0; SETTINGS_MAX];
+            let got = settings_get(format!("keys.{n}").as_bytes(), &mut buf);
+            let Some(text) = usize::try_from(got)
+                .ok()
+                .and_then(|n| core::str::from_utf8(buf.get(..n)?).ok())
+            else {
+                break;
+            };
+            let Some((name, key)) = text.trim_end().strip_prefix("key.").and_then(|t| t.split_once('='))
+            else {
+                break;
+            };
+            self.rows.push((name.into(), key.into()));
+        }
+        let sel = self.list.selected().unwrap_or(0);
+        let mut items: Vec<Vec<u8>> = self
+            .rows
+            .iter()
+            .map(|(name, key)| format!("{key:<15} {}", name.replace('_', " ")).into_bytes())
+            .collect();
+        for (key, what) in APP_KEYS {
+            items.push(format!("{key:<15} Terminal: {what}").into_bytes());
+        }
+        self.list = List::new(keys_rect(h), items);
+        self.list.select(sel);
+    }
+
+    fn write(&mut self, row: usize, key: Option<String>, h: usize) {
+        let line = match (&key, self.rows.get(row)) {
+            (_, None) => "keys=default".into(),
+            (Some(k), Some((name, _))) => format!("key.{name}={k}"),
+            (None, Some((name, _))) => format!("key.{name}="),
+        };
+        let r = settings_write(line.as_bytes());
+        // A key another row holds does that row's action and never arrives here, so
+        // E_EXIST comes only from a reset whose default another row took.
+        self.status = match r {
+            0 => "Saved. It stays after a restart.",
+            E_EXIST => "The default is taken. Change that key first.",
+            E_INVAL => "Use Super or Alt with a key.",
+            E_LIMIT => "Too many changes. Reset one first.",
+            E_RIGHTS => "Not allowed. Use the launcher.",
+            E_RECOVERY => "Interrupted. Restart and check.",
+            _ => "Not saved. Nothing changed.",
+        }
+        .into();
+        debug(format!("settings key {line} result {r}").as_bytes());
+        self.reload(h);
+    }
+
+    /// A key while the list has the focus. Tab and Esc reach it only while recording.
+    fn key(&mut self, code: u32, mods: u32, h: usize) {
+        let row = self.list.selected().unwrap_or(0);
+        if self.recording {
+            self.recording = false;
+            if code == 0x1B && mods == 0 {
+                self.status = "Cancelled.".into();
+            } else {
+                self.write(row, Some(key_text(mods, code)), h);
+            }
+            return;
+        }
+        let desk = row < self.rows.len();
+        match code {
+            10 if desk => {
+                self.recording = true;
+                self.status = "Press the new key. Esc cancels.".into();
+            }
+            8 if desk => self.write(row, None, h),
+            10 | 8 => self.status = "The terminal keeps this key.".into(),
+            _ => {
+                self.list.key(code);
+            }
+        }
+    }
+
+    fn draw(&self, c: &mut Canvas, focus: usize, h: usize) {
+        self.list.draw(c, focus == 1);
+        ui::button(c, reset_rect(h), b"Reset all", focus == 2, true);
+        let y = reset_y(h) + 36;
+        c.text(X, y, self.status.as_bytes(), 48, ui::pal().fg);
+        c.text(
+            X,
+            y + 20,
+            b"Enter waits for a key; a used key acts instead.",
+            48,
+            ui::pal().dim,
+        );
+        c.text(
+            X,
+            y + 38,
+            b"Backspace resets. Use Super or Alt.",
+            48,
+            ui::pal().dim,
+        );
+    }
+}
+
 struct App {
+    keys: KeysPage,
     page: usize,
     focus: usize,
     saved: Option<i16>,
@@ -412,6 +608,9 @@ impl App {
         if self.page == DISPLAY {
             return self.display.draw(c, self.focus);
         }
+        if self.page == SHORTCUTS {
+            return self.keys.draw(c, self.focus, h);
+        }
         if self.page != DATE {
             rows(c, &lines(self.page));
             return;
@@ -466,6 +665,7 @@ fn main() -> u32 {
     let saved = stored();
     debug(format!("settings stored {saved:?}").as_bytes());
     let mut app = App {
+        keys: KeysPage::new(h),
         page: DATE,
         focus: F_LIST,
         saved,
@@ -519,11 +719,13 @@ fn main() -> u32 {
         let date = app.page == DATE;
         let input = app.page == INPUT;
         let display = app.page == DISPLAY;
+        let keys = app.page == SHORTCUTS;
         match ev[0] {
             EV_CLOSE => return 0,
             EV_SETTINGS => {
                 ui::load_theme(settings_get);
                 app.display.refresh();
+                app.keys.reload(h);
                 let current = stored();
                 if prefs::refresh_field(app.dirty, app.saved, current) {
                     app.field = new_field(current);
@@ -545,16 +747,20 @@ fn main() -> u32 {
                     PAGES.iter().map(|p| p.as_bytes().to_vec()).collect(),
                 );
                 list.select(sel);
+                app.keys.reload(h);
             }
             EV_KEY => {
                 let (code, mods) = (ev[1], ev[2]);
-                if code == u32::from(b'\t') {
+                // A key waited for, Tab and Esc included, is the new binding (GUI55).
+                if keys && app.focus == 1 && app.keys.recording {
+                    app.keys.key(code, mods, h);
+                } else if code == u32::from(b'\t') {
                     app.focus = ui::next_focus(
                         app.focus,
                         &[
                             true,
-                            date || input || display,
-                            date || input || display,
+                            date || input || display || keys,
+                            date || input || display || keys,
                             input || display,
                             input,
                         ],
@@ -573,6 +779,14 @@ fn main() -> u32 {
                         F_LIST => {
                             list.key(code);
                             app.page = list.selected().unwrap_or(0);
+                        }
+                        1 if keys => {
+                            app.keys.key(code, mods, h);
+                        }
+                        2 if keys => {
+                            if ui::activates(code) {
+                                app.keys.write(usize::MAX, None, h);
+                            }
                         }
                         focus if input => {
                             if matches!(code, K_LEFT | K_RIGHT) {
@@ -615,6 +829,7 @@ fn main() -> u32 {
                     }
                 }
                 if click {
+                    app.keys.recording = false;
                     if let Some(i) = list.click(x, y) {
                         app.page = i;
                         app.focus = F_LIST;
@@ -627,6 +842,13 @@ fn main() -> u32 {
                         if save_rect().contains(x, y) {
                             app.focus = 3;
                             app.display.save();
+                        }
+                    } else if keys {
+                        if app.keys.list.click(x, y).is_some() {
+                            app.focus = 1;
+                        } else if reset_rect(h).contains(x, y) {
+                            app.focus = 2;
+                            app.keys.write(usize::MAX, None, h);
                         }
                     } else if input {
                         for row in 0..4 {
@@ -645,6 +867,7 @@ fn main() -> u32 {
                     }
                 }
             }
+            EV_WHEEL if keys && app.focus == 1 => app.keys.list.wheel(ev[3] as i32),
             EV_WHEEL => list.wheel(ev[3] as i32),
             _ => {}
         }
