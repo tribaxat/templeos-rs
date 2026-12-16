@@ -749,7 +749,11 @@ fn load(
 ) -> Result<Box<Proc>, i64> {
     let mut made = Err(E_LIMIT);
     let (top, pid) = (k.load_top, k.next_pid);
-    let installed = app.is_some();
+    // Only app_spawn and the disk branch of app_launch pass a manifest-checked file.
+    // The authenticated Agent also supplies an Img, but runs from boot memory.
+    let installed = app
+        .as_ref()
+        .is_some_and(|img| matches!(img.elf, Elf::File(_)));
     let (img, label) = match app {
         Some(img) => (img, String::from("an installed app")),
         None => (&mut k.images[index], format!("image {index}")),

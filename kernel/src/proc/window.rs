@@ -700,14 +700,17 @@ fn names(apps: &[Vec<u8>]) -> String {
     v.join(" ")
 }
 
-/// The launcher's installed applications, from `workspace::refresh_apps`.
-/// `listed` when the scan read drive C and the catalogue is complete: only then may pins and
-/// recent projects of missing applications go (GUI56).
-pub fn set_apps(apps: Vec<Vec<u8>>, product: bool, listed: bool) {
+/// A committed removal is conclusive even without a full directory listing.
+pub fn app_removed(name: &[u8]) {
     if let Some(s) = svc() {
-        if listed {
-            s.desk.set_installed(&apps);
-        }
+        s.desk.app_removed(name);
+    }
+}
+
+/// Launchable applications and, when enumeration completed, all directory names.
+pub fn set_apps(apps: Vec<Vec<u8>>, product: bool, dirs: Option<Vec<Vec<u8>>>) {
+    if let Some(s) = svc() {
+        s.desk.set_installed(&apps, dirs);
         let more = s.desk.set_apps(apps, product);
         log!("shell apps: {}", names(s.desk.apps()));
         if more {

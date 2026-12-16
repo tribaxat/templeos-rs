@@ -102,12 +102,11 @@ impl Panel {
         had
     }
 
-    /// Drops the pins and recent entries of applications not in `installed`: (pins changed,
-    /// recent changed).
-    pub fn retain(&mut self, installed: &[Vec<u8>]) -> (bool, bool) {
+    /// Apply the same membership rule to both stores. Returns (pins changed, recent changed).
+    pub fn retain(&mut self, keep: impl Fn(&[u8]) -> bool) -> (bool, bool) {
         let (p, r) = (self.pins.len(), self.recent.len());
-        self.pins.retain(|a| installed.contains(a));
-        self.recent.retain(|(a, _)| installed.contains(a));
+        self.pins.retain(|a| keep(a));
+        self.recent.retain(|(a, _)| keep(a));
         (self.pins.len() != p, self.recent.len() != r)
     }
 
@@ -233,11 +232,11 @@ mod tests {
         p.pin(b"Term").ok();
         p.record(b"Edit", b"w/a.txt");
         p.record(b"Term", b"v/b.txt");
-        assert_eq!(p.retain(&[v("Term"), v("Files")]), (true, true));
+        assert_eq!(p.retain(|a| a == b"Term" || a == b"Files"), (true, true));
         assert_eq!(p.pins(), [v("Term")]);
         assert_eq!(p.recent(), [(v("Term"), v("v/b.txt"))]);
         assert_eq!(
-            p.retain(&[v("Term")]),
+            p.retain(|a| a == b"Term"),
             (false, false),
             "control: nothing to drop"
         );

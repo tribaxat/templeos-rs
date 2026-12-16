@@ -1160,7 +1160,8 @@ pub struct Desk {
     /// asked for attention by id.
     panel: Panel,
     store: u8,
-    installed: Option<Vec<Vec<u8>>>,
+    installed: Vec<Vec<u8>>,
+    directories: Option<Vec<Vec<u8>>>,
     menu: Option<PanelMenu>,
     menu_list: List,
     attention: Vec<u32>,
@@ -1227,7 +1228,8 @@ impl Desk {
             keys_top: 0,
             panel: Panel::default(),
             store: 0,
-            installed: None,
+            installed: Vec::new(),
+            directories: None,
             menu: None,
             menu_list: List::new(launcher_list(0), Vec::new()),
             attention: Vec::new(),
@@ -1413,39 +1415,47 @@ impl Desk {
         self.launcher.set_items(rows);
     }
 
-    /// Every installed application, from a complete scan of drive C, Tasks included (GUI56).
-    /// Only such a list removes the pins and recent projects of applications not in it, even
-    /// when it is empty; the kernel never passes a failed or overflowing scan.
-    pub fn set_installed(&mut self, apps: &[Vec<u8>]) {
-        self.installed = Some(apps.to_vec());
-        self.prune();
+    /// Only validated apps can be pinned. Only a complete directory listing can
+    /// prove absence, including when the stores load after the first scan.
+    pub fn set_installed(&mut self, apps: &[Vec<u8>], directories: Option<Vec<Vec<u8>>>) {
+        self.installed = apps.to_vec();
+        self.directories = directories.filter(|dirs| dirs.len() <= crate::app::APP_DIRS);
+        self.prune(None);
+    }
+
+    /// A committed removal proves only this name is gone, regardless of the last scan.
+    pub fn app_removed(&mut self, name: &[u8]) {
+        self.installed.retain(|a| a != name);
+        self.prune(Some(name));
+    }
+
+    fn prune(&mut self, removed: Option<&[u8]>) {
+        let dirs = &self.directories;
+        let (p, r) = self.panel.retain(|a| match removed {
+            Some(name) => a != name,
+            None => dirs
+                .as_ref()
+                .is_none_or(|names| names.iter().any(|n| n == a)),
+        });
+        self.store |= (u8::from(p) * STORE_PINS) | (u8::from(r) * STORE_RECENT);
+        if p && self.chrome == Some(Chrome::More) {
+            self.set_chrome(None);
+        }
+        self.damage_shell();
         self.refresh_launcher();
         self.damage_shell();
     }
 
-    /// Drops what the installed list no longer has and marks the files to save.
-    fn prune(&mut self) {
-        if let Some(installed) = &self.installed {
-            let (p, r) = self.panel.retain(installed);
-            self.store |= (u8::from(p) * STORE_PINS) | (u8::from(r) * STORE_RECENT);
-        }
-    }
-
-    /// Whether `app` was installed at the last complete scan.
+    /// Whether the latest scan validated this application.
     fn is_installed(&self, app: &[u8]) -> bool {
-        self.installed
-            .as_ref()
-            .is_some_and(|i| i.iter().any(|a| a == app))
+        self.installed.iter().any(|a| a == app)
     }
 
     /// The pins and recent projects as the store gave them at start-up (GUI56); those of
     /// applications no longer installed go, and that is saved.
     pub fn set_panel(&mut self, panel: Panel) {
-        self.damage_shell();
         self.panel = panel;
-        self.prune();
-        self.refresh_launcher();
-        self.damage_shell();
+        self.prune(None);
     }
 
     pub fn panel(&self) -> &Panel {
@@ -3173,6 +3183,12 @@ impl Desk {
         }
     }
 
+    fn end_grab(&mut self) {
+        if self.grab.take().is_some() && self.ptr.1 >= self.h - PANEL {
+            self.damage_tip();
+        }
+    }
+
     fn cancel_grab(&mut self, slot: usize) {
         if self.grab.is_some_and(|g| grab_slot(g) == slot) {
             // Release before hiding. A closed slot has already lost its event queue.
@@ -3180,7 +3196,7 @@ impl Desk {
                 self.pointer_event(slot, 0, QueueKind::Release);
                 self.owned_buttons = 0;
             }
-            self.grab = None;
+            self.end_grab();
             self.swallow = true;
         }
     }
@@ -3711,7 +3727,7 @@ impl Desk {
                     self.owned_buttons = held;
                 }
                 if self.owned_buttons == 0 {
-                    self.grab = None;
+                    self.end_grab();
                 }
                 return;
             }
@@ -3729,7 +3745,7 @@ impl Desk {
             }
         }
         if buttons & 1 == 0 {
-            self.grab = None;
+            self.end_grab();
         }
     }
 
@@ -8880,7 +8896,7 @@ mod gui56_tests {
     /// A complete scan, as the kernel passes it (`listed`).
     fn listed(d: &mut Desk, apps: &[&str]) {
         let apps: Vec<Vec<u8>> = apps.iter().map(|a| v(a)).collect();
-        d.set_installed(&apps);
+        d.set_installed(&apps, Some(apps.clone()));
         d.set_apps(apps, false);
     }
 
@@ -9006,6 +9022,118 @@ mod gui56_tests {
         d.key(10, 0);
         let last = apps[pins::PINS_MAX - 1].clone();
         assert_eq!(d.take_launch(), Some(last), "the last pin");
+    }
+
+    #[test]
+    fn directory_membership_survives_failed_image_reads() {
+        let dirs = vec![v("Edit"), v("Files")];
+        let mut apps = dirs.clone();
+        crate::app::catalogue(&mut apps, |a| a != b"Edit").unwrap();
+        let mut d = Desk::new(640, 480, 1);
+        d.set_installed(&apps, Some(dirs.clone()));
+        let mut panel = Panel::default();
+        panel.pin(b"Edit").unwrap();
+        panel.record(b"Edit", b"w/a.txt");
+        d.set_panel(panel.clone());
+        assert!(!d.is_installed(b"Edit"));
+        assert_eq!(d.panel(), &panel);
+        d.set_installed(&dirs, Some(dirs.clone()));
+        assert!(d.is_installed(b"Edit"));
+        assert_eq!(d.panel(), &panel);
+        assert!(saved(&mut d).is_empty());
+    }
+
+    #[test]
+    fn confirmed_removal_survives_incomplete_refresh() {
+        let overflow = (0..=crate::app::APP_DIRS)
+            .map(|i| alloc::format!("A{i}").into_bytes())
+            .collect::<Vec<_>>();
+        for dirs in [None, Some(overflow)] {
+            let (mut d, ..) = pinned_desk(640, 480, 1);
+            for a in [b"Edit", b"Term"] {
+                d.panel.pin(a).unwrap();
+            }
+            d.panel.record(b"Edit", b"w/a.txt");
+            d.panel.record(b"Term", b"v/b.txt");
+            let original = d.panel.clone();
+            d.set_installed(&[], dirs.clone());
+            assert_eq!(d.panel(), &original);
+            assert!(saved(&mut d).is_empty());
+            d.app_removed(b"Edit");
+            d.set_installed(&[], dirs);
+            assert_eq!(d.panel.pins(), [v("Term")]);
+            assert_eq!(d.panel.recent(), [(v("Term"), v("v/b.txt"))]);
+            assert_eq!(saved(&mut d).len(), 2);
+            d.app_removed(b"Edit");
+            assert!(saved(&mut d).is_empty());
+        }
+    }
+
+    #[test]
+    fn pruning_an_idle_pin_dismisses_more_before_activation() {
+        for click in [false, true] {
+            let mut d = Desk::new(400, 300, 1);
+            let apps = (0..pins::PINS_MAX)
+                .map(|i| alloc::format!("A{i}").into_bytes())
+                .collect::<Vec<_>>();
+            for a in &apps {
+                d.panel.pin(a).unwrap();
+            }
+            d.set_installed(&apps, Some(apps.clone()));
+            d.activate(d.layout().buttons);
+            assert_eq!(d.chrome(), Some(Chrome::More));
+            let (x, y, ..) = d.popup().unwrap();
+            if click {
+                d.app_removed(&apps[0]);
+            } else {
+                d.set_installed(&apps[1..], Some(apps[1..].to_vec()));
+            }
+            assert!(d.layout().visible < d.item_count());
+            assert_eq!(d.chrome(), None);
+            if click {
+                d.pointer(x + 10 - d.ptr.0, y + HEADER + 8 - d.ptr.1, 1);
+                d.pointer(0, 0, 0);
+            } else {
+                d.key(10, 0);
+            }
+            assert_eq!(d.take_launch(), None);
+        }
+    }
+
+    #[test]
+    fn stationary_release_and_shorter_launcher_repaint_at_both_scales() {
+        for k in [1, 2] {
+            let (w, h) = (640 * k, 480 * k);
+            let (mut d, _, t) = pinned_desk(w, h, k);
+            let mut px = vec![0; w * h];
+            let mut s = Surface::new(w, h, w, true, &mut px).unwrap();
+            let mut fresh = vec![0; w * h];
+            let mut f = Surface::new(w, h, w, true, &mut fresh).unwrap();
+            let win = d.window(t).unwrap();
+            d.pointer(win.x + BORDER + 2 - d.ptr.0, win.y + TITLE + 2 - d.ptr.1, 1);
+            assert!(d.grab == Some(Grab::Content(t)));
+            let (x, y, ..) = d.element(1).parts();
+            d.pointer(x + 4 - d.ptr.0, d.h - PANEL + y + 2 - d.ptr.1, 1);
+            assert!(d.tip().is_none());
+            d.compose(&mut s);
+            d.pointer(0, 0, 0);
+            assert!(d.tip().is_some());
+            d.compose(&mut s).unwrap();
+            d.damage((0, 0, d.w, d.h));
+            d.compose(&mut f).unwrap();
+            assert_eq!(s.hash(), f.hash(), "scale {k}: stationary release");
+
+            d.queue_launch(v("Edit\0w/a.txt"));
+            d.set_chrome(Some(Chrome::Launcher));
+            d.compose(&mut s);
+            let old = d.popup().unwrap();
+            d.set_installed(&[v("Term")], Some(vec![v("Term")]));
+            assert!(d.popup().unwrap().1 > old.1);
+            d.compose(&mut s).unwrap();
+            d.damage((0, 0, d.w, d.h));
+            d.compose(&mut f).unwrap();
+            assert_eq!(s.hash(), f.hash(), "scale {k}: shorter launcher");
+        }
     }
 
     #[test]
