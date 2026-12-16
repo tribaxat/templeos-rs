@@ -1219,10 +1219,35 @@ pub unsafe fn red_sea_cd(cx: &Ctx, name: &[u8], cur_dir_clus: i64) -> Result<boo
 /// `RedSeaFreeClus` (FileSysRedSea.HC:248): marks `cnt` blocks from `c` free. Not in the
 /// original: blocks outside the data area are an error.
 pub unsafe fn red_sea_free_clus(cx: &Ctx, dv: *mut CDrv, c: i64, cnt: i64) -> Result<(), Throw> {
+    // SAFETY: the caller supplies the locked drive.
+    unsafe { release_after(cx, dv, c, cnt, || Ok(())) }
+}
+
+/// Reserve any needed queue node before publishing the deletion. The
+/// callback only writes the directory block and cannot change the queue.
+unsafe fn release_after(
+    cx: &Ctx,
+    dv: *mut CDrv,
+    c: i64,
+    cnt: i64,
+    publish: impl FnOnce() -> Result<(), Throw>,
+) -> Result<(), Throw> {
     // SAFETY: the caller supplies a live drive and Adam heap. The new
     // node belongs to free_run_with until linked into the queue.
     unsafe {
-        free_run_with(cx, dv, c, cnt, || {
+        free_run_with(cx, dv, c, cnt, publish, || {
+            // The AD10 debug kernel fails one new node on Try Eve's C.
+            #[cfg(all(debug_assertions, target_os = "uefi"))]
+            if option_env!("KERNEL_JOURNAL_FAULT") == Some("files-ram")
+                && (*(*dv).bd).r#type as i64 == BDT_RAM
+                && (*(*dv).bd).first_drv_let == b'C'
+            {
+                use core::sync::atomic::{AtomicBool, Ordering};
+                static ARMED: AtomicBool = AtomicBool::new(true);
+                if ARMED.swap(false, Ordering::Relaxed) {
+                    return Err(Throw::OutMem);
+                }
+            }
             cx.amalloc(size_of::<CFreeLst>() as i64).map(|p| p.cast())
         })
     }
@@ -1233,12 +1258,13 @@ unsafe fn free_run_with(
     dv: *mut CDrv,
     c: i64,
     cnt: i64,
+    publish: impl FnOnce() -> Result<(), Throw>,
     allocate: impl FnOnce() -> Result<*mut CFreeLst, Throw>,
 ) -> Result<(), Throw> {
     // SAFETY: the drive is checked; the free list is well formed.
     unsafe {
-        if c == 0 || (*drv_chk(dv)?).fs_type as i64 != FSt_REDSEA {
-            return Ok(());
+        if c == 0 || (*drv_chk(dv)?).fs_type as i64 != FSt_REDSEA || cnt == 0 {
+            return publish();
         }
         let end = c.checked_add(cnt).ok_or(Throw::Drv)?;
         if cnt < 0
@@ -1261,6 +1287,7 @@ unsafe fn free_run_with(
             tmpf = allocate()?;
         }
         let update = || {
+            publish()?;
             for block in c..end {
                 let bit = drv_fat_blk_set(cx, dv, block)?;
                 lbtr((*dv).cur_fat_blk, bit);
@@ -1356,7 +1383,14 @@ fn check_failed_free(fail_node: bool) {
         if fail_node {
             let before = disk;
             assert_eq!(
-                free_run_with(&cx, dv, 2, 1, || Err(Throw::OutMem)),
+                free_run_with(
+                    &cx,
+                    dv,
+                    2,
+                    1,
+                    || panic!("published before reservation"),
+                    || Err(Throw::OutMem)
+                ),
                 Err(Throw::OutMem)
             );
             assert_eq!(disk, before);
@@ -1908,6 +1942,72 @@ fn write_fixture() -> Vec<u8> {
 }
 
 #[test]
+fn live_writers_reject_stale_append_before_allocating() {
+    use crate::mem::{blk_pool_init, heap_ctrl_init};
+    const PAGES: usize = 80_000;
+    let mut ram = alloc::vec![0u64; PAGES * 64];
+    let mut bounds = [Bound::NONE; DRVS_NUM as usize];
+    // SAFETY: all C records contain integers and pointers. The task, tables,
+    // heap and 32 MiB RAM drive live for the test. No hardware is attached.
+    unsafe {
+        let mut task: CTask = core::mem::zeroed();
+        let mut heap: CHeapCtrl = core::mem::zeroed();
+        let mut globals: CBlkDevGlbls = core::mem::zeroed();
+        let mut devices: [CBlkDev; BLKDEVS_NUM as usize] = core::mem::zeroed();
+        let mut drives: [CDrv; DRVS_NUM as usize] = core::mem::zeroed();
+        globals.blkdevs = devices.as_mut_ptr();
+        globals.drvs = drives.as_mut_ptr();
+        for i in 0..DRVS_NUM as usize {
+            globals.let_to_drv[i] = globals.drvs.add(i);
+        }
+        blk_pool_init(ram.as_mut_ptr().cast(), PAGES as i64);
+        heap_ctrl_init(&raw mut heap, &raw mut task, ram.as_mut_ptr().cast());
+        task.data_heap = &raw mut heap;
+        let cx = Ctx {
+            fs: &raw mut task,
+            adam: &raw mut task,
+            blkdev: &raw mut globals,
+            now: || 1,
+            bounds: &raw mut bounds,
+            hw: None,
+        };
+        live_drive(&cx).unwrap();
+        drv(&cx, b'C').unwrap();
+        let dv = let2drv(&cx, b'C').unwrap();
+        let src = b"C:/Saved";
+        let dst = b"C:/New";
+        file_write(&cx, src, b"kept", 0, 0).unwrap();
+        let root = (*dv).root_clus;
+        let mut dir = dir_read(&cx, dv, root).unwrap();
+        // The terminator is in slot 3. Neither writer may expose slot 4.
+        dir[4 * CDIR + NAME] = b'x';
+        blk_write(&cx, dv, dir.as_ptr(), root, 1).unwrap();
+        let before = red_sea_free(&cx, b'C').unwrap();
+        assert_eq!(file_write(&cx, dst, b"payload", 0, 0), Err(Throw::Drv));
+        assert_eq!(copy_single(&cx, src, dst), Err(Throw::Drv));
+        assert_eq!(dir_read(&cx, dv, root).unwrap(), dir);
+        assert_eq!(red_sea_free(&cx, b'C').unwrap(), before);
+        red_sea_free_free_lst(dv);
+        assert_eq!(red_sea_free(&cx, b'C').unwrap(), before);
+        let mut bytes = [0; 4];
+        assert!(file_read_at(&cx, src, 0, &mut bytes).unwrap().is_some());
+        assert_eq!(&bytes, b"kept");
+        assert!(file_read_at(&cx, dst, 0, &mut bytes).unwrap().is_none());
+        let f = fopen(&cx, src, b"w+", 0).unwrap();
+        assert!(!f.is_null());
+        fclose(&cx, f).unwrap();
+        // Replacing a live entry does not advance the terminator.
+        file_write(&cx, src, b"next", 0, 0).unwrap();
+        dir = dir_read(&cx, dv, root).unwrap();
+        dir[4 * CDIR + NAME] = 0;
+        blk_write(&cx, dv, dir.as_ptr(), root, 1).unwrap();
+        assert_eq!(copy_single(&cx, src, dst), Ok(true));
+        assert!(file_read_at(&cx, dst, 0, &mut bytes).unwrap().is_some());
+        assert_eq!(&bytes, b"next");
+    }
+}
+
+#[test]
 fn write_plan_rejects_free_claims_before_releasing_replacements() {
     let mut ranges = WorkspaceRanges::default();
     assert!(ranges.claim(40..41, 20, 0));
@@ -2106,11 +2206,68 @@ pub unsafe fn red_sea_files_del(
     fuf_flags: i64,
     del_dir: bool,
 ) -> Result<i64, Throw> {
-    let mut res = 0;
-    // SAFETY: buffers written are whole blocks.
+    // SAFETY: the directory is read and modified under the same drive lock.
     unsafe {
         let cur_dir_clus = name2dir_clus(cx, dv, cur_dir)?;
         let mut buf = dir_read_dot(cx, dv, cur_dir_clus)?;
+        delete_entries(
+            cx,
+            dv,
+            cur_dir_clus,
+            &mut buf,
+            files_find_mask,
+            fuf_flags,
+            del_dir,
+        )
+    }
+}
+
+/// FileWrite and preallocated FOpen both reach DirNew after allocation.
+/// Validate its append against the same locked bytes used for deletion.
+/// A replacement creates its own hole, so it needs no successor slot.
+pub(super) unsafe fn prepare_file(
+    cx: &Ctx,
+    dv: *mut CDrv,
+    dir: &[u8],
+    name: &[u8],
+    replace: bool,
+) -> Result<(), Throw> {
+    // SAFETY: the caller owns the locked drive and supplied a checked leaf.
+    unsafe {
+        let clus = name2dir_clus(cx, dv, dir)?;
+        let mut buf = dir_read_dot(cx, dv, clus)?;
+        let used = entries(&buf).count();
+        if used == 0 || used >= buf.len() / CDIR {
+            return Err(Throw::Drv);
+        }
+        let reuse = entries(&buf).skip(1).any(|e| {
+            ent_attr(e) & RS_ATTR_DELETED != 0
+                || ent_name(e) == name
+                || replace && delete_match(e, name, 0, false)
+        });
+        if !reuse {
+            append_slot(&mut buf, used)?;
+        }
+        if replace {
+            delete_entries(cx, dv, clus, &mut buf, name, 0, false)?;
+        }
+        Ok(())
+    }
+}
+
+unsafe fn delete_entries(
+    cx: &Ctx,
+    dv: *mut CDrv,
+    cur_dir_clus: i64,
+    buf: &mut [u8],
+    files_find_mask: &[u8],
+    fuf_flags: i64,
+    del_dir: bool,
+) -> Result<i64, Throw> {
+    let mut res = 0;
+    // SAFETY: buf holds the directory in whole blocks. The publication
+    // callback writes one block without changing the free queue.
+    unsafe {
         for i in 0..buf.len() / CDIR {
             let e = &mut buf[i * CDIR..(i + 1) * CDIR];
             let attr = ent_attr(e);
@@ -2123,8 +2280,9 @@ pub unsafe fn red_sea_files_del(
                 }
                 e[1] |= (RS_ATTR_DELETED >> 8) as u8;
                 let (clus, size) = (ent_i64(e, CLUS), ent_i64(e, SIZE));
-                dir_write(cx, dv, &buf, cur_dir_clus, i)?;
-                red_sea_free_clus(cx, dv, clus, blk_cnt(size))?;
+                release_after(cx, dv, clus, blk_cnt(size), || {
+                    dir_write(cx, dv, buf, cur_dir_clus, i)
+                })?;
             }
         }
     }
@@ -2188,7 +2346,7 @@ pub unsafe fn red_sea_file_write(
             return Ok(0);
         }
         de.name = dname;
-        red_sea_files_del(cx, dv, cur_dir, name, 0, false)?;
+        prepare_file(cx, dv, cur_dir, name, true)?;
         de.size = buf.len() as i64;
         let (whole, rest) = buf.split_at(buf.len() & !(BLK - 1));
         de.clus = INVALID_CLUS;

@@ -30,7 +30,7 @@ pub(crate) const FAULT: Option<&str> = if cfg!(debug_assertions) {
 } else {
     None
 };
-const FAULTS: [&str; 8] = [
+const FAULTS: [&str; 9] = [
     "data",
     "commit",
     "home",
@@ -39,6 +39,7 @@ const FAULTS: [&str; 8] = [
     "shot-home",
     "shot-replay",
     "files-root",
+    "files-ram",
 ];
 
 // An unknown `KERNEL_JOURNAL_FAULT` fails a debug build instead of injecting nothing.

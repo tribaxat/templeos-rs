@@ -396,9 +396,44 @@ fn tight() -> bool {
         && get(b"Grow/a").as_deref() == Some(b"adjacent")
 }
 
+fn drive_free() -> Option<u64> {
+    let mut totals = [0; 80];
+    if system_totals(&mut totals) != totals.len() as i64 {
+        return None;
+    }
+    Some(u64::from_le_bytes(totals[32..40].try_into().ok()?))
+}
+
+fn live_replacement() -> bool {
+    // Guard occupies the block after First, so its release needs a new
+    // queue node. The debug RAM kernel refuses just that first allocation.
+    if files_write(&[(b"First", b"ram"), (b"Guard", b"keep")]) != 2 {
+        return false;
+    }
+    let Some(before) = drive_free() else {
+        return false;
+    };
+    files_write(&[(b"First", b"lost")]) == E_IO
+        && get(b"First").as_deref() == Some(b"ram")
+        && get(b"Guard").as_deref() == Some(b"keep")
+        && drive_free() == Some(before)
+        && files_write(&[(b"First", b"retry")]) == 1
+        && get(b"First").as_deref() == Some(b"retry")
+        && get(b"Guard").as_deref() == Some(b"keep")
+        && drive_free() == Some(before)
+}
+
 fn main() -> u32 {
     let a: Vec<&[u8]> = args().collect();
     if a.first() == Some(&b"malformed".as_slice()) {
+        let Some(before) = drive_free() else { return 1 };
+        let Ok(handle) = open(b"Tail/New", OPEN_WRITE) else {
+            return 1;
+        };
+        if write(handle, b"single") != 6 || close(handle) != E_IO || drive_free() != Some(before) {
+            return 1;
+        }
+        debug(b"ad10 single append refused");
         if files_write(&[(b"Claim/Saved", b"change")]) == E_IO
             && files_write(&[(b"Tail/New", b"first"), (b"Tail/More", b"second")]) == E_IO
             && read_file(b"Tail/New", FILE_MAX) == Err(E_NOENT)
@@ -408,6 +443,9 @@ fn main() -> u32 {
             && get(b"Claim/Next").as_deref() == Some(b"neighbor")
             && files_write(&[(b"Good/Empty", b"")]) == 1
             && get(b"Good/Empty").as_deref() == Some(b"")
+            && put(b"Good/Valid", &[7; 513])
+            && get(b"Good/Valid").as_deref() == Some(&[7; 513])
+            && get(b"Claim/Next").as_deref() == Some(b"neighbor")
         {
             debug(b"ad10 malformed ok");
             return 0;
@@ -446,7 +484,8 @@ fn main() -> u32 {
         );
     }
     if a.first() == Some(&b"live".as_slice()) {
-        if files_write(&[(b"First", b"ram")]) == 1 && get(b"First").as_deref() == Some(b"ram") {
+        if live_replacement() {
+            debug(b"ad10 live replacement retry ok");
             debug(b"ad10 live ok");
         }
         return 0;

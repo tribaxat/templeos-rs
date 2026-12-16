@@ -805,7 +805,13 @@ pub unsafe fn copy_single(cx: &Ctx, f1: &[u8], f2: &[u8]) -> Result<bool, Throw>
         }
         let size = (*in_file).de.size;
         let mut cnt = blk_cnt(size);
-        let out_file = fopen(cx, f2, b"w", cnt)?;
+        let out_file = match fopen(cx, f2, b"w", cnt) {
+            Ok(out) => out,
+            Err(e) => {
+                fclose(cx, in_file)?;
+                return Err(e);
+            }
+        };
         let mut buf = zeroed((COPY_BUF_BLKS << BLK_SIZE_BITS) as usize)?;
         while !out_file.is_null() && cnt > 0 {
             let n = cnt.min(COPY_BUF_BLKS);
@@ -879,8 +885,6 @@ unsafe fn fopen_fill(
             if !write {
                 return Ok(false);
             }
-        } else {
-            del(cx, full_name, false, false)?;
         }
         let dirc = dir_context_new(cx, full_name, false, false, false)?;
         let opened = with_dir(cx, dirc, |dirc, cur_dir, mask| {
@@ -888,6 +892,7 @@ unsafe fn fopen_fill(
             let Some(name) = cfile_name(mask) else {
                 return Ok(false);
             };
+            redsea::prepare_file(cx, dv, cur_dir, mask, !flags.contains(&b'+'))?;
             (*f).de.name = name;
             (*f).flags |= FF_NEW_FILE;
             if cnt > 0 {

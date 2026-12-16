@@ -16,7 +16,7 @@ Usage: py -I tools/scripts/test_ad10_files.py
    The test compares that log with EXPECT line by line, needs the session's checks, `shell
    exit 0`, the kernel's counts equal at the start and the end with no file, handle, channel or
    queued byte left, and no halt or fault dump. It also grows a directory with call 40.
-4. Checks a first write on live RAM. Shortens the journal, then constrains the disposable
+4. Checks first write, failed replacement and retry on live RAM. Shortens the journal, then constrains the disposable
    bitmap on a separate boot to check both refusals and continued writes.
 5. Exercises malformed directory and bitmap metadata and a failed staged root move
    followed by a clean remount on separate synthetic journaled images.
@@ -182,6 +182,9 @@ def boot(base, files, tool, mode=None, disk=DISK):
               'KERNEL_AD5'):
         os.environ.pop(k, None)
     os.environ['KERNEL_NVME'] = 'qemu'
+    if mode is None:
+        # live() reuses this EFI binary. The fault only applies to RAM C.
+        os.environ['KERNEL_JOURNAL_FAULT'] = 'files-ram'
     if mode == 'abort':
         os.environ['KERNEL_JOURNAL_FAULT'] = 'files-root'
     os.environ['TOS_QEMU_ARGS'] = f'{base} -drive file={disk},format=raw,if=none,id=nv0 -device nvme,serial=ad10f0,drive=nv0'
@@ -295,7 +298,7 @@ def integrity_cases(base, files, tool, fails):
     volume[512 + bit // 8] &= ~(1 << (bit % 8))
     # Tail slot 3 is the terminator. A new leaf must not expose slot 4.
     volume[slot(child(folder, 3), 4) + 2] = ord('x')
-    check(synthetic_disk('malformed', volume), 'malformed')
+    check(synthetic_disk('malformed', volume), 'malformed', 'ad10 single append refused')
 
     # Five leaves put the terminator in the last slot. Keep occupies the
     # adjacent block, forcing a change of root when Modern is first created.
