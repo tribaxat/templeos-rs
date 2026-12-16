@@ -1,6 +1,6 @@
 //! The model contract of AD14 (#56, docs/AD14-Model.md, decision I79): a provider-neutral
 //! request, the streamed events of its response, cancellation and errors, the credential that
-//! authenticates it, and one adapter, Anthropic's Messages API with server-sent events.
+//! authenticates it, and the Anthropic Messages and OpenAI Responses adapters.
 //!
 //! The module does no input or output: a caller sends `anthropic::request`'s bytes over its
 //! own connection (TLS in the guest, `tls` crate), hands every received byte to
@@ -49,6 +49,9 @@ pub enum Event {
 /// incomplete response.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
+    RateLimited {
+        retry_after_seconds: Option<u32>,
+    },
     /// The service refused the request: its HTTP status, error type and message.
     Refused {
         status: u16,
@@ -56,7 +59,10 @@ pub enum Error {
         message: String,
     },
     /// The service reported an error inside the stream: its error type and message.
-    Failed { kind: String, message: String },
+    Failed {
+        kind: String,
+        message: String,
+    },
     /// The connection ended before the response did.
     Disconnected,
     /// The caller cancelled the request.
@@ -194,6 +200,327 @@ pub mod bridge {
     }
 }
 
+/// OpenAI Responses. One workspace function per turn, no parallel calls or hosted tools.
+pub mod openai {
+    use super::*;
+    use json::Value;
+    pub const HOST: &str = "api.openai.com";
+    const BAD: Error = Error::Protocol("responses event");
+    const MAX: usize = 32 << 10;
+
+    #[derive(Debug)]
+    pub struct Call {
+        pub id: String,
+        pub command: String,
+    }
+
+    pub fn request(
+        req: &Request,
+        host: &str,
+        key: &Credential,
+        result: Option<(&Call, &str)>,
+        tools: bool,
+    ) -> Result<Vec<u8>, Error> {
+        if host != HOST && !(host == "tls.test") {
+            return Err(Error::Invalid("OpenAI host"));
+        }
+        if req.messages.is_empty() || req.max_tokens == 0 {
+            return Err(Error::Invalid("request"));
+        }
+        let mut body = String::from("{\"model\":");
+        quote(&mut body, req.model);
+        body.push_str(&alloc::format!(
+            ",\"stream\":true,\"store\":false,\"max_output_tokens\":{}",
+            req.max_tokens
+        ));
+        if tools {
+            body.push_str(r#","parallel_tool_calls":false,"tools":[{"type":"function","name":"workspace","description":"Run one AD15 tool. command is the text after @tool including any patch body, without the @end line.","strict":true,"parameters":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"],"additionalProperties":false}}]"#);
+            if let Some(system) = req.system {
+                body.push_str(",\"instructions\":");
+                quote(
+                    &mut body,
+                    &alloc::format!(
+                        "{system}\nUse only the workspace function for tools. Never put an @tool line in output text."
+                    ),
+                );
+            }
+        }
+        body.push_str(",\"input\":[");
+        for (i, m) in req.messages.iter().enumerate() {
+            if i != 0 {
+                body.push(',')
+            }
+            body.push_str(match m.role {
+                Role::User => r#"{"role":"user","content":"#,
+                Role::Assistant => r#"{"role":"assistant","content":"#,
+            });
+            quote(&mut body, m.text);
+            body.push('}');
+        }
+        if let Some((c, output)) = result {
+            body.push_str(r#",{"type":"function_call","name":"workspace","call_id":"#);
+            quote(&mut body, &c.id);
+            body.push_str(",\"arguments\":");
+            let mut args = String::from("{\"command\":");
+            quote(&mut args, &c.command);
+            args.push('}');
+            quote(&mut body, &args);
+            body.push_str(r#"},{"type":"function_call_output","call_id":"#);
+            quote(&mut body, &c.id);
+            body.push_str(",\"output\":");
+            quote(&mut body, output);
+            body.push('}');
+        }
+        body.push_str("]}");
+        let mut out =
+            alloc::format!("POST /v1/responses HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer ")
+                .into_bytes();
+        out.extend_from_slice(&key.0);
+        out.extend_from_slice(alloc::format!("\r\nContent-Type: application/json\r\nAccept: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes());
+        Ok(out)
+    }
+
+    #[derive(Debug, Default, PartialEq)]
+    enum Phase {
+        #[default]
+        Idle,
+        Message,
+        Text,
+        TextDone,
+        PartDone,
+        Args,
+        ArgsDone,
+    }
+
+    #[derive(Debug, Default)]
+    pub(super) struct Stream {
+        seq: u32,
+        response: String,
+        item: String,
+        phase: Phase,
+        text: String,
+        args: String,
+        call_id: String,
+        items: Vec<Value>,
+        pub(super) call: Option<Call>,
+        pub(super) completed: bool,
+    }
+
+    fn field<'a>(v: &'a Value, k: &str) -> Result<&'a str, Error> {
+        v.get(k).and_then(Value::str).ok_or(BAD)
+    }
+    fn id(v: &Value, k: &str) -> Result<String, Error> {
+        let s = field(v, k)?;
+        require(
+            (1..=256).contains(&s.len())
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')),
+        )?;
+        Ok(s.into())
+    }
+    fn require(ok: bool) -> Result<(), Error> {
+        if ok { Ok(()) } else { Err(BAD) }
+    }
+    fn number(v: &Value, k: &str, n: u32) -> Result<(), Error> {
+        require(v.get(k) == Some(&Value::Num(Some(n))))
+    }
+    fn append(s: &mut String, d: &str) -> Result<(), Error> {
+        if d.len() > MAX - s.len() {
+            return Err(Error::TooLarge);
+        }
+        s.push_str(d);
+        Ok(())
+    }
+
+    impl Stream {
+        pub(super) fn event(
+            &mut self,
+            data: &[u8],
+            events: &mut VecDeque<Event>,
+        ) -> Result<(), Error> {
+            use Phase::*;
+            let v = json::unique(data).ok_or(BAD)?;
+            let kind = field(&v, "type")?;
+            require(!self.completed && self.seq < 65536)?;
+            number(&v, "sequence_number", self.seq)?;
+            self.seq += 1;
+            if let Some(r) = v.get("response_id") {
+                require(r.str() == Some(&self.response))?
+            }
+            if kind == "error"
+                && matches!(
+                    field(&v, "code")?,
+                    "rate_limit_exceeded" | "rate_limit_error"
+                )
+            {
+                return Err(Error::RateLimited {
+                    retry_after_seconds: None,
+                });
+            }
+            if matches!(
+                kind,
+                "response.incomplete"
+                    | "response.failed"
+                    | "response.refusal.delta"
+                    | "response.refusal.done"
+            ) {
+                return Err(Error::Stopped(kind.into()));
+            }
+            if matches!(
+                kind,
+                "response.created" | "response.in_progress" | "response.completed"
+            ) {
+                let r = v.get("response").ok_or(BAD)?;
+                let rid = id(r, "id")?;
+                if kind == "response.created" {
+                    require(self.seq == 1)?;
+                    self.response = rid;
+                } else {
+                    require(rid == self.response)?
+                }
+                let Some(Value::Arr(output)) = r.get("output") else {
+                    return Err(BAD);
+                };
+                require(
+                    matches!(r.get("error"), None | Some(Value::Null))
+                        && matches!(r.get("incomplete_details"), None | Some(Value::Null)),
+                )?;
+                if kind == "response.completed" {
+                    require(
+                        self.phase == Idle
+                            && field(r, "status")? == "completed"
+                            && *output == self.items
+                            && (self.call.is_some() || !self.text.trim().is_empty()),
+                    )?;
+                    self.completed = true;
+                } else {
+                    require(
+                        self.seq <= 2 && field(r, "status")? == "in_progress" && output.is_empty(),
+                    )?;
+                }
+                return Ok(());
+            }
+            require(!self.response.is_empty())?;
+            number(&v, "output_index", self.items.len() as u32)?;
+            if kind == "response.output_item.added" {
+                require(self.phase == Idle && self.call.is_none())?;
+                let i = v.get("item").ok_or(BAD)?;
+                self.item = id(i, "id")?;
+                require(
+                    self.items
+                        .iter()
+                        .all(|old| field(old, "id") != Ok(&self.item)),
+                )?;
+                require(field(i, "status")? == "in_progress")?;
+                match field(i, "type")? {
+                    "function_call" => {
+                        require(
+                            field(i, "name")? == "workspace" && field(i, "arguments")?.is_empty(),
+                        )?;
+                        self.call_id = id(i, "call_id")?;
+                        self.phase = Args;
+                    }
+                    "message" => {
+                        require(
+                            self.items.is_empty()
+                                && field(i, "role")? == "assistant"
+                                && matches!(i.get("content"),Some(Value::Arr(a)) if a.is_empty()),
+                        )?;
+                        self.phase = Message;
+                    }
+                    _ => return Err(BAD),
+                }
+                return Ok(());
+            }
+            if kind == "response.output_item.done" {
+                let Value::Obj(mut fields) = v else {
+                    return Err(BAD);
+                };
+                let (_, i) = fields.drain(..).find(|(k, _)| k == "item").ok_or(BAD)?;
+                require(field(&i, "id")? == self.item && field(&i, "status")? == "completed")?;
+                match self.phase {
+                    ArgsDone => {
+                        require(
+                            field(&i, "type")? == "function_call"
+                                && field(&i, "name")? == "workspace"
+                                && field(&i, "arguments")? == self.args
+                                && field(&i, "call_id")? == self.call_id,
+                        )?;
+                        let args = json::unique(self.args.as_bytes()).ok_or(BAD)?;
+                        let command = field(&args, "command")?;
+                        require(
+                            matches!(&args,Value::Obj(a) if a.len()==1)
+                                && !command.is_empty()
+                                && !command.lines().any(|l| l == "@end"),
+                        )?;
+                        self.call = Some(Call {
+                            id: core::mem::take(&mut self.call_id),
+                            command: command.into(),
+                        });
+                    }
+                    PartDone => {
+                        require(
+                            field(&i, "type")? == "message" && field(&i, "role")? == "assistant",
+                        )?;
+                        let Some(Value::Arr(parts)) = i.get("content") else {
+                            return Err(BAD);
+                        };
+                        let [p] = parts.as_slice() else {
+                            return Err(BAD);
+                        };
+                        require(
+                            field(p, "type")? == "output_text" && field(p, "text")? == self.text,
+                        )?;
+                    }
+                    _ => return Err(BAD),
+                }
+                self.items.push(i);
+                self.phase = Idle;
+                return Ok(());
+            }
+            require(field(&v, "item_id")? == self.item)?;
+            if matches!(self.phase, Message | Text | TextDone) {
+                number(&v, "content_index", 0)?
+            }
+            match (&self.phase, kind) {
+                (Args, "response.function_call_arguments.delta") => {
+                    append(&mut self.args, field(&v, "delta")?)?
+                }
+                (Args, "response.function_call_arguments.done") => {
+                    require(
+                        field(&v, "arguments")? == self.args
+                            && v.get("name").is_none_or(|n| n.str() == Some("workspace")),
+                    )?;
+                    self.phase = ArgsDone;
+                }
+                (Message, "response.content_part.added") => {
+                    let p = v.get("part").ok_or(BAD)?;
+                    require(field(p, "type")? == "output_text" && field(p, "text")?.is_empty())?;
+                    self.phase = Text;
+                }
+                (Text, "response.output_text.delta") => {
+                    let d = field(&v, "delta")?;
+                    append(&mut self.text, d)?;
+                    if !d.is_empty() {
+                        events.push_back(Event::Text(d.into()))
+                    }
+                }
+                (Text, "response.output_text.done") => {
+                    require(field(&v, "text")? == self.text)?;
+                    self.phase = TextDone;
+                }
+                (TextDone, "response.content_part.done") => {
+                    let p = v.get("part").ok_or(BAD)?;
+                    require(field(p, "type")? == "output_text" && field(p, "text")? == self.text)?;
+                    self.phase = PartDone;
+                }
+                _ => return Err(BAD),
+            }
+            Ok(())
+        }
+    }
+}
+
 /// Anthropic's Messages API, `POST /v1/messages` with `"stream": true`, as documented at
 /// platform.claude.com (API version `VERSION`).
 pub mod anthropic {
@@ -316,9 +643,26 @@ pub mod anthropic {
         events: VecDeque<Event>,
         done: bool,
         failed: Option<Error>,
+        responses: Option<openai::Stream>,
+        retry_after: Option<u32>,
     }
 
     impl Response {
+        /// Shared HTTP/SSE framing, with Responses events and a framing commit barrier.
+        pub fn responses() -> Self {
+            Self {
+                responses: Some(openai::Stream::default()),
+                ..Self::default()
+            }
+        }
+
+        pub fn call(&self) -> Option<&openai::Call> {
+            if !self.done || self.failed.is_some() {
+                return None;
+            }
+            self.responses.as_ref()?.call.as_ref()
+        }
+
         pub fn new() -> Self {
             Self::default()
         }
@@ -366,6 +710,9 @@ pub mod anthropic {
             }
             if self.done {
                 return Ok(());
+            }
+            if self.responses.is_some() && self.body == Some(Body::Close) && self.status == 200 {
+                return self.body_end();
             }
             let e = match self.body {
                 Some(Body::Close) if self.status != 200 => self.refused(),
@@ -418,7 +765,9 @@ pub mod anthropic {
                     .position(|&c| c == b':')
                     .ok_or(Error::Protocol("header"))?;
                 let (name, value) = (&line[..colon], trim(&line[colon + 1..]));
-                if name.eq_ignore_ascii_case(b"transfer-encoding") {
+                if name.eq_ignore_ascii_case(b"retry-after") {
+                    self.retry_after = decimal(value).and_then(|n| u32::try_from(n).ok());
+                } else if name.eq_ignore_ascii_case(b"transfer-encoding") {
                     if !value.eq_ignore_ascii_case(b"chunked") {
                         return Err(Error::Protocol("transfer-encoding"));
                     }
@@ -518,6 +867,13 @@ pub mod anthropic {
             if self.status != 200 {
                 return Err(self.refused());
             }
+            if let Some(s) = &self.responses {
+                if !s.completed || self.has_data || !self.buf.is_empty() {
+                    return Err(Error::Disconnected);
+                }
+                self.events.push_back(Event::End("end_turn".into()));
+                self.done = true;
+            }
             if !self.done {
                 return Err(Error::Disconnected);
             }
@@ -577,6 +933,9 @@ pub mod anthropic {
         /// One event's data: a JSON object whose `type` names it. Unknown types are ignored,
         /// as the documentation asks of clients.
         fn event(&mut self, data: &[u8]) -> Result<(), Error> {
+            if let Some(s) = &mut self.responses {
+                return s.event(data, &mut self.events);
+            }
             let v = json::parse(data).ok_or(Error::Protocol("event json"))?;
             let text = |v: Option<&json::Value>| v.and_then(json::Value::str).map(String::from);
             match v.get("type").and_then(json::Value::str) {
@@ -625,6 +984,11 @@ pub mod anthropic {
         /// The error body as `Refused`; a body that is not the documented error object keeps
         /// the status with an empty type.
         fn refused(&self) -> Error {
+            if self.responses.is_some() && self.status == 429 {
+                return Error::RateLimited {
+                    retry_after_seconds: self.retry_after,
+                };
+            }
             let v = json::parse(&self.error);
             let e = v.as_ref().and_then(|v| v.get("error"));
             let s = |k| {
@@ -699,7 +1063,7 @@ pub fn quote(out: &mut String, s: &str) {
 }
 
 /// A bounded JSON reader (RFC 8259) for the events and error bodies: strings are kept, numbers
-/// are checked and dropped.
+/// retain their unsigned value where representable.
 pub mod json {
     use super::{DEPTH_MAX, VALUES_MAX};
     use alloc::string::String;
@@ -709,7 +1073,7 @@ pub mod json {
     pub enum Value {
         Null,
         Bool(bool),
-        Num,
+        Num(Option<u32>),
         Str(String),
         Arr(Vec<Value>),
         Obj(Vec<(String, Value)>),
@@ -734,7 +1098,16 @@ pub mod json {
 
     /// The single value of `text` with optional white space around it, or `None`.
     pub fn parse(text: &[u8]) -> Option<Value> {
+        read(text, false)
+    }
+
+    pub(super) fn unique(text: &[u8]) -> Option<Value> {
+        read(text, true)
+    }
+
+    fn read(text: &[u8], unique: bool) -> Option<Value> {
         let mut p = Parser {
+            unique,
             s: text,
             i: 0,
             values: 0,
@@ -745,6 +1118,7 @@ pub mod json {
     }
 
     struct Parser<'a> {
+        unique: bool,
         s: &'a [u8],
         i: usize,
         values: usize,
@@ -785,6 +1159,9 @@ pub mod json {
                     loop {
                         self.ws();
                         let k = self.string()?;
+                        if self.unique && m.iter().any(|(name, _)| name == &k) {
+                            return None;
+                        }
                         self.ws();
                         self.eat(b':')?;
                         m.push((k, self.value(depth + 1)?));
@@ -828,6 +1205,7 @@ pub mod json {
         }
 
         fn number(&mut self) -> Option<Value> {
+            let start = self.i;
             let _ = self.eat(b'-');
             if self.eat(b'0').is_none() && self.digits() == 0 {
                 return None;
@@ -844,7 +1222,12 @@ pub mod json {
                     return None;
                 }
             }
-            Some(Value::Num)
+            Some(Value::Num(
+                core::str::from_utf8(&self.s[start..self.i])
+                    .ok()?
+                    .parse()
+                    .ok(),
+            ))
         }
 
         fn hex4(&mut self) -> Option<u32> {
@@ -917,6 +1300,61 @@ mod tests {
             .iter()
             .map(|d| format!("event: x\ndata: {d}\n\n"))
             .collect()
+    }
+
+    #[test]
+    fn responses_commit_only_after_body() {
+        let item = r#"{"id":"fc","type":"function_call","call_id":"c","name":"workspace","arguments":"{\"command\":\"list\"}","status":"completed"}"#;
+        let start = item
+            .replace("completed", "in_progress")
+            .replace(r#"{\"command\":\"list\"}"#, "");
+        let events = [
+            r#"{"type":"response.created","sequence_number":0,"response":{"id":"r","status":"in_progress","output":[]}}"#.into(),
+            format!(r#"{{"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{start}}}"#),
+            r#"{"type":"response.function_call_arguments.delta","sequence_number":2,"output_index":0,"item_id":"fc","delta":"{\"command\":"}"#.into(),
+            r#"{"type":"response.function_call_arguments.delta","sequence_number":3,"output_index":0,"item_id":"fc","delta":"\"list\"}"}"#.into(),
+            r#"{"type":"response.function_call_arguments.done","sequence_number":4,"output_index":0,"item_id":"fc","arguments":"{\"command\":\"list\"}"}"#.into(),
+            format!(r#"{{"type":"response.output_item.done","sequence_number":5,"output_index":0,"item":{item}}}"#),
+            format!(r#"{{"type":"response.completed","sequence_number":6,"response":{{"id":"r","status":"completed","output":[{item}]}}}}"#),
+        ];
+        let good = events
+            .iter()
+            .map(|e| format!("data: {e}\n\n"))
+            .collect::<String>();
+        let check = |body: &str, complete: bool| {
+            let mut r = Response::responses();
+            let wire = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            for b in wire.bytes() {
+                if r.feed(&[b]).is_err() {
+                    break;
+                }
+            }
+            assert_eq!(r.done(), complete);
+            assert_eq!(
+                r.call().map(|c| c.command.as_str()),
+                complete.then_some("list")
+            );
+            assert_eq!(r.next().is_some(), complete);
+        };
+        check(&good, true);
+        for bad in [
+            good.replace("number\":3", "number\":2"),
+            good.replacen("list", "lost", 1),
+            good.replace("arguments.delta", "unknown"),
+            good.replace("status\":\"completed", "status\":\"incomplete"),
+            good.replace("item_id\":\"fc", "item_id\":\"x"),
+            good.replace("list", &"x".repeat(32769)),
+            good.replace("\"delta\":", "\"delta\":\"\",\"delta\":"),
+            good.replace("response.completed", "response.incomplete"),
+            good.replace("response.completed", "error"),
+            format!("{good}data: {}\n\n", events[2]),
+            good[..good.len() - 2].into(),
+        ] {
+            check(&bad, false)
+        }
     }
 
     fn good_events() -> String {

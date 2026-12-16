@@ -46,7 +46,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
-use model::{Credential, Message, Request, Role, anthropic, bridge};
+use model::{Credential, Message, Request, Role, anthropic, bridge, openai};
 use tls::rustls;
 
 #[cfg(any(agent_test_root, session_test_ca))]
@@ -574,6 +574,8 @@ struct ModelCfg {
     tokens: u32,
     /// A `thinking off` line: the request disables thinking.
     no_thinking: bool,
+    responses: bool,
+    text_only: bool,
 }
 
 /// `max_tokens` of a request; an `Agent.CFG` line `tokens <n>` can only lower it (#622's
@@ -732,13 +734,33 @@ fn converse(
         .map(|(user, t)| Message { role: if *user { Role::User } else { Role::Assistant }, text: t })
         .collect();
     let req = Request { model: &cfg.name, system: Some(agent::SYSTEM), messages: &msgs, max_tokens: cfg.tokens };
-    let mut bytes = anthropic::request_with(&req, &cfg.host, key, cfg.no_thinking)?;
+    let mut bytes = if cfg.responses {
+        // Only an actual result following a recorded native call can become function output.
+        if let [.., Msg::Assistant(answer), Msg::Result(_)] = work.msgs.as_slice()
+            && let Some((id, body)) = answer.strip_prefix("@openai ").and_then(|s| s.split_once('\n'))
+            && let Some((prose, command)) = body.split_once("\n@tool ")
+            && let Some(command) = command.strip_suffix("\n@end")
+            && let [prior @ .., assistant, output] = msgs.as_slice()
+        {
+            let call = openai::Call { id: id.into(), command: command.into() };
+            let mut history = prior.to_vec();
+            if !prose.is_empty() {
+                history.push(Message { role: assistant.role, text: prose });
+            }
+            openai::request(&Request { messages: &history, ..req }, &cfg.host, key,
+                Some((&call, output.text)), !cfg.text_only)?
+        } else {
+            openai::request(&req, &cfg.host, key, None, !cfg.text_only)?
+        }
+    } else {
+        anthropic::request_with(&req, &cfg.host, key, cfg.no_thinking)?
+    };
     let deadline = now().saturating_add(secs);
     let sent = verified(cfg, tls_cfg, deadline, input)
         .and_then(|mut c| c.write(&bytes).map(|()| c).map_err(|e| fail(e, false)));
     model::wipe(&mut bytes);
     let mut c = sent?;
-    let mut resp = anthropic::Response::new();
+    let mut resp = if cfg.responses { anthropic::Response::responses() } else { anthropic::Response::new() };
     let mut text = String::new();
     loop {
         let r = match c.read() {
@@ -756,6 +778,25 @@ fn converse(
                 }
                 model::Event::End(reason) => {
                     let _ = c.close();
+                    if input.borrow_mut().cancel() {
+                        return Err(model::Error::Cancelled);
+                    }
+                    if cfg.responses {
+                        if text.lines().any(|l| l.starts_with("@tool ") || l.starts_with("@openai ")) {
+                            return Err(model::Error::Protocol("tool in text"));
+                        }
+                        if let Some(call) = resp.call() {
+                            let marker = format!("@openai {}\n", call.id);
+                            if cfg.text_only || work.msgs.iter().any(|m| matches!(m, Msg::Assistant(t) if t.starts_with(&marker))) {
+                                return Err(model::Error::Protocol("unexpected or repeated call"));
+                            }
+                            text = format!("{marker}{text}\n@tool {}\n@end", call.command);
+                            if text.len() > agent::REPLY_MAX { return Err(model::Error::TooLarge); }
+                            if !matches!(agent::parse_reply(&text), Ok(r) if r.call.is_some()) {
+                                return Err(model::Error::Protocol("workspace arguments"));
+                            }
+                        }
+                    }
                     return model::finished(&reason).map(|()| text);
                 }
             }
@@ -824,12 +865,17 @@ fn config() -> Config {
             profiles.push_str(&format!("{}\n", w.join(" ")));
         }
         match w.as_slice() {
-            ["model", a, port, host, name] => {
+            ["model", a, port, host, name, options @ ..] => {
                 // `dns` in place of the address resolves the host for each exchange (#622).
                 let addr = if *a == "dns" { Some(None) } else { ip(a).map(Some) };
+                let responses = *host == openai::HOST || (cfg!(agent_test_root) && *host == "tls.test" && *name == "openai-fixture");
+                let text_only = options == ["text-only"];
                 model = match (addr, port.parse()) {
+                    _ if responses && (*a != "dns" || *port != "443" || !(options.is_empty() || text_only)) =>
+                        Err(String::from("bad Responses model line")),
+                    _ if !responses && !options.is_empty() => Err(String::from("bad model line")),
                     (Some(ip), Ok(port)) => {
-                        Ok(ModelCfg { ip, port, host: (*host).into(), name: (*name).into(), tokens: TOKENS_MAX, no_thinking: false })
+                        Ok(ModelCfg { ip, port, host: (*host).into(), name: (*name).into(), tokens: TOKENS_MAX, no_thinking: false, responses, text_only })
                     }
                     _ => Err(String::from("bad model line in Agent.CFG")),
                 }
@@ -1432,6 +1478,7 @@ impl Rt {
                 "exchange {} inference remote model {} at {}:{}",
                 self.work.exchanges, cfg.name, cfg.host, cfg.port
             ));
+            let responses = cfg.responses;
             let reply = exchange(cfg, tls_cfg, key, &self.work, &mut self.input, self.exchange_secs)
                 .map_err(|e| key.redact(&format!("{e:?}")));
             let text = match reply {
@@ -1454,7 +1501,7 @@ impl Rt {
                 break;
             }
             self.work.msgs.push(Msg::Assistant(text.clone()));
-            for l in text.lines() {
+            for l in text.lines().filter(|l| !responses || !l.starts_with("@openai ")) {
                 say(&format!("say {l}"));
             }
             match agent::parse_reply(&text) {
