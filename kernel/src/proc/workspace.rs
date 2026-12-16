@@ -1677,6 +1677,7 @@ fn commit_files(writes: &View<'_>, condition: Option<Condition<'_>>) -> Result<i
                 match (run, c.expected) {
                     (None, None) => {}
                     (Some(r), Some(old)) if r.size == old.len() as i64 => {
+                        dsk::red_sea_validate_extent(cx, path, r)?;
                         let mut buf = [0u8; 4096];
                         for (i, part) in old.chunks(buf.len()).enumerate() {
                             let off = (i * buf.len()) as u64;

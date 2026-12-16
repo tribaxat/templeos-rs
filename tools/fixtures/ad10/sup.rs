@@ -398,6 +398,8 @@ fn conditional() -> bool {
         && raw(((FILES_BYTES + 1) as u64) << 32) == E_LIMIT
         && raw(1) == E_FAULT
         && file_change(b"Grow/../bad", None, Some(b"")) == E_INVAL
+        // Rewriting identical bytes does not invalidate a content condition.
+        && put(p, b"C")
         && file_change(p, Some(b"C"), Some(b"c")) == 0
         && file_change(q, Some(b"new"), Some(&tail)) == 0
         && file_change(q, Some(&[7; 4097]), Some(b"stale")) == E_EXIST
@@ -415,6 +417,7 @@ fn tight() -> bool {
     // Only a two-block run and isolated singles remain. The payload fits,
     // but the old directory cannot extend into its allocated neighbours.
     confined(b"full")
+        && file_change(b"Tight/f0", Some(b"late"), Some(&[7; 1025])) == E_EXIST
         && file_change(b"Tight/new", None, Some(&[7; 513])) == E_IO
         && read_file(b"Tight/new", FILE_MAX) == Err(E_NOENT)
         && file_change(b"Grow/h", Some(b""), Some(&[7; 1025])) == E_IO
@@ -474,6 +477,14 @@ fn main() -> u32 {
             return 1;
         }
         debug(b"ad10 single append refused");
+        // Next's run is marked free. A comparison against different bytes
+        // of the same length must reject ownership before reporting a mismatch.
+        if file_change(b"Claim/Next", Some(b"mismatch"), None) != E_IO
+            || drive_free() != Some(before)
+        {
+            return 1;
+        }
+        debug(b"ad10 bad extent refused");
         if files_write(&[(b"Claim/Saved", b"change")]) == E_IO
             && files_write(&[(b"Tail/New", b"first"), (b"Tail/More", b"second")]) == E_IO
             && read_file(b"Tail/New", FILE_MAX) == Err(E_NOENT)
@@ -488,6 +499,25 @@ fn main() -> u32 {
             && get(b"Claim/Next").as_deref() == Some(b"neighbor")
         {
             debug(b"ad10 malformed ok");
+            return 0;
+        }
+        return 1;
+    }
+    if a.first() == Some(&b"change-abort".as_slice()) {
+        if file_change(b"First", None, Some(b"staged")) == E_IO
+            && read_file(b"First", FILE_MAX) == Err(E_NOENT)
+        {
+            debug(b"ad10 change-abort ok");
+            return 0;
+        }
+        return 1;
+    }
+    if a.first() == Some(&b"change-remount".as_slice()) {
+        if read_file(b"First", FILE_MAX) == Err(E_NOENT)
+            && file_change(b"First", None, Some(b"retry")) == 0
+            && get(b"First").as_deref() == Some(b"retry")
+        {
+            debug(b"ad10 change-remount ok");
             return 0;
         }
         return 1;
@@ -555,6 +585,9 @@ fn main() -> u32 {
             return 1;
         }
         // One directory and one bitmap block leave exactly 77 data slots.
+        if file_change(b"Grow/b", Some(b"stale"), Some(&[8; 77 * 512])) != E_EXIST {
+            return 1;
+        }
         if files_write(&[(b"Grow/g", &[8; 77 * 512])]) != 1
             || get(b"Grow/g").as_deref() != Some(&[8; 77 * 512])
         {

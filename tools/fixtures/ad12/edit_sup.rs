@@ -534,7 +534,7 @@ fn recover() -> u32 {
     // The same condition applies to autosave after Restore, and to cleanup
     // when leaving a buffer that lost ownership.
     let Some(p) = edit(b"r.txt") else { return 1 };
-    if !signal() || !put(name, &again) {
+    if !signal() || remove(name) != 0 || !put(name, &again) {
         return 1;
     }
     debug(b"competing draft");
@@ -555,6 +555,57 @@ fn recover() -> u32 {
     verdict(
         b"edit.recover.cleanup_race",
         ended && draft() == d && get(b"w/r.txt") == b"Q",
+    );
+    // Remove the first draft just before the next key, then the replacement
+    // just before Save. Both events must leave autosave enabled.
+    if remove(name) != 0 {
+        return 1;
+    }
+    let Some(p) = edit(b"r.txt") else { return 1 };
+    if !signal() || remove(name) != 0 {
+        return 1;
+    }
+    debug(b"removed before typing");
+    if !signal() {
+        return 1;
+    }
+    verdict(b"edit.recover.busy_missing", draft().ends_with(b"\nabQ"));
+    if remove(name) != 0 {
+        return 1;
+    }
+    debug(b"removed before save");
+    if !signal() {
+        return 1;
+    }
+    verdict(
+        b"edit.recover.missing_cleanup",
+        get(b"w/r.txt") == b"abQ" && draft().ends_with(b"\nabcQ"),
+    );
+    // The host is in Unsaved changes. Save succeeds but must explain
+    // why the other writer's draft survives before the window closes.
+    if !put(name, &d) {
+        return 1;
+    }
+    debug(b"close conflict");
+    let ended = wait(p) == 0;
+    close(p);
+    verdict(
+        b"edit.recover.close_kept",
+        ended && draft() == d && get(b"w/r.txt") == b"abcQ",
+    );
+    if remove(name) != 0 {
+        return 1;
+    }
+    let Some(p) = edit(b"r.txt") else { return 1 };
+    if !signal() || !put(name, &again) {
+        return 1;
+    }
+    debug(b"open conflict");
+    let ended = wait(p) == 0;
+    close(p);
+    verdict(
+        b"edit.recover.open_kept",
+        ended && draft() == again && get(b"w/r.txt") == b"abcQ" && get(b"w/a.txt") == A,
     );
     verdict(
         b"edit.recover.cleanup",

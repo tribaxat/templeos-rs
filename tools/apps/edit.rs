@@ -72,6 +72,13 @@ enum Slot {
     Off,
 }
 
+#[derive(PartialEq)]
+enum Cleanup {
+    Done,
+    Kept,
+    Failed,
+}
+
 /// The find bar of Ctrl+F: what Enter finds, what Enter in the second field replaces it with,
 /// and which of the two fields, or the text (2), has the keys.
 struct Bar {
@@ -487,7 +494,7 @@ impl App {
                 continue;
             }
             if save {
-                self.save(target, true);
+                let _ = self.save(target, true);
             } else {
                 self.open(target, 1, 1, false);
             }
@@ -625,7 +632,11 @@ impl App {
             &p,
             b" (",
             &num(text.len() as i64),
-            b" bytes) ",
+            if text.len() == 1 {
+                b" byte) "
+            } else {
+                b" bytes) "
+            },
             file,
             if since == edit::Since::Missing {
                 b" no saved text"
@@ -671,7 +682,7 @@ impl App {
             }
             Reply::Discard => {
                 self.slot = Slot::Ours(bytes);
-                if self.drop_draft() {
+                if self.drop_draft() == Cleanup::Done {
                     self.say(&[b"discarded draft of ", &p]);
                 }
             }
@@ -701,7 +712,7 @@ impl App {
         let d = Dialog::new(DialogKind::Confirm(b"Discard"), prompt, Vec::new());
         if self.modal(b"Draft unreadable", d) == Reply::Accept {
             self.slot = Slot::Ours(bytes);
-            if self.drop_draft() {
+            if self.drop_draft() == Cleanup::Done {
                 self.say(&[b"discarded draft of ", p]);
             }
         }
@@ -777,7 +788,18 @@ impl App {
             Slot::Ours(old) => Some(old.as_slice()),
             Slot::Off | Slot::Held => return,
         };
-        match file_change(&name, expected, Some(&bytes)) {
+        let mut result = file_change(&name, expected, Some(&bytes));
+        if result == E_EXIST && expected.is_some() && matches!(self.read_draft(), Ok(None)) {
+            // Another editor removed our draft before the idle check. A writer
+            // reclaiming the name during this one retry must still win.
+            self.slot = Slot::Free;
+            if !room_for(bytes.len()) {
+                return self.draft_failed(E_LIMIT);
+            }
+            debug(b"draft missing; retry create");
+            result = file_change(&name, None, Some(&bytes));
+        }
+        match result {
             E_EXIST => {
                 self.slot = Slot::Held;
                 self.update_title();
@@ -811,60 +833,98 @@ impl App {
         self.draw();
     }
 
-    /// Removes the draft if it still holds what this editor wrote, and whether it is gone. A
-    /// draft another writer changed meanwhile is kept, autosave off, and the status says so.
-    fn drop_draft(&mut self) -> bool {
+    /// Only remove the exact owned draft. Absence already satisfies cleanup.
+    fn drop_draft(&mut self) -> Cleanup {
         let Slot::Ours(old) = &self.slot else {
-            return false;
+            return Cleanup::Done;
         };
         let p = self.path.clone();
         let r = file_change(&self.draft_name(), Some(old), None);
         if r == E_EXIST {
-            self.slot = Slot::Held;
-            self.update_title();
-            self.say(&[b"draft of ", &p, b" changed meanwhile; left untouched"]);
-            return false;
-        }
-        if r != 0 {
+            match self.read_draft() {
+                Ok(None) => {}
+                Ok(Some(_)) => {
+                    self.slot = Slot::Held;
+                    self.update_title();
+                    self.say(&[
+                        b"draft of ",
+                        &p,
+                        b" changed meanwhile; competing draft kept",
+                    ]);
+                    return Cleanup::Kept;
+                }
+                Err(e) => {
+                    self.slot = Slot::Held;
+                    self.update_title();
+                    self.say(&[b"cannot check draft of ", &p, b": ", class(e)]);
+                    return Cleanup::Failed;
+                }
+            }
+        } else if r != 0 {
             self.say(&[b"draft of ", &p, b" not removed: ", class(r)]);
-            return false;
+            return Cleanup::Failed;
         }
         (self.slot, self.tried, self.draft_err) = (Slot::Free, 0, false);
-        true
+        Cleanup::Done
     }
 
     /// Whether the current text may be left: saved, or the user saved or discarded it. A
     /// draft this editor wrote goes with it; Cancel keeps both.
     fn may_leave(&mut self) -> bool {
-        if self.unsaved() {
+        let watching = matches!(self.slot, Slot::Free | Slot::Ours(_));
+        let (saved, cleanup) = if self.unsaved() {
             let p = self.path.clone();
             self.say(&[b"unsaved ", &p]);
             let prompt = [&b"Save changes to "[..], &p, b"?"].concat();
-            let leave = match self.modal(
+            match self.modal(
                 b"Unsaved changes",
                 Dialog::new(DialogKind::Unsaved, prompt, Vec::new()),
             ) {
-                Reply::Accept => self.save(p, false),
-                Reply::Discard => true,
-                _ => false,
-            };
-            if !leave {
-                return false;
+                Reply::Accept => match self.save(p, false) {
+                    Some(result) => (true, result),
+                    None => return false,
+                },
+                Reply::Discard => (false, self.drop_draft()),
+                _ => return false,
             }
         } else if self.area.can_redo() {
             // Restored and undone back to the file: the draft is the only copy of that text.
             return true;
-        }
-        self.drop_draft();
+        } else {
+            (false, self.drop_draft())
+        };
+        // The parent status will disappear on close or navigation. An autosave
+        // can also discover a competing draft while Unsaved changes has focus.
+        let notice: &[u8] = if cleanup == Cleanup::Failed {
+            b"Could not remove the draft."
+        } else if cleanup == Cleanup::Kept || (watching && matches!(self.slot, Slot::Held)) {
+            if saved {
+                b"File saved. Competing draft kept."
+            } else {
+                b"Competing draft kept."
+            }
+        } else {
+            return true;
+        };
+        debug(notice);
+        self.modal(
+            b"Draft cleanup",
+            Dialog::new(DialogKind::Message, notice.to_vec(), Vec::new()),
+        );
         true
     }
 
-    fn save(&mut self, p: Vec<u8>, save_as: bool) -> bool {
+    fn save(&mut self, p: Vec<u8>, save_as: bool) -> Option<Cleanup> {
+        let watching = matches!(self.slot, Slot::Free | Slot::Ours(_));
         let result = self.write_target(&p, save_as);
         match result {
             Ok(true) => {
                 // The text is saved: this editor's draft of the old name has served.
-                let cleanup_failed = matches!(self.slot, Slot::Ours(_)) && !self.drop_draft();
+                let cleanup = if watching && matches!(self.slot, Slot::Held) {
+                    Cleanup::Kept
+                } else {
+                    self.drop_draft()
+                };
                 if p != self.path {
                     (self.slot, self.tried) = (Slot::Free, 0);
                 }
@@ -880,24 +940,28 @@ impl App {
                     &p,
                     b" ",
                     &num(self.area.text().len() as i64),
-                    b" bytes",
-                    if cleanup_failed {
-                        b"; draft cleanup failed"
+                    if self.area.text().len() == 1 {
+                        b" byte"
                     } else {
-                        b""
+                        b" bytes"
+                    },
+                    match cleanup {
+                        Cleanup::Kept => b"; competing draft kept",
+                        Cleanup::Failed => b"; draft cleanup failed",
+                        Cleanup::Done => b"",
                     },
                 ]);
-                true
+                Some(cleanup)
             }
-            Ok(false) => false,
+            Ok(false) => None,
             Err(e) => {
                 let why: &[u8] = if e == E_EXIST {
-                    b"target changed; review and retry"
+                    b"target changed. Retry Save."
                 } else {
                     class(e)
                 };
                 self.error(&[b"save failed ", &p, b": ", why]);
-                false
+                None
             }
         }
     }
@@ -1116,7 +1180,7 @@ impl App {
             if shift {
                 self.choose(true);
             } else {
-                self.save(self.path.clone(), false);
+                let _ = self.save(self.path.clone(), false);
             }
             return;
         }

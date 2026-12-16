@@ -351,7 +351,7 @@ def recover(img, display, size):
     """GUI71: autosave, crash, restore, discard, keep, an external change and a full drive."""
     shots = {part: os.path.join(OUT, f'{size[0]}x{size[1]}-recover-{part}.ppm')
              for part in ('prompt', 'changed', 'held', 'full', 'refused', 'again', 'missing', 'modal',
-                          'empty', 'blocked', 'stale', 'conflict', 'competing', 'cleanup')}
+                          'empty', 'blocked', 'stale', 'conflict', 'competing', 'cleanup', 'close', 'open')}
     for path in shots.values():
         if os.path.exists(path):
             os.remove(path)
@@ -419,7 +419,7 @@ def recover(img, display, size):
         see('proc 11: draft found /w/r.txt'), PAUSE, keys('shift-tab', 'shift-tab', 'ret'),
         see('proc 11: restored draft of /w/r.txt'), key('ctrl-s'),
         see('proc 11: external change /w/r.txt'), PAUSE, keys('tab', 'ret'),
-        see('proc 11: saved /w/r.txt 1 bytes'), key('esc'),
+        see('proc 11: saved /w/r.txt 1 byte'), key('esc'),
         # The draft must be committed after the dialog opens, without dismissing it.
         see('proc 12: open /w/r.txt'), keys('ctrl-a', 'backspace', 'esc'),
         see('proc 12: unsaved /w/r.txt'), see('proc 12: draft /w/r.txt'), dump('modal'),
@@ -445,7 +445,20 @@ def recover(img, display, size):
         see('proc 18: draft found /w/r.txt'), PAUSE, keys('shift-tab', 'shift-tab', 'ret'),
         see('proc 18: restored draft of /w/r.txt'), key('ctrl-s'), see('proc 18: external change /w/r.txt'),
         PAUSE, go, see('proc 1: competing cleanup'), keys('tab', 'ret'),
-        see('proc 18: saved /w/r.txt 1 bytes; draft cleanup failed'), dump('cleanup'), key('esc'),
+        see('proc 18: saved /w/r.txt 1 byte; competing draft kept'), dump('cleanup'), key('esc'),
+        # The host types immediately after removal, before the ten-second idle check.
+        see('proc 19: open /w/r.txt'), 'a', see('proc 19: draft /w/r.txt'), go,
+        see('proc 1: removed before typing'), 'b', see('proc 19: draft missing; retry create'),
+        see('proc 19: draft /w/r.txt'), go, see('proc 1: removed before save'), key('ctrl-s'),
+        see('proc 19: saved /w/r.txt 3 bytes'), 'c', see('proc 19: draft /w/r.txt'),
+        key('esc'), see('proc 19: unsaved /w/r.txt'), PAUSE, go, see('proc 1: close conflict'),
+        keys('tab', 'ret'), see('proc 19: File saved. Competing draft kept.'), dump('close'),
+        key('ret'), see('proc 19: bye'),
+        see('proc 20: open /w/r.txt'), 'z', see('proc 20: draft /w/r.txt'),
+        key('ctrl-o'), PAUSE, key('tab'), 'a.txt\n', see('proc 20: unsaved /w/r.txt'),
+        PAUSE, go, see('proc 1: open conflict'), keys('shift-tab', 'ret'),
+        see('proc 20: Competing draft kept.'), dump('open'), key('ret'),
+        see('proc 20: open /w/a.txt'), key('esc'),
         see('proc 1: recover done'), mon('quit'),
     ])
     log = run_kernel.run(timeout=600, keys=actions, ready=('recover', 1), image=img,
@@ -458,8 +471,15 @@ def recover(img, display, size):
              ('draft', 'recreated', 'restored', 'asked', 'replaced', 'kept', 'redo', 'full',
               'refused', 'retry', 'saved', 'again', 'missing', 'missing_again', 'created',
               'modal', 'empty_cancel', 'empty_saved', 'stale', 'save_race', 'discard_race',
-              'draft_race', 'create_race', 'cleanup_race', 'cleanup')
+              'draft_race', 'create_race', 'cleanup_race', 'busy_missing', 'missing_cleanup',
+              'close_kept', 'open_kept', 'cleanup')
              if f'test\tedit.recover.{c}\tpass' not in log]
+    # Only the genuinely absent name gets a retry. Reoccupation before
+    # typing keeps the competing bytes and the status must say so.
+    if log.count('draft missing; retry create') != 1 or 'proc 19: saved /w/r.txt 3 bytes;' in log:
+        fails.append('recover: unexpected create retry or missing draft reported as cleanup failure')
+    if log.count('title Draft cleanup') != 2:
+        fails.append('recover: expected cleanup notices before close and navigation')
     # Drafts only while the text is unsaved; the kept one and a full drive are never written over.
     if (log.count('proc 5: draft /w/') or log.count('proc 6: draft /w/')
             or log.count('proc 7: draft /w/big.txt ') != 2):

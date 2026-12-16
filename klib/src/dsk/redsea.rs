@@ -1776,7 +1776,16 @@ impl WritePlan {
     }
 }
 
-/// Call 40 only. A failed coarse reservation may retry with distinct home blocks.
+/// Check a call 60 comparison run without planning any allocation or reservation.
+/// # Safety
+/// The caller resolved this absolute service path and run on C under the
+/// same uninterrupted disk lock and keeps it through the comparison.
+pub unsafe fn red_sea_validate_extent(cx: &Ctx, path: &[u8], run: Run) -> Result<(), Throw> {
+    // SAFETY: the caller supplies one validated path and its locked lookup.
+    unsafe { write_plan(cx, &[(path, &[])], false, Some(run)).map(|_| ()) }
+}
+
+/// Calls 40 and 60. A failed coarse reservation may retry with distinct home blocks.
 /// # Safety
 /// Hold C locked from validation through the last write. Paths are the
 /// distinct validated absolute C paths of one app::files request.
@@ -1784,6 +1793,16 @@ pub unsafe fn red_sea_write_plan(
     cx: &Ctx,
     files: &[crate::app::File<'_>],
     exact: bool,
+) -> Result<usize, Throw> {
+    // SAFETY: the caller holds C and checked each path.
+    unsafe { write_plan(cx, files, exact, None) }
+}
+
+unsafe fn write_plan(
+    cx: &Ctx,
+    files: &[crate::app::File<'_>],
+    exact: bool,
+    comparison: Option<Run>,
 ) -> Result<usize, Throw> {
     let mut plan = WritePlan::default();
     let mut dirs = alloc::collections::BTreeMap::<Vec<u8>, WriteDir>::new();
@@ -1811,7 +1830,7 @@ pub unsafe fn red_sea_write_plan(
                         .skip(2)
                         .find(|e| ent_attr(e) & RS_ATTR_DELETED == 0 && ent_name(e) == name);
                     let Some(e) = entry else {
-                        if !matches!(dir, b"/Modern" | b"/Modern/Files") {
+                        if comparison.is_some() || !matches!(dir, b"/Modern" | b"/Modern/Files") {
                             return Err(Throw::Drv);
                         }
                         let allocation = plan.steps.len();
@@ -1854,6 +1873,22 @@ pub unsafe fn red_sea_write_plan(
             }
         }
         for &(path, bytes) in files {
+            if let Some(run) = comparison {
+                // Bind the resolved extent to the checked directory entry. Leave
+                // the plan empty, but still check every claim against free space.
+                let p = &path[2..];
+                let split = p.iter().rposition(|&b| b == b'/').ok_or(Throw::Drv)?;
+                let dir = dirs.get(&p[..split]).ok_or(Throw::Drv)?;
+                if !entries(&dir.buf).skip(2).any(|e| {
+                    ent_attr(e) & (RS_ATTR_DIR | RS_ATTR_DELETED) == 0
+                        && ent_name(e) == &p[split + 1..]
+                        && ent_i64(e, CLUS) == run.blk
+                        && ent_i64(e, SIZE) == run.size
+                }) {
+                    return Err(Throw::Drv);
+                }
+                continue;
+            }
             plan.insert(
                 &mut dirs,
                 &path[2..],
