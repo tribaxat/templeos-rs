@@ -687,6 +687,42 @@ class SerialEvidence(Fixture):
         sent = [k for k in self.process.stdin.getvalue().splitlines() if k.startswith('sendkey')]
         self.assertEqual(len(sent), 6)   # sent at 0.2, 0.35, ... 0.95; the seventh turn is at 1.1
 
+    def test_a_joined_wait_takes_its_lines_in_either_order(self):
+        # #693: the supervisor's install line can come before or after the build's line; the key after waits for both.
+        start = self.prompt(1) + self.prompt(2)
+        keys = '\x05sup start\nx\x05build built\x1fsup installed\ny\x05sup Fixed exit\nz'
+        for order in (b'build built: A\r\nsup installed 0\r\n', b'sup installed 0\r\nbuild built: A\r\n'):
+            with self.subTest(order):
+                sent = self.keys_run(start, keys, later=[(0.4, b'sup start\r\n'), (0.6, order),
+                                                         (0.8, b'sup Fixed exit 7\r\n')])
+                self.assertEqual(sent, ['sendkey x', 'sendkey y', 'sendkey z'])
+                shutil.rmtree(self.runs)
+        # A missing line, or one before the previous wait's line, holds the keys until the deadline.
+        for log in (b'sup start\r\nbuild built: A\r\n', b'sup installed 0\r\nsup start\r\nbuild built: A\r\n'):
+            with self.subTest(log), self.assertRaisesRegex(SystemExit, "before 'sup installed' was seen"):
+                self.keys_run(start, keys, later=[(0.4, log)])
+            self.assertEqual(self.record['result']['failed_stage'], 'keys')
+            self.assertEqual([k for k in self.process.stdin.getvalue().splitlines() if k.startswith('sendkey')],
+                             ['sendkey x'])
+            shutil.rmtree(self.runs)
+
+    def test_ad17_local_takes_the_build_and_install_lines_in_either_order(self):
+        import test_ad17_local as ad17l
+        wants = ['edit bye', ('build built: ', 'sup installed Fixed 0'), 'sup Fixed exit 7']
+        for lines in (['edit bye', 'build built: A', 'sup installed Fixed 0', 'sup Fixed exit 7'],
+                      ['edit bye', 'sup installed Fixed 0', 'build built: A', 'sup Fixed exit 7']):
+            fails = []
+            ad17l.ordered(fails, lines, wants)
+            self.assertEqual(fails, [])
+        for lines, missing in ((['edit bye', 'build built: A', 'sup Fixed exit 7'], 'sup installed Fixed 0'),
+                               (['sup installed Fixed 0', 'edit bye', 'build built: A', 'sup Fixed exit 7'],
+                                'sup installed Fixed 0'),
+                               (['edit bye', 'build built: A', 'sup Fixed exit 7', 'sup installed Fixed 0'],
+                                'sup Fixed exit 7')):
+            fails = []
+            ad17l.ordered(fails, lines, wants)
+            self.assertEqual(fails, [f'missing or out of order: {missing}'])
+
     def test_valid_fragmented_events_recorded_once_without_changing_raw_result(self):
         # The marker crosses the recorder's 4096-byte read boundary.
         data = (b'\n' * 4093 + self.READY
