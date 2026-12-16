@@ -9,7 +9,7 @@ A delegate follows its brief. It does not read `AGENTS.md` reliably and cannot s
 
 ## Before delegating
 
-Include matching [path rules](../../../docs/Commands.md#path-specific-rules) for intended files in owner and reviewer briefs. Repeat the lookup if scope changes.
+Run the [guide lookup](../../../docs/Commands.md#path-specific-rules) for intended paths. Include applicable constraints and routes in both briefs. Reviewers compare the actual diff with the supplied scope. Resolve additional targets before assessing them, even if CodeGraph supplies all source.
 
 - At most two delegated tasks run at once. Every delegate that failed so far died on the account's usage limit, not on its task, and several at once reach the limit sooner.
 - Each delegate owns disjoint files. The parent alone edits shared files such as `klib/src/lib.rs` and `kernel/exports.txt`, and makes the reference outputs the delegates need. Two delegates once ported the same functions.

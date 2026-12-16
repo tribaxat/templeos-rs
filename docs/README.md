@@ -13,6 +13,7 @@ The kind tells how to read a document. A **plan** says what to do. A **contract*
 | [Claude import](CLAUDE.md) | Reference | Claude discovery |
 | [Documentation rules](AGENTS.md) | Reference | Update checklist and guide maintenance |
 | [Agent setup](AI-Setup.md) | Guide | Portable hooks, independent review and behavioral measurements |
+| [AI workflow improvement plan](AI-Workflow-Plan.md) | Plan | CodeGraph guide discovery, context cost, MCP experiments and coordination |
 | [RustPort-Plan.md](RustPort-Plan.md) | Plan | Phases, architecture, risks, and every decision (section 10) |
 | [Implementation-Plan.md](Implementation-Plan.md) | Plan | The same plan as tasks with ticks; the status of each phase |
 | [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md) | Plan | The modern profile covers AD1 to AD35, phases 9 to 15, Eve Developer Preview 1, Phase 13.5 AI independence, first internet access on hardware, third-party WASI applications and the retired OpenCode host pilot. |
