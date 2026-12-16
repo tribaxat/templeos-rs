@@ -217,6 +217,7 @@ impl Pane {
             }
             return;
         }
+        self.history.reset_recall();
         self.input(AfterPrompt::Line(line));
         // A selection left over from before would turn the next Ctrl+C into a copy.
         self.term.clear_selection();
@@ -652,6 +653,8 @@ impl Pane {
             }
             changed = true;
         }
+        // A send can clear the footer without producing any output or key event.
+        changed |= sh.pending.footer_changed();
         if sh.from.is_none() && sh.errs.is_none() && wait_poll(&[sh.proc]) == 0 {
             let code = wait(sh.proc);
             if let Some(sh) = self.shell.take() {

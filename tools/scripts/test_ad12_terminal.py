@@ -542,9 +542,11 @@ def offline_help(img, display, tag, size, scale):
         '\x05proc 9: term prompt held\n',
         'c', key('tab'), 'at msg', key('ctrl-k'), key('ret'),
         # Neither a second list nor insertion into a later draft may use the old cwd.
-        'c', key('tab'), key('ctrl-a'), 'ec', key('tab'),
+        # Up saves "ec" while "cat msg" is still held. Its later delivery
+        # must not insert a recall step between the recalled line and "ec".
+        'c', key('tab'), key('ctrl-a'), 'ec', key('tab'), key('up'),
         key('alt-spc'), key('ret'), '\x05proc 9: term out accepted\n',
-        'ho check\n', '\x05proc 9: term out accepted\n',
+        key('down'), 'ho check\n', '\x05proc 9: term out accepted\n',
         'done\n', '\x05proc 10: held input once\n',
         'lost\n', '\x05proc 9: term prompt held\n',
         'x\n' * 16, 'kept\n', '\x05proc 9: term input full\n', '\x01', dump(str(full)),

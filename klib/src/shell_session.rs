@@ -123,6 +123,7 @@ pub struct Pending {
     prompt_queued: bool,
     after_prompt: VecDeque<AfterPrompt>,
     pub input_full: bool,
+    last_input_full: bool,
     stderr_markers: bool,
     // Either stream can get ahead. A prompt alone does not retire older stderr.
     stderr_lead: i64,
@@ -222,6 +223,11 @@ impl Pending {
         !self.input_full
     }
 
+    /// Sample once per pump, even on turns with no output or window event.
+    pub fn footer_changed(&mut self) -> bool {
+        core::mem::replace(&mut self.last_input_full, self.input_full) != self.input_full
+    }
+
     pub fn defer(&mut self, action: AfterPrompt) {
         self.after_prompt.push_back(action);
     }
@@ -305,6 +311,66 @@ impl Pending {
 mod tests {
     use super::*;
     use alloc::vec::Vec;
+
+    #[test]
+    fn delayed_delivery_preserves_later_recall() {
+        use crate::term::{HISTORY, History};
+        for count in [2, HISTORY] {
+            for delivered in [false, true] {
+                let mut history = History::default();
+                for i in 0..count {
+                    history.push(&[b'A' + i as u8]);
+                }
+                let mut p = Pending::default();
+                p.submit();
+                assert!(p.consume(&boundary(report(1, 0, None)), false));
+                assert!(p.consume(b"/ $ ", false));
+                assert!(p.holding());
+                assert!(p.accept_line(0, 1));
+                history.reset_recall();
+                p.defer(AfterPrompt::Line(b"cat msg".to_vec()));
+                assert_eq!(
+                    history.back(b"ec"),
+                    Some([b'A' + count as u8 - 1].as_slice())
+                );
+                // A rejected Enter must not reset the active walk.
+                assert!(!p.accept_line(0, 1));
+                assert!(p.consume(&boundary(0), true));
+                assert!(p.take_prompt(&Clear::default(), true).is_some());
+                if let Some(AfterPrompt::Line(line)) = p.forward(true, |_| Some(delivered)) {
+                    assert!(history.record(&line, || Some(History::default()), |_| true));
+                }
+                assert_eq!(history.forward(), Some(b"ec".as_slice()));
+                assert_eq!(history.forward(), None);
+                assert_eq!(
+                    history.back(b"ec") == Some(b"cat msg".as_slice()),
+                    delivered
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn footer_recovers_on_silent_send_failure_or_exit() {
+        let mut p = Pending::default();
+        assert!(!p.accept_line(16, 16));
+        assert!(p.footer_changed());
+        assert!(!p.footer_changed());
+        p.input_full = false; // ordinary outbound queue drained without a reply
+        assert!(p.footer_changed());
+        assert!(!p.footer_changed());
+        for (live, sent) in [(true, true), (true, false), (false, false)] {
+            p.defer(AfterPrompt::Eof);
+            assert!(!p.accept_line(0, 1));
+            assert!(p.footer_changed());
+            assert!(p.forward(true, |_| None).is_none());
+            assert!(!p.footer_changed()); // still blocked
+            assert_eq!(p.forward(live, |_| Some(sent)).is_some(), sent);
+            assert!(p.footer_changed());
+            assert!(!p.input_full);
+            assert!(!p.footer_changed());
+        }
+    }
 
     #[test]
     fn deferred_line_is_published_only_after_delivery() {

@@ -646,8 +646,9 @@ impl Term {
 pub struct History {
     items: VecDeque<Vec<u8>>,
     draft: Vec<u8>,
-    /// `items.len()` is the line being typed.
-    at: usize,
+    /// Entries newer than the displayed line when recall began. Delayed
+    /// deliveries become visible on the next walk through history.
+    newer: Option<core::ops::Range<usize>>,
 }
 
 impl History {
@@ -711,41 +712,51 @@ impl History {
     }
 
     pub fn reset_recall(&mut self) {
-        self.at = self.items.len();
+        self.newer = None;
         self.draft.clear();
     }
 
-    /// Keeps `line` unless it is empty or repeats the last; the place goes past the end.
+    /// Delivery may happen after Up has already saved the next draft.
     pub fn push(&mut self, line: &[u8]) {
         let line = &line[..line.len().min(HISTORY_LINE)];
         if !line.is_empty() && self.items.back().is_none_or(|l| l != line) {
             if self.items.len() == HISTORY {
                 self.items.pop_front();
+                if let Some(newer) = &mut self.newer {
+                    // If the displayed entry expired, Down visits the first
+                    // survivor. If the whole walk expired, it restores the draft.
+                    newer.start = newer.start.saturating_sub(1);
+                    newer.end = newer.end.saturating_sub(1);
+                }
             }
             self.items.push_back(line.to_vec());
         }
-        self.reset_recall();
     }
 
     /// The line before the place (Up); `None` at the oldest.
     pub fn back(&mut self, field: &[u8]) -> Option<&[u8]> {
-        let previous = self.at.checked_sub(1)?;
-        if self.at == self.items.len() {
+        let previous = match &self.newer {
+            Some(newer) => newer.start.checked_sub(2)?,
+            None => self.items.len().checked_sub(1)?,
+        };
+        if let Some(newer) = &mut self.newer {
+            newer.start -= 1;
+        } else {
             self.draft.clear();
             self.draft
                 .extend_from_slice(&field[..field.len().min(FIELD_MAX)]);
+            self.newer = Some(self.items.len()..self.items.len());
         }
-        self.at = previous;
-        Some(&self.items[self.at])
+        self.items.get(previous).map(Vec::as_slice)
     }
 
     /// Down returns to the draft once, then leaves the field alone.
     pub fn forward(&mut self) -> Option<&[u8]> {
-        if self.at >= self.items.len() {
-            return None;
+        if let Some(index) = self.newer.as_mut()?.next() {
+            return self.items.get(index).map(Vec::as_slice);
         }
-        self.at += 1;
-        Some(self.items.get(self.at).unwrap_or(&self.draft))
+        self.newer = None;
+        Some(&self.draft)
     }
 
     pub fn len(&self) -> usize {
@@ -1249,6 +1260,7 @@ mod tests {
         h.back(b"discard");
         let mut file = [HEADER, b"one\ntwo\n"].concat();
         let old = file.clone();
+        h.reset_recall(); // Enter accepts the line before its delivery.
         assert!(h.record(
             b"two!",
             || History::decode(&old),
@@ -1261,6 +1273,28 @@ mod tests {
         assert_eq!(h.forward(), None);
         assert_eq!(h.back(b""), Some(b"two!".as_slice()));
         assert_eq!(h.forward(), Some(b"".as_slice()));
+    }
+
+    #[test]
+    fn recall_tracks_survivors_and_expiry_during_delivery() {
+        let mut h = History::default();
+        for i in 0..HISTORY {
+            h.push(&[i as u8]);
+        }
+        for i in (0..HISTORY).rev() {
+            assert_eq!(h.back(b"draft"), Some([i as u8].as_slice()));
+        }
+        h.push(b"late");
+        assert_eq!(h.back(b"oldest"), None);
+        assert_eq!(h.forward(), Some([1].as_slice()));
+        h.push(b"later");
+        assert_eq!(h.forward(), Some([2].as_slice()));
+        for i in 0..HISTORY {
+            h.push(&[i as u8]);
+        }
+        assert_eq!(h.forward(), Some(b"draft".as_slice()));
+        assert_eq!(h.forward(), None);
+        assert_eq!(h.back(b"draft"), Some([(HISTORY - 1) as u8].as_slice()));
     }
 
     #[test]
