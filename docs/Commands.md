@@ -369,6 +369,10 @@ cargo build --target x86_64-unknown-uefi
 # settings, QEMU command line, firmware and image hashes, typed keys, and the result or the stage that failed).
 # run.json also holds guest_events: bounded decoded serial events, counters, limits and recording errors,
 # recorded after the VM stops. The runner's dev-guest-events build emits bounded events; release does not.
+# For one known run in PowerShell, check run.json for revision and result before narrowing the log.
+# Select-String -LiteralPath target/runs/<id>/serial.log -Pattern 'termination[.]' -Context 2,2
+# This excerpt shows termination only. Keep the run ID and line number. Inspect the original around
+# the first relevant diagnostic if events are missing, truncated or inconsistent with the result.
 # Once a protocol marker appears, key injection waits for validated ready/prompt counts instead of text.
 # --replay boots a recorded run's kernel, image and firmware again with its QEMU arguments and keys, and
 # refuses when any of them no longer has its recorded hash. Of the finished runs, the TOS_RUNS_KEEP (default 20)
@@ -797,7 +801,7 @@ Claude Code exposes [project skills](../CLAUDE.md#skills-to-use) as slash comman
 
 Run `py -I tools/scripts/check_docs.py --guides Cargo.toml kernel/src/api/jobs.rs` from the root with intended file paths, including new files. Use Git spelling. Both slash styles work. Read canonical guides in parent order, any host instructions and matching rules. Skip rereading import-only adapters. Reasons identify a triggering target or rule. Direct guide links in rules are included. Follow semantic routes in the guides yourself. On an incomplete lookup check the [root routes](../AGENTS.md#read-before-working) and resolve missing instructions before proceeding.
 
-For an unknown symbol, locate it first, then resolve its selected paths before reviewing code. Include new targets as scope grows. Ignore incidental hits. A graph response need not trigger native folder discovery. Prefer the exact symbol when known and check that the definition arrived before reading missing ranges. The lookup also works without an index. `py -I tools/scripts/check_docs.py --rules PATH...` remains available for path rules alone. Empty output there says nothing about directory guides.
+Use direct paths without symlink aliases or parent traversal. For an unknown symbol, locate it first, then resolve its selected paths before reviewing code. Include new targets as scope grows. Ignore incidental hits. A graph response need not trigger native folder discovery. Prefer the exact symbol when known and check that the definition arrived before reading missing ranges. The lookup also works without an index. `py -I tools/scripts/check_docs.py --rules PATH...` remains available for path rules alone. Empty output there says nothing about directory guides.
 
 In [.claude/rules](../.claude/rules/) use a YAML header between two `---` lines, with `paths:` followed by one double-quoted path per line indented as in the [ABI example](../.claude/rules/holyc-abi.md). Use literal paths or a single recursive `**/` before the filename. A final `*.ext` matches one file extension. Keep directory names to letters, digits, underscores and hyphens. Each pattern must match a tracked file. Keep shared requirements in the guides.
 

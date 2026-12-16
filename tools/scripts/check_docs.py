@@ -81,14 +81,20 @@ def audit_rules():
 
 def rules_for(paths, guides=False):
     """Resolve intended repository paths, including files not yet created."""
-    names = [posixpath.normpath(p.replace('\\', '/')) for p in paths]
+    inputs = [p.replace('\\', '/') for p in paths]
+    if guides and any('..' in p.split('/') for p in inputs):
+        raise ValueError('use direct paths without parent traversal')
+    names = [posixpath.normpath(p) for p in inputs]
     if any(p in ('.', '..') or p.startswith(('/', '../')) or ':' in p for p in names):
         raise ValueError('use repository-relative file paths')
     root = Path.cwd()
 
     def local(path):
-        if not path.resolve().is_relative_to(root):
+        resolved = path.resolve()
+        if not resolved.is_relative_to(root):
             raise ValueError(f'outside checkout: {path}')
+        if guides and resolved != root / path:
+            raise ValueError(f'use the direct checkout path for {path}')
         return path
 
     if not local(Path(RULES)).is_dir() or not local(Path('AGENTS.md')).is_file():
@@ -292,12 +298,17 @@ def test_guides(rule):
 
             for name in ('../outside', '/outside', r'C:\outside'):
                 invalid(name)
+            invalid('src/alias/../new.rs')
+            assert rules_for(['src/sub/../new.rs']) == [path.as_posix()]
             try:
                 Path('escape').symlink_to(previous, target_is_directory=True)
             except OSError:  # Windows may require Developer Mode.
                 pass
             else:
                 invalid('escape/file')
+                Path('alias').symlink_to('src/sub', target_is_directory=True)
+                invalid('alias/file.rs')
+                invalid('escape/../file.rs')
             Path('src/sub/CLAUDE.md').unlink()
             invalid(targets[0])
             Path('src/sub/AGENTS.md').unlink()
