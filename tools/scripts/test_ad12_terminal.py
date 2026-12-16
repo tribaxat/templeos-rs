@@ -262,7 +262,7 @@ def build():
         subprocess.run(cmd, check=True, cwd=ROOT)
 
 
-def image():
+def image(*, remap=False):
     tree = os.environ.get('TOS_TREE') or os.path.join(ROOT, 'extracted/TempleOS')
     over = os.path.join(OUT, 'overlay')
     shutil.rmtree(over, ignore_errors=True)
@@ -273,9 +273,14 @@ def image():
         with open(os.path.join(OUT, elf), 'rb') as f:
             data = f.read()
         args.append(f'{len(data)} {zlib.crc32(data):08x}')
+    # AD26 also builds its image here. Only AD12 needs a second supervisor
+    # entry for the granted writer and the split-output shell.
+    if remap:
+        args.append(args[0])
     with open(os.path.join(over, 'Modern', 'Run.TXT'), 'w', newline='\n') as f:
-        f.write(f'/Modern/{IMAGES[0][0]} {" ".join(args[1:])} {args[0]}\n' + ''.join(f'/Modern/{e}\n' for e, _ in IMAGES[1:]))
-        f.write('/Modern/TermSup.ELF remap\n')
+        f.write(f'/Modern/{IMAGES[0][0]} {" ".join(args[1:])}\n' + ''.join(f'/Modern/{e}\n' for e, _ in IMAGES[1:]))
+        if remap:
+            f.write(f'/Modern/{IMAGES[0][0]} remap\n')
     path = os.path.join(OUT, 'TempleOS.IMG')
     with open(path, 'wb') as f:
         f.write(mkimage.build_image([tree, os.path.join(ROOT, 'patches'), over]))
@@ -742,7 +747,7 @@ def main():
     for name, display, size, scale in CASES:
         ad7.OUT, ad7.DISK = OUT, DISK
         ad7.install(base)   # a fresh drive C, so the supervisor's installs start from nothing
-        img = image()
+        img = image(remap=True)
         for k in ('KERNEL_AHCI', 'KERNEL_NVME_FAULT', 'KERNEL_INSTALL_FAULT', 'KERNEL_JOURNAL_FAULT', 'KERNEL_USB',
                   'KERNEL_AD5'):
             os.environ.pop(k, None)
