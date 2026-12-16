@@ -716,6 +716,10 @@ fn recover() -> u32 {
     if !signal() || !busy_files() {
         return 1;
     }
+    debug(b"retry verify");
+    if !signal() || !busy_files() {
+        return 1;
+    }
     debug(b"retry owned");
     if !signal() {
         return 1;

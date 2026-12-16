@@ -353,7 +353,7 @@ def recover(img, display, size):
              for part in ('prompt', 'changed', 'held', 'full', 'refused', 'again', 'missing', 'modal',
                           'empty', 'blocked', 'stale', 'conflict', 'competing', 'cleanup', 'close', 'open',
                           'early-close', 'early-open', 'folder', 'unchecked',
-                          'direct-close', 'direct-open', 'idle-retry')}
+                          'direct-close', 'direct-open', 'idle-retry', 'verified', 'published')}
     for path in shots.values():
         if os.path.exists(path):
             os.remove(path)
@@ -494,7 +494,11 @@ def recover(img, display, size):
         key('ret'), see('proc 26: open /w/a.txt'), key('esc'),
         see('proc 27: open /w/r.txt'), 'x', see('proc 27: draft /w/r.txt'), go,
         see('proc 1: file slots full'), see('proc 27: draft check unavailable; will retry'),
-        dump('idle-retry'), go, see('proc 1: retry owned'), 'y', see('proc 27: draft /w/r.txt'), go,
+        dump('idle-retry'), go, see('proc 1: retry verify'),
+        see('proc 27: draft retry cleared'), dump('verified'), go,
+        see('proc 1: file slots full'), see('proc 27: draft check unavailable; will retry'),
+        go, see('proc 1: retry owned'), 'y', see('proc 27: draft retry cleared'),
+        see('proc 27: draft /w/r.txt'), dump('published'), go,
         see('proc 1: file slots full'), see('proc 27: draft check unavailable; will retry'),
         go, see('proc 1: retry competing'), 'z', see('proc 27: draft of /w/r.txt changed elsewhere'),
         key('esc'), see('proc 27: unsaved /w/r.txt'), PAUSE, keys('shift-tab', 'ret'),

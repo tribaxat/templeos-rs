@@ -58,6 +58,7 @@ const LABEL_W: i64 = 64;
 /// Quiet time before unsaved text is written to its draft, and the longest a draft waits
 /// while keys keep arriving (GUI71).
 const AUTOSAVE_MS: u64 = 2000;
+const DRAFT_RETRY: &[u8] = b"draft check unavailable; will retry";
 const AUTOSAVE_MAX_MS: u64 = 10_000;
 
 /// The draft of the current file (GUI71). Only `Ours` may be written or removed.
@@ -411,19 +412,19 @@ impl App {
             }
             // A wake can mean the surface has already shrunk. Apply queued
             // events in order before sizing the frame, including repeated resizes.
+            let mut pending = None;
             while let Some(ev) = window_event(child)? {
                 self.service_deadline();
-                // Never acknowledge a notice with input queued before its
-                // first frame or while the current size has no valid frame.
-                if notice && !presented && matches!(ev[0], EV_KEY | EV_POINTER | EV_CLOSE) {
-                    continue;
-                }
+                // Always feed pointer edges to the widget. A suppressed press
+                // must remain held across redraws until the button goes up.
                 let reply = match ev[0] {
                     EV_KEY => d.key(ev[1], ev[2]),
                     EV_POINTER => d.pointer(ev[1] as i32 as i64, ev[2] as i32 as i64, ev[3]),
                     EV_CLOSE => Some(Reply::Cancel),
                     EV_RESIZE => {
                         d.layout(ev[1] as i64, ev[2] as i64);
+                        // Desk may coalesce shrink/key/grow into key/resize.
+                        pending = None;
                         presented = false;
                         rejected_size = false;
                         None
@@ -435,8 +436,23 @@ impl App {
                     _ => None,
                 };
                 if let Some(r) = reply {
-                    return Ok(r);
+                    if !notice {
+                        return Ok(r);
+                    }
+                    if presented && pending.is_none() {
+                        // Match ui::Dialog::fits for Message. Dismissing the
+                        // enlarge prompt must keep the parent document open.
+                        let (w, h) = d.size();
+                        pending = Some(if w >= 344 && h >= 152 {
+                            Ok(r)
+                        } else {
+                            Err(E_INVAL)
+                        });
+                    }
                 }
+            }
+            if let Some(result) = pending {
+                return result;
             }
             if rejected_size {
                 return Err(E_INVAL);
@@ -798,7 +814,7 @@ impl App {
     fn check_draft(&mut self) {
         let Slot::Ours(old) = &self.slot else { return };
         match self.read_draft() {
-            Ok(Some(b)) if b == *old => return,
+            Ok(Some(b)) if b == *old => self.clear_draft_retry(),
             Ok(Some(_)) => self.block_draft(Cleanup::Kept),
             Ok(None) => {
                 self.slot = Slot::Free;
@@ -807,7 +823,15 @@ impl App {
             Err(E_EXIST) => self.block_draft(Cleanup::Directory),
             // A temporary read failure is not evidence of a competing
             // writer. Keep the old bytes for the next conditional write.
-            Err(_) => self.say(&[b"draft check unavailable; will retry"]),
+            Err(_) => self.say(&[DRAFT_RETRY]),
+        }
+    }
+
+    fn clear_draft_retry(&mut self) {
+        if self.status == DRAFT_RETRY {
+            self.status.clear();
+            self.draw();
+            debug(b"draft retry cleared");
         }
     }
 
@@ -872,6 +896,7 @@ impl App {
                 self.update_title();
                 let len = bytes.len();
                 self.slot = Slot::Ours(bytes);
+                self.clear_draft_retry();
                 debug(&[&b"draft "[..], &p, b" ", &num(len as i64), b" bytes"].concat());
             }
             e => self.draft_failed(e),
