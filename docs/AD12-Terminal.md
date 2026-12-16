@@ -8,11 +8,12 @@ The terminal is an installed application with a 640 by 400 window. At start it l
 
 The window has two parts. The scrollback (`klib::term::Term`) shows what the shell writes. Below it, a `klib::ui::TextField` edits the command line and carries the window's focus indicator. Enter appends the line to the scrollback after the shell's prompt and clears any selection there. It sends the line to the shell as one message that ends in a line feed, which the shell strips from a command line. While a command runs, the line is that command's input, as AD9 defines. Nothing typed is sent before Enter.
 
-The terminal never blocks on one source. It waits with `handle_wait` on its window and on every handle it would act on (GUI11, I104), then reads its window's events. It reads the shell's output and error, at most 16 messages each turn and the two streams in turn, so a flood on one does not hold off the other, with `handle_wait` and the poll flag. It sends a waiting message only when the shell's channel has room. Up to 16 messages wait in the terminal; past that, Enter leaves the line in the field and shows `[input waiting: the line stays in the field]`, and Ctrl+D is dropped. One cancel more may wait, at the front. A flood of output, a shell that has stopped reading, or a command that never yields therefore leaves the window responsive. The rest of the desktop is composed in the kernel's tick and never depends on the terminal.
+The terminal never blocks on one source. It waits with `handle_wait` on its window and on every handle it would act on (GUI11, I104), then reads its window's events. It reads the shell's output and error, at most 16 messages each turn and the two streams in turn, so a flood on one does not hold off the other, with `handle_wait` and the poll flag. It sends a waiting message only when the shell's channel has room. Up to 16 messages wait in the terminal. At capacity, Enter leaves the draft in the field and shows `Input full` in the pane footer. Ctrl+D is dropped. One cancel more may wait, at the front. A flood of output, a shell that has stopped reading, or a command that never yields therefore leaves the window responsive. The rest of the desktop is composed in the kernel's tick and never depends on the terminal.
 
 | Key | Effect |
 |---|---|
 | Enter | Sends the field's line |
+| Ctrl+K | Show local help for selected output, selected input or the draft command |
 | Tab | Completes a built-in or a directory entry at the end of a word. Several matches appear in the scrollback and leave the field unchanged |
 | Up, Down | Recall the earlier and later lines of the last 32 sent (empty lines and repeats are not kept) |
 | Shift+Up, Shift+Down | Scroll the scrollback by a line |
@@ -23,6 +24,22 @@ The terminal never blocks on one source. It waits with `handle_wait` on its wind
 | Ctrl+Q, or a close request (the title bar's close button, Super+W, Alt+F4; GUI3) | Ends the terminal, and with it every pane's shell and stages, hidden tabs included |
 
 A left drag over the scrollback selects text. A copy places it on the clipboard and clears the selection. A copy and a cancel are never the same action: Ctrl+C copies whenever a selection exists, and only Ctrl+C with nothing selected cancels. The clipboard rules of AD12-Shell apply unchanged: the terminal can set or read the clipboard only while its window has the focus and the user has used it.
+
+## Offline help (GUI65)
+
+On an installed desktop or developer image, open Term and type `help`. The index is part of Term and shell and works with the network disconnected. It includes optional and developer tools. Use Tab on a command prefix to check installed names. From the initial directory, try `help grep`, then `cd Sample` and `cat hello.txt` to read the bundled example file.
+
+An exact command name opens its example. Other searches match text in examples, descriptions and shortcuts, ignoring ASCII case. Try `help line numbers`, `help keys` or `help split pane`. Shift+Up and Shift+Down scroll the results. Ctrl+F searches them. Each lookup reads the effective [desktop bindings](AD12-Shell.md#shortcuts-gui55) with call 56. For example, `help terminal` shows the current launch key. `help keys` includes the fixed window switcher and Terminal shortcuts.
+
+Ctrl+K looks up selected text or the first literal command without expanding it, sending input or adding to history. The parser skips assignments and redirections and handles quotes, so `X=1 cat hello.txt` and `'cat' hello.txt` both show cat. An unfinished quote or missing redirection target can still yield a command. An empty or unparseable command, a variable in the command name or an unquoted wildcard in that name shows the index. Quoted or escaped wildcards stay literal. A stale topic suggests searches.
+
+During a command, the latest Ctrl+K request waits for the idle prompt and any pending clear. Term holds that prompt until the matching standard error boundary arrives or the stream closes. Older shells without negotiated boundaries need no acknowledgement. After completion or cancellation, Term finishes any partial line, displays help on its own lines and draws the prompt. A shell restart discards the request. Only Enter submits the field. The shell's `help` built-in follows ordinary argument expansion and redirection rules. Neither route runs examples. An unknown command in Term still returns 127 and suggests help and completion.
+
+At a displayed idle prompt, Ctrl+K shows help before the next key, even if Enter immediately starts a command waiting for input. While a prompt waits for standard error, each pane keeps accepted lines, Ctrl+D and completion lists in order. Enter clears the field for the next draft. Term displays earlier completion lists but skips further completion until it knows the new working directory. After the prompt appears, Term forwards each deferred line and only then echoes it and records it in history. Ctrl+C without a selection cancels waiting input. A failed send, shell exit or replacement discards undelivered lines.
+
+An accepted Enter ends the current history recall. If Up saves a new draft while an earlier line waits for delivery, Down still returns to that draft. Newly delivered entries appear on the next recall, and the current recall skips entries evicted from the 32-line history. A rejected Enter preserves both the draft and the recall position. The footer clears `Input full` when space returns or the shell disconnects, even without another key or output.
+
+The installed Terminal fixture boots without a network device. Its third modern boot checks remapping and reset, idle help before `cat`, queued help after cancellation and end of input, a quoted draft, unchanged file and history, the unknown command's own status and a one-row scroll in both directions. It then temporarily installs a scripted shell on the disposable disk. The runner types an ambiguous Tab, Ctrl+K and Enter between two fragments of one error. The check requires an intact error line followed by help, completion choices and the submitted command exactly once. Later Tab presses must leave the next draft alone. The shell then exits with a full queue and no final error boundary. No undelivered line may enter history or the transcript. The supervisor restores the original shell. The desktop and developer package lists supply coverage checks for examples. These boots use the fixture's package set.
 
 ## Tabs, panes and search (GUI60)
 
@@ -88,7 +105,7 @@ With the argument `log`, the terminal writes its transcript to the kernel's log:
 
 ## Scenario
 
-`test_ad12_terminal.py` boots the modern profile of a `KERNEL_NVME=qemu` kernel twice per scale, at 1280x800 (scale 1) and with `Display.TXT` asking for 1920x1080 (scale 2), with `-nic none`, with a fresh QEMU NVMe installation for each scale. The supervisor `tools/fixtures/ad12/term_sup.rs` installs the shell, the terminal as `Term`, the text commands `cat`, `grep`, `sort` and `uniq`, the AD9 tool as `args` and `spin`, and `notes.rs` as `Notes`. It seeds 32 history records and writes `t/src/notes.txt` and `t/src/new file.txt`, logs the kernel's counts and serves the launcher. It starts `Term` with the argument `log`. The host types keys and moves the mouse through the QEMU monitor:
+`test_ad12_terminal.py` boots the modern profile of a `KERNEL_NVME=qemu` kernel three times per scale, at 1280x800 (scale 1) and with `Display.TXT` asking for 1920x1080 (scale 2), with `-nic none`, with a fresh QEMU NVMe installation for each scale. The supervisor `tools/fixtures/ad12/term_sup.rs` installs the shell, the terminal as `Term`, the text commands `cat`, `grep`, `sort` and `uniq`, the AD9 tool as `args` and `spin`, and `notes.rs` as `Notes`. It seeds 32 history records and writes `t/src/notes.txt` and `t/src/new file.txt`, logs the kernel's counts and serves the launcher. It starts `Term` with the argument `log`. The host types keys and moves the mouse through the QEMU monitor.
 
 | Step | Input | Oracle in the log, in order |
 |---|---|---|

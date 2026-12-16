@@ -509,7 +509,7 @@ py -I tools/scripts/test_gui24_session.py
 # a 64 KiB CRLF save byte for byte. Each boot has a 150 s timeout. Exit 2 means not run.
 # TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host".
 py -I tools/scripts/test_ad12_editor.py
-# AD12 desktop terminal (#51, #485, docs/AD12-Terminal.md): two modern-profile boots per scale of a KERNEL_NVME=qemu kernel,
+# AD12 desktop terminal (#51, #485, docs/AD12-Terminal.md): three modern-profile boots per scale of a KERNEL_NVME=qemu kernel,
 # at 1280x800 and 1920x1080, without a network device, each on target/ad12term/disk.img installed afresh: the
 # host starts the terminal from the launcher, runs the reference pipeline, cancels a runaway command while Notes
 # answers, runs the pipeline from /t/src (GUI30), copies and pastes, cancels a queued command that writes prompt and control bytes (GUI48),
@@ -519,10 +519,15 @@ py -I tools/scripts/test_ad12_editor.py
 # the first boot ends with a screen dump whose hash must equal the logged one. A reboot of the same drive C
 # checks recall, call 55 output bounds, install and removal during Tab completion, nested files, confinement,
 # echo, clear, ps and kill (#486), including a separate test shell with the right to end a process.
+# GUI65 (#574) checks examples against the distribution lists, compares Terminal keys with Settings
+# and exercises offline search, remaps, missing topics, Ctrl+K and scrolling on a third boot.
+# target/ad12term keeps help-manifest.txt (ELF source, length, CRC32 and SHA-256),
+# <size>-help.log, <size>-bindings.ppm, <size>-input-full.ppm and <size>-help{,-up,-back}.ppm for each scale.
+# cargo test -p klib --lib offline_help
 # Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host". The scrollback alone:
 # cargo test -p klib --lib term
 # cargo test -p klib --lib shell_session
-# Verify target/sdk/sdk.img, attached read-only as NVMe namespace 2 on both terminal boots.
+# Verify target/sdk/sdk.img, attached read-only as NVMe namespace 2 on all terminal boots.
 py -I tools/scripts/gate_overlap.py --sdk
 py -I tools/scripts/test_ad12_terminal.py
 # The modern desktop's fonts (docs/AD12-Look.md): cuts DejaVu Sans and DejaVu Sans Mono from <dir> to

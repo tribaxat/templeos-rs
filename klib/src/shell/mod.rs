@@ -8,6 +8,278 @@ use core::mem;
 
 pub mod expand;
 
+// Keep examples as display text. Neither caller needs a launcher or an evaluator.
+const EXAMPLES: &[(&str, &str)] = &[
+    ("cd /Sample", "Change directory. Use an existing path."),
+    ("clear", "Erase scrollback, keeping history and the draft."),
+    ("echo hello", "Print arguments separated by spaces."),
+    (
+        "help grep",
+        "Search commands, examples and shortcuts offline.",
+    ),
+    ("kill 42", "End a live PID from ps. Requires permission."),
+    ("ps", "List visible processes and their IDs."),
+    ("unset HOME", "Remove a shell variable."),
+    ("pwd", "Show the current directory."),
+    ("ls -l /Sample", "List files with sizes."),
+    (
+        "cp hello.txt copy.txt",
+        "Copy a file. Add -n to avoid replacement.",
+    ),
+    (
+        "mkdir notes",
+        "Create a directory. Use -p for missing parents.",
+    ),
+    ("cat hello.txt", "Print a file or read standard input."),
+    (
+        "grep -in hello hello.txt",
+        "Search for text ignoring case with line numbers.",
+    ),
+    ("find . -name '*.txt'", "Find files by name (optional)."),
+    ("mv old.txt new.txt", "Rename a file (optional)."),
+    ("rm copy.txt", "Delete a file permanently (optional)."),
+    (
+        "head -n 3 hello.txt",
+        "Print the first three lines (optional).",
+    ),
+    (
+        "tail -n 3 hello.txt",
+        "Print the last three lines (optional).",
+    ),
+    ("wc -l hello.txt", "Count newline bytes (optional)."),
+    ("sort hello.txt", "Order lines by byte value (optional)."),
+    (
+        "uniq hello.txt",
+        "Remove adjacent repeated lines (optional).",
+    ),
+    (
+        "diff old.txt new.txt",
+        "Compare files. Status 1 means different (optional).",
+    ),
+    (
+        "shell",
+        "Start a nested command interpreter. Ctrl+C cancels it.",
+    ),
+    ("Term", "Open Terminal. Ctrl+K shows help for the draft."),
+    (
+        "Edit hello.txt",
+        "Open a file. Ctrl+S saves and Esc closes.",
+    ),
+    ("Files", "Browse files and open documents."),
+    ("Logs", "Inspect system logs."),
+    (
+        "Settings",
+        "Open preferences. Shortcuts lists current bindings.",
+    ),
+    ("Tasks", "Inspect processes and resource use. Esc closes."),
+    (
+        "build Hello 1",
+        "Compile in a project directory. Needs the compiler volume.",
+    ),
+    ("wasi run hello.wasm", "Run a WebAssembly module."),
+    ("Agent Sample", "Start the developer agent for a project."),
+    (
+        "AgentPanel",
+        "Open the agent panel and enter a project name.",
+    ),
+    (
+        "RBuild check Sample $KEY",
+        "Verify a stored build. Set KEY to the service's pinned public key in hex.",
+    ),
+];
+
+const SHORTCUTS: &[&str] = &[
+    "Alt+Tab / Alt+Shift+Tab  Switch windows",
+    "Ctrl+K  Help for the draft command or selected text",
+    "Ctrl+C  Copy selection or cancel",
+    "Ctrl+D  End input",
+    "Ctrl+Left, Right  Start or end of line",
+    "Ctrl+T  New tab",
+    "Ctrl+W  Close pane",
+    "Ctrl+Tab / Ctrl+Shift+Tab  Next / previous tab",
+    "Ctrl++, Ctrl+=  Larger text",
+    "Ctrl+-, Ctrl+0  Normal text",
+    "Ctrl+H, Ctrl+J  Split pane",
+    "Ctrl+O  Next pane",
+    "Ctrl+R  Search history",
+    "Ctrl+F  Find in scrollback",
+    "Ctrl+G  Open location in Edit",
+    "Ctrl+Q  Quit Terminal",
+    "Tab  Complete a name. Up / Down  Recall commands",
+    "Shift+Up / Shift+Down  Scroll output",
+];
+
+/// Read the first command without substituting variables, globbing or opening files.
+/// A partially typed quote can still identify a literal command.
+#[allow(dead_code, reason = "Only Terminal reads drafts")]
+pub fn draft_topic(line: &[u8]) -> Vec<u8> {
+    let parsed = match parse(line) {
+        Err(e) if e.kind == ErrorKind::UnterminatedQuote => {
+            parse(&[line, &line[e.at..=e.at]].concat())
+        }
+        Err(e) if e.kind == ErrorKind::MissingTarget => parse(&line[..e.at]),
+        result => result,
+    };
+    let mut topic = Vec::new();
+    if let Ok(stages) = parsed
+        && let Some(word) = stages.first().and_then(|s| s.words.first())
+    {
+        for part in &word.parts {
+            let Part::Lit { bytes, quoted } = part else {
+                return Vec::new();
+            };
+            if !quoted && bytes.iter().any(|b| matches!(b, b'*' | b'?')) {
+                return Vec::new();
+            }
+            topic.extend_from_slice(bytes);
+        }
+    }
+    topic
+}
+
+pub fn help_with_keys(query: &[u8], get: impl Fn(&[u8], &mut [u8]) -> i64) -> Vec<u8> {
+    let query = query.trim_ascii();
+    let mut out = Vec::new();
+    if query.is_empty() {
+        out.extend_from_slice(b"Offline help   help grep | help keys | Ctrl+K on a draft\n");
+        out.extend_from_slice(
+            b"Search by name or text. Shift+Up/Down scrolls. Apps vary by image.\n",
+        );
+        for group in EXAMPLES.chunks(8) {
+            for (example, _) in group {
+                out.extend_from_slice(
+                    example
+                        .split_ascii_whitespace()
+                        .next()
+                        .unwrap_or("")
+                        .as_bytes(),
+                );
+                out.push(b' ');
+            }
+            out.push(b'\n');
+        }
+        return out;
+    }
+    let contains = |s: &str| {
+        s.as_bytes()
+            .windows(query.len())
+            .any(|w| w.eq_ignore_ascii_case(query))
+    };
+    let named = |s: &str| {
+        s.split_ascii_whitespace()
+            .next()
+            .is_some_and(|n| n.as_bytes().eq_ignore_ascii_case(query))
+    };
+    let exact = EXAMPLES.iter().any(|(s, _)| named(s));
+    for &(example, description) in EXAMPLES {
+        if named(example) || (!exact && (contains(example) || contains(description))) {
+            out.extend_from_slice(description.as_bytes());
+            out.extend_from_slice(b"\n  Example: ");
+            out.extend_from_slice(example.as_bytes());
+            out.push(b'\n');
+        }
+    }
+    let all_keys = query.eq_ignore_ascii_case(b"keys") || query.eq_ignore_ascii_case(b"shortcuts");
+    // Call 56 enumerates effective, movable bindings. Never cache a previous mapping.
+    for n in 0..64 {
+        let mut buf = [0; 64];
+        let len = get(alloc::format!("keys.{n}").as_bytes(), &mut buf);
+        let Some(row) = buf
+            .get(..len as usize)
+            .and_then(|b| core::str::from_utf8(b).ok())
+            .and_then(|s| s.trim_end().strip_prefix("key."))
+            .and_then(|s| s.split_once('='))
+        else {
+            break;
+        };
+        let (name, key) = row;
+        let action = name.replace('_', " ");
+        if all_keys || contains(key) || contains(&action) || contains(name) {
+            out.extend_from_slice(alloc::format!("{key}  Desktop: {action}\n").as_bytes());
+        }
+    }
+    if !exact {
+        for key in SHORTCUTS {
+            if all_keys || contains(key) {
+                out.extend_from_slice(key.as_bytes());
+                out.push(b'\n');
+            }
+        }
+    }
+    if out.is_empty() {
+        out.extend_from_slice(b"No matches. Try help, help grep or help keys.\n");
+    }
+    out
+}
+
+#[test]
+fn offline_help() {
+    let help = |q: &[u8]| help_with_keys(q, |_, _| -1);
+    for &(example, description) in EXAMPLES {
+        let name = example.split_ascii_whitespace().next().unwrap_or_default();
+        assert!(!name.is_empty() && !description.is_empty());
+        assert!(parse(example.as_bytes()).is_ok(), "{example}");
+        assert!(
+            help(name.as_bytes()).ends_with(alloc::format!("  Example: {example}\n").as_bytes())
+        );
+    }
+    for name in expand::BUILTINS {
+        assert!(help(name).split(|&c| c == b'\n').any(|line| {
+            line.strip_prefix(b"  Example: ")
+                .is_some_and(|s| s.split(u8::is_ascii_whitespace).next() == Some(name))
+        }));
+    }
+    assert!(help(b"LINE NUMBERS").ends_with(b"  Example: grep -in hello hello.txt\n"));
+    assert!(help(b"split pane").starts_with(b"Ctrl+H"));
+    assert!(help(b"  ").starts_with(b"Offline help"));
+    assert!(help(b"stale | rm >out").starts_with(b"No matches"));
+}
+
+#[test]
+fn contextual_help() {
+    for line in [b"*".as_slice(), b"X=1 c?t", b"'ca'*", b"echo?"] {
+        let topic = draft_topic(line);
+        assert!(help_with_keys(&topic, |_, _| -1).starts_with(b"Offline help"));
+    }
+    for line in [b"'*?'".as_slice(), b"\"*?\"", br"\*\?"] {
+        assert_eq!(draft_topic(line), b"*?");
+    }
+    assert_eq!(draft_topic(b"X=1 cat hello.txt"), b"cat");
+    assert_eq!(draft_topic(b"cat *.txt"), b"cat");
+    for line in [
+        b"X=1 echo hello".as_slice(),
+        b"'echo' hello",
+        b"e\"ch\"o",
+        b"X=1 'echo",
+        b"echo >",
+    ] {
+        assert_eq!(draft_topic(line), b"echo");
+    }
+    for line in [b"".as_slice(), b"X=1", b"$CMD", b"echo$X", b"'"] {
+        assert!(draft_topic(line).is_empty());
+    }
+    for key in ["Super+K", "Super+J", "Super+K"] {
+        let read = |name: &[u8], buf: &mut [u8]| {
+            if name != b"keys.0" {
+                return -1;
+            }
+            let row = alloc::format!("key.keys={key}\n");
+            buf[..row.len()].copy_from_slice(row.as_bytes());
+            row.len() as i64
+        };
+        let result = help_with_keys(b"keys", read);
+        assert!(result.starts_with(alloc::format!("{key}  Desktop: keys\n").as_bytes()));
+        assert!(result.windows(6).any(|w| w == b"Ctrl+K"));
+        assert_eq!(
+            help_with_keys(key.as_bytes(), read),
+            alloc::format!("{key}  Desktop: keys\n").as_bytes()
+        );
+        if key == "Super+J" {
+            assert!(help_with_keys(b"Super+K", read).starts_with(b"No matches"));
+        }
+    }
+}
+
 /// Only positive decimal process IDs fit the GUI26 records.
 pub fn kill_pid(args: &[Vec<u8>]) -> Option<u32> {
     let [id] = args else { return None };

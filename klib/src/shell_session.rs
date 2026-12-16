@@ -1,6 +1,7 @@
 //! AD9 shell stream protocol (GUI48, GUI50). A boundary precedes each prompt. The count
 //! includes the command and its terminal input, but excludes queued commands.
 
+use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
 pub const STDERR_ARG: &[u8] = b"--term-stderr-v1";
@@ -105,13 +106,28 @@ impl Clear {
     }
 }
 
+/// Local effects of keys received between idle stdout and the end of stderr.
+/// Each shell owns its queue, so a replacement cannot inherit accepted lines.
+pub enum AfterPrompt {
+    Line(Vec<u8>),
+    Eof,
+    Display(Vec<u8>, bool),
+}
+
 #[derive(Default)]
 pub struct Pending {
     pub result: Option<ResultInfo>,
     lines: u64,
     cancelled: bool,
     expect_prompt: bool,
+    prompt_queued: bool,
+    after_prompt: VecDeque<AfterPrompt>,
+    pub input_full: bool,
+    last_input_full: bool,
     stderr_markers: bool,
+    // Either stream can get ahead. A prompt alone does not retire older stderr.
+    stderr_lead: i64,
+    help: Option<Vec<u8>>,
     cwd: Vec<u8>,
 }
 
@@ -124,18 +140,23 @@ impl Pending {
         self.lines += 1;
     }
 
-    /// Returns true for a control message, which never goes to the display.
+    /// True for a control message or a prompt held for take_prompt.
     pub fn consume(&mut self, msg: &[u8], err: bool) -> bool {
         if err {
             let marker = is_stderr_end(msg);
             self.stderr_markers |= marker;
+            if marker {
+                self.stderr_lead += 1;
+            }
             return marker;
         }
         // Only the stdout message immediately after a boundary belongs to the shell.
-        // Keep displaying it, and never infer a directory from ordinary child output.
+        // Queue an idle prompt instead of drawing it between two stderr fragments.
         if core::mem::take(&mut self.expect_prompt) {
             if let Some(path) = msg.strip_suffix(b" $ ").filter(|p| p.starts_with(b"/")) {
                 self.cwd.extend_from_slice(path);
+                self.prompt_queued = self.lines == 0;
+                return self.prompt_queued;
             }
             return false;
         }
@@ -143,6 +164,7 @@ impl Pending {
             return false;
         };
         let tagged = word >> 56 == 0x80;
+        self.stderr_lead -= 1;
         let n = if tagged { word & 0xffff_ffff } else { word };
         self.cwd.clear();
         self.expect_prompt = true;
@@ -159,7 +181,118 @@ impl Pending {
     }
 
     pub fn idle_directory(&self) -> Option<&[u8]> {
-        (self.lines == 0 && !self.cwd.is_empty()).then_some(&self.cwd)
+        (self.lines == 0
+            && !self.cwd.is_empty()
+            && !self
+                .after_prompt
+                .iter()
+                .any(|a| matches!(a, AfterPrompt::Line(_))))
+        .then_some(&self.cwd)
+    }
+
+    /// Keep only the latest request, never a line for the shell's input queue.
+    pub fn request_help(&mut self, topic: Vec<u8>) {
+        self.help = Some(topic);
+    }
+
+    /// Consume eligible help during key dispatch, before a subsequent Enter
+    /// in the same batch can start a command that waits for input.
+    pub fn idle_help(&mut self, clear: &Clear, stderr_open: bool) -> Option<(Vec<u8>, &[u8])> {
+        if self.holding() || self.held() != 0 {
+            return None;
+        }
+        let (topic, cwd) = self.take_prompt(clear, stderr_open)?;
+        Some((topic?, cwd))
+    }
+
+    /// While a prompt waits, drain stderr without letting later stdout replace the prompt.
+    pub fn prompt_queued(&self) -> bool {
+        self.prompt_queued
+    }
+
+    pub fn holding(&self) -> bool {
+        self.prompt_queued || (self.expect_prompt && !self.running())
+    }
+
+    pub fn held(&self) -> usize {
+        self.after_prompt.len()
+    }
+
+    pub fn accept_line(&mut self, outgoing: usize, limit: usize) -> bool {
+        self.input_full = outgoing + self.held() >= limit;
+        !self.input_full
+    }
+
+    /// Sample once per pump, even on turns with no output or window event.
+    pub fn footer_changed(&mut self) -> bool {
+        core::mem::replace(&mut self.last_input_full, self.input_full) != self.input_full
+    }
+
+    pub fn defer(&mut self, action: AfterPrompt) {
+        self.after_prompt.push_back(action);
+    }
+
+    pub fn discard_input(&mut self) {
+        self.after_prompt.clear();
+        self.input_full = false;
+    }
+
+    /// A blocked send keeps its place. Only a successful send authorizes
+    /// the caller to echo a line and append it to history.
+    pub fn forward(
+        &mut self,
+        live: bool,
+        send: impl FnOnce(&[u8]) -> Option<bool>,
+    ) -> Option<AfterPrompt> {
+        if !live {
+            self.discard_input();
+            return None;
+        }
+        if self.holding() {
+            return None;
+        }
+        let sent = match self.after_prompt.front()? {
+            AfterPrompt::Display(..) => true,
+            AfterPrompt::Line(line) => send(&[line.as_slice(), b"\n"].concat())?,
+            AfterPrompt::Eof => send(&[4])?,
+        };
+        if !sent {
+            self.discard_input();
+            return None;
+        }
+        self.input_full = false;
+        let action = self.after_prompt.pop_front()?;
+        if matches!(action, AfterPrompt::Line(_)) {
+            self.submit();
+        }
+        Some(action)
+    }
+
+    pub fn take_prompt(
+        &mut self,
+        clear: &Clear,
+        stderr_open: bool,
+    ) -> Option<(Option<Vec<u8>>, &[u8])> {
+        if clear.paused.is_some()
+            || (stderr_open
+                && (self.stderr_markers || self.result.is_some())
+                && self.stderr_lead < 0)
+        {
+            return None;
+        }
+        // A held line belongs *after* this prompt and its earlier help.
+        let help = if self.lines == 0
+            && !self.cwd.is_empty()
+            && (self.prompt_queued || self.held() == 0)
+        {
+            self.help.take()
+        } else {
+            None
+        };
+        if !core::mem::take(&mut self.prompt_queued) && help.is_none() {
+            return None;
+        }
+        Some((help, &self.cwd))
     }
 
     /// Old shells ignore the launch argument. Their stderr lacks boundaries,
@@ -178,6 +311,287 @@ impl Pending {
 mod tests {
     use super::*;
     use alloc::vec::Vec;
+
+    #[test]
+    fn delayed_delivery_preserves_later_recall() {
+        use crate::term::{HISTORY, History};
+        for count in [2, HISTORY] {
+            for delivered in [false, true] {
+                let mut history = History::default();
+                for i in 0..count {
+                    history.push(&[b'A' + i as u8]);
+                }
+                let mut p = Pending::default();
+                p.submit();
+                assert!(p.consume(&boundary(report(1, 0, None)), false));
+                assert!(p.consume(b"/ $ ", false));
+                assert!(p.holding());
+                assert!(p.accept_line(0, 1));
+                history.reset_recall();
+                p.defer(AfterPrompt::Line(b"cat msg".to_vec()));
+                assert_eq!(
+                    history.back(b"ec"),
+                    Some([b'A' + count as u8 - 1].as_slice())
+                );
+                // A rejected Enter must not reset the active walk.
+                assert!(!p.accept_line(0, 1));
+                assert!(p.consume(&boundary(0), true));
+                assert!(p.take_prompt(&Clear::default(), true).is_some());
+                if let Some(AfterPrompt::Line(line)) = p.forward(true, |_| Some(delivered)) {
+                    assert!(history.record(&line, || Some(History::default()), |_| true));
+                }
+                assert_eq!(history.forward(), Some(b"ec".as_slice()));
+                assert_eq!(history.forward(), None);
+                assert_eq!(
+                    history.back(b"ec") == Some(b"cat msg".as_slice()),
+                    delivered
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn footer_recovers_on_silent_send_failure_or_exit() {
+        let mut p = Pending::default();
+        assert!(!p.accept_line(16, 16));
+        assert!(p.footer_changed());
+        assert!(!p.footer_changed());
+        p.input_full = false; // ordinary outbound queue drained without a reply
+        assert!(p.footer_changed());
+        assert!(!p.footer_changed());
+        for (live, sent) in [(true, true), (true, false), (false, false)] {
+            p.defer(AfterPrompt::Eof);
+            assert!(!p.accept_line(0, 1));
+            assert!(p.footer_changed());
+            assert!(p.forward(true, |_| None).is_none());
+            assert!(!p.footer_changed()); // still blocked
+            assert_eq!(p.forward(live, |_| Some(sent)).is_some(), sent);
+            assert!(p.footer_changed());
+            assert!(!p.input_full);
+            assert!(!p.footer_changed());
+        }
+    }
+
+    #[test]
+    fn deferred_line_is_published_only_after_delivery() {
+        for (live, succeeds) in [(false, true), (true, false), (true, true)] {
+            let mut p = Pending::default();
+            let mut history = crate::term::History::default();
+            let mut screen = crate::term::Term::new(0, 0, 640, 400);
+            p.defer(AfterPrompt::Line(b"cd t".to_vec()));
+            assert!(p.forward(true, |_| None).is_none());
+            assert_eq!(p.held(), 1);
+            assert!(!p.running());
+            if let Some(AfterPrompt::Line(line)) = p.forward(live, |bytes| {
+                assert!(live);
+                assert_eq!(bytes, b"cd t\n");
+                Some(succeeds)
+            }) {
+                history.push(&line);
+                screen.push(&line, false);
+            }
+            assert_eq!(p.held(), 0);
+            assert_eq!(p.running(), live && succeeds);
+            assert_eq!(history.back(b"").is_some(), live && succeeds);
+            assert_eq!(screen.line(0).is_some(), live && succeeds);
+            assert!(p.forward(true, |_| panic!("retried lost line")).is_none());
+        }
+    }
+
+    #[test]
+    fn held_completion_and_capacity_follow_acceptance() {
+        let mut p = Pending::default();
+        assert!(p.consume(&boundary(0), false));
+        assert!(p.consume(b"/ $ ", false));
+        assert_eq!(p.idle_directory(), Some(b"/".as_slice()));
+        p.defer(AfterPrompt::Display(b"choices".to_vec(), false));
+        for _ in 1..16 {
+            assert!(p.accept_line(0, 16));
+            p.defer(AfterPrompt::Line(b"cd t".to_vec()));
+            assert_eq!(p.idle_directory(), None);
+        }
+        assert!(!p.accept_line(0, 16));
+        assert!(p.input_full);
+        assert_eq!(p.held(), 16);
+        p.discard_input();
+        assert!(!p.input_full);
+        assert_eq!(p.idle_directory(), Some(b"/".as_slice()));
+    }
+
+    #[test]
+    fn idle_help_precedes_enter_without_a_pump() {
+        let mut p = Pending::default();
+        let clear = Clear::default();
+        assert!(p.consume(&boundary(0), false));
+        assert!(p.consume(b"/ $ ", false));
+        assert!(p.take_prompt(&clear, false).is_some());
+        let mut screen = crate::term::Term::new(0, 0, 640, 400);
+        p.request_help(b"cat".to_vec());
+        let Some((topic, cwd)) = p.idle_help(&clear, false) else {
+            panic!("late help")
+        };
+        assert_eq!(topic, b"cat");
+        screen.prompt(cwd, Some(b"cat help\n"));
+        p.submit();
+        screen.push(b"cat\n", false);
+        assert_eq!(screen.line(0), Some((b"[Help]".as_slice(), false)));
+        assert_eq!(screen.line(2), Some((b"/ $ cat".as_slice(), false)));
+        assert!(p.running());
+        assert!(p.help.is_none());
+    }
+
+    #[test]
+    fn window_input_waits_for_rendered_help() {
+        for (cancel, eof) in [(false, false), (true, false), (false, true)] {
+            let mut p = Pending::default();
+            let mut screen = crate::term::Term::new(0, 0, 640, 400);
+            let clear = Clear::default();
+            p.submit();
+            p.request_help(b"cat".to_vec());
+            assert!(p.consume(&boundary(report(1, 0, None)), false));
+            assert!(p.holding());
+            screen.push_shell(b"partial", true);
+            assert!(p.consume(b"/ $ ", false));
+            assert!(p.take_prompt(&clear, true).is_none());
+            // The next window batch precedes the next pump.
+            p.defer(AfterPrompt::Display(b"c\ncat\ncd\n/ $ ".to_vec(), false));
+            p.defer(AfterPrompt::Line(b"cat msg".to_vec()));
+            assert!(p.forward(true, |_| panic!("early send")).is_none());
+            assert!(!p.running());
+            if cancel {
+                p.discard_input();
+            }
+            screen.push_shell(b" error", true);
+            if !eof {
+                assert!(p.consume(&boundary(0), true));
+            }
+            let Some((topic, cwd)) = p.take_prompt(&clear, !eof) else {
+                panic!("held prompt")
+            };
+            assert_eq!(topic.as_deref(), Some(b"cat".as_slice()));
+            screen.prompt(cwd, Some(b"cat help\n"));
+            let mut sent = Vec::new();
+            while let Some(action) = p.forward(true, |data| {
+                sent.push(data.to_vec());
+                Some(true)
+            }) {
+                match action {
+                    AfterPrompt::Display(text, err) => screen.push(&text, err),
+                    AfterPrompt::Line(line) => {
+                        screen.push(&line, false);
+                    }
+                    AfterPrompt::Eof => panic!("unexpected EOF"),
+                }
+            }
+            assert_eq!(screen.line(0), Some((b"partial error".as_slice(), true)));
+            assert_eq!(screen.line(1), Some((b"[Help]".as_slice(), false)));
+            assert_eq!(screen.line(2), Some((b"cat help".as_slice(), false)));
+            assert!(p.forward(true, |_| panic!("duplicate send")).is_none());
+            assert_eq!(p.running(), !cancel);
+            if cancel {
+                assert!(sent.is_empty());
+                assert_eq!(screen.line(3), Some((b"/ $ ".as_slice(), false)));
+            } else {
+                assert_eq!(sent, [b"cat msg\n"]);
+                assert_eq!(screen.line(3), Some((b"/ $ c".as_slice(), false)));
+                assert_eq!(screen.line(6), Some((b"/ $ cat msg".as_slice(), false)));
+            }
+        }
+    }
+
+    #[test]
+    fn render_prompt_after_split_stderr() {
+        let mut p = Pending::default();
+        let clear = Clear::default();
+        let mut screen = crate::term::Term::new(0, 0, 640, 400);
+        assert!(p.consume(&boundary(0), true));
+        assert!(p.consume(&boundary(0), false));
+        assert!(p.consume(b"/ $ ", false));
+        assert!(p.take_prompt(&clear, true).is_some());
+        p.submit();
+        p.request_help(b"echo".to_vec());
+        for (msg, err) in [
+            (boundary(report(1, 1, None)).as_slice(), false),
+            (b"partial", true),
+            (b"/src $ ", false),
+            (b" error", true),
+            (&boundary(0), true),
+        ] {
+            if p.consume(msg, err) {
+                screen.finish_stream(err);
+            } else {
+                screen.push_shell(msg, err);
+            }
+            if let Some((topic, cwd)) = p.take_prompt(&clear, true) {
+                assert!(err && is_stderr_end(msg));
+                assert_eq!(topic.as_deref(), Some(b"echo".as_slice()));
+                screen.prompt(cwd, Some(b"Example: echo hello\n"));
+            }
+        }
+        assert_eq!(screen.line(0), Some((b"partial error".as_slice(), true)));
+        assert_eq!(screen.line(1), Some((b"[Help]".as_slice(), false)));
+        assert_eq!(
+            screen.line(2),
+            Some((b"Example: echo hello".as_slice(), false))
+        );
+        assert_eq!(screen.line(3), Some((b"/src $ ".as_slice(), false)));
+        assert_eq!(screen.done(), 3);
+    }
+
+    #[test]
+    fn legacy_or_closed_stderr_cannot_block_a_prompt() {
+        for legacy in [true, false] {
+            let mut p = Pending::default();
+            p.submit();
+            let word = if legacy { 1 } else { report(1, 0, None) };
+            assert!(p.consume(&boundary(word), false));
+            assert!(p.consume(b"/ $ ", false));
+            let clear = Clear::default();
+            if !legacy {
+                assert!(p.take_prompt(&clear, true).is_none());
+            }
+            assert_eq!(p.take_prompt(&clear, legacy), Some((None, b"/".as_slice())));
+            assert!(!p.prompt_queued());
+        }
+    }
+
+    #[test]
+    fn help_waits_for_partial_output_prompt_and_both_streams() {
+        for status in [0, 130] {
+            let mut p = Pending::default();
+            let mut clear = Clear::default();
+            assert!(p.consume(&boundary(0), true));
+            assert!(p.consume(&boundary(0), false));
+            assert!(p.consume(b"/ $ ", false));
+            assert_eq!(p.take_prompt(&clear, true), Some((None, b"/".as_slice())));
+            p.submit();
+            let mut screen = crate::term::Term::new(0, 0, 640, 400);
+            assert!(!p.consume(b"partial", false));
+            screen.push_shell(b"partial", false);
+            p.request_help(b"old".to_vec());
+            p.request_help(b"echo".to_vec());
+            assert!(p.take_prompt(&clear, true).is_none());
+            assert!(!p.consume(b" line\n", false));
+            screen.push_shell(b" line\n", false);
+            assert_eq!(screen.line(0), Some((b"partial line".as_slice(), false)));
+            if status == 130 {
+                assert_eq!(p.cancel(), Some(false));
+            }
+            assert!(p.consume(&boundary(report(1, status, None)), false));
+            assert!(p.take_prompt(&clear, true).is_none());
+            assert!(p.consume(b"/ $ ", false));
+            assert!(p.take_prompt(&clear, true).is_none());
+            assert!(p.consume(&boundary(0), true));
+            assert!(!clear.marker(1));
+            assert!(p.take_prompt(&clear, true).is_none());
+            assert!(clear.marker(2));
+            assert_eq!(
+                p.take_prompt(&clear, true),
+                Some((Some(b"echo".to_vec()), b"/".as_slice()))
+            );
+            assert!(p.take_prompt(&clear, true).is_none());
+        }
+    }
 
     #[test]
     fn negotiated_results_preserve_startup_clear_and_old_shell_input() {
@@ -204,7 +618,7 @@ mod tests {
                 })
             );
             assert!(!p.running());
-            assert!(!p.consume(b"/p $ ", false));
+            assert!(p.consume(b"/p $ ", false));
             assert_eq!(p.idle_directory(), Some(b"/p".as_slice()));
             // An ordinary count still retires a command, with no stale status.
             p.submit();
@@ -262,7 +676,7 @@ mod tests {
             assert_eq!(pending.idle_directory(), None);
             screen.extend_from_slice(b"new stdout\nnew stderr\n");
             assert!(pending.consume(&boundary(1), false));
-            assert!(!pending.consume(b"/t $ ", false));
+            assert!(pending.consume(b"/t $ ", false));
             assert_eq!(pending.idle_directory(), Some(b"/t".as_slice()));
             assert_eq!(screen, b"new stdout\nnew stderr\n");
             assert!(!gate.marker(first));
@@ -331,7 +745,7 @@ mod tests {
         assert!(wants_stderr_markers([shell, STDERR_ARG].into_iter()));
         let mut p = Pending::default();
         assert!(p.consume(&boundary(0), false));
-        assert!(!p.consume(b"/ $ ", false));
+        assert!(p.consume(b"/ $ ", false));
         assert!(p.styled(false));
         assert!(!p.styled(true));
         relay(&boundary(0), |part| assert!(!p.consume(part, true)));
@@ -372,7 +786,7 @@ mod tests {
         assert_eq!(bytes, marker);
         assert!(pending.consume(&boundary(1), false));
         assert!(pending.consume(&marker, true));
-        assert!(!pending.consume(b"/t $ ", false));
+        assert!(pending.consume(b"/t $ ", false));
         assert_eq!(pending.idle_directory(), Some(b"/t".as_slice()));
     }
 
@@ -408,7 +822,7 @@ mod tests {
         p.submit();
         p.submit();
         assert!(p.consume(&boundary(3), false)); // command and two stdin lines
-        assert!(!p.consume(b"/t/src $ ", false));
+        assert!(p.consume(b"/t/src $ ", false));
         assert!(!p.consume(b"/fake $ ", false));
         assert_eq!(p.idle_directory(), Some(b"/t/src".as_slice()));
         assert_eq!(p.cancel(), None);

@@ -40,10 +40,14 @@ Usage: py -I tools/scripts/test_ad12_terminal.py
 4. Reboot the same drive C and verify bounded recall, catalogue output and confinement,
    command changes during install and removal, nested file completion (<size>-completion.ppm)
    and GUI50 built-ins (<size>-commands.ppm).
+5. Boot again for GUI65 on the same installed disk. Compare effective keys before and after a
+   remap and reset, check deferred and quoted contexts and verify the scrollback's pixel rows.
 A CPU without SMEP, SMAP, NX or syscall is reported as "not run" (exit 2). Exit 1 on failure.
 Needs TOS_TREE or extracted/TempleOS, QEMU, qemu-img and rustc with the x86_64-unknown-none target.
 """
+import hashlib
 import os
+from pathlib import Path
 import re
 import shutil
 import subprocess
@@ -52,6 +56,7 @@ import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
+import distribution  # noqa: E402
 import mkimage  # noqa: E402
 import run_kernel  # noqa: E402
 import test_ad6_memory as ad6  # noqa: E402
@@ -257,7 +262,7 @@ def build():
         subprocess.run(cmd, check=True, cwd=ROOT)
 
 
-def image():
+def image(*, remap=False):
     tree = os.environ.get('TOS_TREE') or os.path.join(ROOT, 'extracted/TempleOS')
     over = os.path.join(OUT, 'overlay')
     shutil.rmtree(over, ignore_errors=True)
@@ -268,8 +273,14 @@ def image():
         with open(os.path.join(OUT, elf), 'rb') as f:
             data = f.read()
         args.append(f'{len(data)} {zlib.crc32(data):08x}')
+    # AD26 also builds its image here. Only AD12 needs a second supervisor
+    # entry for the granted writer and the split-output shell.
+    if remap:
+        args.append(args[0])
     with open(os.path.join(over, 'Modern', 'Run.TXT'), 'w', newline='\n') as f:
         f.write(f'/Modern/{IMAGES[0][0]} {" ".join(args[1:])}\n' + ''.join(f'/Modern/{e}\n' for e, _ in IMAGES[1:]))
+        if remap:
+            f.write(f'/Modern/{IMAGES[0][0]} remap\n')
     path = os.path.join(OUT, 'TempleOS.IMG')
     with open(path, 'wb') as f:
         f.write(mkimage.build_image([tree, os.path.join(ROOT, 'patches'), over]))
@@ -455,6 +466,127 @@ def judge(log, shot, size, scale, session, resized, wheeled, maxshot, mins, clos
     return fails, None
 
 
+def check_help(source):
+    """Check actual package aliases, including optional AD10 tools and GUI55 keys."""
+    examples = source.split('const EXAMPLES:', 1)[1].split('];', 1)[0]
+    names = {line.split()[0] for line in re.findall(r'\(\s*"([^"]+)"\s*,', examples) if line.strip()}
+    required = {name for profile in [*distribution.PROFILES.values(), distribution.OPTIONAL]
+                for aliases in profile.values() for name in aliases.split()}
+    missing = required - names
+    if missing:
+        raise ValueError(f'missing help examples: {sorted(missing)}')
+    settings = (Path(ROOT) / 'tools/apps/settings.rs').read_text(encoding='utf-8')
+    keys = re.findall(r'\("([^"]+)",', settings.split('const APP_KEYS:', 1)[1].split('];', 1)[0])
+    shortcuts = source.split('const SHORTCUTS:', 1)[1].split('];', 1)[0]
+    if not keys or any(key not in shortcuts for key in keys):
+        raise ValueError('help does not cover the Settings terminal keys')
+
+
+def help_status(log):
+    """Only the result between this command and its contextual lookup counts."""
+    _, start, tail = log.partition('proc 2: term out /t/src $ nosuch\n')
+    result, end, _ = tail.partition('proc 2: term out [Help]\n')
+    return bool(start and end and re.findall(r'^proc 2: term status (\d+) duration Some\(\d+\)$',
+                                             result, re.M) == ['127']
+                and 'term err shell: nosuch: command not found. Try help or Tab for installed names.' in result)
+
+
+def help_rows(path, size, scale):
+    """Compare the left 256 logical pixels of each text row, excluding the pointer and scrollbar."""
+    w, h, px = ppm(path)
+    if (w, h) != size:
+        return []
+    x, y = content(size, scale)
+    rows = []
+    for row in range(grid(*SIZE)[1]):
+        start = ((y + 7 + row * ROW) * w + x + 7) * scale * 3
+        rows.append(b''.join(px[i:i + 256 * scale * 3] for i in
+                             range(start, start + w * ROW * scale * 3, w * 3)))
+    return rows
+
+
+def help_scrolled(initial, up, restored):
+    return (len(initial) > 1 and len(set(initial)) > 4 and initial == restored
+            and initial != up and initial[:-1] == up[1:])
+
+
+def offline_help(img, display, tag, size, scale):
+    paths = [Path(OUT) / f'{tag}-help{suffix}.ppm' for suffix in ('', '-up', '-back')]
+    bindings = Path(OUT) / f'{tag}-bindings.ppm'
+    full = Path(OUT) / f'{tag}-input-full.ppm'
+    for path in [*paths, bindings, full]:
+        path.unlink(missing_ok=True)
+
+    def seen(event):
+        return f'\x05proc 2: term {event}\n'
+
+    keys = ''.join([
+        seen('shell started'), 'cd t/src\n', seen('status 0 duration'),
+        'help terminal\n', seen('out Super+Enter  Desktop: terminal'),
+        key('alt-spc'), key('ret'), '\x05proc 1: key.terminal=Super+J\n',
+        'help terminal\n', seen('out Super+J  Desktop: terminal'),
+        key('alt-spc'), key('ret'), '\x05proc 1: key.terminal=\n',
+        'help terminal\n', seen('out Super+Enter  Desktop: terminal'),
+        '\x01', dump(str(bindings)),
+        'spin\n', seen('err spinning'), 'ps', key('ctrl-k'), seen('help queued'),
+        key('ctrl-c'), seen('status 130 duration'), seen('out   Example: ps'),
+        'cat', key('ctrl-k'), key('ret'), seen('out   Example: cat hello.txt'),
+        seen('out /t/src $ cat'), 'X=1 cat msg', key('ctrl-k'), seen('help queued'),
+        key('ctrl-d'), seen('status 0 duration'), seen('out   Example: cat hello.txt'),
+        '\n', seen('out /t/src $ X=1 cat msg'), seen('out saved'),
+        'help keys\n', seen('out Shift+Up / Shift+Down'),
+        'help line numbers\n', seen('out   Example: grep -in hello hello.txt'),
+        'help split pane\n', seen('out Ctrl+H, Ctrl+J  Split pane'),
+        'help stale\n', seen('out No matches. Try help'),
+        'nosuch\n', seen('err shell: nosuch: command not found. Try help'),
+        key('apostrophe'), 'echo', key('apostrophe'), ' changed >msg', key('ctrl-k'),
+        seen('out   Example: echo hello'), '\x01', dump(str(paths[0])),
+        key('shift-up'), '\x01', dump(str(paths[1])), key('shift-down'), '\x01', dump(str(paths[2])),
+        key('ctrl-q'), '\x05proc 1: help draft and history intact\n',
+        '\x05proc 9: term shell started\n', 'probe\n', '\x05proc 9: term out / $ probe\n',
+        '\x05proc 9: term prompt held\n',
+        'c', key('tab'), 'at msg', key('ctrl-k'), key('ret'),
+        # Neither a second list nor insertion into a later draft may use the old cwd.
+        # Up saves "ec" while "cat msg" is still held. Its later delivery
+        # must not insert a recall step between the recalled line and "ec".
+        'c', key('tab'), key('ctrl-a'), 'ec', key('tab'), key('up'),
+        key('alt-spc'), key('ret'), '\x05proc 9: term out accepted\n',
+        key('down'), 'ho check\n', '\x05proc 9: term out accepted\n',
+        'done\n', '\x05proc 10: held input once\n',
+        'lost\n', '\x05proc 9: term prompt held\n',
+        'x\n' * 16, 'kept\n', '\x05proc 9: term input full\n', '\x01', dump(str(full)),
+        key('alt-spc'), key('ret'), '\x05proc 9: term shell ended with 0\n', key('ctrl-q'),
+    ])
+    log = run_kernel.run(timeout=100, keys=keys, ready=('termhelp', 1), image=img,
+                         boot_profile=b'modern\n', boot_display=display)
+    log = log.replace('\r\n', '\n')
+    (Path(OUT) / f'{tag}-help.log').write_text(log, encoding='utf-8', newline='\n')
+    if 'help draft and history intact' not in log or re.search(r'^fault 0x|panic|halted|draw failed', log, re.M):
+        return ['offline help did not preserve draft and history or guest failed']
+    held = log.partition('proc 1: help draft and history intact\n')[2]
+    rows = re.findall(r'^proc 9: term (?:out|err) (.*)$', held, re.M)
+    if ('held input history intact' not in held or rows[:10] != [
+            '/ $ probe', 'partial error', '[Help]', 'Print a file or read standard input.',
+            '  Example: cat hello.txt', '/ $ c', 'cat', 'cd', 'clear', '/ $ cat msg']
+            or rows.count('/ $ cat msg') != 1 or rows.count('/ $ c') != 1
+            or 'exit during held prompt' not in held or 'term input full' not in held
+            or any(row in ('x', '/ $ x', 'kept', '/ $ kept') for row in rows)):
+        return [f'held prompt reordered or lost input: {rows}']
+    if re.findall(r'^proc 2: term out (\S+)  Desktop: terminal$', log, re.M) != [
+            'Super+Enter', 'Super+J', 'Super+Enter', 'Super+Enter']:
+        return ['effective terminal shortcut did not follow remap and reset']
+    wrong = 'proc 2: term status 127 duration Some(0)\n' + log.replace('term status 127 ', 'term status 0 ')
+    if not help_status(log) or help_status(wrong):
+        return ['nosuch did not report 127 and guidance']
+    if not all(path.exists() for path in [*paths, bindings, full]):
+        return ['missing help view capture']
+    initial, up, restored = (help_rows(path, size, scale) for path in paths)
+    if not help_scrolled(initial, up, restored) or help_scrolled(initial, initial, restored):
+        return ['help did not scroll by one row and return']
+    print(f'ok   {tag} offline help, remap, reset, deferred context and scroll')
+    return []
+
+
 def reboot(img, display, tag, size, scale):
     """Same drive C. Change the installed set while the first terminal stays open."""
     capture = os.path.join(OUT, tag + '-completion.ppm')
@@ -595,14 +727,27 @@ def reboot(img, display, tag, size, scale):
 
 
 def main():
+    source = (Path(ROOT) / 'klib/src/shell/mod.rs').read_text(encoding='utf-8')
+    check_help(source)
+    try:
+        check_help(source.replace('"grep -in hello hello.txt"', '""'))
+    except ValueError as e:
+        if str(e) != "missing help examples: ['grep']":
+            raise
+    else:
+        raise AssertionError('accepted a missing grep example')
     os.makedirs(OUT, exist_ok=True)
     base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
     build()
+    with open(os.path.join(OUT, 'help-manifest.txt'), 'w', newline='\n') as f:
+        for elf, src in IMAGES:
+            data = (Path(OUT) / elf).read_bytes()
+            print(elf, src, len(data), f'{zlib.crc32(data):08x}', hashlib.sha256(data).hexdigest(), file=f)
     failed = False
     for name, display, size, scale in CASES:
         ad7.OUT, ad7.DISK = OUT, DISK
         ad7.install(base)   # a fresh drive C, so the supervisor's installs start from nothing
-        img = image()
+        img = image(remap=True)
         for k in ('KERNEL_AHCI', 'KERNEL_NVME_FAULT', 'KERNEL_INSTALL_FAULT', 'KERNEL_JOURNAL_FAULT', 'KERNEL_USB',
                   'KERNEL_AD5'):
             os.environ.pop(k, None)
@@ -631,6 +776,8 @@ def main():
             sys.exit(2)
         if not fails:
             fails += reboot(img, display, tag, size, scale)
+        if not fails:
+            fails += offline_help(img, display, tag, size, scale)
         for line in log.splitlines():
             if re.match(r'proc \d+: (term |text |paste |bye|launched|ended)', line) or line.startswith('win focus'):
                 print(f'  [{name}] {line}')
