@@ -275,6 +275,8 @@ const _: () = assert!(GLOBAL_KEYS.len() == KEY_ROWS && KEY_NAMES.len() == KEY_RO
 pub struct Bindings([(u32, u32); KEY_ROWS]);
 
 const UNBOUND: (u32, u32) = (0, 0);
+/// Only these rows could already own a shortcut when GUI22 added its defaults.
+const PRE_GUI22_ROWS: usize = 27;
 
 fn binding_name(key: (u32, u32)) -> Vec<u8> {
     if key == UNBOUND {
@@ -306,7 +308,7 @@ impl Bindings {
         // the saved shortcut restores it without writing an extra Keys.TXT line.
         if matches!(act, Act::Workspace(_) | Act::SendTo(_))
             && key == (mods, code)
-            && self.0[..row].contains(&key)
+            && self.0[..PRE_GUI22_ROWS].contains(&key)
         {
             UNBOUND
         } else {
@@ -3369,9 +3371,7 @@ impl Desk {
 
     /// A key byte from the controller.
     pub fn scan(&mut self, b: u8) {
-        let extended = self.ps2.e0;
-        let press = self.ps2.scan_with(b, self.usb.held, None);
-        self.scanned(None, extended, b, press);
+        self.scan_from(None, b);
     }
 
     /// USB owns its prefix and both sides of each modifier, even with an i8042 present.
@@ -3381,15 +3381,7 @@ impl Desk {
     }
 
     pub fn usb_scan_from(&mut self, source: u64, b: u8) {
-        let extended = self.usb.e0;
-        let pending = self.usb.dead.is_some();
-        let press = self
-            .usb
-            .scan_with(b, self.ps2.held, Some(&mut self.usb_owners));
-        if !pending && self.usb.dead.is_some() {
-            self.usb_accent_source = source;
-        }
-        self.scanned(Some(source), extended, b, press);
+        self.scan_from(Some(source), b);
     }
 
     /// Cancel before any synthetic Alt release. An idle pipe emits no bytes.
@@ -3402,7 +3394,28 @@ impl Desk {
         self.workspace_presses.retain(|k| k.0 != Some(source));
     }
 
-    fn scanned(&mut self, source: Option<u64>, extended: bool, b: u8, presses: Presses) {
+    fn scan_from(&mut self, source: Option<u64>, b: u8) {
+        let (decoder, other, owners) = if source.is_some() {
+            (&mut self.usb, self.ps2.held, Some(&mut self.usb_owners))
+        } else {
+            (&mut self.ps2, self.usb.held, None)
+        };
+        let extended = decoder.e0;
+        let physical = (source, extended, b & 0x7f);
+        // Consume the prefix, but never feed a held workspace key to the layout:
+        // a repeat after modifier release could take another keyboard's dead accent.
+        if b & 0x80 == 0 && self.workspace_presses.contains(&physical) {
+            decoder.e0 = false;
+            return;
+        }
+        let pending = decoder.dead.is_some();
+        let presses = decoder.scan_with(b, other, owners);
+        if let Some(pipe) = source
+            && !pending
+            && decoder.dead.is_some()
+        {
+            self.usb_accent_source = pipe;
+        }
         if b == 0xE0 {
             return;
         }
@@ -3411,7 +3424,6 @@ impl Desk {
             self.dismiss_switcher();
             return;
         }
-        let physical = (source, extended, b & 0x7f);
         if b & 0x80 != 0 {
             self.workspace_presses.retain(|k| *k != physical);
             if b == 0xB8
@@ -3420,9 +3432,6 @@ impl Desk {
             {
                 self.set_focus(Some(slot));
             }
-            return;
-        }
-        if self.workspace_presses.contains(&physical) {
             return;
         }
         if let Some((code, mods)) = presses[0] {
@@ -3441,11 +3450,13 @@ impl Desk {
                 None
             }
         });
-        if let Some(act @ (Act::Workspace(_) | Act::SendTo(_))) = row.map(|i| GLOBAL_KEYS[i].2) {
+        if let Some(i) =
+            row.filter(|&i| matches!(GLOBAL_KEYS[i].2, Act::Workspace(_) | Act::SendTo(_)))
+        {
             self.workspace_presses.push(physical);
-            if self.switching.is_none() {
-                self.act(act);
-            }
+            // The switcher owns Escape even when it is a workspace binding.
+            let (mods, code) = self.keys.key(i);
+            self.key(code, mods);
         } else if let Some((code, mods)) = presses[1] {
             self.key(code, mods);
         }
@@ -4519,6 +4530,86 @@ mod tests {
         assert_eq!(Bindings::load(&b.encode()), b);
         assert_eq!(b.action(SUPER, 0x78), Some(second));
         assert_eq!(Bindings::load(b"").action(key.0, key.1), Some(second));
+    }
+
+    #[test]
+    fn gui22_partial_workspace_swap_keeps_defaults() {
+        for partial in [
+            &b"key.workspace1=Super+2\nkey.workspace2=Super+1"[..],
+            b"key.workspace2=Super+1\n",
+        ] {
+            assert_eq!(Bindings::load(partial), Bindings::default());
+        }
+        let swap = b"key.workspace1=Super+2\nkey.workspace2=Super+1\n";
+        let keys = Bindings::load(swap);
+        assert_eq!(keys.encode(), swap);
+        assert_eq!(keys.action(SUPER, 0x31), Some(row(b"workspace2")));
+        assert_eq!(keys.action(SUPER, 0x32), Some(row(b"workspace1")));
+    }
+
+    #[test]
+    fn gui22_remapped_escape_cancels_preview() {
+        let (mut d, a) = one_window();
+        let b = d.create(2, 100, 50).unwrap();
+        d.minimise(b);
+        d.keys = Bindings::load(b"key.workspace2=Alt+Esc\n");
+        for byte in [0x38, 0x0f, 0x8f] {
+            d.scan(byte);
+        }
+        assert_eq!(d.switching, Some(b));
+        d.scan(0x01);
+        assert_eq!(d.switching, None);
+        for byte in [0x01, 0x81, 0xb8] {
+            d.scan(byte);
+        }
+        assert_eq!((d.workspace, d.focus()), (1, Some(a)));
+        assert!(d.window(b).unwrap().minimised());
+        for byte in [0x38, 0x01, 0x81, 0xb8] {
+            d.scan(byte);
+        }
+        assert_eq!((d.workspace, d.focus()), (2, None));
+    }
+
+    #[test]
+    fn gui22_suppressed_repeat_keeps_other_usb_accent() {
+        let (mut d, a) = one_window();
+        d.set_input(Layout::De, 100);
+        // Hold the digit of Super+1 after releasing Super on the first keyboard.
+        for byte in [0xe0, 0x5b, 0x02, 0xe0, 0xdb] {
+            d.usb_scan_from(1, byte);
+        }
+        for byte in [0x29, 0xa9] {
+            d.usb_scan_from(2, byte);
+        }
+        d.usb_scan_from(1, 0x02);
+        d.usb_scan_from(1, 0x82);
+        for byte in [0x1e, 0x1e, 0x9e] {
+            d.usb_scan_from(2, byte);
+        }
+        assert_eq!(
+            events(&mut d, a),
+            [b'^', b'a', b'a'].map(|c| Event::Key {
+                code: u32::from(c),
+                mods: 0
+            })
+        );
+    }
+
+    #[test]
+    fn gui22_suppressed_arrow_consumes_its_prefix() {
+        let (mut d, a) = one_window();
+        d.keys = Bindings::load(b"key.move_up=Alt+X\nkey.workspace1=Alt+Up\n");
+        assert_eq!(d.keys.action(ALT, K_UP), Some(row(b"workspace1")));
+        for byte in [0x38, 0xe0, 0x48, 0xb8, 0xe0, 0x48, 0x1e, 0x9e, 0xe0, 0xc8] {
+            d.scan(byte);
+        }
+        assert_eq!(
+            events(&mut d, a),
+            [Event::Key {
+                code: 0x61,
+                mods: 0
+            }]
+        );
     }
 
     #[test]
