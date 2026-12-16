@@ -1,12 +1,12 @@
 //! The AD10 session (#46), image 0 of `test_ad10_files.py`'s `/Modern/Run.TXT`, with the
-//! arguments `<files size> <files crc> <tool size> <tool crc>` of images 2
-//! (`tools/apps/files.rs`) and 3 (`tools/fixtures/ad9/tool.rs`). It installs the file commands
+//! sizes and CRCs of images 2 (`tools/apps/files.rs`), 3 (`tools/fixtures/ad9/tool.rs`)
+//! and 4 (this image again for a confined probe). It installs the file commands
 //! under their names and the AD9 tool as `args` and `cat`, makes the tree below, checks the
 //! refusals of calls 32 and 33, starts the shell (image 1) and types `SCRIPT` into it a line
 //! per prompt. Every line it sends and every line the shell writes is logged as
 //! `[NN] line|out|err <text>`, NN the number of the line last sent, except that a counted
 //! line logs `[NN] count <lines of standard output>`; the test compares the log with its
-//! expectations. Ends with `shell exit <status>`.
+//! expectations. Call 40 controls follow the shell and run on separate boots too.
 //!
 //! The tree: `/w` holds `a.txt`, `b.bin` and `with space.txt`; `/sub` holds `c.txt` and
 //! `d.txt`; `/empty` is empty; `/t0` to `/t7` hold 50 files `f00` to `f49` of 4,000 bytes each.
@@ -357,10 +357,30 @@ fn growth_control() -> bool {
         && get(b"Grow/h").as_deref() == Some(b"")
 }
 
+fn confined(mode: &[u8]) -> bool {
+    let req = [
+        2u32.to_le_bytes().as_slice(),
+        b"Probe\0",
+        mode,
+        b"\0/Grow\0",
+    ]
+    .concat();
+    let mut h = [0; 4];
+    if launch(&req, LAUNCH_CONFINE, &mut h) != 0 {
+        return false;
+    }
+    let status = wait(h[0]);
+    for handle in &h[..3] {
+        close(*handle);
+    }
+    status == 0
+}
+
 fn tight() -> bool {
     // Only a two-block run and isolated singles remain. The payload fits,
     // but the old directory cannot extend into its allocated neighbours.
-    files_write(&[(b"Grow/i", b""), (b"Tight/new", &[7; 513])]) == E_IO
+    confined(b"full")
+        && files_write(&[(b"Grow/i", b""), (b"Tight/new", &[7; 513])]) == E_IO
         && read_file(b"Grow/i", FILE_MAX) == Err(E_NOENT)
         && files_write(&[(b"Tight/new", &[7; 513])]) == E_IO
         && read_file(b"Tight/new", FILE_MAX) == Err(E_NOENT)
@@ -368,11 +388,44 @@ fn tight() -> bool {
         && get(b"Grow/h").as_deref() == Some(b"")
         && files_write(&[(b"Grow/h", b"ok")]) == 1
         && get(b"Grow/h").as_deref() == Some(b"ok")
+        // Best fit consumes the last single for data, preserving the pair
+        // for growth. No single run can cover all three blocks.
+        && files_write(&[(b"Tight/new", b"fits")]) == 1
+        && get(b"Tight/new").as_deref() == Some(b"fits")
+        && get(b"Tight/f4").as_deref() == Some(b"keep")
         && get(b"Grow/a").as_deref() == Some(b"adjacent")
 }
 
 fn main() -> u32 {
     let a: Vec<&[u8]> = args().collect();
+    if a.first() == Some(&b"Probe".as_slice()) {
+        let want = if a.get(1) == Some(&b"full".as_slice()) {
+            E_IO
+        } else {
+            1
+        };
+        return u32::from(
+            files_write(&[(b"Tight/x", b"x")]) != E_RIGHTS
+                || files_write(&[(b"Grow/b", b"probe")]) != want,
+        );
+    }
+    if a.first() == Some(&b"live".as_slice()) {
+        if files_write(&[(b"First", b"ram")]) == 1 && get(b"First").as_deref() == Some(b"ram") {
+            debug(b"ad10 live ok");
+        }
+        return 0;
+    }
+    if a.first() == Some(&b"budget".as_slice()) {
+        // The data alone fills all 79 journal slots. Metadata cannot fit.
+        if files_write(&[(b"Grow/b", &[9; 79 * 512])]) == E_IO
+            && get(b"Grow/b").as_deref() == Some(b"probe")
+            && files_write(&[(b"Grow/b", b"next")]) == 1
+            && get(b"Grow/b").as_deref() == Some(b"next")
+        {
+            debug(b"ad10 budget ok");
+        }
+        return 0;
+    }
     if a.first() == Some(&b"tight".as_slice()) {
         if tight() {
             debug(b"ad10 tight ok");
@@ -380,8 +433,8 @@ fn main() -> u32 {
         }
         return 1;
     }
-    if a.len() < 4 {
-        debug(b"ad10: needs <files size> <files crc> <tool size> <tool crc>");
+    if a.len() < 6 {
+        debug(b"ad10: needs sizes and CRCs of files, tool and probe");
         return 1;
     }
     let mut ok = project_create(b"Pkg") == 0;
@@ -480,7 +533,12 @@ fn main() -> u32 {
     close(h[2]);
     close(h[3]);
     debug(format!("shell exit {status}").as_bytes());
-    if growth_control() {
+    if growth_control()
+        && project_create(b"Pkg") == 0
+        && install(b"Probe", 4, a[4], a[5])
+        && confined(b"room")
+        && get(b"Grow/b").as_deref() == Some(b"probe")
+    {
         debug(b"ad10 growth ok");
     }
     0

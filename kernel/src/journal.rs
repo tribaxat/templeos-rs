@@ -311,11 +311,16 @@ pub fn commit() -> Result<(), Throw> {
 
 /// A local install and its checkpoint must fit one journal transaction.
 pub fn begin_install(bd: *mut CBlkDev, required: usize) -> bool {
+    reserve_files(bd, required) == Some(true)
+}
+
+/// Call 40 also works on live RAM, where there is no journal to reserve.
+pub(crate) fn reserve_files(bd: *mut CBlkDev, required: usize) -> Option<bool> {
     devs()
         .iter_mut()
         .flatten()
         .find(|(d, _)| *d == bd)
-        .is_some_and(|(_, j)| j.begin_single(required))
+        .map(|(_, j)| j.begin_single(required))
 }
 
 pub enum Install {

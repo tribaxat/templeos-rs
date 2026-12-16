@@ -9,18 +9,20 @@ Usage: py -I tools/scripts/test_ad10_files.py
    commands tools/apps/files.rs and the AD9 command image tools/fixtures/ad9/tool.rs with rustc
    for x86_64-unknown-none (D15). Modern/Run.TXT lists them in that order, the session with the
    sizes and CRC-32 of the last two, which it installs: pwd, ls, find, cp, mv, rm and mkdir, and
-   the tool as args and cat.
+   the tool as args and cat. A second entry for the session supplies the confined probe.
 3. Boots the modern profile under TOS_QEMU_ARGS_BASE (default "-accel whpx -cpu host"). The
    session makes the tree (400 files in eight projects for the large traversals), checks the
    refusals of calls 32 and 33, types its script into the shell and logs `[NN] line|out|err`.
    The test compares that log with EXPECT line by line, needs the session's checks, `shell
    exit 0`, the kernel's counts equal at the start and the end with no file, handle, channel or
    queued byte left, and no halt or fault dump. It also grows a directory with call 40.
-4. Constrains the disposable bitmap and reboots to check refusal and continued writes.
+4. Checks a first write on live RAM. Shortens the journal, then constrains the disposable
+   bitmap on a separate boot to check both refusals and continued writes.
 A CPU without SMEP, SMAP, NX or syscall is reported as "not run" (exit 2). Exit 1 on failure.
 Needs TOS_TREE or extracted/TempleOS, QEMU and rustc with the x86_64-unknown-none target.
 """
 import os
+from pathlib import Path
 import re
 import shutil
 import struct
@@ -32,6 +34,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
 import check_install  # noqa: E402
 import mkimage  # noqa: E402
+import mkrelease  # noqa: E402
+import mksdk  # noqa: E402
 import run_kernel  # noqa: E402
 import test_ad6_memory as ad6  # noqa: E402
 import test_ad7_services as ad7  # noqa: E402
@@ -168,17 +172,17 @@ def build():
     return [open(os.path.join(OUT, e), 'rb').read() for e in ('Files.ELF', 'Tool.ELF')]
 
 
-def boot(base, files, tool, tight=False):
+def boot(base, files, tool, mode=None):
     for k in ('KERNEL_AHCI', 'KERNEL_NVME_FAULT', 'KERNEL_INSTALL_FAULT', 'KERNEL_JOURNAL_FAULT', 'KERNEL_USB',
               'KERNEL_AD5'):
         os.environ.pop(k, None)
     os.environ['KERNEL_NVME'] = 'qemu'
     os.environ['TOS_QEMU_ARGS'] = f'{base} -drive file={DISK},format=raw,if=none,id=nv0 -device nvme,serial=ad10f0,drive=nv0'
-    return run_kernel.run(keys=None, timeout=480, image=image(files, tool, tight), boot_profile=b'modern',
+    return run_kernel.run(keys=None, timeout=480, image=image(files, tool, mode), boot_profile=b'modern',
                           ready=('modern', 1))
 
 
-def image(files, tool, tight):
+def image(files, tool, mode):
     """The boot image: the tree, the patches and /Modern with the images and Run.TXT, whose first
     line gives the session the sizes and CRC-32 of the file commands and the tool."""
     tree = os.environ.get('TOS_TREE') or os.path.join(ROOT, 'extracted/TempleOS')
@@ -187,13 +191,58 @@ def image(files, tool, tight):
     os.makedirs(os.path.join(over, 'Modern'))
     for elf, _ in IMAGES:
         shutil.copyfile(os.path.join(OUT, elf), os.path.join(over, 'Modern', elf))
-    args = 'tight' if tight else f'{len(files)} {zlib.crc32(files):08x} {len(tool)} {zlib.crc32(tool):08x}'
+    sup = Path(OUT, IMAGES[0][0]).read_bytes()
+    args = mode or ' '.join(f'{len(data)} {zlib.crc32(data):08x}' for data in (files, tool, sup))
     with open(os.path.join(over, 'Modern', 'Run.TXT'), 'w', newline='\n') as f:
         f.write(f'/Modern/{IMAGES[0][0]} {args}\n' + ''.join(f'/Modern/{e}\n' for e, _ in IMAGES[1:]))
+        f.write(f'/Modern/{IMAGES[0][0]}\n')  # image 4 for the confined probe
     path = os.path.join(OUT, 'TempleOS.IMG')
     with open(path, 'wb') as f:
         f.write(mkimage.build_image([tree, os.path.join(ROOT, 'patches'), over]))
     return path
+
+
+def live(base, files, tool):
+    """Boot the same supervisor through Try Eve on disposable AD27 media."""
+    esp = Path(ad7.latest_run(), 'esp')
+    ram = image(files, tool, 'live')
+    tree = {
+        b'EFI        ': {
+            b'BOOT       ': {b'BOOTX64 EFI': (esp / 'EFI/TOS/SELECT.EFI').read_bytes()},
+            b'TOS        ': {b'KERNEL  EFI': (esp / 'EFI/BOOT/BOOTX64.EFI').read_bytes(),
+                             b'PROFILE TXT': b'modern\n'},
+        },
+        b'TEMPLEOSIMG': Path(ram).read_bytes(),
+    }
+    with Path(OUT, 'live.img').open('wb') as f:
+        mkrelease.write_disk(f, tree)
+    os.environ['TOS_QEMU_ARGS'] = (base + ' -drive file=target/ad10files/live.img,format=raw,if=none,id=src,snapshot=on'
+                                   ' -device ide-hd,drive=src,bootindex=0')
+    return run_kernel.run(timeout=150, esp=False, image=ram, ready=('select', 0),
+                          keys='\x05select: waiting for A, E or I\ne')
+
+
+def budget(base, files, tool):
+    """Temporarily shorten the installed journal to 79 home blocks."""
+    path = Path(ROOT, DISK)
+    blocks = path.stat().st_size // 512
+    with path.open('r+b') as f:
+        _, start, _ = check_install.parts_ok(f, blocks)[-1]
+        entries = bytearray(check_install.read_blocks(f, 2, 32))
+        struct.pack_into('<Q', entries, 5 * 128 + 40, start + 81)
+        guid = check_install.read_blocks(f, 1, 1)[56:72]
+        tables = mksdk.gpt_tables(blocks, guid, entries)
+        saved = {at: check_install.read_blocks(f, at, len(data) // 512) for at, data in tables.items()}
+        for at, data in tables.items():
+            f.seek(at * 512)
+            f.write(data)
+    try:
+        return boot(base, files, tool, 'budget')
+    finally:
+        with path.open('r+b') as f:
+            for at, data in saved.items():
+                f.seek(at * 512)
+                f.write(data)
 
 
 def constrain():
@@ -283,8 +332,13 @@ def main():
     if 'proc 1: ad10 growth ok' not in log:
         fails.append('directory growth control failed')
     if not fails:
+        for mode, run, marker in [('live', live, 'modern: live RAM drive C'), ('budget', budget, 'journal: partition 5')]:
+            result = run(base, files, tool)
+            Path(OUT, mode + '.log').write_text(result, newline='\n')
+            if marker not in result or f'proc 1: ad10 {mode} ok' not in result:
+                fails.append(f'{mode} control failed')
         constrain()
-        tight = boot(base, files, tool, tight=True)
+        tight = boot(base, files, tool, 'tight')
         with open(os.path.join(OUT, 'tight.log'), 'w', newline='\n') as f:
             f.write(tight)
         if 'proc 1: ad10 tight ok' not in tight or 'modern: every process has ended' not in tight:
