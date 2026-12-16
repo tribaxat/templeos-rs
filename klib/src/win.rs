@@ -1700,6 +1700,17 @@ impl Desk {
         out
     }
 
+    /// `items().len()` without allocating: window calls reach `layout` close to the end of a
+    /// process's kernel stack.
+    fn item_count(&self) -> usize {
+        let idle = |p: &&Vec<u8>| {
+            !self
+                .mru()
+                .any(|s| self.window(s).is_some_and(|w| &w.app == *p))
+        };
+        self.mru().count() + self.panel.pins().iter().filter(idle).count()
+    }
+
     /// An entry's full label: a window's title, else the pinned application's name.
     fn item_label(&self, item: Item) -> Vec<u8> {
         match item {
@@ -1713,7 +1724,7 @@ impl Desk {
     fn layout(&self) -> Tasks {
         Tasks::fit(
             self.w - self.clock_room() - self.notice_room(),
-            self.items().len(),
+            self.item_count(),
         )
     }
 
@@ -1872,7 +1883,8 @@ impl Desk {
         Some(((x, self.h - PANEL - 2 - h, w, h), label))
     }
 
-    /// Damages the tip as last drawn and as it is now.
+    /// Damages the tip as last drawn and as it is now; `compose` calls it, so hover and focus
+    /// changes need no damage of their own.
     fn damage_tip(&mut self) {
         let now = self.tip().map(|t| t.0);
         if now != self.tip_drawn {
@@ -1961,11 +1973,11 @@ impl Desk {
     }
 
     fn damage_shell(&mut self) {
-        self.damage((0, self.h - PANEL, self.w, PANEL));
-        if let Some(r) = self.tip_drawn.take() {
-            self.damage(r);
-        }
-        self.damage_tip();
+        // The panel and the band above it where a tip can be: computing the tip here would
+        // build the task list inside window calls, deeper than a process's kernel stack.
+        let tip = LINE + 8;
+        self.damage((0, self.h - PANEL - tip, self.w, PANEL + tip));
+        self.tip_drawn = None;
         // Both sides of a popup transition must repaint the active stack.
         if self.history.front().is_some_and(|n| self.now < n.until) {
             self.damage(self.toast_area());
@@ -3525,7 +3537,6 @@ impl Desk {
         if self.ptr != old {
             self.damage_pointer(old);
             self.damage_pointer(self.ptr);
-            self.damage_tip();
         }
         let masked = self.dismissed;
         self.dismissed &= buttons;
@@ -3833,6 +3844,7 @@ impl Desk {
     /// windows from the bottom up with their frames and contents, then the pointer. Returns the
     /// area changed, `None` when nothing was damaged.
     pub fn compose(&mut self, s: &mut Surface) -> Option<Area> {
+        self.damage_tip();
         let snap = self.snap_preview();
         if snap != self.drawn_snap {
             for frame in [snap, self.drawn_snap].into_iter().flatten() {
@@ -8958,6 +8970,7 @@ mod gui56_tests {
         // Unpinning a running application leaves its window an ordinary task.
         d.panel.pin(b"Edit").unwrap();
         assert_eq!(d.items(), [Item::Pin(0), Item::Task(e), Item::Task(t)]);
+        assert_eq!(d.item_count(), 3, "the count layout uses");
         menu(&mut d, 2, b"Unpin");
         assert_eq!(d.items(), [Item::Pin(0), Item::Task(e), Item::Task(t)]);
         assert_eq!(d.panel().pins(), [v("Files")]);
