@@ -274,6 +274,16 @@ const _: () = assert!(GLOBAL_KEYS.len() == KEY_ROWS && KEY_NAMES.len() == KEY_RO
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Bindings([(u32, u32); KEY_ROWS]);
 
+const UNBOUND: (u32, u32) = (0, 0);
+
+fn binding_name(key: (u32, u32)) -> Vec<u8> {
+    if key == UNBOUND {
+        b"Unbound".to_vec()
+    } else {
+        key_name(key.0, key.1)
+    }
+}
+
 impl Default for Bindings {
     fn default() -> Self {
         Bindings(core::array::from_fn(|i| {
@@ -289,7 +299,19 @@ impl Bindings {
 
     /// The key of `row`, as (modifiers, code).
     pub fn key(&self, row: usize) -> (u32, u32) {
-        self.0[row % KEY_ROWS]
+        let row = row % KEY_ROWS;
+        let key = self.0[row];
+        let (mods, code, act) = GLOBAL_KEYS[row];
+        // Older rows precede GUI22. Keep a displaced default implicit so freeing
+        // the saved shortcut restores it without writing an extra Keys.TXT line.
+        if matches!(act, Act::Workspace(_) | Act::SendTo(_))
+            && key == (mods, code)
+            && self.0[..row].contains(&key)
+        {
+            UNBOUND
+        } else {
+            key
+        }
     }
 
     /// The row whose key this is.
@@ -325,7 +347,7 @@ impl Bindings {
             return Err(E_INVAL);
         }
         let key = key.unwrap_or(Self::default().0[row]);
-        if key == self.0[row] {
+        if key == self.key(row) && key != UNBOUND {
             return Ok(false);
         }
         Self::allowed(row, key)?;
@@ -361,7 +383,7 @@ impl Bindings {
 
     pub fn text(row: usize, (mods, code): (u32, u32)) -> Vec<u8> {
         let name = KEY_NAMES[row % KEY_ROWS];
-        [b"key.", name, b"=", &key_name(mods, code), b"\n"].concat()
+        [b"key.", name, b"=", &binding_name((mods, code)), b"\n"].concat()
     }
 
     /// The lines of `encode`. A line that is cut, unknown, not allowed or not after the
@@ -380,9 +402,9 @@ impl Bindings {
                 next = row + 1;
             }
         }
-        while let Some(row) = (0..KEY_ROWS)
-            .find(|&r| b.0[r] != default.0[r] && b.0.iter().filter(|&&k| k == b.0[r]).count() > 1)
-        {
+        while let Some(row) = (0..KEY_ROWS).find(|&r| {
+            b.0[r] != default.0[r] && (0..KEY_ROWS).any(|i| i != r && b.key(i) == b.0[r])
+        }) {
             b.0[row] = default.0[row];
         }
         b
@@ -1046,10 +1068,7 @@ impl Keys {
     fn character(&mut self, code: u8, mut mods: u32, other: [u32; 2]) -> Presses {
         // Shift+Esc is 0x1C in the original table. Keep the modifier but use
         // the Escape glyph so it also cancels a pending accent (GUI27, GUI37).
-        // Name Super+Shift+1..4 by digit across layouts, keeping Shift in the binding.
-        let shift = mods & SHIFT != 0
-            && code != 0x01
-            && !(mods == SUPER | SHIFT && (2..=5).contains(&code));
+        let shift = mods & SHIFT != 0 && code != 0x01;
         let mut glyph = self.layout.glyph(code, shift, false);
         if self.layout.alt_gr() && (self.held[1] | other[1]) & ALT != 0 {
             let third = self.layout.glyph(code, shift, true);
@@ -1154,6 +1173,8 @@ pub struct Desk {
     // Transfer ring base, unique among live keyboard pipes.
     usb_accent_source: u64,
     usb_owners: [[u8; 4]; 2],
+    /// Physical keys consumed by workspace actions until break (PS/2 or USB pipe, E0, scan).
+    workspace_presses: Vec<(Option<u64>, bool, u8)>,
     /// See `engaged`.
     engaged: bool,
     chrome: Option<Chrome>,
@@ -1274,6 +1295,7 @@ impl Desk {
             attention: Vec::new(),
             usb_accent_source: 0,
             usb_owners: Default::default(),
+            workspace_presses: Vec::new(),
             engaged: false,
             chrome: None,
             back: None,
@@ -2596,7 +2618,13 @@ impl Desk {
                 for (i, row) in rows.enumerate() {
                     let ((mods, code), act) = (self.keys.key(row), GLOBAL_KEYS[row].2);
                     let y = HEADER + LINE * i as i64;
-                    c.text(12, y, &key_name(mods, code), KEY_COLS, ui::pal().focus);
+                    c.text(
+                        12,
+                        y,
+                        &binding_name((mods, code)),
+                        KEY_COLS,
+                        ui::pal().focus,
+                    );
                     let x = 12 + (KEY_COLS as i64 + 1) * look::CELL;
                     c.text(x, y, act.label(), LABEL_COLS, ui::pal().fg);
                 }
@@ -3341,8 +3369,9 @@ impl Desk {
 
     /// A key byte from the controller.
     pub fn scan(&mut self, b: u8) {
+        let extended = self.ps2.e0;
         let press = self.ps2.scan_with(b, self.usb.held, None);
-        self.scanned(b, press);
+        self.scanned(None, extended, b, press);
     }
 
     /// USB owns its prefix and both sides of each modifier, even with an i8042 present.
@@ -3352,6 +3381,7 @@ impl Desk {
     }
 
     pub fn usb_scan_from(&mut self, source: u64, b: u8) {
+        let extended = self.usb.e0;
         let pending = self.usb.dead.is_some();
         let press = self
             .usb
@@ -3359,7 +3389,7 @@ impl Desk {
         if !pending && self.usb.dead.is_some() {
             self.usb_accent_source = source;
         }
-        self.scanned(b, press);
+        self.scanned(Some(source), extended, b, press);
     }
 
     /// Cancel before any synthetic Alt release. An idle pipe emits no bytes.
@@ -3369,20 +3399,55 @@ impl Desk {
             self.usb.dead = None;
         }
         keyboard.release_all(&mut |b| self.usb_scan_from(source, b));
+        self.workspace_presses.retain(|k| k.0 != Some(source));
     }
 
-    fn scanned(&mut self, b: u8, presses: Presses) {
-        if presses.iter().any(Option::is_some) {
-            for (code, mods) in presses.into_iter().flatten() {
-                self.key(code, mods);
-            }
-        } else if b == 0xFF {
+    fn scanned(&mut self, source: Option<u64>, extended: bool, b: u8, presses: Presses) {
+        if b == 0xE0 {
+            return;
+        }
+        if b == 0xFF {
+            self.workspace_presses.retain(|k| k.0 != source);
             self.dismiss_switcher();
-        } else if b == 0xB8
-            && (self.ps2.mods() | self.usb.mods()) & ALT == 0
-            && let Some(slot) = self.switching
-        {
-            self.set_focus(Some(slot));
+            return;
+        }
+        let physical = (source, extended, b & 0x7f);
+        if b & 0x80 != 0 {
+            self.workspace_presses.retain(|k| *k != physical);
+            if b == 0xB8
+                && (self.ps2.mods() | self.usb.mods()) & ALT == 0
+                && let Some(slot) = self.switching
+            {
+                self.set_focus(Some(slot));
+            }
+            return;
+        }
+        if self.workspace_presses.contains(&physical) {
+            return;
+        }
+        if let Some((code, mods)) = presses[0] {
+            self.key(code, mods);
+        }
+        // A saved glyph binding wins. Only workspace actions may alias a shifted
+        // number-row key, including a layout with no ASCII glyph (UK Shift+3).
+        let exact = presses[1].and_then(|(code, mods)| self.keys.action(mods, code));
+        let alias = !extended
+            && (2..=5).contains(&b)
+            && (self.ps2.mods() | self.usb.mods()) == SUPER | SHIFT;
+        let row = exact.or_else(|| {
+            if alias {
+                self.keys.action(SUPER | SHIFT, u32::from(b'1' + b - 2))
+            } else {
+                None
+            }
+        });
+        if let Some(act @ (Act::Workspace(_) | Act::SendTo(_))) = row.map(|i| GLOBAL_KEYS[i].2) {
+            self.workspace_presses.push(physical);
+            if self.switching.is_none() {
+                self.act(act);
+            }
+        } else if let Some((code, mods)) = presses[1] {
+            self.key(code, mods);
         }
     }
 
@@ -4420,8 +4485,7 @@ mod tests {
                 }
             );
         }
-        let mut keys = Bindings::load(b"key.close=Super+2\n");
-        assert_eq!(keys, Bindings::default());
+        let mut keys = Bindings::default();
         assert_eq!(
             keys.set(row(b"close"), Some((SUPER | SHIFT, 0x34))),
             Err(E_EXIST)
@@ -4432,6 +4496,142 @@ mod tests {
         assert_eq!(d.workspace, 1);
         d.key(0x78, SUPER);
         assert_eq!(d.focus(), Some(b));
+    }
+
+    #[test]
+    fn gui22_upgrade_preserves_saved_keys() {
+        let close = row(b"close");
+        let second = row(b"workspace2");
+        let key = (SUPER, 0x32);
+        let file = b"key.close=Super+2\n";
+        let mut b = Bindings::load(file);
+        assert_eq!(b.action(key.0, key.1), Some(close));
+        assert_eq!(
+            Bindings::text(second, b.key(second)),
+            b"key.workspace2=Unbound\n"
+        );
+        assert_eq!(b.encode(), file);
+        assert_eq!(b.set(second, None), Err(E_EXIST));
+        let mut freed = b.clone();
+        freed.set(close, None).unwrap();
+        assert_eq!(freed, Bindings::default());
+        b.set(second, Some((SUPER, 0x78))).unwrap();
+        assert_eq!(Bindings::load(&b.encode()), b);
+        assert_eq!(b.action(SUPER, 0x78), Some(second));
+        assert_eq!(Bindings::load(b"").action(key.0, key.1), Some(second));
+    }
+
+    #[test]
+    fn gui22_once_per_press() {
+        for usb in [false, true] {
+            for remap in [false, true] {
+                let mut d = desk();
+                let a = d.create(1, 100, 60).unwrap();
+                d.create(2, 100, 60).unwrap();
+                let make = if remap {
+                    d.keys.set(row(b"send_to2"), Some((SUPER, 0x78))).unwrap();
+                    0x2d
+                } else {
+                    d.scan(0x2a);
+                    0x03
+                };
+                d.scan(0xe0);
+                d.scan(0x5b);
+                let press = |d: &mut Desk, b| {
+                    if usb {
+                        d.usb_scan_from(9, b)
+                    } else {
+                        d.scan(b)
+                    }
+                };
+                press(&mut d, make);
+                press(&mut d, make);
+                assert_eq!(d.focus(), Some(a), "usb={usb}, remap={remap}");
+                press(&mut d, make | 0x80);
+                press(&mut d, make);
+                assert_eq!(d.focus(), None);
+            }
+        }
+    }
+
+    #[test]
+    fn gui22_switch_holds_are_per_keyboard() {
+        let mut d = desk();
+        d.scan(0xe0);
+        d.scan(0x5b);
+        d.usb_scan_from(7, 3);
+        assert_eq!(d.workspace, 2);
+        d.act(Act::Workspace(1));
+        d.usb_scan_from(7, 3);
+        assert_eq!(d.workspace, 1);
+        d.usb_scan_from(8, 3);
+        assert_eq!(d.workspace, 2);
+        d.act(Act::Workspace(1));
+        d.usb_scan_from(8, 0x83);
+        d.usb_scan_from(7, 3);
+        assert_eq!(d.workspace, 1);
+        d.usb_detach(7, &mut crate::hid::Typist::new(0));
+        d.usb_scan_from(7, 3);
+        assert_eq!(d.workspace, 2);
+        d.scan(2);
+        assert_eq!(d.workspace, 1);
+        d.scan(0xff);
+        d.act(Act::Workspace(2));
+        for b in [0xe0, 0x5b, 2] {
+            d.scan(b);
+        }
+        assert_eq!(d.workspace, 1);
+    }
+
+    #[test]
+    fn gui22_switch_releases_grab_and_forgets_closed_focus() {
+        let (mut d, a) = one_window();
+        d.pointer(110 - d.ptr.0, 130 - d.ptr.1, 1);
+        d.act(Act::Workspace(2));
+        assert_eq!(
+            events(&mut d, a),
+            [
+                pointer_at_row_six(7, 1),
+                pointer_at_row_six(7, 0),
+                Event::Focus(false)
+            ]
+        );
+        d.pointer(0, 0, 0);
+        d.close(a);
+        let reused = d.create(1, 100, 50).unwrap();
+        assert_eq!(a, reused);
+        d.act(Act::Workspace(1));
+        assert_eq!(d.focus(), None);
+        d.act(Act::Workspace(2));
+        assert_eq!(d.focus(), Some(reused));
+    }
+
+    #[test]
+    fn gui22_shifted_glyph_wins_over_digit_alias() {
+        let mut d = desk();
+        let a = d.create(1, 100, 60).unwrap();
+        d.keys = Bindings::load(b"key.close=Super+Shift+!\n");
+        events(&mut d, a);
+        for b in [0xe0, 0x5b, 0x2a, 0x02, 0x82] {
+            d.scan(b);
+        }
+        assert_eq!(events(&mut d, a), [Event::Close]);
+        d.keys = Bindings::load(b"key.send_to1=Super+X\n");
+        for b in [0x02, 0x02, 0x82] {
+            d.scan(b);
+        }
+        assert_eq!(
+            events(&mut d, a),
+            [Event::Key {
+                code: 0x21,
+                mods: SUPER | SHIFT
+            }; 2]
+        );
+        d.set_input(Layout::Uk, 100);
+        d.scan(0x04); // UK Shift+3 has no ASCII glyph.
+        assert_eq!(d.focus(), None);
+        d.key(0x33, SUPER);
+        assert_eq!(d.focus(), Some(a));
     }
 
     #[test]
@@ -6193,7 +6393,9 @@ mod tests {
         assert_eq!(layout.buttons, layout.visible + 1);
         let (x, _, w, _) = d.element(layout.buttons).parts();
         let alerts = d.element(layout.buttons + 1).parts().0;
-        assert!(x + w + d.live_warning().len() as i64 * look::CELL <= alerts);
+        let (last, _, width, _) = d.workspace_button(4).parts();
+        assert!(x + w <= d.workspace_button(1).parts().0);
+        assert!(last + width + d.live_warning().len() as i64 * look::CELL <= alerts);
         d.activate(layout.buttons);
         assert_eq!(d.chrome(), Some(Chrome::More));
     }

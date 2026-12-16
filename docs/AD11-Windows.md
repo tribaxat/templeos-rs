@@ -27,6 +27,8 @@ Super+1 through Super+4 switch workspaces. Returning restores the previous focus
 
 The [panel](AD12-Shell.md) lists active tasks in creation order. Alt+Tab filters the same groups in focus order, including minimised groups. While the preview is open its existing input rules apply.
 
+Each workspace shortcut, including a remapped one, acts once per physical press. Holding a move key cannot send a second window after focus passes to it. A matching shortcut for the layout's shifted character takes precedence over a workspace digit alias. For example, a saved Super+Shift+! on US keyboards keeps its action. If neither binding applies, applications receive the normal layout character and repeats.
+
 ## Transient windows (GUI13)
 
 Call 50 on a writable parent handle with kind 3 (`WS_CHILD`), 4 (`WS_MENU`) or 5 (`WS_MODAL`). The SDK spelling is `window_child(parent, kind, [x, y, width, height])`. Argument `a` points to those four little-endian signed 32-bit words. Argument `b` points to the new 64-bit handle. Bad buffers give `E_FAULT`. The usual size and resource limits apply. A minimised parent, a second child or a nested child gives `E_INVAL`. Only the owner can open a child.
