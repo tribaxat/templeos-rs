@@ -19,6 +19,14 @@ A window has an owner (the kernel's process id), an id numbered from 1 in creati
 
 `draw` copies a rectangle of pixels into a content. It returns `E_INVAL` and changes nothing when the rectangle is not wholly inside the content (with checked arithmetic, so huge values cannot wrap) or the pixel count is not exactly its width times its height. This is the malformed-surface rule: a bad draw affects neither its own window nor any other.
 
+## Workspaces (GUI22)
+
+The desk starts on workspace 1. New top-level windows join the active workspace. A transient always belongs to its parent's workspace, including when a hidden parent opens a modal. Window ids, owner limits, queues and pixel storage span all four workspaces. Hidden windows keep their contents and geometry. Their draws update storage without damaging the screen, and they cannot receive pointer or keyboard input.
+
+Super+1 through Super+4 switch workspaces. Returning restores the previous focus by window id if still visible, otherwise the top visible window. Modal input still goes to the child. Super+Shift+1 through Super+Shift+4 move the focused group and leave the source workspace active with its next visible window focused. An empty workspace has no window focus. A move without focus, the current number or a number outside 1 through 4 changes nothing. A change ends pointer grabs, clears the pending double click and repaints the screen.
+
+The [panel](AD12-Shell.md) lists active tasks in creation order. Alt+Tab filters the same groups in focus order, including minimised groups. While the preview is open its existing input rules apply.
+
 ## Transient windows (GUI13)
 
 Call 50 on a writable parent handle with kind 3 (`WS_CHILD`), 4 (`WS_MENU`) or 5 (`WS_MODAL`). The SDK spelling is `window_child(parent, kind, [x, y, width, height])`. Argument `a` points to those four little-endian signed 32-bit words. Argument `b` points to the new 64-bit handle. Bad buffers give `E_FAULT`. The usual size and resource limits apply. A minimised parent, a second child or a nested child gives `E_INVAL`. Only the owner can open a child.
