@@ -63,36 +63,31 @@ struct Project {
     root: Vec<u8>,
     quick: bool,
     field: TextField,
-    pending: Vec<(Vec<u8>, bool)>,
+    scan: edit::Scan,
     hits: edit::Results,
     list: ui::List,
-    partial: bool,
 }
 
 impl Project {
+    fn list_dir(scan: &mut edit::Scan, path: &[u8]) {
+        let mut buf = vec![0; LIST_MAX];
+        let n = dir_list(service(path), &mut buf);
+        if n < 0 {
+            scan.partial = true;
+        } else {
+            scan.children(path, &buf[..n as usize]);
+        }
+    }
+
     // Do one service entry between event polls so Esc can interrupt traversal.
     fn advance(&mut self) {
-        let Some((path, dir)) = self.pending.pop() else {
+        let Some(entry) = self.scan.pop() else {
             return;
         };
+        let path = entry.path();
         let query = self.field.text();
-        if dir {
-            let mut buf = vec![0; LIST_MAX];
-            let n = dir_list(service(&path), &mut buf);
-            if n < 0 {
-                self.partial = true;
-                return;
-            }
-            let start = self.pending.len();
-            for entry in buf[..n as usize].split(|&b| b == 0).filter(|e| e.len() > 1) {
-                if self.pending.len() == 8192 {
-                    self.partial = true;
-                    break;
-                }
-                let child = join(&path, &entry[1..]);
-                self.pending.push((child, entry[0] == b'd'));
-            }
-            self.pending[start..].sort_unstable_by(|a, b| b.cmp(a));
+        if entry.dir {
+            Self::list_dir(&mut self.scan, path);
         } else {
             if self.quick
                 && !query.is_empty()
@@ -102,14 +97,13 @@ impl Project {
             {
                 return;
             }
-            let Ok(mut bytes) = read_file(service(&path), TEXT_MAX) else {
-                self.partial = true;
+            let Ok(mut bytes) = read_file(service(path), TEXT_MAX) else {
+                self.scan.partial = true;
                 return;
             };
             bytes.shrink_to_fit();
-            if !self.hits.add(&path, bytes, (!self.quick).then_some(query)) {
-                self.partial = true;
-                self.pending.clear();
+            if !self.hits.add(path, bytes, (!self.quick).then_some(query)) {
+                self.scan.stop();
             }
         }
     }
@@ -133,7 +127,7 @@ impl Project {
                 })
                 .collect(),
         );
-        let suffix = if self.partial { " (partial)" } else { "" };
+        let suffix = if self.scan.partial { " (partial)" } else { "" };
         let count = self.hits.rows.len();
         let noun = if count == 1 { "result" } else { "results" };
         alloc::format!("{count} {noun}{suffix}   Up/Down select   Enter open   Esc cancel")
@@ -635,10 +629,9 @@ impl App {
             root: join(b"/", root),
             quick,
             field: TextField::new(r, PATTERN_MAX),
-            pending: Vec::new(),
+            scan: edit::Scan::default(),
             hits: edit::Results::default(),
             list: ui::List::new(r, Vec::new()),
-            partial: false,
         });
         self.layout();
         self.say(&[b"Enter search   Esc cancel"]);
@@ -649,6 +642,9 @@ impl App {
             return;
         };
         if code == ESC {
+            if p.scan.active() {
+                return self.say(&[b"Active project search cancelled"]);
+            }
             return self.say(&[b"Project search cancelled"]);
         }
         if matches!(code, ui::K_UP | ui::K_DOWN) {
@@ -664,17 +660,24 @@ impl App {
                     Some(hit),
                 );
             }
-            if p.pending.is_empty() && (p.quick || !p.field.text().is_empty()) {
-                p.pending.push((p.root.clone(), true));
-                p.partial = false;
-                self.say(&[b"Searching...   Esc cancel"]);
+            if !p.scan.active() && (p.quick || !p.field.text().is_empty()) {
+                p.scan = edit::Scan::default();
+                Project::list_dir(&mut p.scan, &p.root);
+                if p.scan.active() {
+                    self.say(&[b"Searching...   Esc cancel"]);
+                } else {
+                    self.say(&[&p.finish()]);
+                }
             }
         } else {
             let old = p.field.text().to_vec();
             let e = p.field.key(code, mods);
             field_clipboard(&mut p.field, e);
             if old != p.field.text() {
-                p.pending.clear();
+                if p.scan.active() {
+                    debug(b"Active project search superseded");
+                }
+                p.scan = edit::Scan::default();
                 p.hits = edit::Results::default();
                 p.list.set_items(Vec::new());
                 self.status = b"Enter search   Esc cancel".to_vec();
@@ -690,11 +693,11 @@ impl App {
         let ctrl = mods & MOD_CTRL != 0;
         let shift = mods & MOD_SHIFT != 0;
         let letter = |c: u8| ctrl && code | 0x20 == u32::from(c);
-        if self.project.is_some() {
-            return self.project_key(code, mods);
-        }
         if letter(b'p') || (shift && letter(b'f')) {
             return self.project_start(letter(b'p'));
+        }
+        if self.project.is_some() {
+            return self.project_key(code, mods);
         }
         if code == ESC && self.bar.take().is_some() {
             self.layout();
@@ -862,9 +865,9 @@ fn main() -> u32 {
             match window_event(h) {
                 Ok(Some(ev)) => break ev,
                 Ok(None) => {
-                    if let Some(p) = app.project.as_mut().filter(|p| !p.pending.is_empty()) {
+                    if let Some(p) = app.project.as_mut().filter(|p| p.scan.active()) {
                         p.advance();
-                        if p.pending.is_empty() {
+                        if !p.scan.active() {
                             let message = p.finish();
                             app.say(&[&message]);
                             continue 'events;

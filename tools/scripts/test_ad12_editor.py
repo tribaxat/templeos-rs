@@ -297,14 +297,21 @@ def judge(log, shot, size):
 
 
 def project(img, display, size):
-    shots = [os.path.join(OUT, f'{size[0]}x{size[1]}-{part}.ppm') for part in ('results', 'rust')]
+    shots = [os.path.join(OUT, f'{size[0]}x{size[1]}-confined-{part}.ppm') for part in ('results', 'rust')]
     for path in shots:
         if os.path.exists(path):
             os.remove(path)
     search = key('ctrl-shift-f') + 'needle\n' + '\x05proc 2: 2 results\n'
     actions = ''.join([
         '\x05proc 2: open /w/a.txt\n',
-        key('ctrl-p'), 'main\n', key('esc'),
+        # Queue the second key in the same PS/2 chord as Return. The root listing
+        # has completed and the queued children must still be cancellable.
+        key('ctrl-p'), 'main', keys('ret-esc', 'ret', 'ctrl-z'),
+        key('ctrl-p'), 'main', keys('ret-x', 'ret'), '\x05proc 2: 0 results\n', key('esc'),
+        # Each mode replaces a selected row. Return in empty quick-open lists
+        # all files, and Return in empty content search must not activate one.
+        search, keys('down', 'ctrl-p', 'ret'), '\x05proc 2: Searching...\n',
+        PAUSE, keys('ctrl-shift-f', 'ret', 'esc'),
         search, keys('down', 'down'), PAUSE, mon('screendump ' + shots[0].replace(os.sep, '/')),
         key('ret'), '\x05proc 2: open /w/src/main.rs line 3 col 9\n', PAUSE,
         mon('screendump ' + shots[1].replace(os.sep, '/')), key('ctrl-s'),
@@ -312,15 +319,21 @@ def project(img, display, size):
         key('ret'), '\x05proc 2: Result changed\n',
         key('ctrl-p'), 'first\n', '\x05proc 2: 1 result\n', key('ret'),
         '\x05proc 2: open /w/first.rs line 1 col 1\n',
+        'x', keys('alt-spc', 'ret'), '\x05proc 1: wide ready\n',
+        key('ctrl-shift-f'), 'absent\n', '\x05proc 2: 0 results (partial)\n', keys('esc', 'ctrl-s'),
         key('ctrl-p'), 'src/main\n', '\x05proc 2: 1 result\n', keys('ret', 'esc'),
         '\x05proc 1: project done\n', mon('quit'),
     ])
     log = run_kernel.run(timeout=150, keys=actions, ready=('project', 1), image=img,
                          boot_profile=b'modern\n', boot_display=display)
-    steps = ['Project search cancelled', '2 results', 'open /w/src/main.rs line 3 col 9',
+    steps = ['Searching...', 'Active project search cancelled', 'proc 2: undo',
+             'Searching...', 'Active project search superseded', '0 results',
+             '2 results   ', 'Searching...', 'Project search cancelled',
+             '2 results   ', 'open /w/src/main.rs line 3 col 9',
              'saved /w/src/main.rs 65536 bytes', '2 results', 'result shifted', 'Result changed, search again: /w/first.rs',
-             'open /w/first.rs line 1 col 1', 'open /w/src/main.rs line 1 col 1',
-             *[f'test\tedit.project.{case}\tpass' for case in ('exit', 'bytes', 'cleanup')]]
+             'open /w/first.rs line 1 col 1', 'wide ready', '0 results (partial)',
+             'saved /w/first.rs 12 bytes', 'open /w/src/main.rs line 1 col 1',
+             *[f'test\tedit.project.{case}\tpass' for case in ('exit', 'bytes', 'draft', 'cleanup')]]
     pos = 0
     for step in steps:
         at = log.find(step, pos)

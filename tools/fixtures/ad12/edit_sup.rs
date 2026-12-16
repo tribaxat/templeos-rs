@@ -123,12 +123,13 @@ fn project() -> u32 {
     if project_create(b"w/src") != 0
         || !put(b"w/src/main.rs", &source)
         || !put(b"w/first.rs", b"// needle\n")
+        || !put(b"Edit/first.rs", b"// needle outside w\n")
     {
         return 1;
     }
     let req = [&2u32.to_le_bytes()[..], b"Edit\0a.txt\0/w\0"].concat();
     let mut out = [0; 4];
-    if launch(&req, 0, &mut out) != 0 {
+    if launch(&req, LAUNCH_CONFINE, &mut out) != 0 {
         return 1;
     }
     close(out[1]);
@@ -139,11 +140,29 @@ fn project() -> u32 {
         return 1;
     }
     debug(b"result shifted");
+    // Trigger the wide scan only after verifying the ordinary, complete results.
+    if shell_take(&mut name) != 4 || project_create(b"w/wide") != 0 {
+        return 1;
+    }
+    let child = |i| alloc::format!("w/wide/item{i}");
+    if !(0..129).all(|i| put(child(i).as_bytes(), b"x")) {
+        return 1;
+    }
+    debug(b"wide ready");
     verdict(b"edit.project.exit", wait(out[0]) == 0);
     verdict(b"edit.project.bytes", get(b"w/src/main.rs") == source);
     verdict(
+        b"edit.project.draft",
+        get(b"w/first.rs") == b"x\n// needle\n",
+    );
+    verdict(
         b"edit.project.cleanup",
-        remove(b"w/src/main.rs") == 0 && remove(b"w/src") == 0 && remove(b"w/first.rs") == 0,
+        (0..129).all(|i| remove(child(i).as_bytes()) == 0)
+            && remove(b"w/wide") == 0
+            && remove(b"Edit/first.rs") == 0
+            && remove(b"w/src/main.rs") == 0
+            && remove(b"w/src") == 0
+            && remove(b"w/first.rs") == 0,
     );
     debug(b"project done");
     loop {
