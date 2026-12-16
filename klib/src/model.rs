@@ -209,6 +209,18 @@ pub mod anthropic {
     /// (443). `Invalid` for a host that is not a DNS name or IPv4 address (labels of 1 to 63
     /// letters, digits and inner hyphens), an empty conversation, or a `max_tokens` of 0.
     pub fn request(req: &Request, host: &str, key: &Credential) -> Result<Vec<u8>, Error> {
+        request_with(req, host, key, false)
+    }
+
+    /// `request`, with `"thinking":{"type":"disabled"}` when `no_thinking`: a model that thinks
+    /// by default spends `max_tokens` on thinking too, so a small bound can end in `max_tokens`
+    /// before any text (#622). Models that refuse to disable thinking answer 400.
+    pub fn request_with(
+        req: &Request,
+        host: &str,
+        key: &Credential,
+        no_thinking: bool,
+    ) -> Result<Vec<u8>, Error> {
         let label = |l: &str| {
             (1..=63).contains(&l.len())
                 && !l.starts_with('-')
@@ -228,6 +240,9 @@ pub mod anthropic {
             ",\"max_tokens\":{},\"stream\":true",
             req.max_tokens
         ));
+        if no_thinking {
+            body.push_str(",\"thinking\":{\"type\":\"disabled\"}");
+        }
         if let Some(s) = req.system {
             body.push_str(",\"system\":");
             quote(&mut body, s);
@@ -996,6 +1011,20 @@ mod tests {
         );
         assert_eq!(got, want);
         assert!(json::parse(body.as_bytes()).is_some());
+        let off = String::from_utf8(
+            anthropic::request_with(&req, "api.anthropic.com", &key, true).unwrap(),
+        )
+        .unwrap();
+        let body_off = body.replacen(
+            "\"stream\":true,",
+            "\"stream\":true,\"thinking\":{\"type\":\"disabled\"},",
+            1,
+        );
+        assert!(off.ends_with(&format!(
+            "content-length: {}\r\nconnection: close\r\n\r\n{body_off}",
+            body_off.len()
+        )));
+        assert!(json::parse(body_off.as_bytes()).is_some());
         let none = Request {
             messages: &[],
             ..req

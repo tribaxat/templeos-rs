@@ -181,7 +181,7 @@ def direct_script(req):
     step = sum(1 for m in msgs if m['role'] == 'assistant')
     retry = RETRY in msgs[-1]['content']
     note = (f'{task} {step} a{step} tick{int(any("tick 0" in m["content"] for m in msgs))} mt{req["max_tokens"]}'
-            + (' retry' if retry else ''))
+            + (' retry' if retry else '') + (' nothink' if req.get('thinking') == {'type': 'disabled'} else ''))
     # shortcut: model_server's agent mode always sends STREAM_HEAD, START, the text and END;
     # requests come one at a time, so those are swapped per reply. Upgrade if two ever overlap.
     model_server.STREAM_HEAD, model_server.START = SERVER_PARTS
@@ -245,12 +245,14 @@ def judge_direct(log, lines, served, served2, rogue_served, ports):
     # The Good session's name moved to the second server between its two exchanges; the max_tokens
     # each request carried: 4096 by default, 64 by `tokens 64`, and 4096 again for `tokens 9999`.
     for need in ('served Direct good. 0 a0 tick0 mt4096', 'served Direct stale. 0',
-                 'served Direct refusal. 0 a0 tick0 mt64', 'served Direct truncated. 0 a0 tick0 mt4096',
+                 'served Direct refusal. 0 a0 tick0 mt64 nothink','served Direct truncated. 0 a0 tick0 mt4096',
                  'served Direct refused. 0', 'dropped Direct drop. 0', 'cancelled Direct cancel. 0',
                  'served Direct cancel. 0 a0 tick0 mt4096 retry'):
         if not any(n.startswith(need) for n in notes):
             bad.append(f'server: missing {need!r} in {notes}')
-    if [n for m, n in served2 if m == 'agent'] != ['served Direct good. 1 a1 tick0 mt4096']:
+    if [n for n in notes if n.endswith('nothink')] != ['served Direct refusal. 0 a0 tick0 mt64 nothink']:
+        bad.append(f'server: thinking was disabled outside the Refusal session: {notes}')
+    if [n for m, n in served2 if m == 'agent'] !=['served Direct good. 1 a1 tick0 mt4096']:
         bad.append(f'second server: want only Good\'s second exchange, got {served2}')
     if any(n.startswith('served Direct good. 1') for n in notes):
         bad.append('server: the second exchange used the stale address')
@@ -367,7 +369,7 @@ def live(base, key_file, model):
     a15, agent = direct_build(None)
     before = set(os.listdir(os.path.join(ROOT, run_kernel.RUNS)))
     try:
-        a15.install(base, f'model dns 443 api.anthropic.com {model}\ntokens 256\n', key=key)
+        a15.install(base, f'model dns 443 api.anthropic.com {model}\ntokens 256\nthinking off\n', key=key)
         log = direct_boot(a15, f'{agent} live {model}', base)
     finally:
         left = scrub(key, before)

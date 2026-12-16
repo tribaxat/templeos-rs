@@ -9,10 +9,10 @@
 //! cases are good (text and a tool call; the name moves to the second good port between the two
 //! exchanges), wrong (a certificate for another name), stale (a first address that never answers
 //! the handshake, then one with an untrusted certificate, then the good one), refusal (with
-//! `tokens 64`), truncated (`max_tokens` after a whole tool call, with `tokens 9999`), refused (a
+//! `tokens 64` and `thinking off`), truncated (`max_tokens` after a whole tool call, with `tokens 9999`), refused (a
 //! 404 for the model), drop (a cut stream), cancel (a stalled stream cancelled, then `retry`) and
 //! timeout (a silent service). `live` runs one turn against api.anthropic.com resolved by guest
-//! DNS, with `tokens 256`.
+//! DNS, with `tokens 256` and `thinking off`.
 #![no_std]
 #![no_main]
 extern crate alloc;
@@ -146,7 +146,7 @@ fn main() -> u32 {
             hosts(&format!("tls.test 10.0.2.2:{deaf} 10.0.2.2:{rogue} 10.0.2.2:{good}"));
             task("Stale", "Direct stale.");
             hosts(&format!("tls.test 10.0.2.2:{good}"));
-            cfg("tls.test", "tokens 64\n");
+            cfg("tls.test", "tokens 64\nthinking off\n");
             task("Refusal", "Direct refusal.");
             cfg("tls.test", "tokens 9999\n");
             task("Truncated", "Direct truncated.");
@@ -167,7 +167,7 @@ fn main() -> u32 {
             task("Timeout", "Direct timeout.");
         }
         [b"live", model] => {
-            let line = format!("model dns 443 api.anthropic.com {}\ntokens 256\n", txt(model));
+            let line = format!("model dns 443 api.anthropic.com {}\ntokens 256\nthinking off\n", txt(model));
             if !put(b"Agent.CFG", line.as_bytes()) {
                 return 1;
             }

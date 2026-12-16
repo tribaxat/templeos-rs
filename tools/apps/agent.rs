@@ -572,6 +572,8 @@ struct ModelCfg {
     name: String,
     /// The request's `max_tokens`: `TOKENS_MAX` unless a `tokens` line lowers it.
     tokens: u32,
+    /// A `thinking off` line: the request disables thinking.
+    no_thinking: bool,
 }
 
 /// `max_tokens` of a request; an `Agent.CFG` line `tokens <n>` can only lower it (#622's
@@ -730,7 +732,7 @@ fn converse(
         .map(|(user, t)| Message { role: if *user { Role::User } else { Role::Assistant }, text: t })
         .collect();
     let req = Request { model: &cfg.name, system: Some(agent::SYSTEM), messages: &msgs, max_tokens: cfg.tokens };
-    let mut bytes = anthropic::request(&req, &cfg.host, key)?;
+    let mut bytes = anthropic::request_with(&req, &cfg.host, key, cfg.no_thinking)?;
     let deadline = now().saturating_add(secs);
     let sent = verified(cfg, tls_cfg, deadline, input)
         .and_then(|mut c| c.write(&bytes).map(|()| c).map_err(|e| fail(e, false)));
@@ -814,6 +816,7 @@ fn config() -> Config {
     let mut model = Err(String::from("no model line in Agent.CFG"));
     let mut build = None;
     let mut tokens = TOKENS_MAX;
+    let mut no_thinking = false;
     let mut profiles = String::new();
     for l in cfg.lines() {
         let w: Vec<&str> = l.split_whitespace().collect();
@@ -826,7 +829,7 @@ fn config() -> Config {
                 let addr = if *a == "dns" { Some(None) } else { ip(a).map(Some) };
                 model = match (addr, port.parse()) {
                     (Some(ip), Ok(port)) => {
-                        Ok(ModelCfg { ip, port, host: (*host).into(), name: (*name).into(), tokens: TOKENS_MAX })
+                        Ok(ModelCfg { ip, port, host: (*host).into(), name: (*name).into(), tokens: TOKENS_MAX, no_thinking: false })
                     }
                     _ => Err(String::from("bad model line in Agent.CFG")),
                 }
@@ -834,11 +837,13 @@ fn config() -> Config {
             ["build", rest @ ..] if rest.len() == 9 => build = Some(rest.iter().map(|s| String::from(*s)).collect()),
             ["limits", e, s] => limits = agent::limits([e, s], limits),
             ["tokens", n] => tokens = n.parse().ok().filter(|&n| n > 0).map_or(tokens, |n: u32| n.min(tokens)),
+            ["thinking", "off"] => no_thinking = true,
             _ => {}
         }
     }
     if let Ok(m) = &mut model {
         m.tokens = tokens;
+        m.no_thinking = no_thinking;
     }
     (model, build, limits, agent::version(profiles.as_bytes()))
 }
