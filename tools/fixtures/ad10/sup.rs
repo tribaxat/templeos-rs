@@ -416,14 +416,27 @@ fn main() -> u32 {
         return 0;
     }
     if a.first() == Some(&b"budget".as_slice()) {
+        // DirNew writes the terminator (slot 10) even after reusing a
+        // deleted slot. Slot 3 needs another block, slot 8 shares it.
+        if files_write(&[(b"Grow/b", &[8; 77 * 512])]) != E_IO
+            || get(b"Grow/b").as_deref() != Some(b"probe")
+        {
+            debug(b"ad10 two directory blocks failed");
+            return 1;
+        }
         // One directory and one bitmap block leave exactly 77 data slots.
-        if files_write(&[(b"Grow/b", &[8; 77 * 512])]) == 1
-            && get(b"Grow/b").as_deref() == Some(&[8; 77 * 512])
-            && files_write(&[(b"Grow/b", &[9; 78 * 512])]) == E_IO
-            && get(b"Grow/b").as_deref() == Some(&[8; 77 * 512])
+        if files_write(&[(b"Grow/g", &[8; 77 * 512])]) != 1
+            || get(b"Grow/g").as_deref() != Some(&[8; 77 * 512])
+        {
+            debug(b"ad10 exact fit failed");
+            return 1;
+        }
+        debug(b"ad10 exact fit ok");
+        if files_write(&[(b"Grow/g", &[9; 78 * 512])]) == E_IO
+            && get(b"Grow/g").as_deref() == Some(&[8; 77 * 512])
             && get(b"Grow/a").as_deref() == Some(b"adjacent")
-            && files_write(&[(b"Grow/b", b"next")]) == 1
-            && get(b"Grow/b").as_deref() == Some(b"next")
+            && files_write(&[(b"Grow/g", b"next")]) == 1
+            && get(b"Grow/g").as_deref() == Some(b"next")
         {
             debug(b"ad10 budget ok");
         }
