@@ -125,9 +125,12 @@ pub fn draft_topic(line: &[u8]) -> Vec<u8> {
         && let Some(word) = stages.first().and_then(|s| s.words.first())
     {
         for part in &word.parts {
-            let Part::Lit { bytes, .. } = part else {
+            let Part::Lit { bytes, quoted } = part else {
                 return Vec::new();
             };
+            if !quoted && bytes.iter().any(|b| matches!(b, b'*' | b'?')) {
+                return Vec::new();
+            }
             topic.extend_from_slice(bytes);
         }
     }
@@ -234,6 +237,15 @@ fn offline_help() {
 
 #[test]
 fn contextual_help() {
+    for line in [b"*".as_slice(), b"X=1 c?t", b"'ca'*", b"echo?"] {
+        let topic = draft_topic(line);
+        assert!(help_with_keys(&topic, |_, _| -1).starts_with(b"Offline help"));
+    }
+    for line in [b"'*?'".as_slice(), b"\"*?\"", br"\*\?"] {
+        assert_eq!(draft_topic(line), b"*?");
+    }
+    assert_eq!(draft_topic(b"X=1 cat hello.txt"), b"cat");
+    assert_eq!(draft_topic(b"cat *.txt"), b"cat");
     for line in [
         b"X=1 echo hello".as_slice(),
         b"'echo' hello",

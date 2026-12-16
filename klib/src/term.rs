@@ -360,6 +360,20 @@ impl Term {
         }
     }
 
+    /// A deferred lookup follows the last output line and precedes the idle prompt.
+    pub fn prompt(&mut self, cwd: &[u8], help: Option<&[u8]>) {
+        if self.open {
+            self.push(b"\n", false);
+        }
+        if let Some(text) = help {
+            self.push(b"[Help]\n", false);
+            self.push(text, false);
+            self.scroll(usize::MAX, false);
+        }
+        self.push(cwd, false);
+        self.push(b" $ ", false);
+    }
+
     /// Display literal text for shared views, local echoes and diagnostics.
     pub fn push(&mut self, data: &[u8], err: bool) {
         for &b in data {

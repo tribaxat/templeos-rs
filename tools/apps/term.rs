@@ -500,10 +500,11 @@ impl Pane {
         let mut changed = false;
         let mut buf = [0u8; CHUNK];
         for _ in 0..READS {
+            let stdout = sh.from.filter(|_| !sh.pending.prompt_queued());
             let order = if self.errs_first {
-                [sh.errs, sh.from]
+                [sh.errs, stdout]
             } else {
-                [sh.from, sh.errs]
+                [stdout, sh.errs]
             };
             self.errs_first = !self.errs_first;
             let hs: Vec<u64> = order
@@ -542,6 +543,7 @@ impl Pane {
             }
             if sh.pending.consume(m, err) {
                 if !err
+                    && !sh.pending.prompt_queued()
                     && self.log
                     && let Some(result) = sh.pending.result
                 {
@@ -554,6 +556,11 @@ impl Pane {
                     );
                 }
                 self.term.finish_stream(err);
+                // Give the matching marker a chance to release the prompt before
+                // reading a later command's stderr or clear.
+                if sh.pending.prompt_queued() {
+                    break;
+                }
                 continue;
             }
             if sh.pending.styled(err) {
@@ -562,12 +569,9 @@ impl Pane {
                 self.term.push(m, err);
             }
         }
-        if let Some((topic, cwd)) = sh.pending.take_help(&sh.clear) {
-            self.term.push(b"[Help]\n", false);
-            self.term.push(&shell::help_with_keys(&topic, settings_get), false);
-            self.term.scroll(usize::MAX, false);
-            self.term.push(cwd, false);
-            self.term.push(b" $ ", false);
+        if let Some((topic, cwd)) = sh.pending.take_prompt(&sh.clear, sh.errs.is_some()) {
+            let help = topic.map(|q| shell::help_with_keys(&q, settings_get));
+            self.term.prompt(cwd, help.as_deref());
             changed = true;
         }
         while !sh.out.is_empty() && wait_poll(&[sh.to]) == 0 {
@@ -594,7 +598,7 @@ impl Pane {
     fn waits(&self) -> Vec<u64> {
         let mut hs = Vec::new();
         if let Some(sh) = &self.shell {
-            hs.extend(sh.clear.readable(sh.from));
+            hs.extend(sh.clear.readable(sh.from.filter(|_| !sh.pending.prompt_queued())));
             hs.extend(sh.clear.readable(sh.errs));
             if !sh.out.is_empty() {
                 hs.push(sh.to);

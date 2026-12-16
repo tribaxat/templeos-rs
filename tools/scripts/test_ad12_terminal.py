@@ -480,7 +480,7 @@ def check_help(source):
 def help_status(log):
     """Only the result between this command and its contextual lookup counts."""
     _, start, tail = log.partition('proc 2: term out /t/src $ nosuch\n')
-    result, end, _ = tail.partition('proc 2: term out /t/src $ [Help]\n')
+    result, end, _ = tail.partition('proc 2: term out [Help]\n')
     return bool(start and end and re.findall(r'^proc 2: term status (\d+) duration Some\(\d+\)$',
                                              result, re.M) == ['127']
                 and 'term err shell: nosuch: command not found. Try help or Tab for installed names.' in result)
