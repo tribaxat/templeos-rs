@@ -30,6 +30,8 @@ The agent uses calls the modern profile already has: `app_launch` with AD16's co
 
 On the desktop the agent panel starts it (below); any other launcher starts `Agent` with the project as its argument and relays the user's lines.
 
+For Responses, an interrupted result exchange leaves the assistant call and the rendered tool result in the work record. Retry and resume resend the same native pair, followed by the user instructions in order. The agent takes the boundary from the stored result, so lines inside tool output cannot change where the instruction begins. This also applies after a reboot.
+
 ## The desktop panel
 
 Issue [#60](https://github.com/AMisljenovic/templeos-rs/issues/60), decision I87. `tools/apps/agentpanel.rs`, installed as `AgentPanel`, is a window of the desktop's own, not a tool. The `Agent` button of the panel (AD12) queues its launch when it is installed, and shows AD12's placeholder (`not installed`) otherwise; the session supervisor starts it with streams, also when the launcher asks for `Agent`, and never a second one while it runs. The panel's first typed line is the project; it then runs `Agent <project>` unconfined as its child and sends it every later line.

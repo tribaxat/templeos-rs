@@ -218,7 +218,7 @@ pub mod openai {
         req: &Request,
         host: &str,
         key: &Credential,
-        result: Option<(&Call, &str)>,
+        result: Option<(&Call, &str, Option<&str>)>,
         tools: bool,
     ) -> Result<Vec<u8>, Error> {
         if host != HOST && !(host == "tls.test" && req.model == "openai-fixture") {
@@ -257,7 +257,7 @@ pub mod openai {
             quote(&mut body, m.text);
             body.push('}');
         }
-        if let Some((c, output)) = result {
+        if let Some((c, output, instruction)) = result {
             body.push_str(r#",{"type":"function_call","name":"workspace","call_id":"#);
             quote(&mut body, &c.id);
             body.push_str(",\"arguments\":");
@@ -270,6 +270,11 @@ pub mod openai {
             body.push_str(",\"output\":");
             quote(&mut body, output);
             body.push('}');
+            if let Some(text) = instruction {
+                body.push_str(r#",{"role":"user","content":"#);
+                quote(&mut body, text);
+                body.push('}');
+            }
         }
         body.push_str("]}");
         let mut out =
@@ -329,7 +334,30 @@ pub mod openai {
         if ok { Ok(()) } else { Err(BAD) }
     }
     fn number(v: &Value, k: &str, n: u32) -> Result<(), Error> {
-        require(v.get(k) == Some(&Value::Num(Some(n))))
+        require(v.get(k).and_then(Value::unsigned) == Some(n))
+    }
+
+    // Function items may omit status independently in each snapshot. Message status
+    // remains mandatory. No supplied status may contradict its phase.
+    fn item_status(item: &Value, expected: &str) -> bool {
+        match item.get("status") {
+            Some(status) => status.str() == Some(expected),
+            None => field(item, "type") == Ok("function_call"),
+        }
+    }
+
+    fn same_item(a: &Value, b: &Value) -> bool {
+        if field(a, "type") != Ok("function_call") {
+            return a == b;
+        }
+        let (Value::Obj(left), Value::Obj(right)) = (a, b) else {
+            return false;
+        };
+        item_status(b, "completed")
+            && left
+                .iter()
+                .filter(|(k, _)| k != "status")
+                .eq(right.iter().filter(|(k, _)| k != "status"))
     }
     fn append(s: &mut String, d: &str) -> Result<(), Error> {
         if d.len() > MAX - s.len() {
@@ -350,7 +378,7 @@ pub mod openai {
             let kind = field(&v, "type")?;
             require(!self.completed && self.seq < 65536)?;
             // The reference examples start at 1. A zero-based stream is also valid.
-            if self.seq == 0 && v.get("sequence_number") == Some(&Value::Num(Some(1))) {
+            if self.seq == 0 && v.get("sequence_number").and_then(Value::unsigned) == Some(1) {
                 self.first = 1;
             }
             number(&v, "sequence_number", self.seq + self.first)?;
@@ -400,7 +428,8 @@ pub mod openai {
                     require(
                         self.phase == Idle
                             && field(r, "status")? == "completed"
-                            && *output == self.items
+                            && output.len() == self.items.len()
+                            && self.items.iter().zip(output).all(|(a, b)| same_item(a, b))
                             && (self.call.is_some() || !self.text.trim().is_empty()),
                     )?;
                     self.completed = true;
@@ -422,7 +451,7 @@ pub mod openai {
                         .iter()
                         .all(|old| field(old, "id") != Ok(&self.item)),
                 )?;
-                require(field(i, "status")? == "in_progress")?;
+                require(item_status(i, "in_progress"))?;
                 match field(i, "type")? {
                     "function_call" => {
                         require(
@@ -448,7 +477,7 @@ pub mod openai {
                     return Err(BAD);
                 };
                 let (_, i) = fields.drain(..).find(|(k, _)| k == "item").ok_or(BAD)?;
-                require(field(&i, "id")? == self.item && field(&i, "status")? == "completed")?;
+                require(field(&i, "id")? == self.item && item_status(&i, "completed"))?;
                 match self.phase {
                     ArgsDone => {
                         require(
@@ -656,6 +685,7 @@ pub mod anthropic {
         failed: Option<Error>,
         responses: Option<openai::Stream>,
         retry_after: Option<u32>,
+        trailer_bytes: usize,
     }
 
     impl Response {
@@ -723,7 +753,9 @@ pub mod anthropic {
                 return Ok(());
             }
             if self.responses.is_some() && self.body == Some(Body::Close) && self.status == 200 {
-                return self.body_end();
+                let result = self.body_end();
+                self.failed = result.as_ref().err().cloned();
+                return result;
             }
             let e = match self.body {
                 Some(Body::Close) if self.status != 200 => self.refused(),
@@ -751,6 +783,14 @@ pub mod anthropic {
                 return Err(Error::TooLarge);
             }
             let head = core::mem::take(&mut self.buf);
+            let strict = self.responses.is_some();
+            if strict
+                && head[..end + 2]
+                    .windows(2)
+                    .any(|w| (w[0] == b'\r') != (w[1] == b'\n'))
+            {
+                return Err(Error::Protocol("header crlf"));
+            }
             let mut lines = head[..end]
                 .split(|&c| c == b'\n')
                 .map(|l| l.strip_suffix(b"\r").unwrap_or(l));
@@ -776,22 +816,36 @@ pub mod anthropic {
                     .position(|&c| c == b':')
                     .ok_or(Error::Protocol("header"))?;
                 let (name, value) = (&line[..colon], trim(&line[colon + 1..]));
+                if strict && !valid_field(line) {
+                    return Err(Error::Protocol("header field"));
+                }
                 if name.eq_ignore_ascii_case(b"retry-after") {
                     self.retry_after = decimal(value).and_then(|n| u32::try_from(n).ok());
                 } else if name.eq_ignore_ascii_case(b"transfer-encoding") {
-                    if !value.eq_ignore_ascii_case(b"chunked") {
+                    if !value.eq_ignore_ascii_case(b"chunked") || (strict && body != Body::Close) {
                         return Err(Error::Protocol("transfer-encoding"));
                     }
                     body = Body::Chunked(Chunk::Size);
                 } else if name.eq_ignore_ascii_case(b"content-length") {
                     let n = decimal(value).ok_or(Error::Protocol("content-length"))?;
-                    if length.is_some_and(|l| l != n) {
+                    if length.is_some_and(|l| strict || l != n) {
                         return Err(Error::Protocol("content-length"));
                     }
                     length = Some(n);
                 } else if name.eq_ignore_ascii_case(b"content-type") {
-                    stream =
-                        value.len() >= 17 && value[..17].eq_ignore_ascii_case(b"text/event-stream");
+                    if strict && self.status == 200 {
+                        let (mime, params) = split_params(value);
+                        if stream
+                            || !trim(mime).eq_ignore_ascii_case(b"text/event-stream")
+                            || !parameters(params, true)
+                        {
+                            return Err(Error::Protocol("content-type"));
+                        }
+                        stream = true;
+                    } else {
+                        stream = value.len() >= 17
+                            && value[..17].eq_ignore_ascii_case(b"text/event-stream");
+                    }
                 }
             }
             if self.responses.is_some() && body != Body::Close && length.is_some() {
@@ -847,6 +901,9 @@ pub mod anthropic {
                         push(&mut self.chunk, &data[..i], 1024)?;
                         data = &data[i + 1..];
                         let line = core::mem::take(&mut self.chunk);
+                        if self.responses.is_some() && !line.ends_with(b"\r") {
+                            return Err(Error::Protocol("chunk crlf"));
+                        }
                         let line = line.strip_suffix(b"\r").unwrap_or(&line);
                         match state {
                             Chunk::DataEnd if line.is_empty() => {
@@ -854,7 +911,14 @@ pub mod anthropic {
                             }
                             Chunk::DataEnd => return Err(Error::Protocol("chunk end")),
                             Chunk::Size => {
-                                let size = line.split(|&c| c == b';').next().unwrap_or(b"");
+                                let (size, params) = split_params(line);
+                                if self.responses.is_some()
+                                    && (size.first().is_none_or(|c| !c.is_ascii_hexdigit())
+                                        || (params.is_empty() && size != trim(size))
+                                        || !parameters(params, false))
+                                {
+                                    return Err(Error::Protocol("chunk size"));
+                                }
                                 let n = hex(trim(size)).ok_or(Error::Protocol("chunk size"))?;
                                 self.body = Some(Body::Chunked(if n == 0 {
                                     Chunk::Trailer
@@ -865,6 +929,24 @@ pub mod anthropic {
                             Chunk::Trailer if line.is_empty() => {
                                 self.body = Some(Body::Length(0));
                                 self.body_end()?;
+                            }
+                            Chunk::Trailer if self.responses.is_some() => {
+                                self.trailer_bytes += line.len() + 2;
+                                let name = line.split(|&b| b == b':').next().unwrap_or_default();
+                                if self.trailer_bytes > HEAD_MAX
+                                    || !valid_field(line)
+                                    || [
+                                        b"content-length".as_slice(),
+                                        b"transfer-encoding",
+                                        b"content-type",
+                                        b"host",
+                                        b"trailer",
+                                    ]
+                                    .iter()
+                                    .any(|k| name.eq_ignore_ascii_case(k))
+                                {
+                                    return Err(Error::Protocol("trailer"));
+                                }
                             }
                             Chunk::Trailer => {}
                             Chunk::Data(_) => unreachable!(),
@@ -1022,6 +1104,81 @@ pub mod anthropic {
         hay.windows(needle.len()).position(|w| w == needle)
     }
 
+    fn token(c: u8) -> bool {
+        c.is_ascii_alphanumeric() || b"!#$%&'*+-.^_~\x60|".contains(&c)
+    }
+
+    fn field_byte(c: u8) -> bool {
+        c == b'\t' || (c >= b' ' && c != 127)
+    }
+
+    fn valid_field(line: &[u8]) -> bool {
+        let Some(i) = line.iter().position(|&b| b == b':') else {
+            return false;
+        };
+        i != 0
+            && line[..i].iter().copied().all(token)
+            && line[i + 1..].iter().copied().all(field_byte)
+    }
+
+    fn split_params(line: &[u8]) -> (&[u8], &[u8]) {
+        line.split_at(line.iter().position(|&b| b == b';').unwrap_or(line.len()))
+    }
+
+    // Media parameters require a value. Chunk extensions also allow a bare token.
+    // Quoted strings can contain semicolons and escaped characters.
+    fn parameters(mut rest: &[u8], media: bool) -> bool {
+        while !rest.is_empty() {
+            let Some(next) = rest.strip_prefix(b";") else {
+                return false;
+            };
+            rest = trim(next);
+            let n = rest.iter().take_while(|&&b| token(b)).count();
+            if n == 0 {
+                return false;
+            }
+            rest = trim(&rest[n..]);
+            let Some(value) = rest.strip_prefix(b"=") else {
+                if media {
+                    return false;
+                }
+                continue;
+            };
+            rest = trim(value);
+            if let Some(mut quoted) = rest.strip_prefix(b"\"") {
+                loop {
+                    let Some((&b, tail)) = quoted.split_first() else {
+                        return false;
+                    };
+                    if b == b'"' {
+                        rest = trim(tail);
+                        break;
+                    }
+                    if !field_byte(b) {
+                        return false;
+                    }
+                    quoted = tail;
+                    if b == b'\\' {
+                        let Some((&escaped, tail)) = quoted.split_first() else {
+                            return false;
+                        };
+                        if !field_byte(escaped) {
+                            return false;
+                        }
+                        quoted = tail;
+                    }
+                }
+            } else {
+                let n = rest.iter().take_while(|&&b| token(b)).count();
+                if n == 0 {
+                    return false;
+                }
+                rest = trim(&rest[n..]);
+            }
+        }
+        true
+    }
+
     fn trim(v: &[u8]) -> &[u8] {
         let s = v
             .iter()
@@ -1077,7 +1234,7 @@ pub fn quote(out: &mut String, s: &str) {
 }
 
 /// A bounded JSON reader (RFC 8259) for the events and error bodies: strings are kept, numbers
-/// retain their unsigned value where representable.
+/// retain their spelling so different non-integer values cannot compare equal.
 pub mod json {
     use super::{DEPTH_MAX, VALUES_MAX};
     use alloc::string::String;
@@ -1087,13 +1244,19 @@ pub mod json {
     pub enum Value {
         Null,
         Bool(bool),
-        Num(Option<u32>),
+        Num(String),
         Str(String),
         Arr(Vec<Value>),
         Obj(Vec<(String, Value)>),
     }
 
     impl Value {
+        pub(super) fn unsigned(&self) -> Option<u32> {
+            match self {
+                Self::Num(s) => s.parse().ok(),
+                _ => None,
+            }
+        }
         /// The member `k` of an object; the first, if it repeats.
         pub fn get(&self, k: &str) -> Option<&Value> {
             match self {
@@ -1173,14 +1336,19 @@ pub mod json {
                     loop {
                         self.ws();
                         let k = self.string()?;
-                        if self.unique && m.iter().any(|(name, _)| name == &k) {
-                            return None;
-                        }
                         self.ws();
                         self.eat(b':')?;
                         m.push((k, self.value(depth + 1)?));
                         self.ws();
                         if self.eat(b'}').is_some() {
+                            // Canonicalize only strict Responses objects. The Messages
+                            // reader deliberately keeps the first occurrence of a key.
+                            if self.unique {
+                                m.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+                                if m.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+                                    return None;
+                                }
+                            }
                             return Some(Value::Obj(m));
                         }
                         self.eat(b',')?;
@@ -1237,10 +1405,7 @@ pub mod json {
                 }
             }
             Some(Value::Num(
-                core::str::from_utf8(&self.s[start..self.i])
-                    .ok()?
-                    .parse()
-                    .ok(),
+                core::str::from_utf8(&self.s[start..self.i]).ok()?.into(),
             ))
         }
 
@@ -1345,7 +1510,7 @@ mod tests {
         let body = json::unique(body.as_bytes()).unwrap();
         assert_eq!(
             body.get("max_output_tokens"),
-            Some(&json::Value::Num(Some(256)))
+            Some(&json::Value::Num("256".into()))
         );
         assert!(body.get("tools").is_none());
         let mut r = Response::responses();
@@ -1391,6 +1556,71 @@ mod tests {
             assert_eq!(r.next().is_some(), complete);
         };
         check(&good, true);
+        let omitted = good
+            .replace(r#","status":"in_progress"}"#, "}")
+            .replace(r#","status":"completed"}"#, "}");
+        check(&omitted, true);
+        check(
+            &good.replacen(r#""status":"in_progress"}"#, r#""status":"completed"}"#, 1),
+            false,
+        );
+        let reordered = item.replace(
+            r#""id":"fc","type":"function_call""#,
+            r#""type":"function_call","id":"fc""#,
+        );
+        check(
+            &good.replace(&events[6], &events[6].replace(item, &reordered)),
+            true,
+        );
+        check(
+            &good.replace(&events[6], &events[6].replace("list", "lost")),
+            false,
+        );
+        assert_ne!(json::unique(b"[1,2]"), json::unique(b"[2,1]"));
+        assert_ne!(json::unique(b"[-1]"), json::unique(b"[-2]"));
+
+        let close = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n";
+        let mut eof = Response::responses();
+        eof.feed(close.as_bytes()).unwrap();
+        let (prefix, tail) = good.split_at(good.len() - 1);
+        eof.feed(prefix.as_bytes()).unwrap();
+        assert_eq!(eof.finish(), Err(Error::Disconnected));
+        assert_eq!(eof.feed(tail.as_bytes()), Err(Error::Disconnected));
+        assert_eq!(eof.finish(), Err(Error::Disconnected));
+        assert_eq!(eof.status(), 200);
+        assert!(!eof.done() && eof.call().is_none() && eof.next().is_none());
+
+        let chunked = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{good}\r\n0\r\nX-End: ok\r\n\r\n",
+            good.len()
+        );
+        let mut valid = Response::responses();
+        for b in chunked.bytes() {
+            valid.feed(&[b]).unwrap()
+        }
+        assert!(valid.call().is_some());
+        for malformed in [
+            chunked.replace("event-stream;", "event-streamx;"),
+            chunked.replace("charset=utf-8", "invalid"),
+            chunked.replace("\r\n\r\n", "\r\n\n"),
+            chunked.replace("\r\ndata:", "\ndata:"),
+            chunked.replace("\r\n0\r\n", "\n0\r\n"),
+            chunked.replace("\r\n0\r\n", "\r\n0\n"),
+            chunked.replace("\r\n0\r\n", "\r\n0;=bad\r\n"),
+            chunked.replace("X-End: ok", "no colon"),
+            chunked.replace("X-End: ok", "bad name: value"),
+            chunked.replace("X-End: ok", "X-End: \0"),
+            chunked.replace("X-End: ok", "Content-Length: 0"),
+            chunked.replace("ok\r\n", "ok\n"),
+        ] {
+            let mut r = Response::responses();
+            assert!(
+                r.feed(malformed.as_bytes())
+                    .and_then(|()| r.finish())
+                    .is_err()
+            );
+            assert!(!r.done() && r.call().is_none() && r.next().is_none());
+        }
         let mut cut = Response::responses();
         let wire = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{good}",

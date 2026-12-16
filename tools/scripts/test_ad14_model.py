@@ -338,12 +338,14 @@ def direct(base):
     return judge_direct(log, lines, srv.log, srv2.log, rogue.log, ports)
 
 
-def responses_stream(command=None, text=None):
+def responses_stream(command=None, text=None, *, documented=False):
     """Real item and part snapshots, with arguments split inside a JSON string."""
     response = dict(id='resp_1', status='in_progress', output=[])
     events = []
 
     def emit(kind, **fields):
+        if documented and 'output_index' in fields:
+            fields['response_id'] = response['id']
         events.append(model_server.sse(dict(type='response.' + kind, sequence_number=len(events), **fields)))
 
     emit('created', response=response)
@@ -366,14 +368,19 @@ def responses_stream(command=None, text=None):
         index = len(response['output'])
         item = dict(type='function_call', id='fc_1', name='workspace', call_id='call_1',
                     status='in_progress', arguments='')
+        if documented:
+            # OpenAI's function-calling guide, Streaming: both item events omit status.
+            del item['status']
         emit('output_item.added', output_index=index, item=item)
         args = json.dumps({'command': command})
         for delta in (args[:-4], args[-4:]):
             emit('function_call_arguments.delta', output_index=index, item_id='fc_1', delta=delta)
         emit('function_call_arguments.done', output_index=index, item_id='fc_1', arguments=args, name='workspace')
-        item.update(status='completed', arguments=args)
+        item['arguments'] = args
+        if not documented:
+            item['status'] = 'completed'
         emit('output_item.done', output_index=index, item=item)
-        response['output'].append(item)
+        response['output'].append(dict(reversed(item.items())) if documented else item)
     response['status'] = 'completed'
     emit('completed', response=response)
     return events
@@ -408,19 +415,41 @@ class ResponsesServer(model_server.Server):
             if name == 'Rate':
                 conn.sendall(b'HTTP/1.1 429 Too Many Requests\r\nRetry-After: 56\r\nContent-Length: 0\r\n\r\n')
                 return name
-            if name in ('Round', 'Replay') and len(history) > 1:
+            if name == 'Recover' and len(history) > 3:
+                if len(history) != 4 or 'discard me' in str(history):
+                    return 'bad recovery history'
+                pair = history[1:3]
+                if pair != self.saved_pair or history[3].get('role') != 'user':
+                    return 'lost call association'
+                instruction = history[3]['content']
+                if instruction.startswith('Retry the last request') and 'Resume from' not in instruction:
+                    name = 'CutRetry'
+                elif instruction.startswith('Retry the last request') and '\n\nResume from' in instruction:
+                    name = 'Resumed'
+                else:
+                    return 'bad instruction order'
+            if name in ('Round', 'Replay', 'Recover') and len(history) > 1:
                 call, result = history[-2:]
                 if (call['type'] != 'function_call' or call['name'] != 'workspace'
                         or json.loads(call['arguments']) != {'command': 'list'}
                         or result['type'] != 'function_call_output' or result['call_id'] != call['call_id']
                         or result['call_id'] != 'call_1' or not result['output'].startswith('@result 1 list\nstatus success')):
                     return 'bad result'
+                if name == 'Recover':
+                    if len(history) != 3:
+                        return 'bad recovery history'
+                    self.saved_pair = [call, result]
+                    return 'DropResult'  # no response bytes
                 name += 'Result'
             if name == 'Cancel' and 'Retry the last request' in str(history):
                 if 'discard me' in str(history) or 'call_1' in str(history):
                     return 'cancel leaked'
                 name = 'Retry'
-            if name in ('Live', 'RoundResult', 'Retry', 'Plain'):
+            if name == 'Recover':
+                events = responses_stream('list', documented=True)
+            elif name == 'CutRetry':
+                events = responses_stream(text='discard me')
+            elif name in ('Live', 'RoundResult', 'Retry', 'Plain', 'Resumed'):
                 events = responses_stream(text='@tool list\n@end' if name == 'Plain' else 'Verified reply.')
             else:
                 events = responses_stream('list', 'discard me' if name == 'Cancel' else 'Listing.')
@@ -428,14 +457,21 @@ class ResponsesServer(model_server.Server):
                 events.insert(-2, events[-3])
             if name == 'Late':
                 events.append(events[-3])
+            if name == 'Framing':
+                conn.sendall(SERVER_PARTS[0] + model_server.chunk(b''.join(events), 73)
+                             + b'0\r\nbad trailer\r\n\r\n')
+                return name
             conn.sendall(SERVER_PARTS[0])
             conn.sendall(model_server.chunk(b''.join(events[:-1]), 73))
-            if name == 'Cut':
+            if name in ('Cut', 'CutRetry'):
                 return name
             if name == 'Cancel':
+                # Complete the SSE response but hold the HTTP commit boundary past cancel.
+                conn.sendall(model_server.chunk(events[-1], 73))
                 time.sleep(4)
             try:
-                conn.sendall(model_server.chunk(events[-1], 73) + b'0\r\n\r\n')
+                last = b'' if name == 'Cancel' else model_server.chunk(events[-1], 73)
+                conn.sendall(last + b'0\r\n\r\n')
             except OSError:
                 if name != 'Cancel':
                     raise
@@ -451,14 +487,26 @@ def responses(base):
         return live(base, path, 'gpt-4.1-nano', openai=True, fixture=True)
 
 
-def judge_responses(a15, log, lines, srv):
+def judge_responses(a15, log, lines, srv, reboot):
     bad = a15.common(log, lines)
+    resumed = a15.text(reboot)
+    bad += a15.common(reboot, resumed)
+    a15.need(bad, resumed, 'agent resume Recover: 1 invocations, 3 exchanges', 'agent request resume',
+             'agent say Verified reply.', 'sup session Recover exit 0')
+    if any(l.startswith('agent tool ') for l in resumed):
+        bad.append('reboot repeated a tool')
     parts = sessions(lines)
+    recover = parts.get('Recover', [])
+    a15.need(bad, recover, 'agent result 1 success', 'agent request retry', 'sup session Recover exit 0')
+    if (sum(l.startswith('agent tool ') for l in recover) != 1
+            or sum(l.startswith('agent work incomplete model error') for l in recover) != 2
+            or any('discard me' in l for l in recover)):
+        bad.append('wrong recovery attempts or partial text retained')
     expected = ['Round', 'RoundResult', 'Replay', 'ReplayResult', 'Broken', 'Rate', 'Late', 'Cut', 'Plain',
-                'Cancel', 'Retry', 'Live']
+                'Framing', 'Cancel', 'Retry', 'Live', 'Recover', 'DropResult', 'CutRetry', 'Resumed']
     if [note for mode, note in srv.log] != expected:
         bad.append('unexpected Responses exchanges')
-    for name in ('Round', 'Replay', 'Broken', 'Rate', 'Late', 'Cut', 'Plain', 'Cancel', 'Live'):
+    for name in ('Round', 'Replay', 'Broken', 'Rate', 'Late', 'Cut', 'Plain', 'Framing', 'Cancel', 'Live'):
         part = parts.get(name, [])
         a15.need(bad, part, f'sup session {name} exit 0')
         tools = [l for l in part if l.startswith('agent tool ')]
@@ -472,6 +520,8 @@ def judge_responses(a15, log, lines, srv):
             a15.need(bad, part, 'agent work incomplete model error')
         if name == 'Rate':
             a15.need(bad, part, 'agent work incomplete model error RateLimited { retry_after_seconds: Some(56)')
+        if name == 'Framing':
+            a15.need(bad, part, 'agent work incomplete model error Protocol("trailer")')
         if name == 'Cancel':
             a15.need(bad, part, 'agent work cancelled', 'agent request retry')
             if any('discard me' in l for l in part):
@@ -530,19 +580,20 @@ def live(base, key_file, model, *, openai=False, fixture=False):
         with contextlib.redirect_stdout(io.StringIO()):
             a15.install(base, config, key=key)
             log = direct_boot(a15, f'{agent} {args}', base)
+            reboot = direct_boot(a15, f'{agent} resume', base) if fixture else ''
     finally:
         left = scrub(key, before)
     if left:
         return [f'the key is still in {left}']
     lines = a15.text(log)
-    if key in log:
+    if key in log or key in reboot:
         return ['the credential appears in the serial log']
     if fixture:
         print('Responses:', srv.log)
-        for line in lines:
+        for line in lines + a15.text(reboot):
             if line.startswith(('sup ', 'agent work', 'agent tool', 'agent result', 'agent say')):
                 print(' ', line)
-        return judge_responses(a15, log, lines, srv)
+        return judge_responses(a15, log, lines, srv, reboot)
     said = [l[len('agent say '):] for l in lines if l.startswith('agent say ')]
     shown = [re.sub(r'^agent say .*', lambda m: f'agent say [redacted reply line, {len(m.group(0)) - 10} chars]', l)
              for l in lines]

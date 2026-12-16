@@ -736,19 +736,30 @@ fn converse(
     let req = Request { model: &cfg.name, system: Some(agent::SYSTEM), messages: &msgs, max_tokens: cfg.tokens };
     let mut bytes = if cfg.responses {
         // Only an actual result following a recorded native call can become function output.
-        if let [.., Msg::Assistant(answer), Msg::Result(_)] = work.msgs.as_slice()
+        let mut retained = work.msgs.as_slice();
+        while let [rest @ .., Msg::User(_)] = retained {
+            retained = rest;
+        }
+        if let [.., Msg::Assistant(answer), Msg::Result(result_id)] = retained
             && let Some((id, body)) = answer.strip_prefix("@openai ").and_then(|s| s.split_once('\n'))
             && let Some((prose, command)) = body.split_once("\n@tool ")
             && let Some(command) = command.strip_suffix("\n@end")
             && let [prior @ .., assistant, output] = msgs.as_slice()
         {
             let call = openai::Call { id: id.into(), command: command.into() };
+            // Work::messages coalesces the rendered result and later user instructions.
+            // Split at the actual record boundary, never at a marker inside tool output.
+            let result = work.record(*result_id).ok_or(model::Error::Invalid("missing result"))?.render();
+            let after = output.text.strip_prefix(&result).ok_or(model::Error::Invalid("result history"))?;
+            let instruction = if after.is_empty() { None } else {
+                Some(after.strip_prefix("\n\n").ok_or(model::Error::Invalid("result boundary"))?)
+            };
             let mut history = prior.to_vec();
             if !prose.is_empty() {
                 history.push(Message { role: assistant.role, text: prose });
             }
             openai::request(&Request { messages: &history, ..req }, &cfg.host, key,
-                Some((&call, output.text)), !cfg.text_only)?
+                Some((&call, &result, instruction)), !cfg.text_only)?
         } else {
             openai::request(&req, &cfg.host, key, None, !cfg.text_only)?
         }

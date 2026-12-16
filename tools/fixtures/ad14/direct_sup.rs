@@ -63,11 +63,15 @@ fn start(args: &[&[u8]]) -> Option<[u64; 4]> {
 
 /// One agent session on `project`: each step acts when an agent line starts with its text.
 fn session(project: &str, steps: &[(&str, Act)]) {
-    debug(format!("sup session {project}").as_bytes());
     if project_create(project.as_bytes()) != 0 {
         debug(b"sup project failed");
         return;
     }
+    drive(project, steps);
+}
+
+fn drive(project: &str, steps: &[(&str, Act)]) {
+    debug(format!("sup session {project}").as_bytes());
     let Some(h) = start(&[b"Agent", project.as_bytes()]) else {
         debug(b"sup agent launch failed");
         return;
@@ -119,6 +123,12 @@ fn main() -> u32 {
         [s, c, rest @ ..] => (*s, *c, rest),
         _ => return 2,
     };
+    if rest == [b"resume".as_slice()] {
+        // The first boot installed the agent and left Recover's model profile on disk.
+        debug(b"sup reboot");
+        drive("Recover", &[("work ", Act::Send("resume")), ("work ", Act::Send("quit"))]);
+        return 0;
+    }
     let m = [b"name=Agent\nabi=1\nversion=1\nsize=", size, b"\ncrc=", crc, b"\n"].concat();
     if project_create(b"Pkg") != 0 || !put(b"Pkg/App.TXT", &m) || app_install(b"Pkg", 1) != 0 {
         debug(b"sup setup failed");
@@ -176,6 +186,7 @@ fn main() -> u32 {
             task("Late", "Late");
             task("Cut", "Cut");
             task("Plain", "Plain");
+            task("Framing", "Framing");
             session("Cancel", &[
                 ("work waiting no task yet", Act::Send("Cancel")),
                 ("exchange 1 inference", Act::Later(3, "cancel")),
@@ -184,6 +195,12 @@ fn main() -> u32 {
             ]);
             put(b"Agent.CFG", b"model dns 443 tls.test openai-fixture text-only\ntokens 256\n");
             task("Live", "Answer in one short sentence: what is TempleOS?");
+            put(b"Agent.CFG", b"model dns 443 tls.test openai-fixture\ntokens 256\n");
+            session("Recover", &[
+                ("work waiting no task yet", Act::Send("Recover")),
+                ("work ", Act::Send("retry")),
+                ("work ", Act::Send("quit")),
+            ]);
         }
         [b"openai"] => {
             task("Live", "Answer in one short sentence: what is TempleOS?");

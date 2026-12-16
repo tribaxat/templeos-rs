@@ -52,6 +52,10 @@ Only matching completed output and a complete HTTP body expose `call()` and `End
 
 `--responses` exercises the installed agent against a local TLS endpoint, including a fragmented call, its result, a replay, malformed and late data, 429, interruption, text impersonating a tool and cancellation followed by retry. The final session uses a disposable dummy with the text-only profile and checks cleanup. The [billed command](Commands.md#ad13-and-ad14-tls-network-model-bridge-and-remote-build) uses guest DNS and Mozilla roots with no host fixture. It requires separate approval. ChatGPT sign-in is outside this path.
 
+The [function item schema](https://github.com/openai/openai-python/blob/main/src/openai/types/responses/response_function_tool_call.py) allows omitted status on a function call. Supplied status must agree with its phase. Final snapshots compare objects by key, arrays in order and argument strings exactly. The Responses reader checks the complete event-stream media type, CRLF chunk delimiters and trailer fields before commit. Premature EOF permanently fails that decoder.
+
+The installed fixture also drops a result exchange before its first byte, cuts its retry midstream and resumes from the same disk on a second boot. It checks the original call and output on all three requests and counts one local invocation. Separate cases cancel after SSE completion while the terminal chunk is pending and reject a malformed trailer after a valid call.
+
 ## Credentials
 
 `Credential` holds the secret that authenticates requests (the API key). It accepts 1 to 512 bytes of printable ASCII without spaces, after dropping trailing white space such as a file's final line end, so a key can never end the `x-api-key` header line or add another header. `Debug` prints `Credential([redacted])`, and `Credential::redact(text)` replaces every occurrence of the secret in a text with `[redacted]`; callers pass every line they log or show through it. Dropping a credential overwrites its bytes. Copies that the caller makes (the request's bytes) are the caller's to clear.
