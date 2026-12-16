@@ -68,6 +68,7 @@ IDLE = 'modern idle: the processor halts until input'
 TASK_X, TASK_W = 76, 104   # the first task button's left edge and the step between buttons (klib::win)
 AGENT_W = 64
 CLOCK_W = 160
+WORKSPACE_W = 4 * 24
 DESK_TOP, PANEL_BG = b'\x33\x47\x66', b'\x16\x1a\x22'   # klib::win's palette
 LAUNCHER_BG = b'\x23\x28\x34'   # klib::ui::BG
 
@@ -116,12 +117,19 @@ def inputs(w, h):
     Notes and Pad; Pad becomes window 1 and Notes window 2."""
     y = h - PANEL // 2
     task2 = TASK_X + TASK_W + 30
+    desk1 = w - CLOCK_W - AGENT_W - 4 - WORKSPACE_W + 10
     agent = w - 4 - AGENT_W // 2
     return ''.join([
         key('alt-spc'), key('down'), key('down'), key('ret'), WAIT,        # launch Pad: window 1
         'hello', key('shift-left'), key('shift-left'), key('ctrl-c'),      # Pad copies "lo"
         key('alt-spc'), key('down'), key('ret'), WAIT,                     # launch Notes: window 2
         key('ctrl-v'), '!', '\n',                                          # Notes: "text lo!"
+        key('meta_l-shift-2'), '\x05shell tasks 1\n', key('alt-tab'),     # only Pad remains
+        key('meta_l-2'), '\x05shell tasks 2\n', '\x01',
+        mon(f'screendump {workspace_shot(w)}'),
+        key('meta_l-shift-1'), '\x05win focus 0\n',                       # empty second desk
+        move(-4000, -4000), move(desk1, y), click(), '\x05shell tasks 1 2\n',
+        key('alt-tab'),                                                    # Pad restored, raise Notes
         key('alt-tab'), key('alt-shift-tab'),                              # focus 1, then 2
         key('alt-p'), key('right'), key('ret'),                            # the panel, task 1: focus 1
         move(-4000, -4000), move(task2, y), click(),                       # task button 2: focus 2
@@ -533,8 +541,9 @@ def task_shot(w):
 
 def task_inputs(w, h, agent):
     """Fill the desk, toggle Pad, raise the first overflow row and middle-click Pad."""
-    buttons = (w - TASK_X - CLOCK_W - AGENT_W - 4) // 80
-    step = (w - TASK_X - CLOCK_W - AGENT_W - 4) // buttons
+    room = w - TASK_X - CLOCK_W - AGENT_W - 4 - WORKSPACE_W
+    buttons = room // 80
+    step = room // buttons
     first = TASK_X + 12
     more = first + (buttons - 1) * step
     # More shares the launcher's eight-row viewport. Extra rows scroll.
@@ -559,8 +568,9 @@ def task_pixels(path, size, scale):
     if (w, h) != size:
         return ['wrong task dump size']
     width = w // scale
-    count = (width - TASK_X - CLOCK_W - AGENT_W - 4) // 80
-    step = (width - TASK_X - CLOCK_W - AGENT_W - 4) // count
+    room = width - TASK_X - CLOCK_W - AGENT_W - 4 - WORKSPACE_W
+    count = room // 80
+    step = room // count
 
     def colours(x, y, dx, dy):
         return {px[i:i+3] for row in range(y * scale, (y + dy) * scale)
@@ -575,6 +585,10 @@ def task_pixels(path, size, scale):
         if len(colours(width - CLOCK_W - AGENT_W - 196, y - 23 - 16 * i, 170, 16)) < 8:
             return [f'blank overflow row {i}']
     return []
+
+
+def workspace_shot(w):
+    return os.path.join(OUT, f'workspace-2-{w}.ppm').replace(os.sep, '/')
 
 
 def launcher_shot(w):
@@ -595,7 +609,8 @@ def keys_open(path, size, scale):
     w, h, px = ppm(path)
     if (w, h) != size:
         return [f'key list dump is {w}x{h}']
-    box_w, box_h = 24 + KEY_CELLS * 8, 22 + 6 + 16 * GLOBAL_KEYS   # klib::win::keys_box
+    rows = min(GLOBAL_KEYS, (h // scale - PANEL - 22 - 6) // 16)
+    box_w, box_h = 24 + KEY_CELLS * 8, 22 + 6 + 16 * rows   # klib::win::keys_box
     left, top = (w // scale - box_w) // 2, (h // scale - PANEL - 4 - box_h) // 2
 
     def at(x, y):   # logical pixels
@@ -607,7 +622,7 @@ def keys_open(path, size, scale):
     if len(text) < 8:
         return [f'the key list has {len(text)} colours: no text']
     # Each row of GLOBAL_KEYS is a band of LINE (16) pixels below HEADER (22): a blank row is one colour.
-    blank = [i for i in range(GLOBAL_KEYS)
+    blank = [i for i in range(rows)
              if len({at(x, y) for y in range(top + 22 + 16 * i, top + 38 + 16 * i)
                      for x in range(left + 12, left + box_w - 12)}) < 2]
     return [f'key list rows {blank} hold no text'] if blank else []
@@ -640,6 +655,8 @@ STEPS = [
     'proc {p}: clip at start -4', 'proc {p}: copy lo: 0',
     'shell launch Notes', 'win 2 open: proc {n}', 'proc {n}: clip at start -4', 'proc {n}: paste 2', 'proc {n}: text lo!',
     'proc {n}: probe -2 -2 -5 2',   # E_FAULT, E_FAULT, E_LIMIT, and the clipboard kept its 2 bytes
+    'shell tasks 1', 'win focus 1', 'shell tasks 2', 'win focus 2',
+    'shell tasks\n', 'win focus 0', 'shell tasks 1 2', 'win focus 1', 'win focus 2',
     'win focus 1', 'win focus 2',
     'shell focus panel', 'win focus 0', 'win focus 1', 'win focus 2',
     'shell focus calendar', 'win focus 0', 'shell focus none', 'win focus 2',
@@ -703,7 +720,7 @@ def judge(log, shot, size, boot):
         fails.append(f'no {IDLE!r} while the supervisor waited in shell_take')
     if boot == 1 and 'shell apps: Notes Pad' not in log.split('ready\tad12')[0]:
         fails.append('the second boot did not list the installed applications before the installs')
-    pids = {'hidden': 13 if boot == 0 else 9}
+    pids = {'hidden': 12 if boot == 0 else 8}
     if log.count(': fifth window -5') != 5:
         fails.append('the five fifth windows were not refused')
     for name, tag in (('Pad', 'p'), ('Notes', 'n')):
@@ -718,7 +735,7 @@ def judge(log, shot, size, boot):
     pos = 0
     for step in STEPS:
         s = step.format(**pids)
-        if s.startswith(('win focus ', 'win minimised')):
+        if s.startswith(('win focus ', 'win minimised', 'shell tasks ')):
             s += '\n'  # focus 1 must not match 17, nor an empty minimised list match a nonempty one
         at = log.find(s, pos)
         if at < 0:
