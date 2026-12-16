@@ -7,6 +7,10 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-16 23:12:17 | [2026-12-16-231217-ad12-editor-1920x1080-recover-direct-open.png](2026-12-16-231217-ad12-editor-1920x1080-recover-direct-open.png) | bc5c48016329 | `target/ad12edit/1920x1080-recover-direct-open.ppm` | #580 Cleanup warning captured before fresh Enter (direct-open) |
+| 2026-12-16 23:12:06 | [2026-12-16-231206-ad12-editor-1920x1080-recover-direct-close.png](2026-12-16-231206-ad12-editor-1920x1080-recover-direct-close.png) | b6cc0db34d8b | `target/ad12edit/1920x1080-recover-direct-close.ppm` | #580 Cleanup warning captured before fresh Enter (direct-close) |
+| 2026-12-16 23:05:21 | [2026-12-16-230521-ad12-editor-1280x800-recover-direct-open.png](2026-12-16-230521-ad12-editor-1280x800-recover-direct-open.png) | f486ef0cb92a | `target/ad12edit/1280x800-recover-direct-open.ppm` | #580 Cleanup warning captured before fresh Enter (direct-open) |
+| 2026-12-16 23:05:10 | [2026-12-16-230510-ad12-editor-1280x800-recover-direct-close.png](2026-12-16-230510-ad12-editor-1280x800-recover-direct-close.png) | 0206ac8986d0 | `target/ad12edit/1280x800-recover-direct-close.ppm` | #580 Cleanup warning captured before fresh Enter (direct-close) |
 | 2026-12-16 22:49:34 | [2026-12-16-224934-ad12-editor-1920x1080-recover-published.png](2026-12-16-224934-ad12-editor-1920x1080-recover-published.png) | 21e31a7df449 | `target/ad12edit/1920x1080-recover-published.ppm` | #580 Guarded autosave clears the retry warning after typing |
 | 2026-12-16 22:49:19 | [2026-12-16-224919-ad12-editor-1920x1080-recover-verified.png](2026-12-16-224919-ad12-editor-1920x1080-recover-verified.png) | 7f921a4142bb | `target/ad12edit/1920x1080-recover-verified.ppm` | #580 Idle verification clears the retry warning without changing the draft |
 | 2026-12-16 22:49:06 | [2026-12-16-224906-ad12-editor-1920x1080-recover-idle-retry.png](2026-12-16-224906-ad12-editor-1920x1080-recover-idle-retry.png) | b4dc6fdd9da6 | `target/ad12edit/1920x1080-recover-idle-retry.ppm` | #580 Draft check waits for file slots before retry |

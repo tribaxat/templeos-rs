@@ -392,8 +392,8 @@ impl App {
         }
         let mut px = Vec::new();
         let mut rejected_size = false;
-        let mut presented = false;
-        loop {
+        let mut armed = false;
+        'dialog: loop {
             // Drain pre-modal parent input. Preserve geometry and focus, never replay a close.
             let mut repaint = false;
             while let Some(ev) = window_event(self.h)? {
@@ -425,7 +425,7 @@ impl App {
                         d.layout(ev[1] as i64, ev[2] as i64);
                         // Desk may coalesce shrink/key/grow into key/resize.
                         pending = None;
-                        presented = false;
+                        armed = false;
                         rejected_size = false;
                         None
                     }
@@ -439,7 +439,7 @@ impl App {
                     if !notice {
                         return Ok(r);
                     }
-                    if presented && pending.is_none() {
+                    if armed && pending.is_none() {
                         // Match ui::Dialog::fits for Message. Dismissing the
                         // enlarge prompt must keep the parent document open.
                         let (w, h) = d.size();
@@ -469,13 +469,30 @@ impl App {
                 // A shrink can race the draw itself. Retry only if the next
                 // drain actually delivers a resize. Never wait on a bad frame.
                 rejected_size = true;
-                presented = false;
+                armed = false;
                 continue;
             }
             if drawn < 0 {
                 return Err(drawn);
             }
-            presented = true;
+            if notice && !armed {
+                // A successful copy is not a compositor acknowledgement.
+                // Discard replies queued while building or copying this frame.
+                while let Some(ev) = window_event(child)? {
+                    self.service_deadline();
+                    match ev[0] {
+                        EV_POINTER => {
+                            d.pointer(ev[1] as i32 as i64, ev[2] as i32 as i64, ev[3]);
+                        }
+                        EV_RESIZE => {
+                            d.layout(ev[1] as i64, ev[2] as i64);
+                            continue 'dialog;
+                        }
+                        _ => {}
+                    }
+                }
+                armed = true;
+            }
             let handles = [child, self.h];
             let r = if let Some(ms) = self.service_deadline() {
                 let ready = wait_timeout(&handles, ms);
