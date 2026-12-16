@@ -321,10 +321,16 @@ fn key_text(mods: u32, code: u32) -> String {
 
 /// Keys the terminal takes while it has the focus (tools/apps/term.rs). shortcut: listed by
 /// hand; derive them from the applications when they declare their keys.
-const APP_KEYS: [(&str, &str); 9] = [
+const APP_KEYS: [(&str, &str); 16] = [
+    ("Ctrl+C", "copy or cancel"),
+    ("Ctrl+D", "end of input"),
+    ("Ctrl+Left, Right", "word left or right"),
     ("Ctrl+T", "new tab"),
     ("Ctrl+W", "close pane"),
     ("Ctrl+Tab", "next tab"),
+    ("Ctrl+Shift+Tab", "previous tab"),
+    ("Ctrl++, Ctrl+=", "larger text"),
+    ("Ctrl+-, Ctrl+0", "normal text"),
     ("Ctrl+H, Ctrl+J", "split pane"),
     ("Ctrl+O", "next pane"),
     ("Ctrl+R", "search history"),
@@ -410,20 +416,18 @@ impl KeysPage {
             (None, Some((name, _))) => format!("key.{name}="),
         };
         let r = settings_write(line.as_bytes());
-        let owner = key
-            .as_ref()
-            .and_then(|k| self.rows.iter().find(|r| &r.1 == k))
-            .map(|r| r.0.replace('_', " "));
-        self.status = match (r, owner) {
-            (0, _) => "Saved. It stays after a restart.".into(),
-            (E_EXIST, Some(o)) => format!("Taken by {o}. Change that first."),
-            (E_EXIST, None) => "The default is taken. Change that key first.".into(),
-            (E_INVAL, _) => "Use Super or Alt with a key.".into(),
-            (E_LIMIT, _) => "Too many changes. Reset one first.".into(),
-            (E_RIGHTS, _) => "Not allowed. Use the launcher.".into(),
-            (E_RECOVERY, _) => "Interrupted. Restart and check.".into(),
-            _ => "Not saved. Nothing changed.".into(),
-        };
+        // A key another row holds does that row's action and never arrives here, so
+        // E_EXIST comes only from a reset whose default another row took.
+        self.status = match r {
+            0 => "Saved. It stays after a restart.",
+            E_EXIST => "The default is taken. Change that key first.",
+            E_INVAL => "Use Super or Alt with a key.",
+            E_LIMIT => "Too many changes. Reset one first.",
+            E_RIGHTS => "Not allowed. Use the launcher.",
+            E_RECOVERY => "Interrupted. Restart and check.",
+            _ => "Not saved. Nothing changed.",
+        }
+        .into();
         debug(format!("settings key {line} result {r}").as_bytes());
         self.reload(h);
     }
@@ -462,14 +466,14 @@ impl KeysPage {
         c.text(
             X,
             y + 20,
-            b"Enter changes, Backspace resets. Keys without",
+            b"Enter waits for a key; a used key acts instead.",
             48,
             ui::pal().dim,
         );
         c.text(
             X,
             y + 38,
-            b"Super or Alt stay the focused application's.",
+            b"Backspace resets. Use Super or Alt.",
             48,
             ui::pal().dim,
         );

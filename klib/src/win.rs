@@ -159,7 +159,8 @@ impl Act {
             Act::TaskManager => b"Open the task manager",
             Act::Open(TERMINAL) => b"Open the terminal",
             Act::Open(FILES) => b"Open files",
-            Act::Open(_) => b"Open settings",
+            Act::Open(SETTINGS) => b"Open settings",
+            Act::Open(_) => b"Open an application",
             Act::Agent => b"Open the agent",
         }
     }
@@ -8217,6 +8218,13 @@ mod tests {
         let long = (SUPER | CTRL | ALT | SHIFT, K_PRINT);
         assert_eq!(b.set(row(b"close"), Some(long)), Err(E_INVAL));
         assert_eq!(b.set(row(b"next"), Some((SUPER, 9))), Err(E_INVAL));
+        // The switcher's keys stay its own, and its rows stay fixed.
+        assert_eq!(b.set(row(b"close"), Some((ALT, 9))), Err(E_EXIST));
+        assert_eq!(b.set(row(b"close"), Some((ALT | SHIFT, 9))), Err(E_EXIST));
+        let q = (ALT | SHIFT, u32::from(b'Q'));
+        assert_eq!(b.set(row(b"previous"), Some(q)), Err(E_INVAL));
+        assert_eq!(b.set(row(b"next"), None), Ok(false));
+        assert!(Bindings::fixed(row(b"next")) && Bindings::fixed(row(b"previous")));
         // Only its own default may lack Super or Alt.
         assert_eq!(b.set(row(b"tasks"), Some((0, K_PRINT))), Err(E_INVAL));
         assert_eq!(
@@ -8276,6 +8284,11 @@ mod tests {
             b"key.keys=Super+J\nkey.nope=Super+L\nkey.next=Super+N\nkey.close=Ctrl+C\n",
             b"key.keys=Super+J\nkey.close=super+x\nkey.close\nkey.screen=\n\nrubbish",
             b"key.keys=Super+J\nkey.close=Super+J\n", // close's override goes back
+            // A stale key that a later row's default now holds (Files' Super+E) goes back.
+            b"key.close=Super+E\nkey.keys=Super+J\n",
+            // NUL, control and non-ASCII bytes name no key and no row.
+            b"key.keys=Super+J\nkey.screen=Alt+\0\nkey.window=Alt+\x01\nkey.tasks=Alt+\xC3\xA9\n",
+            b"key.keys=Super+J\nkey.agent\0=Super+T\nkey.ag\xC3\xA9nt=Super+T\n",
         ] {
             assert_eq!(Bindings::load(bad), want, "{:?}", core::str::from_utf8(bad));
         }

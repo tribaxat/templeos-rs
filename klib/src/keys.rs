@@ -1,5 +1,6 @@
-//! Key names of the desk's bindings (GUI23, GUI55): `klib::win`, the settings store and the
-//! Settings application, which includes this file by path, name keys the same way.
+//! Key names of the desk's bindings (GUI23, GUI55), for `klib::win` and the settings store.
+//! The Settings application keeps a copy of `name` (`key_text` in tools/apps/settings.rs),
+//! since the SDK does not export this file; a host test keeps the two alike.
 use crate::ui::{ALT, CTRL, K_DOWN, K_LEFT, K_RIGHT, K_UP, SHIFT, SUPER};
 use alloc::vec::Vec;
 
@@ -66,6 +67,53 @@ pub fn parse(text: &[u8]) -> Option<(u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::format;
+    use alloc::string::String;
+
+    /// Settings' `key_text` names keys as `name` does: the same modifier prefixes in the same
+    /// order, the same named keys with the same codes, and printable ASCII in upper case.
+    #[test]
+    fn settings_copy_matches() {
+        let src = include_str!("../../tools/apps/settings.rs");
+        let start = src.find("fn key_text(").unwrap();
+        let body = &src[start..start + src[start..].find("\n}\n").unwrap()];
+        let mods: String = MODS
+            .iter()
+            .map(|(bit, n)| {
+                let ident = match *bit {
+                    SUPER => "SUPER",
+                    CTRL => "CTRL",
+                    ALT => "ALT",
+                    _ => "SHIFT",
+                };
+                format!("(ui::{ident}, \"{}\"),", core::str::from_utf8(n).unwrap())
+            })
+            .collect();
+        let flat: String = body.split_whitespace().collect();
+        assert!(flat.contains(&mods.replace(' ', "")), "{mods}");
+        let mut arms = 0;
+        for line in body.lines() {
+            let Some((code, rest)) = line.trim().split_once(" => s.push_str(\"") else {
+                continue;
+            };
+            let name = rest.trim_end_matches("\"),");
+            let code = match code {
+                "K_UP" => K_UP,
+                "K_DOWN" => K_DOWN,
+                "K_LEFT" => K_LEFT,
+                "K_RIGHT" => K_RIGHT,
+                c => match c.strip_prefix("0x") {
+                    Some(hex) => u32::from_str_radix(hex, 16).unwrap(),
+                    None => c.parse().unwrap(),
+                },
+            };
+            assert!(NAMED.contains(&(code, name.as_bytes())), "{line}");
+            arms += 1;
+        }
+        assert_eq!(arms, NAMED.len());
+        assert!(flat.contains("0x21..0x7F=>s.push((codeasu8).to_ascii_uppercase()aschar),"));
+        assert!(flat.contains("_=>s.push('?'),"));
+    }
 
     #[test]
     fn names_parse_back() {
