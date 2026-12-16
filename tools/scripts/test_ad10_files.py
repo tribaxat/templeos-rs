@@ -18,6 +18,8 @@ Usage: py -I tools/scripts/test_ad10_files.py
    queued byte left, and no halt or fault dump. It also grows a directory with call 40.
 4. Checks a first write on live RAM. Shortens the journal, then constrains the disposable
    bitmap on a separate boot to check both refusals and continued writes.
+5. Exercises malformed directory and bitmap metadata and a failed staged root move
+   followed by a clean remount on separate synthetic journaled images.
 A CPU without SMEP, SMAP, NX or syscall is reported as "not run" (exit 2). Exit 1 on failure.
 Needs TOS_TREE or extracted/TempleOS, QEMU and rustc with the x86_64-unknown-none target.
 """
@@ -28,6 +30,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import uuid
 import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -36,6 +39,8 @@ import check_install  # noqa: E402
 import mkimage  # noqa: E402
 import mkrelease  # noqa: E402
 import mksdk  # noqa: E402
+import mknvme_fixture as nvme  # noqa: E402
+import redsea_mkiso  # noqa: E402
 import run_kernel  # noqa: E402
 import test_ad6_memory as ad6  # noqa: E402
 import test_ad7_services as ad7  # noqa: E402
@@ -172,12 +177,14 @@ def build():
     return [open(os.path.join(OUT, e), 'rb').read() for e in ('Files.ELF', 'Tool.ELF')]
 
 
-def boot(base, files, tool, mode=None):
+def boot(base, files, tool, mode=None, disk=DISK):
     for k in ('KERNEL_AHCI', 'KERNEL_NVME_FAULT', 'KERNEL_INSTALL_FAULT', 'KERNEL_JOURNAL_FAULT', 'KERNEL_USB',
               'KERNEL_AD5'):
         os.environ.pop(k, None)
     os.environ['KERNEL_NVME'] = 'qemu'
-    os.environ['TOS_QEMU_ARGS'] = f'{base} -drive file={DISK},format=raw,if=none,id=nv0 -device nvme,serial=ad10f0,drive=nv0'
+    if mode == 'abort':
+        os.environ['KERNEL_JOURNAL_FAULT'] = 'files-root'
+    os.environ['TOS_QEMU_ARGS'] = f'{base} -drive file={disk},format=raw,if=none,id=nv0 -device nvme,serial=ad10f0,drive=nv0'
     return run_kernel.run(keys=None, timeout=480, image=image(files, tool, mode), boot_profile=b'modern',
                           ready=('modern', 1))
 
@@ -243,6 +250,65 @@ def budget(base, files, tool):
             for at, data in saved.items():
                 f.seek(at * 512)
                 f.write(data)
+
+
+def synthetic_disk(name, volume):
+    """One RedSea partition and a fresh 128-block journal on a test image."""
+    start = mksdk.START
+    journal = start + len(volume) // 512
+    parts = [(start, journal - 1), (journal, journal + 127)]
+    entries = bytearray(mksdk.gpt(nvme.BLOCKS, parts)[2])
+    entries[128:144] = uuid.UUID(check_install.JOURNAL_TYPE).bytes_le
+    disk = f'target/ad10files/{name}.img'
+    with open(nvme.image_path(Path(ROOT, disk)), 'wb') as f:
+        for block, data in mksdk.gpt_tables(nvme.BLOCKS, mksdk.DISK_GUID, entries).items():
+            f.seek(block * 512)
+            f.write(data)
+        f.seek(start * 512)
+        f.write(volume)
+    return disk
+
+
+def integrity_cases(base, files, tool, fails):
+    def check(disk, mode, *markers):
+        log = boot(base, files, tool, mode, disk)
+        Path(OUT, mode + '.log').write_text(log, newline='\n')
+        for marker in ('journal: partition 1', f'proc 1: ad10 {mode} ok', 'modern: every process has ended', *markers):
+            if marker not in log:
+                fails.append(f'{mode}: missing {marker}')
+
+    tree = [('Modern', [('Files', [('Claim', [('Saved', b'saved'), ('Next', b'neighbor')]),
+                                  ('Tail', [('Keep', b'safe')]), ('Good', [])])])]
+    raw, root = redsea_mkiso.build_volume(tree, mksdk.START, 8192)
+    volume = bytearray(raw)
+
+    def slot(clus, i):
+        return (clus - mksdk.START) * 512 + i * 64
+
+    def child(clus, i):
+        return struct.unpack_from('<q', volume, slot(clus, i) + 40)[0]
+
+    folder = child(child(root, 2), 2)
+    neighbor = child(child(folder, 2), 3)
+    bitmap, = struct.unpack_from('<q', volume, 32)
+    bit = neighbor - mksdk.START - bitmap
+    volume[512 + bit // 8] &= ~(1 << (bit % 8))
+    # Tail slot 3 is the terminator. A new leaf must not expose slot 4.
+    volume[slot(child(folder, 3), 4) + 2] = ord('x')
+    check(synthetic_disk('malformed', volume), 'malformed')
+
+    # Five leaves put the terminator in the last slot. Keep occupies the
+    # adjacent block, forcing a change of root when Modern is first created.
+    tree = [('Keep', b'committed')] + [(f'Item{i}', b'') for i in range(4)]
+    volume, _ = redsea_mkiso.build_volume(tree, mksdk.START, 8192)
+    disk = synthetic_disk('root', volume)
+    check(disk, 'abort', 'journal: fault files-root after staged root relocation',
+          'drive read-only for this boot', 'journal: committed root readable after abort')
+    with Path(ROOT, disk).open('rb') as f:
+        f.seek(mksdk.START * 512)
+        if f.read(len(volume)) != volume or f.read(512) != bytes(512):
+            fails.append('aborted relocation changed the volume or journal header')
+    check(disk, 'remount')
 
 
 def constrain():
@@ -343,6 +409,7 @@ def main():
             f.write(tight)
         if 'proc 1: ad10 tight ok' not in tight or 'modern: every process has ended' not in tight:
             fails.append('capacity refusal or subsequent write failed')
+        integrity_cases(base, files, tool, fails)
     for f in fails:
         print('FAIL', f)
     print('test_ad10_files:', 'FAIL' if fails else 'ok')

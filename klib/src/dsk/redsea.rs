@@ -152,6 +152,17 @@ pub struct WorkspaceRanges {
 }
 
 impl WorkspaceRanges {
+    // Claims are disjoint, so the last claim starting before the free
+    // run ends also has the greatest end among those candidates.
+    fn allows_free(&self, start: i64, end: i64) -> bool {
+        start == end
+            || self
+                .runs
+                .range(..end)
+                .next_back()
+                .is_none_or(|(_, owner)| owner.0 <= start)
+    }
+
     fn claim(&mut self, run: WorkspaceRun, parent: i64, index: usize) -> bool {
         if run.is_empty() {
             return true;
@@ -1208,6 +1219,22 @@ pub unsafe fn red_sea_cd(cx: &Ctx, name: &[u8], cur_dir_clus: i64) -> Result<boo
 /// `RedSeaFreeClus` (FileSysRedSea.HC:248): marks `cnt` blocks from `c` free. Not in the
 /// original: blocks outside the data area are an error.
 pub unsafe fn red_sea_free_clus(cx: &Ctx, dv: *mut CDrv, c: i64, cnt: i64) -> Result<(), Throw> {
+    // SAFETY: the caller supplies a live drive and Adam heap. The new
+    // node belongs to free_run_with until linked into the queue.
+    unsafe {
+        free_run_with(cx, dv, c, cnt, || {
+            cx.amalloc(size_of::<CFreeLst>() as i64).map(|p| p.cast())
+        })
+    }
+}
+
+unsafe fn free_run_with(
+    cx: &Ctx,
+    dv: *mut CDrv,
+    c: i64,
+    cnt: i64,
+    allocate: impl FnOnce() -> Result<*mut CFreeLst, Throw>,
+) -> Result<(), Throw> {
     // SAFETY: the drive is checked; the free list is well formed.
     unsafe {
         if c == 0 || (*drv_chk(dv)?).fs_type as i64 != FSt_REDSEA {
@@ -1222,34 +1249,38 @@ pub unsafe fn red_sea_free_clus(cx: &Ctx, dv: *mut CDrv, c: i64, cnt: i64) -> Re
         if (*dv).next_free.is_null() {
             red_sea_free_lst_build(cx, dv)?;
         }
-        // An empty-file insertion can reach DirGrow with an empty journal.
-        // Until the bitmap succeeds the directory still owns its entire run.
-        for block in c..end {
-            let bit = drv_fat_blk_set(cx, dv, block)?;
-            lbtr((*dv).cur_fat_blk, bit);
-            (*dv).fat_blk_dirty |= 1;
-        }
-        drv_fat_blk_clean(cx, dv)?;
+        // Keep the first adjacent run in queue order. RAM has no journal:
+        // a fresh node must be available before changing even one bit.
         let head = (&raw mut (*dv).next_free).cast::<CFreeLst>();
         let mut tmpf = (*dv).next_free;
-        loop {
-            if tmpf == head {
-                if let Err(e) = free_lst_add(cx, dv, c, cnt) {
-                    red_sea_free_free_lst(dv);
-                    return Err(e);
-                }
-                break;
-            }
-            if (*tmpf).start + (*tmpf).size == c {
-                (*tmpf).size += cnt;
-                break;
-            }
-            if end == (*tmpf).start {
-                (*tmpf).size += cnt;
-                (*tmpf).start = c;
-                break;
-            }
+        while tmpf != head && (*tmpf).start + (*tmpf).size != c && end != (*tmpf).start {
             tmpf = (*tmpf).next;
+        }
+        let fresh = tmpf == head;
+        if fresh {
+            tmpf = allocate()?;
+        }
+        let update = || {
+            for block in c..end {
+                let bit = drv_fat_blk_set(cx, dv, block)?;
+                lbtr((*dv).cur_fat_blk, bit);
+                (*dv).fat_blk_dirty |= 1;
+            }
+            drv_fat_blk_clean(cx, dv)
+        };
+        if let Err(e) = update() {
+            if fresh {
+                free(tmpf.cast());
+            }
+            return Err(e);
+        }
+        if fresh {
+            (*tmpf).start = c;
+            (*tmpf).size = cnt;
+            que_ins(tmpf, (*dv).last_free);
+        } else {
+            (*tmpf).start = c.min((*tmpf).start);
+            (*tmpf).size += cnt;
         }
         Ok(())
     }
@@ -1257,14 +1288,25 @@ pub unsafe fn red_sea_free_clus(cx: &Ctx, dv: *mut CDrv, c: i64, cnt: i64) -> Re
 
 #[test]
 fn failed_bitmap_read_keeps_directory_owned() {
-    let mut disk = [[0u8; BLK]; 5];
-    disk[1][0] = 0b11; // bitmap and directory allocated, blocks 3 and 4 free
+    check_failed_free(false);
+}
+
+#[test]
+fn failed_node_allocation_keeps_ram_directory_owned() {
+    check_failed_free(true);
+}
+
+#[cfg(test)]
+fn check_failed_free(fail_node: bool) {
+    let mut disk = [[0u8; BLK]; 6];
+    let first = if fail_node { 4 } else { 3 };
+    disk[1][0] = (1 << (first - 1)) - 1;
     disk[2][..CDIR].copy_from_slice(&ent(RS_ATTR_DIR, b"dir", 2, BLK_SIZE, 0));
     let original = disk[2];
     let mut bytes = [0u8; BLK];
     let mut bounds = [Bound::NONE; DRVS_NUM as usize];
     // SAFETY: the C records contain only integers and pointers. All storage
-    // stays live, and the single adjacent node is neither allocated nor removed.
+    // stays live, and the single queue node is neither allocated nor removed.
     unsafe {
         let mut drive: CDrv = core::mem::zeroed();
         let mut device: CBlkDev = core::mem::zeroed();
@@ -1277,7 +1319,7 @@ fn failed_bitmap_read_keeps_directory_owned() {
         bounds[0] = Bound {
             bd,
             start: 0,
-            end: 5,
+            end: 6,
             read_only: false,
         };
         let cx = Ctx {
@@ -1291,11 +1333,11 @@ fn failed_bitmap_read_keeps_directory_owned() {
         (*bd).first_drv_let = b'A';
         (*bd).bd_signature = BD_SIGNATURE_VAL as u32;
         (*bd).flags = BDF_INITIALIZED as u32;
-        (*bd).max_blk = 4;
+        (*bd).max_blk = 5;
         (*bd).r#type = BDT_ATA as u32;
         (*dv).dv_signature = DRV_SIGNATURE_VAL as u32;
         (*dv).bd = bd;
-        (*dv).size = 5;
+        (*dv).size = 6;
         (*dv).fs_type = FSt_REDSEA as u16;
         (*dv).data_area = 1;
         (*dv).fat1 = 1;
@@ -1303,19 +1345,29 @@ fn failed_bitmap_read_keeps_directory_owned() {
         (*dv).cur_fat_blk_num = -1;
         let head = (&raw mut (*dv).next_free).cast::<CFreeLst>();
         que_init(head);
-        run.start = 3;
-        run.size = 2;
+        run.start = first;
+        run.size = 6 - first;
         que_ins(&raw mut run, head);
-        assert_eq!(red_sea_free_clus(&cx, dv, 2, 1), Err(Throw::BlkDev));
-        assert_eq!((run.start, run.size), (3, 2));
+        if !fail_node {
+            assert_eq!(red_sea_free_clus(&cx, dv, 2, 1), Err(Throw::BlkDev));
+        }
         (*bd).r#type = BDT_RAM as u32;
         (*bd).RAM_dsk = disk.as_mut_ptr().cast();
+        if fail_node {
+            let before = disk;
+            assert_eq!(
+                free_run_with(&cx, dv, 2, 1, || Err(Throw::OutMem)),
+                Err(Throw::OutMem)
+            );
+            assert_eq!(disk, before);
+        }
+        assert_eq!((run.start, run.size), (first, 6 - first));
         let block = red_sea_alloc_clus(&cx, dv, 1).unwrap();
-        assert_eq!(block, 3);
+        assert_eq!(block, first);
         assert_eq!(blk_write(&cx, dv, [42; BLK].as_ptr(), block, 1), Ok(true));
-        assert_eq!(disk[1][0], 0b111);
+        assert_eq!(disk[1][0], (1 << first) - 1);
         assert_eq!(disk[2], original);
-        assert_eq!(disk[3], [42; BLK]);
+        assert_eq!(disk[first as usize], [42; BLK]);
     }
 }
 
@@ -1454,6 +1506,21 @@ fn delete_match(e: &[u8], mask: &[u8], flags: i64, directories: bool) -> bool {
         && files_find_match(ent_name(e), mask, flags)
 }
 
+/// Overwriting the first terminator must not expose stale directory bytes.
+/// A final slot gets its successor from the zero-filled block in DirGrow.
+fn append_slot(buf: &mut [u8], i: usize) -> Result<&mut [u8; CDIR], Throw> {
+    let slots = buf.as_chunks_mut::<CDIR>().0;
+    if let Some(next) = slots.get(i + 1)
+        && next[NAME] != 0
+    {
+        return Err(Throw::Drv);
+    }
+    slots
+        .get_mut(i)
+        .filter(|slot| slot[NAME] == 0)
+        .ok_or(Throw::Drv)
+}
+
 /// Scratch copy of a destination or ancestor, never written to the device.
 /// A created or relocated directory is already charged in full by its allocation.
 struct WriteDir {
@@ -1530,13 +1597,18 @@ impl WriteDir {
             }
         }
         let used = used.max(2);
-        if parent_update && found.is_none() {
+        if used >= self.buf.len() / CDIR || parent_update && found.is_none() {
             return Err(Throw::Drv);
         }
         let mut old = 0..0;
         if let Some(i) = found {
             self.touch(i, &mut plan.homes);
-            let e = &mut self.buf[i * CDIR..][..CDIR];
+            let e = self
+                .buf
+                .as_chunks_mut::<CDIR>()
+                .0
+                .get_mut(i)
+                .ok_or(Throw::Drv)?;
             if !parent_update {
                 let start = ent_i64(e, CLUS);
                 old = start
@@ -1550,7 +1622,15 @@ impl WriteDir {
         if at < used {
             self.touch(at, &mut plan.homes);
         }
-        let slot = &mut self.buf[at * CDIR..][..CDIR];
+        let slot = if at == used {
+            append_slot(&mut self.buf, at)?
+        } else {
+            self.buf
+                .as_chunks_mut::<CDIR>()
+                .0
+                .get_mut(at)
+                .ok_or(Throw::Drv)?
+        };
         slot.copy_from_slice(&ent(
             if directory { RS_ATTR_DIR } else { 0 },
             name,
@@ -1751,24 +1831,35 @@ pub unsafe fn red_sea_write_plan(
         if total > largest as usize && plan.created {
             return Err(Throw::Drv);
         }
-        // A single run suffices in any order. When the journal bound fits
-        // too, no queue copy or exact placement is needed.
-        if !exact && total <= largest as usize {
+        // Check all initial ownership before simulating any releases, even
+        // when a single run would cover every allocation in any order.
+        let simulate = exact || total > largest as usize;
+        let mut runs = Vec::new();
+        let head = (&raw mut (*dv).next_free).cast::<CFreeLst>();
+        let mut node = (*dv).next_free;
+        while node != head {
+            let start = (*node).start;
+            let stop = start.checked_add((*node).size).ok_or(Throw::Drv)?;
+            if start > stop
+                || start != stop && start <= data
+                || stop > end
+                || !ranges.allows_free(start, stop)
+            {
+                return Err(Throw::Drv);
+            }
+            if simulate && start != stop {
+                runs.try_reserve(1).map_err(|_| Throw::OutMem)?;
+                runs.push(start..stop);
+            }
+            node = (*node).next;
+        }
+        if !simulate {
             let bitmap = plan
                 .steps
                 .iter()
                 .map(Replacement::bitmap_writes)
                 .sum::<usize>();
             return Ok(total + plan.homes.len() + bitmap);
-        }
-        let mut runs = Vec::new();
-        let head = (&raw mut (*dv).next_free).cast::<CFreeLst>();
-        let mut node = (*dv).next_free;
-        while node != head {
-            runs.try_reserve(1).map_err(|_| Throw::OutMem)?;
-            let start = (*node).start;
-            runs.push(start..start.checked_add((*node).size).ok_or(Throw::Drv)?);
-            node = (*node).next;
         }
         plan.simulate(runs, data, (*dv).fat1)
     }
@@ -1814,6 +1905,42 @@ fn write_fixture() -> Vec<u8> {
         slot.copy_from_slice(&ent(0, &[b'a' + i as u8], 100 + i as i64, 1, 0));
     }
     buf
+}
+
+#[test]
+fn write_plan_rejects_free_claims_before_releasing_replacements() {
+    let mut ranges = WorkspaceRanges::default();
+    assert!(ranges.claim(40..41, 20, 0));
+    let mut dir = WriteDir::checked(40, write_fixture(), 10, 500, &mut ranges).unwrap();
+    // Directory, replacement target and adjacent retained file.
+    for (start, end) in [(39, 41), (102, 103), (103, 104), (101, 108)] {
+        assert!(!ranges.allows_free(start, end));
+    }
+    assert!(ranges.allows_free(41, 102));
+    assert!(ranges.allows_free(106, 110));
+    let mut plan = WritePlan::default();
+    plan.steps.push(Replacement {
+        old: 0..0,
+        blocks: 2,
+    });
+    assert_eq!(dir.insert(b"c", false, false, &mut plan), Ok(false));
+    // Only the validated release of c joins block 101 to make a pair.
+    assert_eq!(plan.simulate(alloc::vec![101..102, 106..107], 10, 1), Ok(4));
+}
+
+#[test]
+fn write_plan_checks_successor_before_overwriting_terminator() {
+    let mut buf = write_fixture();
+    buf[7 * CDIR..].copy_from_slice(&ent(0, b"stale", 110, 1, 0));
+    let mut dir =
+        WriteDir::checked(40, buf.clone(), 10, 500, &mut WorkspaceRanges::default()).unwrap();
+    let mut plan = WritePlan::default();
+    plan.steps.push(Replacement::default());
+    assert_eq!(dir.insert(b"x", false, false, &mut plan), Err(Throw::Drv));
+    assert_eq!(dir.buf, buf);
+    dir.buf[6 * CDIR..7 * CDIR].copy_from_slice(&ent(0, b"other", 111, 1, 0));
+    assert_eq!(dir.insert(b"y", false, false, &mut plan), Err(Throw::Drv));
+    assert!(append_slot(&mut dir.buf, BLK / CDIR).is_err());
 }
 
 #[test]
@@ -1892,7 +2019,7 @@ pub unsafe fn red_sea_dir_new(
             let e = buf.get_mut(i * CDIR..(i + 1) * CDIR).ok_or(Throw::Drv)?;
             if e[NAME] == 0 {
                 if !written {
-                    e.copy_from_slice(&new);
+                    append_slot(&mut buf, i)?.copy_from_slice(&new);
                 }
                 if (i + 2) * CDIR <= buf.len() {
                     dir_write(cx, dv, &buf, cur_dir_clus, i)?;

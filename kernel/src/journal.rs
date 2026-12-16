@@ -25,12 +25,12 @@ fn devs() -> &'static mut [Option<(*mut CBlkDev, Journal)>] {
 /// commit header is flushed (`commit`), or after the first run of home blocks is written
 /// and flushed (`home`); or its first write request fails as a device error would, before
 /// anything reaches the disk, and the machine keeps running (`io`).
-const FAULT: Option<&str> = if cfg!(debug_assertions) {
+pub(crate) const FAULT: Option<&str> = if cfg!(debug_assertions) {
     option_env!("KERNEL_JOURNAL_FAULT")
 } else {
     None
 };
-const FAULTS: [&str; 7] = [
+const FAULTS: [&str; 8] = [
     "data",
     "commit",
     "home",
@@ -38,6 +38,7 @@ const FAULTS: [&str; 7] = [
     "shot-read",
     "shot-home",
     "shot-replay",
+    "files-root",
 ];
 
 // An unknown `KERNEL_JOURNAL_FAULT` fails a debug build instead of injecting nothing.

@@ -1626,7 +1626,7 @@ pub(super) fn files_write(ptr: u64, len: u64) -> Result<i64, i64> {
     }
     let confined = cur(state()).confine.is_some();
     // SAFETY: `disk`'s context.
-    disk(|cx| unsafe {
+    let result = disk(|cx| unsafe {
         let mut need = 0;
         let mut dirs: Vec<&[u8]> = Vec::new();
         for (path, (_, data)) in paths.iter().zip(&files) {
@@ -1654,18 +1654,50 @@ pub(super) fn files_write(ptr: u64, len: u64) -> Result<i64, i64> {
             .collect();
         let required = dsk::red_sea_write_plan(cx, &writes, false)?;
         let bd = dsk::drv_is_writable(cx, b'C')?;
-        if crate::journal::reserve_files(bd, required) == Some(false) {
+        let reservation = crate::journal::reserve_files(bd, required);
+        if reservation == Some(false) {
             // A rejected begin_single leaves the journal empty and unreserved.
             let exact = dsk::red_sea_write_plan(cx, &writes, true)?;
             if crate::journal::reserve_files(bd, exact) != Some(true) {
                 return Err(dsk::Throw::Drv);
             }
         }
-        for (path, data) in writes {
+        let dv = dsk::let2drv(cx, b'C')?;
+        let root = (*dv).root_clus;
+        let staged = writes.into_iter().try_for_each(|(path, data)| {
             if dsk::file_write(cx, path, data, 0, 0)? == 0 {
                 return Err(dsk::Throw::File); // abandons the files written before it
             }
+            #[cfg(debug_assertions)]
+            if crate::journal::FAULT == Some("files-root") && (*dv).root_clus != root {
+                log!("journal: fault files-root after staged root relocation");
+                return Err(dsk::Throw::BlkDev);
+            }
+            Ok(())
+        });
+        // DirGrow publishes the new root in memory immediately. For this
+        // rare journaled move, keep the old root through the commit itself.
+        // The normal disk epilogue finds an empty journal on success. On
+        // failure it still abandons staged writes or preserves pending replay.
+        if reservation.is_some() && (*dv).root_clus != root {
+            if let Err(e) = staged.and_then(|()| crate::journal::commit()) {
+                (*dv).root_clus = root;
+                dsk::red_sea_free_free_lst(dv);
+                (*dv).cur_fat_blk_num = -1;
+                (*dv).fat_blk_dirty = 0;
+                return Err(e);
+            }
+        } else {
+            staged?;
         }
         Ok(Ok(files.len() as i64))
-    })?
+    });
+    #[cfg(debug_assertions)]
+    if crate::journal::FAULT == Some("files-root")
+        && result.is_err()
+        && read_file(b"C:/Keep", 16).as_deref() == Ok(b"committed")
+    {
+        log!("journal: committed root readable after abort");
+    }
+    result?
 }

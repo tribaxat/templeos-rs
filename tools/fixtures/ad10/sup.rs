@@ -398,6 +398,42 @@ fn tight() -> bool {
 
 fn main() -> u32 {
     let a: Vec<&[u8]> = args().collect();
+    if a.first() == Some(&b"malformed".as_slice()) {
+        if files_write(&[(b"Claim/Saved", b"change")]) == E_IO
+            && files_write(&[(b"Tail/New", b"first"), (b"Tail/More", b"second")]) == E_IO
+            && read_file(b"Tail/New", FILE_MAX) == Err(E_NOENT)
+            && read_file(b"Tail/More", FILE_MAX) == Err(E_NOENT)
+            && get(b"Tail/Keep").as_deref() == Some(b"safe")
+            && get(b"Claim/Saved").as_deref() == Some(b"saved")
+            && get(b"Claim/Next").as_deref() == Some(b"neighbor")
+            && files_write(&[(b"Good/Empty", b"")]) == 1
+            && get(b"Good/Empty").as_deref() == Some(b"")
+        {
+            debug(b"ad10 malformed ok");
+            return 0;
+        }
+        return 1;
+    }
+    if a.first() == Some(&b"abort".as_slice()) {
+        if files_write(&[(b"First", b"staged"), (b"Second", b"later")]) == E_IO
+            && read_file(b"First", FILE_MAX) == Err(E_NOENT)
+        {
+            debug(b"ad10 abort ok");
+            return 0;
+        }
+        return 1;
+    }
+    if a.first() == Some(&b"remount".as_slice()) {
+        if read_file(b"First", FILE_MAX) == Err(E_NOENT)
+            && files_write(&[(b"First", b"retry"), (b"Second", b"new")]) == 2
+            && get(b"First").as_deref() == Some(b"retry")
+            && get(b"Second").as_deref() == Some(b"new")
+        {
+            debug(b"ad10 remount ok");
+            return 0;
+        }
+        return 1;
+    }
     if a.first() == Some(&b"Probe".as_slice()) {
         let want = if a.get(1) == Some(&b"full".as_slice()) {
             E_IO
