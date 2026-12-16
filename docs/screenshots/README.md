@@ -7,6 +7,8 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-16 21:16:51 | [2026-12-16-211651-ad17-local-build-built.png](2026-12-16-211651-ad17-local-build-built.png) | 439b45af0772 | `target/ad17local/build-built.ppm` | #574 Corrected application built locally in Terminal from the read-only SDK volume |
+| 2026-12-16 21:16:06 | [2026-12-16-211606-ad17-local-build-error.png](2026-12-16-211606-ad17-local-build-error.png) | 7ad85d7f3562 | `target/ad17local/build-error.ppm` | #574 Offline local build diagnostic in Terminal before the source correction |
 | 2026-12-16 20:59:27 | [2026-12-16-205927-ad26-wasi-terminal.png](2026-12-16-205927-ad26-wasi-terminal.png) | 5199b9e014dc | `target/ad26/terminal.ppm` | #574 AD26 Terminal uses its own supervisor after image helper repair |
 | 2026-12-16 20:52:04 | [2026-12-16-205204-ad12-terminal-1920x1080-input-full.png](2026-12-16-205204-ad12-terminal-1920x1080-input-full.png) | 595d827222a5 | `target/ad12term/1920x1080-input-full.ppm` | #574 Integrated recall after delayed delivery, preserved draft and full queue |
 | 2026-12-16 20:51:46 | [2026-12-16-205146-ad12-terminal-1920x1080-help-up.png](2026-12-16-205146-ad12-terminal-1920x1080-help-up.png) | 0c831b64e1b2 | `target/ad12term/1920x1080-help-up.ppm` | #574 Integrated keyboard scroll by one row |
