@@ -1370,7 +1370,10 @@ mod tests {
         let r = [stream_head(), &chunked(events.as_bytes(), 8)].concat();
         let (text, end, err) = run(&r, 5, true);
         assert_eq!((text.as_str(), err), ("@tool li", None));
-        assert_eq!(finished(&end.unwrap()), Err(Error::Stopped("max_tokens".into())));
+        assert_eq!(
+            finished(&end.unwrap()),
+            Err(Error::Stopped("max_tokens".into()))
+        );
     }
 
     #[test]

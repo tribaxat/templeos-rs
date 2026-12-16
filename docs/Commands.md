@@ -191,9 +191,14 @@ cargo test -p tls --test model_live -- --ignored
 # AD14 in QEMU (WHPX, -cpu host, three boots): the fixture server's own check, then the install onto
 # target/ad14model/disk.img with the fixture credential as C:/Modern/Files/Model.KEY, and eleven streamed cases
 # (good, auth, overload, midstream, drop, early, garbage, cancel, wronghost, refused, silent with its 15 s deadline)
-# and a child process without a key file, from protected applications (docs/AD14-Model.md). About 2 minutes.
+# and a child process without a key file, from protected applications (docs/AD14-Model.md). A fourth boot on
+# target/ad14direct drives the installed agent by name (#622): good with a tool call, wrong name, stale address,
+# refusal, max_tokens, drop, cancel then retry, timeout; --direct runs only that boot. About 7 minutes.
 py -I tools/scripts/model_server.py --selftest
 py -I tools/scripts/test_ad14_model.py
+# Billed, only with the user's approval: one live turn from installed QEMU, no host service, the key read from
+# KEYFILE (outside the repository) and removed from the disk afterwards; the reply is redacted in live.log.
+py -I tools/scripts/test_ad14_model.py --live KEYFILE claude-haiku-5-5
 # AD14 Codex bridge (#540). These checks use no subscription. The last boots the normal agent in WHPX.
 # Set $cli to the absolute path of the native Codex 0.177.3 executable, not a shell wrapper.
 py -I tools/scripts/test_ad14_codex.py --host

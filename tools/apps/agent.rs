@@ -570,7 +570,13 @@ struct ModelCfg {
     port: u16,
     host: String,
     name: String,
+    /// The request's `max_tokens`: `TOKENS_MAX` unless a `tokens` line lowers it.
+    tokens: u32,
 }
+
+/// `max_tokens` of a request; an `Agent.CFG` line `tokens <n>` can only lower it (#622's
+/// billed live check uses 256 at most).
+const TOKENS_MAX: u32 = 4096;
 
 fn ip(s: &str) -> Option<[u8; 4]> {
     let v: Vec<u8> = s.split('.').map(|p| p.parse().ok()).collect::<Option<_>>()?;
@@ -705,7 +711,7 @@ fn converse(
         .iter()
         .map(|(user, t)| Message { role: if *user { Role::User } else { Role::Assistant }, text: t })
         .collect();
-    let req = Request { model: &cfg.name, system: Some(agent::SYSTEM), messages: &msgs, max_tokens: 4096 };
+    let req = Request { model: &cfg.name, system: Some(agent::SYSTEM), messages: &msgs, max_tokens: cfg.tokens };
     let mut bytes = anthropic::request(&req, &cfg.host, key)?;
     let deadline = now().saturating_add(secs);
     let sent = verified(cfg, tls_cfg, deadline, input)
@@ -789,6 +795,7 @@ fn config() -> Config {
     };
     let mut model = Err(String::from("no model line in Agent.CFG"));
     let mut build = None;
+    let mut tokens = TOKENS_MAX;
     let mut profiles = String::new();
     for l in cfg.lines() {
         let w: Vec<&str> = l.split_whitespace().collect();
@@ -800,14 +807,20 @@ fn config() -> Config {
                 // `dns` in place of the address resolves the host for each exchange (#622).
                 let addr = if *a == "dns" { Some(None) } else { ip(a).map(Some) };
                 model = match (addr, port.parse()) {
-                    (Some(ip), Ok(port)) => Ok(ModelCfg { ip, port, host: (*host).into(), name: (*name).into() }),
+                    (Some(ip), Ok(port)) => {
+                        Ok(ModelCfg { ip, port, host: (*host).into(), name: (*name).into(), tokens: TOKENS_MAX })
+                    }
                     _ => Err(String::from("bad model line in Agent.CFG")),
                 }
             }
             ["build", rest @ ..] if rest.len() == 9 => build = Some(rest.iter().map(|s| String::from(*s)).collect()),
             ["limits", e, s] => limits = agent::limits([e, s], limits),
+            ["tokens", n] => tokens = n.parse().ok().filter(|&n| n > 0).map_or(tokens, |n: u32| n.min(tokens)),
             _ => {}
         }
+    }
+    if let Ok(m) = &mut model {
+        m.tokens = tokens;
     }
     (model, build, limits, agent::version(profiles.as_bytes()))
 }
