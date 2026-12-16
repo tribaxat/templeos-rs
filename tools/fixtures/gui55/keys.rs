@@ -33,7 +33,9 @@ fn culprit() -> bool {
         && settings_write(b"key.close=Super+K") == E_EXIST // Super+K shows the key list
         && is(b"key.close", b"key.close=Super+W\n")
         && is(b"keys.0", b"key.launcher=Super+Space\n")
-        && settings_get(b"keys.25", &mut [0; SETTINGS_MAX]) == E_NOENT
+        && is(b"keys.25", b"key.workspace1=Super+1\n")
+        && is(b"keys.32", b"key.send_to4=Super+Shift+4\n")
+        && settings_get(b"keys.33", &mut [0; SETTINGS_MAX]) == E_NOENT
         && settings_get(b"key.nope", &mut [0; SETTINGS_MAX]) == E_INVAL;
     debug(if ok {
         b"culprit refused"

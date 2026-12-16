@@ -819,7 +819,39 @@ mod tests {
         // keys.<n> lists the rows that are not fixed: Alt+Tab and Alt+Shift+Tab are skipped.
         assert_eq!(s.read(b"keys.3").unwrap(), b"key.move_left=Alt+Left\n");
         assert_eq!(s.read(b"keys.24").unwrap(), b"key.agent=Super+A\n");
-        assert_eq!(s.read(b"keys.25"), Err(E_NOENT));
+        for (i, expected) in [
+            "key.workspace1=Super+1\n",
+            "key.workspace2=Super+2\n",
+            "key.workspace3=Super+3\n",
+            "key.workspace4=Super+4\n",
+            "key.send_to1=Super+Shift+1\n",
+            "key.send_to2=Super+Shift+2\n",
+            "key.send_to3=Super+Shift+3\n",
+            "key.send_to4=Super+Shift+4\n",
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert_eq!(
+                s.read(format!("keys.{}", 25 + i).as_bytes()).unwrap(),
+                expected.as_bytes()
+            );
+        }
+        assert_eq!(s.read(b"keys.33"), Err(E_NOENT));
+        let mut upgraded = Settings::default();
+        let old = b"keys=1\nkey.close=Super+2\n";
+        upgraded.load_keys(old);
+        assert_eq!(upgraded.read(b"key.close").unwrap(), b"key.close=Super+2\n");
+        assert_eq!(
+            upgraded.read(b"keys.26").unwrap(),
+            b"key.workspace2=Unbound\n"
+        );
+        assert_eq!(upgraded.encode_keys(), old);
+        assert_eq!(set(&mut upgraded, b"key.workspace2="), Err(E_EXIST));
+        assert_eq!(set(&mut upgraded, b"key.workspace2=Super+X"), Ok(true));
+        let mut again = Settings::default();
+        again.load_keys(&upgraded.encode_keys());
+        assert_eq!(again.keys, upgraded.keys);
         assert_eq!(s.read(b"keys.x"), Err(E_INVAL));
         let file = s.encode_keys();
         assert_eq!(file, b"keys=1\nkey.keys=Super+J\n");
@@ -845,7 +877,7 @@ mod tests {
                 b"key.",
                 *name,
                 b"=Super+Ctrl+Alt+",
-                &[b"0123456789ABCDEFGHIJKLMNOPQ"[i]],
+                &[b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"[i]],
             ]
             .concat();
             let before = s.clone();

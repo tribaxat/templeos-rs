@@ -131,6 +131,8 @@ pub enum Act {
     Open(&'static [u8]),
     /// Does what the panel's Agent button does (GUI55).
     Agent,
+    Workspace(u8),
+    SendTo(u8),
 }
 
 impl Act {
@@ -163,6 +165,18 @@ impl Act {
             Act::Open(SETTINGS) => b"Open settings",
             Act::Open(_) => b"Open an application",
             Act::Agent => b"Open the agent",
+            Act::Workspace(n) => match n {
+                1 => b"Switch to workspace 1",
+                2 => b"Switch to workspace 2",
+                3 => b"Switch to workspace 3",
+                _ => b"Switch to workspace 4",
+            },
+            Act::SendTo(n) => match n {
+                1 => b"Move to workspace 1",
+                2 => b"Move to workspace 2",
+                3 => b"Move to workspace 3",
+                _ => b"Move to workspace 4",
+            },
         }
     }
 }
@@ -203,9 +217,15 @@ pub const GLOBAL_KEYS: &[(u32, u32, Act)] = &[
     (SUPER, 0x65, Act::Open(FILES)),    // Super+E
     (SUPER, 0x69, Act::Open(SETTINGS)), // Super+I
     (SUPER, 0x61, Act::Agent),          // Super+A
+    (SUPER, 0x31, Act::Workspace(1)),
+    (SUPER, 0x32, Act::Workspace(2)),
+    (SUPER, 0x33, Act::Workspace(3)),
+    (SUPER, 0x34, Act::Workspace(4)),
+    (SUPER | SHIFT, 0x31, Act::SendTo(1)),
+    (SUPER | SHIFT, 0x32, Act::SendTo(2)),
+    (SUPER | SHIFT, 0x33, Act::SendTo(3)),
+    (SUPER | SHIFT, 0x34, Act::SendTo(4)),
 ];
-
-// GUI55 (#563): configurable bindings. Workspace keys (GUI22, #373) add rows here.
 
 /// Each row of `GLOBAL_KEYS` by its name in `C:/Modern/Keys.TXT` and calls 56 and 57.
 pub const KEY_NAMES: &[&[u8]] = &[
@@ -236,8 +256,16 @@ pub const KEY_NAMES: &[&[u8]] = &[
     b"files",
     b"settings",
     b"agent",
+    b"workspace1",
+    b"workspace2",
+    b"workspace3",
+    b"workspace4",
+    b"send_to1",
+    b"send_to2",
+    b"send_to3",
+    b"send_to4",
 ];
-pub const KEY_ROWS: usize = 27;
+pub const KEY_ROWS: usize = 35;
 const _: () = assert!(GLOBAL_KEYS.len() == KEY_ROWS && KEY_NAMES.len() == KEY_ROWS);
 
 /// The key of each row of `GLOBAL_KEYS` as the user set it (GUI55). Every key is one row's at
@@ -245,6 +273,18 @@ const _: () = assert!(GLOBAL_KEYS.len() == KEY_ROWS && KEY_NAMES.len() == KEY_RO
 /// as a terminal's Ctrl+C, always reaches the focused window.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Bindings([(u32, u32); KEY_ROWS]);
+
+const UNBOUND: (u32, u32) = (0, 0);
+/// Only these rows could already own a shortcut when GUI22 added its defaults.
+const PRE_GUI22_ROWS: usize = 27;
+
+fn binding_name(key: (u32, u32)) -> Vec<u8> {
+    if key == UNBOUND {
+        b"Unbound".to_vec()
+    } else {
+        key_name(key.0, key.1)
+    }
+}
 
 impl Default for Bindings {
     fn default() -> Self {
@@ -261,7 +301,19 @@ impl Bindings {
 
     /// The key of `row`, as (modifiers, code).
     pub fn key(&self, row: usize) -> (u32, u32) {
-        self.0[row % KEY_ROWS]
+        let row = row % KEY_ROWS;
+        let key = self.0[row];
+        let (mods, code, act) = GLOBAL_KEYS[row];
+        // Older rows precede GUI22. Keep a displaced default implicit so freeing
+        // the saved shortcut restores it without writing an extra Keys.TXT line.
+        if matches!(act, Act::Workspace(_) | Act::SendTo(_))
+            && key == (mods, code)
+            && self.0[..PRE_GUI22_ROWS].contains(&key)
+        {
+            UNBOUND
+        } else {
+            key
+        }
     }
 
     /// The row whose key this is.
@@ -297,7 +349,7 @@ impl Bindings {
             return Err(E_INVAL);
         }
         let key = key.unwrap_or(Self::default().0[row]);
-        if key == self.0[row] {
+        if key == self.key(row) && key != UNBOUND {
             return Ok(false);
         }
         Self::allowed(row, key)?;
@@ -333,7 +385,7 @@ impl Bindings {
 
     pub fn text(row: usize, (mods, code): (u32, u32)) -> Vec<u8> {
         let name = KEY_NAMES[row % KEY_ROWS];
-        [b"key.", name, b"=", &key_name(mods, code), b"\n"].concat()
+        [b"key.", name, b"=", &binding_name((mods, code)), b"\n"].concat()
     }
 
     /// The lines of `encode`. A line that is cut, unknown, not allowed or not after the
@@ -352,9 +404,9 @@ impl Bindings {
                 next = row + 1;
             }
         }
-        while let Some(row) = (0..KEY_ROWS)
-            .find(|&r| b.0[r] != default.0[r] && b.0.iter().filter(|&&k| k == b.0[r]).count() > 1)
-        {
+        while let Some(row) = (0..KEY_ROWS).find(|&r| {
+            b.0[r] != default.0[r] && (0..KEY_ROWS).any(|i| i != r && b.key(i) == b.0[r])
+        }) {
             b.0[row] = default.0[row];
         }
         b
@@ -369,6 +421,7 @@ const TASK_W: i64 = 104;
 const TASK_MIN: i64 = 80; // 76 pixels and the four-pixel gap
 const AGENT_W: i64 = 64;
 const CLOCK_W: i64 = 160;
+const WORKSPACE_W: i64 = 4 * 24;
 
 /// The panel reserves its last task position for More only when a task would be lost.
 struct Tasks {
@@ -636,6 +689,8 @@ pub struct Window {
     /// Numbered from 1 in creation order; shown in the title bar and the kernel's log.
     pub id: u32,
     pub owner: u32,
+    /// Only the root's workspace is consulted, including for a later transient.
+    workspace: u8,
     /// A transient belongs to one top-level window. The pair stays adjacent in z order.
     parent: Option<usize>,
     /// Requested frame displacement from the parent, before the screen clamp.
@@ -1094,6 +1149,9 @@ pub struct Desk {
     h: i64,
     scale: usize,
     wins: [Option<Window>; MAX_WINDOWS],
+    workspace: u8,
+    /// Window ids, not reusable slots. A plain child need not have its parent's focus.
+    last_focus: [Option<u32>; 4],
     /// Only focus raises a window, so reading backwards gives MRU order, hidden ones included.
     z: Vec<usize>,
     /// Highlighted slot. Browsing leaves focus and stacking alone until the last Alt goes up.
@@ -1117,6 +1175,8 @@ pub struct Desk {
     // Transfer ring base, unique among live keyboard pipes.
     usb_accent_source: u64,
     usb_owners: [[u8; 4]; 2],
+    /// Physical keys consumed by workspace actions until break (PS/2 or USB pipe, E0, scan).
+    workspace_presses: Vec<(Option<u64>, bool, u8)>,
     /// See `engaged`.
     engaged: bool,
     chrome: Option<Chrome>,
@@ -1209,6 +1269,8 @@ impl Desk {
             h,
             scale,
             wins: Default::default(),
+            workspace: 1,
+            last_focus: [None; 4],
             z: Vec::with_capacity(MAX_WINDOWS),
             switching: None,
             focus: None,
@@ -1235,6 +1297,7 @@ impl Desk {
             attention: Vec::new(),
             usb_accent_source: 0,
             usb_owners: Default::default(),
+            workspace_presses: Vec::new(),
             engaged: false,
             chrome: None,
             back: None,
@@ -1285,9 +1348,7 @@ impl Desk {
             let hung = w.close_at.is_some_and(|t| now.saturating_sub(t) >= HANG_MS);
             if hung != w.hung {
                 w.hung = hung;
-                self.refresh_more();
-                self.damage_window(slot);
-                self.damage_shell();
+                self.title_changed(slot);
             }
         }
     }
@@ -1481,7 +1542,9 @@ impl Desk {
             && crate::app::name(app).is_ok()
         {
             w.app = app.to_vec();
-            self.damage_shell();
+            if self.active(slot) {
+                self.damage_shell();
+            }
         }
     }
 
@@ -1490,7 +1553,10 @@ impl Desk {
     pub fn attention(&mut self, owner: u32) {
         let focused = self.focus.map(|s| self.root(s));
         let ids: Vec<u32> = self
-            .mru()
+            .z
+            .iter()
+            .copied()
+            .filter(|&s| self.root(s) == s)
             .filter(|&s| Some(s) != focused)
             .filter_map(|s| self.window(s).filter(|w| w.owner == owner).map(|w| w.id))
             .collect();
@@ -1588,7 +1654,13 @@ impl Desk {
     }
 
     fn clock_room(&self) -> i64 {
-        if self.clock.is_some() { CLOCK_W } else { 0 }
+        if self.clock.is_none() {
+            0
+        } else if self.live_session && self.w < 760 {
+            60
+        } else {
+            CLOCK_W
+        }
     }
 
     // Keep the visible task count and the selected overflow row stable until More closes.
@@ -1601,8 +1673,14 @@ impl Desk {
     }
     fn live_warning(&self) -> &'static [u8] {
         // Reserve room for More even on a 640-wide desktop with a clock and Alerts.
-        let room =
-            self.w - self.clock_room() - AGENT_W - 4 - TASK_X - TASK_MIN - self.alerts_room();
+        let room = self.w
+            - self.clock_room()
+            - AGENT_W
+            - 4
+            - TASK_X
+            - TASK_MIN
+            - self.alerts_room()
+            - WORKSPACE_W;
         if room >= LIVE_WARNING.len() as i64 * look::CELL + 8 {
             LIVE_WARNING
         } else {
@@ -1671,7 +1749,11 @@ impl Desk {
 
     /// One entry per group, most recently focused first, including minimised groups.
     fn mru(&self) -> impl Iterator<Item = usize> + '_ {
-        self.z.iter().rev().copied().filter(|&s| self.root(s) == s)
+        self.z
+            .iter()
+            .rev()
+            .copied()
+            .filter(|&s| self.root(s) == s && self.active(s))
     }
 
     /// All tasks in creation order, including those under More.
@@ -1731,7 +1813,7 @@ impl Desk {
 
     fn layout(&self) -> Tasks {
         Tasks::fit(
-            self.w - self.clock_room() - self.notice_room(),
+            self.w - self.clock_room() - self.notice_room() - WORKSPACE_W,
             self.item_count(),
         )
     }
@@ -1915,10 +1997,20 @@ impl Desk {
         } else if i == buttons + 1 && self.alerts_button() {
             Rect::new(self.w - self.clock_room() - AGENT_W - 80, 4, 72, PANEL - 8)
         } else if i < self.agent_index() {
-            Rect::new(self.w - 4 - AGENT_W - CLOCK_W, 4, CLOCK_W - 4, PANEL - 8)
+            Rect::new(
+                self.w - 4 - AGENT_W - self.clock_room(),
+                4,
+                self.clock_room() - 4,
+                PANEL - 8,
+            )
         } else {
             Rect::new(self.w - 4 - AGENT_W, 4, AGENT_W, PANEL - 8)
         }
+    }
+
+    fn workspace_button(&self, n: u8) -> Rect {
+        let end = self.w - self.clock_room() - AGENT_W - self.notice_room() - 4;
+        Rect::new(end - WORKSPACE_W + i64::from(n - 1) * 24, 4, 21, PANEL - 8)
     }
 
     fn switch_rows(&self) -> usize {
@@ -2208,6 +2300,12 @@ impl Desk {
             return false;
         }
         // Closing More can reveal the first Alerts button. Hit-test the panel as drawn.
+        if let Some(n) = (1..=4).find(|&n| self.workspace_button(n).contains(px, panel_y)) {
+            if pressed == 1 {
+                self.change_workspace(n, false);
+            }
+            return true;
+        }
         let layout = self.layout();
         let n = layout.buttons;
         let agent = self.agent_index();
@@ -2266,89 +2364,114 @@ impl Desk {
         }
     }
 
-    /// Draws the panel, and the launcher, agent area or key list when open, over the windows.
-    fn draw_shell(&self, s: &mut Surface, look: &mut Look) {
-        let items = self.items();
+    // Keep the task and status drawing frames separate on the process kernel stack.
+    fn draw_tasks(&self, c: &mut Canvas, at: Option<usize>) {
         let layout = self.layout();
         let n = layout.buttons;
-        let at = match self.chrome {
-            Some(Chrome::Panel(i)) => Some(i),
-            _ => None,
-        };
+        for (i, &item) in self.items().iter().take(layout.visible).enumerate() {
+            let r = self.element(i + 1);
+            let (x, _, w, _) = r.parts();
+            let slot = match item {
+                Item::Task(slot) => slot,
+                Item::Pin(_) => {
+                    // A pinned application without a window: no running line (GUI56).
+                    ui::button(c, r, &self.item_label(item), at == Some(i + 1), true);
+                    continue;
+                }
+            };
+            let mut buf = [0u8; 32];
+            let Some(win) = self.window(slot) else {
+                continue;
+            };
+            let mut label = [0u8; LABEL];
+            let t = win.task_label(&mut buf, &mut label);
+            // A minimised window's task button is dim (GUI6).
+            ui::button(c, r, t, at == Some(i + 1), !win.minimised);
+            // Running: a line along the bottom; attention: a bar along the top (GUI56).
+            c.fill(Rect::new(x + 4, PANEL - 6, w - 8, 1), ui::pal().dim);
+            if self.wants_attention(slot) {
+                c.fill(Rect::new(x + 4, 5, w - 8, 2), ui::pal().fault);
+            }
+            if self.focus.map(|s| self.root(s)) == Some(slot) {
+                // The window with the keyboard focus: a bar under its task's name.
+                c.fill(Rect::new(x + 10, PANEL - 3, w - 20, 2), ui::pal().focus);
+            }
+        }
+        if n > layout.visible {
+            ui::button(c, self.element(n), b"More", at == Some(n), true);
+        }
+    }
+
+    fn draw_status(&self, c: &mut Canvas, at: Option<usize>) {
+        if self.live_session {
+            let warning = self.live_warning();
+            c.mono(
+                self.w - self.clock_room() - AGENT_W - self.notice_room(),
+                (PANEL - LINE) / 2,
+                warning,
+                warning.len(),
+                ui::pal().fg,
+            );
+        }
+        if let Some(d) = self.clock {
+            let label = alloc::format!(
+                "{:02}:{:02}  {}-{:02}-{:02}",
+                d.hour,
+                d.minute,
+                d.year,
+                d.month,
+                d.day
+            );
+            ui::button(
+                c,
+                self.element(self.agent_index() - 1),
+                if self.clock_room() == CLOCK_W {
+                    label.as_bytes()
+                } else {
+                    &label.as_bytes()[..5]
+                },
+                at == Some(self.agent_index() - 1) || self.chrome == Some(Chrome::Calendar),
+                true,
+            );
+        }
+        let agent = self.agent_index();
+        ui::button(c, self.element(agent), b"Agent", at == Some(agent), true);
+        if self.alerts_button() {
+            let n = self.layout().buttons;
+            ui::button(
+                c,
+                self.element(n + 1),
+                if self.quiet { b"Muted" } else { b"Alerts" },
+                at == Some(n + 1),
+                true,
+            );
+        }
+    }
+
+    /// Draws the panel and open shell elements over the windows.
+    fn draw_shell(&self, s: &mut Surface, look: &mut Look) {
         self.draw_box(s, look, (0, self.h - PANEL, self.w, PANEL), |c| {
+            let at = match self.chrome {
+                Some(Chrome::Panel(i)) => Some(i),
+                _ => None,
+            };
             c.fill(Rect::new(0, 0, self.w, PANEL), ui::pal().panel_bg);
             c.fill(Rect::new(0, 0, self.w, 1), ui::pal().edge);
             ui::button(c, self.element(0), b"Apps", at == Some(0), true);
-            for (i, &item) in items.iter().take(layout.visible).enumerate() {
-                let r = self.element(i + 1);
-                let (x, _, w, _) = r.parts();
-                let slot = match item {
-                    Item::Task(slot) => slot,
-                    Item::Pin(_) => {
-                        // A pinned application without a window: no running line (GUI56).
-                        ui::button(c, r, &self.item_label(item), at == Some(i + 1), true);
-                        continue;
-                    }
-                };
-                let mut buf = [0u8; 32];
-                let Some(win) = self.window(slot) else {
-                    continue;
-                };
-                let mut label = [0u8; LABEL];
-                let t = win.task_label(&mut buf, &mut label);
-                // A minimised window's task button is dim (GUI6).
-                ui::button(c, r, t, at == Some(i + 1), !win.minimised);
-                // Running: a line along the bottom; attention: a bar along the top (GUI56).
-                c.fill(Rect::new(x + 4, PANEL - 6, w - 8, 1), ui::pal().dim);
-                if self.wants_attention(slot) {
-                    c.fill(Rect::new(x + 4, 5, w - 8, 2), ui::pal().fault);
-                }
-                if self.focus.map(|s| self.root(s)) == Some(slot) {
-                    // The window with the keyboard focus: a bar under its task's name.
-                    c.fill(Rect::new(x + 10, PANEL - 3, w - 20, 2), ui::pal().focus);
-                }
-            }
-            if n > layout.visible {
-                ui::button(c, self.element(n), b"More", at == Some(n), true);
-            }
-            if self.live_session {
-                let warning = self.live_warning();
+            for n in 1..=4 {
+                let r = self.workspace_button(n);
+                let (x, _, width, _) = r.parts();
+                c.chrome(r, ui::pal().bg, n == self.workspace);
                 c.mono(
-                    self.w - self.clock_room() - AGENT_W - self.notice_room(),
+                    x + (width - look::CELL) / 2,
                     (PANEL - LINE) / 2,
-                    warning,
-                    warning.len(),
+                    &[b'0' + n],
+                    1,
                     ui::pal().fg,
                 );
             }
-            if let Some(d) = self.clock {
-                let label = alloc::format!(
-                    "{:02}:{:02}  {}-{:02}-{:02}",
-                    d.hour,
-                    d.minute,
-                    d.year,
-                    d.month,
-                    d.day
-                );
-                ui::button(
-                    c,
-                    self.element(self.agent_index() - 1),
-                    label.as_bytes(),
-                    at == Some(self.agent_index() - 1) || self.chrome == Some(Chrome::Calendar),
-                    true,
-                );
-            }
-            let agent = self.agent_index();
-            ui::button(c, self.element(agent), b"Agent", at == Some(agent), true);
-            if self.alerts_button() {
-                ui::button(
-                    c,
-                    self.element(n + 1),
-                    if self.quiet { b"Muted" } else { b"Alerts" },
-                    at == Some(n + 1),
-                    true,
-                );
-            }
+            self.draw_tasks(c, at);
+            self.draw_status(c, at);
         });
         let alerts = self.chrome == Some(Chrome::Alerts) && self.switching.is_none();
         let (x, y, w, h) = self.toast_area();
@@ -2497,7 +2620,13 @@ impl Desk {
                 for (i, row) in rows.enumerate() {
                     let ((mods, code), act) = (self.keys.key(row), GLOBAL_KEYS[row].2);
                     let y = HEADER + LINE * i as i64;
-                    c.text(12, y, &key_name(mods, code), KEY_COLS, ui::pal().focus);
+                    c.text(
+                        12,
+                        y,
+                        &binding_name((mods, code)),
+                        KEY_COLS,
+                        ui::pal().focus,
+                    );
                     let x = 12 + (KEY_COLS as i64 + 1) * look::CELL;
                     c.text(x, y, act.label(), LABEL_COLS, ui::pal().fg);
                 }
@@ -2548,7 +2677,9 @@ impl Desk {
 
     /// The window's frame and its shadow.
     fn damage_window(&mut self, slot: usize) {
-        if let Some((x, y, w, h)) = self.window(slot).map(Window::outer) {
+        if self.active(slot)
+            && let Some((x, y, w, h)) = self.window(slot).map(Window::outer)
+        {
             self.damage((x - SHADOW, y - SHADOW, w + 2 * SHADOW, h + 2 * SHADOW + 2));
         }
     }
@@ -2614,6 +2745,7 @@ impl Desk {
         }
         self.wins[slot] = Some(Window {
             id: self.next_id,
+            workspace: self.workspace,
             owner,
             parent: child.map(|c| c.0),
             offset: child.map_or((0, 0), |c| c.2),
@@ -2643,14 +2775,16 @@ impl Desk {
             // foreground task, including any switcher preview, for a plain transient.
             self.z.insert(insert_at, slot);
             self.place_child(parent, slot);
-            if kind != WS_CHILD {
+            if kind != WS_CHILD && self.active(parent) {
                 self.cancel_grab(parent);
                 self.set_focus(Some(parent));
             }
         } else {
             self.set_focus(Some(slot));
         }
-        self.damage_shell();
+        if self.active(slot) {
+            self.damage_shell();
+        }
         Ok(slot)
     }
 
@@ -2662,10 +2796,16 @@ impl Desk {
         let win = self.wins.get_mut(slot).and_then(Option::as_mut);
         let win = win.filter(|_| ok).ok_or(E_INVAL)?;
         win.title = t.to_vec();
-        self.refresh_more();
-        self.damage_window(slot);
-        self.damage_shell();
+        self.title_changed(slot);
         Ok(())
+    }
+
+    fn title_changed(&mut self, slot: usize) {
+        if self.active(slot) {
+            self.refresh_more();
+            self.damage_window(slot);
+            self.damage_shell();
+        }
     }
 
     /// Sets the smallest content a resize of `slot` leaves (GUI8); a window already smaller is
@@ -2691,9 +2831,13 @@ impl Desk {
         Ok(())
     }
 
-    /// Whether `slot` holds a window that is not minimised.
+    fn active(&self, slot: usize) -> bool {
+        self.window(self.root(slot))
+            .is_some_and(|w| w.workspace == self.workspace)
+    }
+
     fn shown(&self, slot: usize) -> bool {
-        self.window(slot).is_some_and(|w| !w.minimised)
+        self.active(slot) && self.window(slot).is_some_and(|w| !w.minimised)
     }
 
     /// The topmost window that is not minimised.
@@ -2703,8 +2847,9 @@ impl Desk {
 
     /// Removes the window in `slot`; the focus passes to the top window left.
     pub fn close(&mut self, slot: usize) {
+        let active = self.active(slot);
         let old_buttons = self.layout().buttons;
-        if self.switching.is_some() {
+        if active && self.switching.is_some() {
             self.damage_shell();
             if self.switching == Some(slot) {
                 self.switching = None;
@@ -2718,10 +2863,15 @@ impl Desk {
             self.focus = None;
             self.set_focus(self.top());
         }
-        self.reconcile_panel(old_buttons, false);
+        if active {
+            self.reconcile_panel(old_buttons, false);
+        }
     }
 
     fn remove(&mut self, slot: usize) {
+        if self.active(slot) {
+            self.damage_shell();
+        }
         self.damage_window(slot);
         let Some(win) = self.wins.get_mut(slot).and_then(Option::take) else {
             return;
@@ -2732,7 +2882,6 @@ impl Desk {
         if self.back == Some(slot) {
             self.back = None;
         }
-        self.damage_shell();
         if self.click.is_some_and(|c| c.0 == slot) {
             self.click = None; // a new window in this slot must not finish a double click
         }
@@ -2780,7 +2929,9 @@ impl Desk {
             }
         }
         let (cx, cy) = (win.x + BORDER, win.y + TITLE);
-        self.damage((cx + x as i64, cy + y as i64, w as i64, h as i64));
+        if self.shown(slot) {
+            self.damage((cx + x as i64, cy + y as i64, w as i64, h as i64));
+        }
         Ok(())
     }
 
@@ -3220,8 +3371,7 @@ impl Desk {
 
     /// A key byte from the controller.
     pub fn scan(&mut self, b: u8) {
-        let press = self.ps2.scan_with(b, self.usb.held, None);
-        self.scanned(b, press);
+        self.scan_from(None, b);
     }
 
     /// USB owns its prefix and both sides of each modifier, even with an i8042 present.
@@ -3231,14 +3381,7 @@ impl Desk {
     }
 
     pub fn usb_scan_from(&mut self, source: u64, b: u8) {
-        let pending = self.usb.dead.is_some();
-        let press = self
-            .usb
-            .scan_with(b, self.ps2.held, Some(&mut self.usb_owners));
-        if !pending && self.usb.dead.is_some() {
-            self.usb_accent_source = source;
-        }
-        self.scanned(b, press);
+        self.scan_from(Some(source), b);
     }
 
     /// Cancel before any synthetic Alt release. An idle pipe emits no bytes.
@@ -3248,20 +3391,74 @@ impl Desk {
             self.usb.dead = None;
         }
         keyboard.release_all(&mut |b| self.usb_scan_from(source, b));
+        self.workspace_presses.retain(|k| k.0 != Some(source));
     }
 
-    fn scanned(&mut self, b: u8, presses: Presses) {
-        if presses.iter().any(Option::is_some) {
-            for (code, mods) in presses.into_iter().flatten() {
-                self.key(code, mods);
-            }
-        } else if b == 0xFF {
-            self.dismiss_switcher();
-        } else if b == 0xB8
-            && (self.ps2.mods() | self.usb.mods()) & ALT == 0
-            && let Some(slot) = self.switching
+    fn scan_from(&mut self, source: Option<u64>, b: u8) {
+        let (decoder, other, owners) = if source.is_some() {
+            (&mut self.usb, self.ps2.held, Some(&mut self.usb_owners))
+        } else {
+            (&mut self.ps2, self.usb.held, None)
+        };
+        let extended = decoder.e0;
+        let physical = (source, extended, b & 0x7f);
+        // Consume the prefix, but never feed a held workspace key to the layout:
+        // a repeat after modifier release could take another keyboard's dead accent.
+        if b & 0x80 == 0 && self.workspace_presses.contains(&physical) {
+            decoder.e0 = false;
+            return;
+        }
+        let pending = decoder.dead.is_some();
+        let presses = decoder.scan_with(b, other, owners);
+        if let Some(pipe) = source
+            && !pending
+            && decoder.dead.is_some()
         {
-            self.set_focus(Some(slot));
+            self.usb_accent_source = pipe;
+        }
+        if b == 0xE0 {
+            return;
+        }
+        if b == 0xFF {
+            self.workspace_presses.retain(|k| k.0 != source);
+            self.dismiss_switcher();
+            return;
+        }
+        if b & 0x80 != 0 {
+            self.workspace_presses.retain(|k| *k != physical);
+            if b == 0xB8
+                && (self.ps2.mods() | self.usb.mods()) & ALT == 0
+                && let Some(slot) = self.switching
+            {
+                self.set_focus(Some(slot));
+            }
+            return;
+        }
+        if let Some((code, mods)) = presses[0] {
+            self.key(code, mods);
+        }
+        // A saved glyph binding wins. Only workspace actions may alias a shifted
+        // number-row key, including a layout with no ASCII glyph (UK Shift+3).
+        let exact = presses[1].and_then(|(code, mods)| self.keys.action(mods, code));
+        let alias = !extended
+            && (2..=5).contains(&b)
+            && (self.ps2.mods() | self.usb.mods()) == SUPER | SHIFT;
+        let row = exact.or_else(|| {
+            if alias {
+                self.keys.action(SUPER | SHIFT, u32::from(b'1' + b - 2))
+            } else {
+                None
+            }
+        });
+        if let Some(i) =
+            row.filter(|&i| matches!(GLOBAL_KEYS[i].2, Act::Workspace(_) | Act::SendTo(_)))
+        {
+            self.workspace_presses.push(physical);
+            // The switcher owns Escape even when it is a workspace binding.
+            let (mods, code) = self.keys.key(i);
+            self.key(code, mods);
+        } else if let Some((code, mods)) = presses[1] {
+            self.key(code, mods);
         }
     }
 
@@ -3297,8 +3494,50 @@ impl Desk {
         }
     }
 
+    fn change_workspace(&mut self, n: u8, moving: bool) {
+        if !(1..=4).contains(&n) || n == self.workspace {
+            return;
+        }
+        let moving_root = if moving {
+            let Some(s) = self.focus else { return };
+            Some(self.root(s))
+        } else {
+            None
+        };
+        self.click = None;
+        if let Some(grab) = self.grab {
+            self.cancel_grab(grab_slot(grab));
+        }
+        let next = if let Some(root) = moving_root {
+            if let Some(w) = self.wins[root].as_mut() {
+                w.workspace = n;
+            }
+            self.top()
+        } else {
+            self.last_focus[usize::from(self.workspace - 1)] = self
+                .focus
+                .or(self.back)
+                .and_then(|s| self.window(s))
+                .map(|w| w.id);
+            self.workspace = n;
+            self.last_focus[usize::from(n - 1)]
+                .and_then(|id| self.slot(id))
+                .filter(|&s| self.shown(s))
+                .or_else(|| self.top())
+        };
+        if self.chrome.is_some() {
+            self.back = next;
+            self.set_chrome(None);
+        } else {
+            self.set_focus(next);
+        }
+        self.damage((0, 0, self.w, self.h));
+    }
+
     fn act(&mut self, act: Act) {
         match act {
+            Act::Workspace(n) => self.change_workspace(n, false),
+            Act::SendTo(n) => self.change_workspace(n, true),
             Act::Screenshot => {
                 self.capture.get_or_insert(Capture::Screen);
             }
@@ -3399,7 +3638,7 @@ impl Desk {
         }
         self.z.iter().rev().copied().find(|&s| {
             self.window(s)
-                .is_some_and(|w| !w.minimised && w.contains(self.ptr))
+                .is_some_and(|w| self.shown(s) && w.contains(self.ptr))
         })
     }
 
@@ -3554,7 +3793,7 @@ impl Desk {
         } else if pressed != 0 && !self.swallow {
             let menu = self.z.iter().rev().copied().find(|&s| {
                 self.window(s)
-                    .is_some_and(|w| w.kind == WS_MENU && !w.minimised)
+                    .is_some_and(|w| w.kind == WS_MENU && self.shown(s))
             });
             if let Some(m) = menu
                 && self.hit() != Some(m)
@@ -3946,7 +4185,7 @@ impl Desk {
         for (slot, win) in self.stack() {
             let (x, y, w, h) = win.outer();
             let shadowed = (x - SHADOW, y - SHADOW, w + 2 * SHADOW, h + 2 * SHADOW + 2);
-            if win.minimised || misses(a, shadowed, k) {
+            if !self.shown(slot) || misses(a, shadowed, k) {
                 continue;
             }
             let p = (x * k, y * k, w * k, h * k);
@@ -4219,6 +4458,315 @@ mod tests {
 
     fn desk() -> Desk {
         Desk::new(640, 480, 1)
+    }
+
+    #[test]
+    fn gui22_workspace_keys_and_panel() {
+        let mut d = desk();
+        d.act(Act::SendTo(2));
+        assert_eq!((d.workspace, d.focus()), (1, None));
+        let a = d.create(1, 100, 60).unwrap();
+        let b = d.create(2, 100, 60).unwrap();
+        events(&mut d, b);
+        for n in [0, 1, 5] {
+            d.act(Act::SendTo(n));
+            d.act(Act::Workspace(n));
+        }
+        assert!(events(&mut d, b).is_empty());
+        assert_eq!(d.focus(), Some(b));
+        for byte in [0xe0, 0x5b, 0x2a, 0x03, 0x83, 0xaa, 0xe0, 0xdb] {
+            d.scan(byte);
+        }
+        assert_eq!(d.tasks(), [(a, 1)]);
+        assert_eq!(d.focus(), Some(a));
+        assert_eq!(events(&mut d, b), [Event::Focus(false)]);
+        switch(&mut d, ALT);
+        assert_eq!(d.focus(), Some(a));
+        for n in [2, 3, 4, 1] {
+            let x = d.workspace_button(n).parts().0 + 10;
+            d.pointer(x - d.ptr.0, d.h - PANEL / 2 - d.ptr.1, 1);
+            d.pointer(0, 0, 0);
+            assert_eq!(d.workspace, n);
+            assert_eq!(
+                d.focus(),
+                match n {
+                    1 => Some(a),
+                    2 => Some(b),
+                    _ => None,
+                }
+            );
+        }
+        let mut keys = Bindings::default();
+        assert_eq!(
+            keys.set(row(b"close"), Some((SUPER | SHIFT, 0x34))),
+            Err(E_EXIST)
+        );
+        keys.set(row(b"workspace2"), Some((SUPER, 0x78))).unwrap();
+        d.keys = Bindings::load(&keys.encode());
+        d.key(0x32, SUPER);
+        assert_eq!(d.workspace, 1);
+        d.key(0x78, SUPER);
+        assert_eq!(d.focus(), Some(b));
+    }
+
+    #[test]
+    fn gui22_upgrade_preserves_saved_keys() {
+        let close = row(b"close");
+        let second = row(b"workspace2");
+        let key = (SUPER, 0x32);
+        let file = b"key.close=Super+2\n";
+        let mut b = Bindings::load(file);
+        assert_eq!(b.action(key.0, key.1), Some(close));
+        assert_eq!(
+            Bindings::text(second, b.key(second)),
+            b"key.workspace2=Unbound\n"
+        );
+        assert_eq!(b.encode(), file);
+        assert_eq!(b.set(second, None), Err(E_EXIST));
+        let mut freed = b.clone();
+        freed.set(close, None).unwrap();
+        assert_eq!(freed, Bindings::default());
+        b.set(second, Some((SUPER, 0x78))).unwrap();
+        assert_eq!(Bindings::load(&b.encode()), b);
+        assert_eq!(b.action(SUPER, 0x78), Some(second));
+        assert_eq!(Bindings::load(b"").action(key.0, key.1), Some(second));
+    }
+
+    #[test]
+    fn gui22_partial_workspace_swap_keeps_defaults() {
+        for partial in [
+            &b"key.workspace1=Super+2\nkey.workspace2=Super+1"[..],
+            b"key.workspace2=Super+1\n",
+        ] {
+            assert_eq!(Bindings::load(partial), Bindings::default());
+        }
+        let swap = b"key.workspace1=Super+2\nkey.workspace2=Super+1\n";
+        let keys = Bindings::load(swap);
+        assert_eq!(keys.encode(), swap);
+        assert_eq!(keys.action(SUPER, 0x31), Some(row(b"workspace2")));
+        assert_eq!(keys.action(SUPER, 0x32), Some(row(b"workspace1")));
+    }
+
+    #[test]
+    fn gui22_remapped_escape_cancels_preview() {
+        let (mut d, a) = one_window();
+        let b = d.create(2, 100, 50).unwrap();
+        d.minimise(b);
+        d.keys = Bindings::load(b"key.workspace2=Alt+Esc\n");
+        for byte in [0x38, 0x0f, 0x8f] {
+            d.scan(byte);
+        }
+        assert_eq!(d.switching, Some(b));
+        d.scan(0x01);
+        assert_eq!(d.switching, None);
+        for byte in [0x01, 0x81, 0xb8] {
+            d.scan(byte);
+        }
+        assert_eq!((d.workspace, d.focus()), (1, Some(a)));
+        assert!(d.window(b).unwrap().minimised());
+        for byte in [0x38, 0x01, 0x81, 0xb8] {
+            d.scan(byte);
+        }
+        assert_eq!((d.workspace, d.focus()), (2, None));
+    }
+
+    #[test]
+    fn gui22_suppressed_repeat_keeps_other_usb_accent() {
+        let (mut d, a) = one_window();
+        d.set_input(Layout::De, 100);
+        // Hold the digit of Super+1 after releasing Super on the first keyboard.
+        for byte in [0xe0, 0x5b, 0x02, 0xe0, 0xdb] {
+            d.usb_scan_from(1, byte);
+        }
+        for byte in [0x29, 0xa9] {
+            d.usb_scan_from(2, byte);
+        }
+        d.usb_scan_from(1, 0x02);
+        d.usb_scan_from(1, 0x82);
+        for byte in [0x1e, 0x1e, 0x9e] {
+            d.usb_scan_from(2, byte);
+        }
+        assert_eq!(
+            events(&mut d, a),
+            [b'^', b'a', b'a'].map(|c| Event::Key {
+                code: u32::from(c),
+                mods: 0
+            })
+        );
+    }
+
+    #[test]
+    fn gui22_suppressed_arrow_consumes_its_prefix() {
+        let (mut d, a) = one_window();
+        d.keys = Bindings::load(b"key.move_up=Alt+X\nkey.workspace1=Alt+Up\n");
+        assert_eq!(d.keys.action(ALT, K_UP), Some(row(b"workspace1")));
+        for byte in [0x38, 0xe0, 0x48, 0xb8, 0xe0, 0x48, 0x1e, 0x9e, 0xe0, 0xc8] {
+            d.scan(byte);
+        }
+        assert_eq!(
+            events(&mut d, a),
+            [Event::Key {
+                code: 0x61,
+                mods: 0
+            }]
+        );
+    }
+
+    #[test]
+    fn gui22_once_per_press() {
+        for usb in [false, true] {
+            for remap in [false, true] {
+                let mut d = desk();
+                let a = d.create(1, 100, 60).unwrap();
+                d.create(2, 100, 60).unwrap();
+                let make = if remap {
+                    d.keys.set(row(b"send_to2"), Some((SUPER, 0x78))).unwrap();
+                    0x2d
+                } else {
+                    d.scan(0x2a);
+                    0x03
+                };
+                d.scan(0xe0);
+                d.scan(0x5b);
+                let press = |d: &mut Desk, b| {
+                    if usb {
+                        d.usb_scan_from(9, b)
+                    } else {
+                        d.scan(b)
+                    }
+                };
+                press(&mut d, make);
+                press(&mut d, make);
+                assert_eq!(d.focus(), Some(a), "usb={usb}, remap={remap}");
+                press(&mut d, make | 0x80);
+                press(&mut d, make);
+                assert_eq!(d.focus(), None);
+            }
+        }
+    }
+
+    #[test]
+    fn gui22_switch_holds_are_per_keyboard() {
+        let mut d = desk();
+        d.scan(0xe0);
+        d.scan(0x5b);
+        d.usb_scan_from(7, 3);
+        assert_eq!(d.workspace, 2);
+        d.act(Act::Workspace(1));
+        d.usb_scan_from(7, 3);
+        assert_eq!(d.workspace, 1);
+        d.usb_scan_from(8, 3);
+        assert_eq!(d.workspace, 2);
+        d.act(Act::Workspace(1));
+        d.usb_scan_from(8, 0x83);
+        d.usb_scan_from(7, 3);
+        assert_eq!(d.workspace, 1);
+        d.usb_detach(7, &mut crate::hid::Typist::new(0));
+        d.usb_scan_from(7, 3);
+        assert_eq!(d.workspace, 2);
+        d.scan(2);
+        assert_eq!(d.workspace, 1);
+        d.scan(0xff);
+        d.act(Act::Workspace(2));
+        for b in [0xe0, 0x5b, 2] {
+            d.scan(b);
+        }
+        assert_eq!(d.workspace, 1);
+    }
+
+    #[test]
+    fn gui22_switch_releases_grab_and_forgets_closed_focus() {
+        let (mut d, a) = one_window();
+        d.pointer(110 - d.ptr.0, 130 - d.ptr.1, 1);
+        d.act(Act::Workspace(2));
+        assert_eq!(
+            events(&mut d, a),
+            [
+                pointer_at_row_six(7, 1),
+                pointer_at_row_six(7, 0),
+                Event::Focus(false)
+            ]
+        );
+        d.pointer(0, 0, 0);
+        d.close(a);
+        let reused = d.create(1, 100, 50).unwrap();
+        assert_eq!(a, reused);
+        d.act(Act::Workspace(1));
+        assert_eq!(d.focus(), None);
+        d.act(Act::Workspace(2));
+        assert_eq!(d.focus(), Some(reused));
+    }
+
+    #[test]
+    fn gui22_shifted_glyph_wins_over_digit_alias() {
+        let mut d = desk();
+        let a = d.create(1, 100, 60).unwrap();
+        d.keys = Bindings::load(b"key.close=Super+Shift+!\n");
+        events(&mut d, a);
+        for b in [0xe0, 0x5b, 0x2a, 0x02, 0x82] {
+            d.scan(b);
+        }
+        assert_eq!(events(&mut d, a), [Event::Close]);
+        d.keys = Bindings::load(b"key.send_to1=Super+X\n");
+        for b in [0x02, 0x02, 0x82] {
+            d.scan(b);
+        }
+        assert_eq!(
+            events(&mut d, a),
+            [Event::Key {
+                code: 0x21,
+                mods: SUPER | SHIFT
+            }; 2]
+        );
+        d.set_input(Layout::Uk, 100);
+        d.scan(0x04); // UK Shift+3 has no ASCII glyph.
+        assert_eq!(d.focus(), None);
+        d.key(0x33, SUPER);
+        assert_eq!(d.focus(), Some(a));
+    }
+
+    #[test]
+    fn gui22_transients_and_hidden_damage() {
+        for scale in [1, 2] {
+            let (w, h) = (640 * scale, 480 * scale);
+            let mut px = vec![0; w * h];
+            let mut s = Surface::new(w, h, w, true, &mut px).unwrap();
+            let mut d = Desk::new(w, h, scale);
+            let p = d.create(1, 160, 80).unwrap();
+            put(&mut d, p, 20, 20);
+            d.key(0x34, SUPER | SHIFT);
+            let a = d.create(2, 100, 60).unwrap();
+            d.compose(&mut s);
+            let c = d.create_child(1, p, WS_MODAL, [20, 10, 80, 40]).unwrap();
+            assert_eq!(d.focus(), Some(a));
+            d.set_title(p, b"Hidden").unwrap();
+            d.draw(p, (0, 0, 1, 1), &[0x123456]).unwrap();
+            assert_eq!(d.compose(&mut s), None);
+            d.pointer(23 - d.ptr.0, 44 - d.ptr.1, 0);
+            assert_eq!(d.hit(), None);
+            d.pointer(300, 200, 0);
+            d.key(0x34, SUPER);
+            assert_eq!(d.focus(), Some(c));
+            d.compose(&mut s);
+            assert_eq!(s.get(23 * scale, 44 * scale), 0x123456);
+            d.key(0x32, SUPER | SHIFT);
+            assert_eq!((d.focus(), d.tasks()), (None, vec![]));
+            d.key(9, ALT);
+            assert_eq!(d.preview(), None);
+            d.key(0x32, SUPER);
+            assert_eq!(d.tasks(), [(p, 1)]);
+            assert_eq!(d.focus(), Some(c));
+            events(&mut d, c);
+            d.key(0x77, SUPER);
+            assert_eq!(events(&mut d, c), [Event::Close]);
+            d.close(c);
+            assert_eq!(d.focus(), Some(p));
+            d.key(0x31, SUPER);
+            d.close(p);
+            assert_eq!(d.focus(), Some(a));
+            d.key(0x32, SUPER);
+            assert_eq!(d.focus(), None);
+        }
     }
 
     /// Puts the window of `slot` at `(x, y)`, where the tests below expect it.
@@ -5752,7 +6300,7 @@ mod tests {
 
     #[test]
     fn overflow_rows_follow_live_tasks() {
-        let mut d = desk();
+        let mut d = Desk::new(736, 480, 1);
         for i in 0..MAX_WINDOWS {
             d.create(i as u32, 40, 20).unwrap();
         }
@@ -5798,7 +6346,7 @@ mod tests {
 
     #[test]
     fn notice_reflows_full_panel() {
-        let mut d = desk();
+        let mut d = Desk::new(736, 480, 1);
         for i in 0..MAX_WINDOWS {
             d.create(i as u32, 40, 20).unwrap();
         }
@@ -5859,9 +6407,9 @@ mod tests {
 
     #[test]
     fn alert_reflow_keeps_clock_and_agent_clicks() {
-        // At 860 both layouts fit six buttons. Alerts shifts the clock and Agent indices.
-        for (x, expected) in [(840, Chrome::Agent), (720, Chrome::Calendar)] {
-            let mut d = Desk::new(860, 600, 1);
+        // At 956 both layouts fit six buttons. Alerts shifts the clock and Agent indices.
+        for (x, expected) in [(936, Chrome::Agent), (816, Chrome::Calendar)] {
+            let mut d = Desk::new(956, 600, 1);
             d.set_clock(Calendar::local(1_704_067_200, 0).unwrap());
             for i in 0..MAX_WINDOWS {
                 d.create(i as u32, 40, 20).unwrap();
@@ -5936,7 +6484,9 @@ mod tests {
         assert_eq!(layout.buttons, layout.visible + 1);
         let (x, _, w, _) = d.element(layout.buttons).parts();
         let alerts = d.element(layout.buttons + 1).parts().0;
-        assert!(x + w + d.live_warning().len() as i64 * look::CELL <= alerts);
+        let (last, _, width, _) = d.workspace_button(4).parts();
+        assert!(x + w <= d.workspace_button(1).parts().0);
+        assert!(last + width + d.live_warning().len() as i64 * look::CELL <= alerts);
         d.activate(layout.buttons);
         assert_eq!(d.chrome(), Some(Chrome::More));
     }
@@ -5944,10 +6494,10 @@ mod tests {
     #[test]
     fn alert_live_warning_survives_expiry_and_silence() {
         for live in [false, true] {
-            let mut d = desk();
+            let mut d = Desk::new(736, 480, 1);
             d.set_live_session(live);
-            let mut px = vec![0; 640 * 480];
-            let mut s = Surface::new(640, 480, 640, true, &mut px).unwrap();
+            let mut px = vec![0; 736 * 480];
+            let mut s = Surface::new(736, 480, 736, true, &mut px).unwrap();
             d.set_notice(b"Ordinary");
             d.set_time(TOAST_MS);
             for muted in [false, true] {
@@ -5956,10 +6506,12 @@ mod tests {
                     d.set_notice(b"Silent");
                 }
                 d.compose(&mut s).unwrap();
-                let x = 640 - AGENT_W as usize - 76 - 8 - LIVE_WARNING.len() * 8;
+                let x = 736 - AGENT_W as usize - 76 - 8 - LIVE_WARNING.len() * 8;
                 for (i, &byte) in LIVE_WARNING.iter().enumerate() {
                     let ink = (458..474).any(|y| (0..8).any(|j| s.get(x + 8 * i + j, y) == ui::FG));
-                    assert_eq!(ink, live && byte != b' ', "warning cell {i}");
+                    if live || x + 8 * i < d.workspace_button(1).parts().0 as usize {
+                        assert_eq!(ink, live && byte != b' ', "warning cell {i}");
+                    }
                 }
                 assert_eq!(d.history.len(), 1 + usize::from(muted));
             }
@@ -6399,6 +6951,15 @@ mod tests {
         d.set_look(Look::new(look::tests::SANS, look::tests::MONO));
         d.compose(&mut s);
         // The panel: its background, the focused task's bar, the Apps and Agent outlines.
+        for n in 1..=4 {
+            let x = d.workspace_button(n).parts().0 as usize;
+            let y = h - PANEL as usize;
+            let bg = s.get(x + 3, y + 6);
+            assert!(
+                (6..22).any(|dy| (5..16).any(|dx| s.get(x + dx, y + dy) != bg)),
+                "blank workspace {n}"
+            );
+        }
         assert_eq!(
             s.get(TASK_X as usize + 3 * TASK_W as usize, 480 - 1),
             PANEL_BG
@@ -8877,7 +9438,7 @@ mod tests {
         d.key(0x1B, 0);
         d.key(0x6B, SUPER);
         assert_eq!(d.keys_top, 0);
-        let big = Desk::new(1920, 1080, 2);
+        let big = Desk::new(1920, 1080, 1);
         assert_eq!(big.key_rows(), KEY_ROWS);
     }
 }
