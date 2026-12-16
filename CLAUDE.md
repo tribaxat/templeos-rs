@@ -2,7 +2,7 @@
 
 ## Skills to use
 
-Use the imported `check_docs.py --rules` instructions even for graph-only reviews.
+Follow the imported guide lookup even for graph-only reviews. `check_docs.py --rules` alone omits nested guides.
 
 | Area | Claude skills |
 |---|---|

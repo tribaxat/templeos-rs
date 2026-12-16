@@ -4,6 +4,7 @@ Usage: py -I tools/scripts/check_docs.py            the working tree
        py -I tools/scripts/check_docs.py --rev REV  a commit, read from git (the merge hook's mode)
        py -I tools/scripts/check_docs.py --test     self-check, no git
        py -I tools/scripts/check_docs.py --rules PATH...  list matching instructions from the root
+       py -I tools/scripts/check_docs.py --guides PATH...  include parent guides and linked guides
        py -I tools/scripts/check_docs.py --audit-rules    report HEAD coverage and overlap
 
 It exits 1 and lists each problem when
@@ -78,17 +79,61 @@ def audit_rules():
                 print(f'review overlap: {previous} and {path} on {name}')
 
 
-def rules_for(paths):
+def rules_for(paths, guides=False):
     """Resolve intended repository paths, including files not yet created."""
-    if not Path(RULES).is_dir() or not Path('AGENTS.md').is_file():
-        raise ValueError('run from the repository root with .claude/rules present')
     names = [posixpath.normpath(p.replace('\\', '/')) for p in paths]
     if any(p in ('.', '..') or p.startswith(('/', '../')) or ':' in p for p in names):
         raise ValueError('use repository-relative file paths')
+    root = Path.cwd()
+
+    def local(path):
+        if not path.resolve().is_relative_to(root):
+            raise ValueError(f'outside checkout: {path}')
+        return path
+
+    if not local(Path(RULES)).is_dir() or not local(Path('AGENTS.md')).is_file():
+        raise ValueError('run from the repository root with .claude/rules present')
+    routes = {}
+    if guides:
+        names = sorted(set(names))
+        registered = set(LINK.findall(Path('AGENTS.md').read_text(encoding='utf-8')))
+
+        def parents(target, reason):
+            for folder in reversed(local(target).parents):
+                guide = local(folder / 'AGENTS.md')
+                adapter = local(folder / 'CLAUDE.md')
+                if guide in routes:
+                    continue
+                if (folder != Path('.') and guide.as_posix() not in registered
+                        and not guide.exists() and not adapter.exists()):
+                    continue
+                if not guide.is_file() or not adapter.is_file():
+                    raise ValueError(f'missing guide pair in {folder}')
+                content = adapter.read_text(encoding='utf-8').strip()
+                if '@AGENTS.md' not in content.splitlines():
+                    raise ValueError(f'missing @AGENTS.md in {adapter}')
+                routes[guide] = reason
+                routes[adapter] = 'import only' if content == '@AGENTS.md' else 'host instructions'
+
+        for name in names:
+            parents(Path(name), name)
     for path in sorted(Path(RULES).rglob('*.md')):
-        patterns = rule_patterns(path.read_text(encoding='utf-8'))
-        if any(rx.fullmatch(name) for rx in patterns.values() for name in names):
-            print(path.as_posix())
+        text = local(path).read_text(encoding='utf-8')
+        patterns = rule_patterns(text)
+        match = next((name for name in names if any(rx.fullmatch(name) for rx in patterns.values())), None)
+        if match is None:
+            continue
+        routes[path] = match
+        if guides:
+            for link in LINK.findall(text):
+                dest = link.split('#')[0]
+                if '://' in dest or Path(dest).name not in ('AGENTS.md', 'CLAUDE.md'):
+                    continue
+                guide = Path(os.path.normpath(path.parent / dest))
+                if guide.anchor or '..' in guide.parts or not local(guide).is_file():
+                    raise ValueError(f'invalid guide link in {path}: {dest}')
+                parents(guide, path.as_posix())
+    return [p.as_posix() + (f'  ({reason})' if guides else '') for p, reason in routes.items()]
 
 
 def refs(path, text, tops):
@@ -215,9 +260,58 @@ def git(*args):
     return subprocess.run(('git',) + args, capture_output=True, check=True).stdout.decode('utf-8', 'replace')
 
 
+def test_guides(rule):
+    import tempfile
+    previous = Path.cwd()
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            os.chdir(tmp)
+            Path(RULES).mkdir(parents=True)
+            for folder in map(Path, ('.', 'src', 'src/sub', 'api')):
+                folder.mkdir(exist_ok=True)
+                (folder / 'AGENTS.md').write_text('[sub](src/sub/AGENTS.md)', encoding='utf-8')
+                (folder / 'CLAUDE.md').write_text('@AGENTS.md', encoding='utf-8')
+            path = Path(RULES) / 'abi.md'
+            path.write_text(rule + ' [api](../../api/AGENTS.md)', encoding='utf-8')
+            targets = ['src/sub/new.rs', r'src\sub\new.rs', 'other.py']
+            assert rules_for(targets) == [path.as_posix()]
+            assert rules_for(['other.py']) == []
+            result = rules_for(targets, True)
+            assert result == rules_for(targets[::-1], True)
+            assert [line.split()[0] for line in result] == [
+                'AGENTS.md', 'CLAUDE.md', 'src/AGENTS.md', 'src/CLAUDE.md',
+                'src/sub/AGENTS.md', 'src/sub/CLAUDE.md', path.as_posix(),
+                'api/AGENTS.md', 'api/CLAUDE.md']
+
+            def invalid(name):
+                try:
+                    rules_for([name], True)
+                except ValueError:
+                    return
+                raise AssertionError(name)
+
+            for name in ('../outside', '/outside', r'C:\outside'):
+                invalid(name)
+            try:
+                Path('escape').symlink_to(previous, target_is_directory=True)
+            except OSError:  # Windows may require Developer Mode.
+                pass
+            else:
+                invalid('escape/file')
+            Path('src/sub/CLAUDE.md').unlink()
+            invalid(targets[0])
+            Path('src/sub/AGENTS.md').unlink()
+            invalid(targets[0])
+            path.write_text('broken', encoding='utf-8')
+            invalid('other.py')
+        finally:
+            os.chdir(previous)
+
+
 def test():
     rule = '---\npaths:\n  - "src/**/*.rs"\n  - "**/Cargo.toml"\n---\nCheck this.'
     rust, cargo = rule_patterns(rule).values()
+    test_guides(rule)
     assert rust.fullmatch('src/a.rs') and rust.fullmatch('src/nested/a.rs')
     assert not rust.fullmatch('other/src/a.rs') and not rust.fullmatch('src/a.rs.txt')
     assert cargo.fullmatch('Cargo.toml') and cargo.fullmatch('lib/Cargo.toml')
@@ -290,11 +384,12 @@ def main(args):
     if args == ['--audit-rules']:
         audit_rules()
         return 0
-    if args[:1] == ['--rules'] and len(args) > 1:
+    if args[:1] in (['--rules'], ['--guides']) and len(args) > 1:
         try:
-            rules_for(args[1:])
-        except ValueError as error:
-            sys.exit(str(error))
+            for line in rules_for(args[1:], args[0] == '--guides'):
+                print(line)
+        except (ValueError, OSError, RuntimeError) as error:
+            sys.exit(f'incomplete guide lookup: {error}' if args[0] == '--guides' else str(error))
         return 0
     if args == ['--test']:
         return test()

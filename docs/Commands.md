@@ -795,7 +795,9 @@ Claude Code exposes [project skills](../CLAUDE.md#skills-to-use) as slash comman
 
 ### Path-specific rules
 
-From the root run `py -I tools/scripts/check_docs.py --rules Cargo.toml kernel/src/api/jobs.rs` with the intended files, including new files. Read the listed rules once. An empty result means no additional instructions. Use repository-relative paths with the spelling in Git. Claude loads matching rules on file access. A graph result alone may bypass that trigger.
+Run `py -I tools/scripts/check_docs.py --guides Cargo.toml kernel/src/api/jobs.rs` from the root with intended file paths, including new files. Use Git spelling. Both slash styles work. Read canonical guides in parent order, any host instructions and matching rules. Skip rereading import-only adapters. Reasons identify a triggering target or rule. Direct guide links in rules are included. Follow semantic routes in the guides yourself. On an incomplete lookup check the [root routes](../AGENTS.md#read-before-working) and resolve missing instructions before proceeding.
+
+For an unknown symbol, locate it first, then resolve its selected paths before reviewing code. Include new targets as scope grows. Ignore incidental hits. A graph response need not trigger native folder discovery. Prefer the exact symbol when known and check that the definition arrived before reading missing ranges. The lookup also works without an index. `py -I tools/scripts/check_docs.py --rules PATH...` remains available for path rules alone. Empty output there says nothing about directory guides.
 
 In [.claude/rules](../.claude/rules/) use a YAML header between two `---` lines, with `paths:` followed by one double-quoted path per line indented as in the [ABI example](../.claude/rules/holyc-abi.md). Use literal paths or a single recursive `**/` before the filename. A final `*.ext` matches one file extension. Keep directory names to letters, digits, underscores and hyphens. Each pattern must match a tracked file. Keep shared requirements in the guides.
 
