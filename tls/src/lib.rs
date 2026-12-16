@@ -13,6 +13,8 @@
 #![no_std]
 extern crate alloc;
 
+pub mod credentials;
+
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
