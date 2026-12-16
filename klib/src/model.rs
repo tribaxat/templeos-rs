@@ -1317,6 +1317,43 @@ mod tests {
     }
 
     #[test]
+    fn responses_request_and_framing() {
+        let req = Request {
+            model: "gpt-4.1-nano",
+            system: None,
+            messages: &[Message {
+                role: Role::User,
+                text: "hello",
+            }],
+            max_tokens: 256,
+        };
+        let key = Credential::new(KEY.as_bytes()).unwrap();
+        for host in ["wrong.test", "tls.test", "api.openai.com\r\nX: bad"] {
+            assert_eq!(
+                openai::request(&req, host, &key, None, false),
+                Err(Error::Invalid("OpenAI host"))
+            );
+        }
+        let wire = openai::request(&req, openai::HOST, &key, None, false).unwrap();
+        let (head, body) = core::str::from_utf8(&wire)
+            .unwrap()
+            .split_once("\r\n\r\n")
+            .unwrap();
+        assert!(head.starts_with("POST /v1/responses HTTP/1.1\r\nHost: api.openai.com\r\n"));
+        assert!(head.contains(&format!("Authorization: Bearer {KEY}\r\n")));
+        assert!(!body.contains(KEY));
+        let body = json::unique(body.as_bytes()).unwrap();
+        assert_eq!(
+            body.get("max_output_tokens"),
+            Some(&json::Value::Num(Some(256)))
+        );
+        assert!(body.get("tools").is_none());
+        let mut r = Response::responses();
+        assert_eq!(r.feed(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 1\r\nContent-Type: text/event-stream\r\n\r\n"),Err(Error::Protocol("ambiguous framing")));
+        assert!(r.call().is_none());
+    }
+
+    #[test]
     fn responses_commit_only_after_body() {
         let item = r#"{"id":"fc","type":"function_call","call_id":"c","name":"workspace","arguments":"{\"command\":\"list\"}","status":"completed"}"#;
         let start = item
