@@ -44,6 +44,7 @@ A CPU without SMEP, SMAP, NX or syscall is reported as "not run" (exit 2). Exit 
 Needs TOS_TREE or extracted/TempleOS, QEMU, qemu-img and rustc with the x86_64-unknown-none target.
 """
 import os
+from pathlib import Path
 import re
 import shutil
 import subprocess
@@ -52,6 +53,7 @@ import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
+import distribution  # noqa: E402
 import mkimage  # noqa: E402
 import run_kernel  # noqa: E402
 import test_ad6_memory as ad6  # noqa: E402
@@ -455,12 +457,30 @@ def judge(log, shot, size, scale, session, resized, wheeled, maxshot, mins, clos
     return fails, None
 
 
+def check_help():
+    """Check actual package aliases, including optional AD10 tools and GUI55 keys."""
+    source = (Path(ROOT) / 'klib/src/shell/mod.rs').read_text(encoding='utf-8')
+    examples = source.split('const EXAMPLES:', 1)[1].split('];', 1)[0]
+    names = {line.split()[0] for line in re.findall(r'\(\s*"([^"]+)"\s*,', examples) if line.strip()}
+    required = {name for profile in [*distribution.PROFILES.values(), distribution.OPTIONAL]
+                for aliases in profile.values() for name in aliases.split()}
+    missing = required - names
+    if missing:
+        raise ValueError(f'missing help examples: {sorted(missing)}')
+    settings = (Path(ROOT) / 'tools/apps/settings.rs').read_text(encoding='utf-8')
+    keys = re.findall(r'\("([^"]+)",', settings.split('const APP_KEYS:', 1)[1].split('];', 1)[0])
+    shortcuts = source.split('const SHORTCUTS:', 1)[1].split('];', 1)[0]
+    if not keys or any(key not in shortcuts for key in keys):
+        raise ValueError('help does not cover the Settings terminal keys')
+
+
 def reboot(img, display, tag, size, scale):
     """Same drive C. Change the installed set while the first terminal stays open."""
     capture = os.path.join(OUT, tag + '-completion.ppm')
     commands = os.path.join(OUT, tag + '-commands.ppm')
     panes = os.path.join(OUT, tag + '-panes.ppm')
-    for path in (capture, commands, panes):
+    reference = os.path.join(OUT, tag + '-help.ppm')
+    for path in (capture, commands, panes, reference):
         if os.path.exists(path):
             os.remove(path)
     # Term is the supervisor's first child on reboot. Synchronize with
@@ -490,6 +510,13 @@ def reboot(img, display, tag, size, scale):
         'ps\n', seen('out PID NAME'),
         'kill 1\n', seen('err shell: kill: permission denied'),
         typed('echo status $?\n'), seen('out status 1'), dump(commands),
+        'help line numbers\n', seen('out   Example: grep -in hello hello.txt'),
+        'help split pane\n', seen('out Ctrl+H, Ctrl+J  Split pane'),
+        'help stale\n', seen('out No matches. Try help'),
+        'nosuch\n', seen('err shell: nosuch: command not found. Try help'),
+        'echo changed >msg', key('ctrl-k'), seen('out   Example: echo hello'),
+        key('shift-up'), key('shift-down'), dump(reference),
+        key('ctrl-a'), 'cat msg\n', seen('out saved'),
         'args n', key('tab'), 'e', key('tab'), '\n', seen('out [new file.txt]'),
         'cat ne', key('tab'), '\n', seen('out spaced name'),
         'absent.txt', key('ctrl-g'), seen('open refused'), key('ctrl-a'),
@@ -533,6 +560,11 @@ def reboot(img, display, tag, size, scale):
         'term cleared', 'term out /t/src $ echo fresh', 'term out fresh',
         'term out /t/src $ ps', 'term out PID NAME', 'term out /t/src $ kill 1',
         'term err shell: kill: permission denied', 'term out /t/src $ echo status $?', 'term out status 1',
+        'term out   Example: grep -in hello hello.txt', 'term out Ctrl+H, Ctrl+J  Split pane',
+        'term out No matches. Try help, help grep or help keys.',
+        'term err shell: nosuch: command not found. Try help or Tab for installed names.',
+        'term out /t/src $ [Help]', 'term out   Example: echo hello', 'term out /t/src $ cat msg',
+        'term out saved',
         'term out /t/src $ args n', 'term out new file.txt', 'term out notes.txt',
         r'term out /t/src $ args new\ file.txt', 'term out [new file.txt]',
         r'term out /t/src $ cat new\ file.txt', 'term out spaced name',
@@ -572,14 +604,14 @@ def reboot(img, display, tag, size, scale):
         return [f'confined ps exposed {rows}']
     if not {'Term', 'shell'} <= {name.strip() for _, name in listing(normal)}:
         return ['ps did not show both Term and shell']
-    if len(re.findall(r'^proc \d+: term out saved\r?$', normal, re.M)) != 1:
-        return ['redirected echo leaked output']
+    if len(re.findall(r'^proc \d+: term out saved\r?$', normal, re.M)) != 2 or 'term out changed' in normal:
+        return ['redirected echo leaked output or help changed the file']
     for code in (0, 1, 127, 130):
         if not re.search(rf'term status {code} duration Some\(\d+\)', normal):
             return [f'missing command result {code} with duration']
     if not re.search(r'term status 130 duration Some\([1-9]\d*\)', normal):
         return ['the cancelled spin did not report its elapsed seconds']
-    if not all(map(os.path.exists, (capture, commands, panes))) or re.search(r'^fault 0x|panic|halted|draw failed', log, re.M):
+    if not all(map(os.path.exists, (capture, commands, panes, reference))) or re.search(r'^fault 0x|panic|halted|draw failed', log, re.M):
         return ['reboot failed or missing completion capture']
     # The three visible processes, prompts and replies fit in the first
     # thirteen rows after clear. Previously the window was full.
@@ -595,6 +627,7 @@ def reboot(img, display, tag, size, scale):
 
 
 def main():
+    check_help()
     os.makedirs(OUT, exist_ok=True)
     base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
     build()

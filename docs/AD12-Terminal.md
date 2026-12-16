@@ -13,6 +13,7 @@ The terminal never blocks on one source. It waits with `handle_wait` on its wind
 | Key | Effect |
 |---|---|
 | Enter | Sends the field's line |
+| Ctrl+K | Show local help for selected output, selected input or the draft command |
 | Tab | Completes a built-in or a directory entry at the end of a word. Several matches appear in the scrollback and leave the field unchanged |
 | Up, Down | Recall the earlier and later lines of the last 32 sent (empty lines and repeats are not kept) |
 | Shift+Up, Shift+Down | Scroll the scrollback by a line |
@@ -23,6 +24,14 @@ The terminal never blocks on one source. It waits with `handle_wait` on its wind
 | Ctrl+Q, or a close request (the title bar's close button, Super+W, Alt+F4; GUI3) | Ends the terminal, and with it every pane's shell and stages, hidden tabs included |
 
 A left drag over the scrollback selects text. A copy places it on the clipboard and clears the selection. A copy and a cancel are never the same action: Ctrl+C copies whenever a selection exists, and only Ctrl+C with nothing selected cancels. The clipboard rules of AD12-Shell apply unchanged: the terminal can set or read the clipboard only while its window has the focus and the user has used it.
+
+## Offline help (GUI65)
+
+On an installed desktop or developer image, open Term and type `help`. The index is part of Term and shell and works with the network disconnected. It includes optional and developer tools. Use Tab on a command prefix to check installed names. From the initial directory, try `help grep`, then `cd Sample` and `cat hello.txt` to read the bundled example file.
+
+An exact command name opens its example. Other searches match text in examples, descriptions and shortcuts, ignoring ASCII case. Try `help line numbers`, `help keys` or `help split pane`. Shift+Up and Shift+Down scroll the results. Ctrl+F searches them. For current global bindings open the [key list](AD12-Shell.md#shortcuts-gui55) with Super+K by default. Settings also lists remaps.
+
+Ctrl+K looks up selected text or the first word of the draft without expanding it, sending input or adding to history. An empty draft shows the index. A stale topic suggests searches. For example, type `Edit hello.txt` and press Ctrl+K to see the save and close keys while keeping the draft. Only Enter submits the field. The shell's `help` built-in follows ordinary argument expansion and redirection rules. Neither route runs examples. An unknown command in Term still returns 127 and suggests help and completion.
 
 ## Tabs, panes and search (GUI60)
 

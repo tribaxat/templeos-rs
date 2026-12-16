@@ -56,7 +56,10 @@ const EXAMPLES: &[(&str, &str)] = &[
         "diff old.txt new.txt",
         "Compare files. Status 1 means different (optional).",
     ),
-    ("shell", "Start a command interpreter. Ctrl+D ends input."),
+    (
+        "shell",
+        "Start a nested command interpreter. Ctrl+C cancels it.",
+    ),
     ("Term", "Open Terminal. Ctrl+K shows help for the draft."),
     (
         "Edit hello.txt",
@@ -80,8 +83,8 @@ const EXAMPLES: &[(&str, &str)] = &[
         "Open the agent panel and enter a project name.",
     ),
     (
-        "RBuild service 192.0.2.1 443 example.org key rust 1 sha256 target Sample Hello 1",
-        "Remote build template. Supply service credentials and toolchain details.",
+        "RBuild check Sample $KEY",
+        "Verify a stored build. Set KEY to the service's pinned public key in hex.",
     ),
 ];
 
@@ -167,6 +170,14 @@ pub fn help(query: &[u8]) -> Vec<u8> {
 
 #[test]
 fn offline_help() {
+    for &(example, description) in EXAMPLES {
+        let name = example.split_ascii_whitespace().next().unwrap_or_default();
+        assert!(!name.is_empty() && !description.is_empty());
+        assert!(parse(example.as_bytes()).is_ok(), "{example}");
+        assert!(
+            help(name.as_bytes()).ends_with(alloc::format!("  Example: {example}\n").as_bytes())
+        );
+    }
     for name in expand::BUILTINS {
         assert!(help(name).split(|&c| c == b'\n').any(|line| {
             line.strip_prefix(b"  Example: ")

@@ -699,10 +699,7 @@ impl Pane {
             };
             c.mono(fw + 10, high - 24, label, 8, ui::pal().focus);
             let preview = self.preview();
-            c.fill(
-                Rect::new(4, high - 50, (width - 8).max(0), 20),
-                ui::pal().sel,
-            );
+            c.fill(Rect::new(4, high - 50, (width - 8).max(0), 20), ui::pal().sel);
             c.mono(
                 8,
                 high - 48,
@@ -720,13 +717,7 @@ impl Pane {
             // At most fw / 3 + 12 <= fw pixels, so the field width stays at least 0.
             let shown = cwd.len().min((fw / 24) as usize);
             let inset = if shown == 0 { 0 } else { shown as i64 * 8 + 12 };
-            c.mono(
-                9,
-                high - 24,
-                &cwd[cwd.len() - shown..],
-                shown,
-                ui::pal().focus,
-            );
+            c.mono(9, high - 24, &cwd[cwd.len() - shown..], shown, ui::pal().focus);
             self.field.r = Rect::new(4 + inset, high - 28, fw - inset, 24);
             self.field.draw(&mut c, active);
             let status = self.status();

@@ -519,6 +519,9 @@ py -I tools/scripts/test_ad12_editor.py
 # the first boot ends with a screen dump whose hash must equal the logged one. A reboot of the same drive C
 # checks recall, call 55 output bounds, install and removal during Tab completion, nested files, confinement,
 # echo, clear, ps and kill (#486), including a separate test shell with the right to end a process.
+# GUI65 (#574) checks examples against the distribution lists, compares Terminal keys with Settings
+# and exercises offline search, missing topics and Ctrl+K on both scales (<size>-help.ppm).
+# cargo test -p klib --lib offline_help
 # Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host". The scrollback alone:
 # cargo test -p klib --lib term
 # cargo test -p klib --lib shell_session
