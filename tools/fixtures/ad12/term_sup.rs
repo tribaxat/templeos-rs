@@ -271,13 +271,56 @@ fn reboot((size, crc): (&[u8], &[u8]), edit: (&[u8], &[u8])) -> u32 {
     0
 }
 
+/// A further boot of the installed disk. Use launcher requests only as barriers.
+fn help_session() -> u32 {
+    let mut h = [0; 4];
+    if launch(b"\x02\0\0\0Term\0log\0/\0", 0, &mut h) != 0 {
+        return 1;
+    }
+    close(h[1]);
+    close(h[2]);
+    debug(b"ready termhelp");
+    for line in [b"key.terminal=Super+J".as_slice(), b"key.terminal="] {
+        // As in GUI55, only a granted test writer can change a binding.
+        let mut writer = [0; 4];
+        if shell_take(&mut [0; 64]) <= 0
+            || spawn(7, 0, &mut writer) != 0
+            || process_grant(writer[0], GRANT_SETTINGS) != 0
+            || send(writer[1], line) != 0
+            || wait(writer[0]) != 0
+        {
+            debug(b"help remap failed");
+            return 1;
+        }
+        for handle in &writer[..3] {
+            close(*handle);
+        }
+        debug(line);
+    }
+    if wait(h[0]) != 0 || !read_file(b"t/src/msg", 64).is_ok_and(|b| b == b"saved\n")
+        || !read_file(b"TermHistory.TXT", 8192).is_ok_and(|b| b.ends_with(b"nosuch\n")) {
+        return 1;
+    }
+    debug(b"help draft and history intact");
+    debug(b"screen");
+    0
+}
+
 fn main() -> u32 {
     let a: Vec<&[u8]> = args().collect();
+    if a == [b"remap".as_slice()] {
+        let mut buf = [0; CHUNK];
+        let n = stdin(&mut buf);
+        return u32::from(!buf.get(..n as usize).is_some_and(|line| settings_write(line) == 0));
+    }
     if a.len() < 12 {
         debug(b"session: needs the size and crc of images 1 to 6");
         return 1;
     }
     let img = |i: u64| (a[2 * i as usize - 2], a[2 * i as usize - 1]);
+    if read_file(b"t/msg", 32).is_ok() {
+        return help_session();
+    }
     if read_file(b"t/src/notes.txt", 128).is_ok() {
         return reboot(img(TOOL), img(6));
     }

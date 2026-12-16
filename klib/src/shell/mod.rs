@@ -89,7 +89,7 @@ const EXAMPLES: &[(&str, &str)] = &[
 ];
 
 const SHORTCUTS: &[&str] = &[
-    "Super+K (default)  Show live desktop keys. See Settings > Shortcuts.",
+    "Alt+Tab / Alt+Shift+Tab  Switch windows",
     "Ctrl+K  Help for the draft command or selected text",
     "Ctrl+C  Copy selection or cancel",
     "Ctrl+D  End input",
@@ -109,7 +109,32 @@ const SHORTCUTS: &[&str] = &[
     "Shift+Up / Shift+Down  Scroll output",
 ];
 
-pub fn help(query: &[u8]) -> Vec<u8> {
+/// Read the first command without substituting variables, globbing or opening files.
+/// A partially typed quote can still identify a literal command.
+#[allow(dead_code, reason = "Only Terminal reads drafts")]
+pub fn draft_topic(line: &[u8]) -> Vec<u8> {
+    let parsed = match parse(line) {
+        Err(e) if e.kind == ErrorKind::UnterminatedQuote => {
+            parse(&[line, &line[e.at..=e.at]].concat())
+        }
+        Err(e) if e.kind == ErrorKind::MissingTarget => parse(&line[..e.at]),
+        result => result,
+    };
+    let mut topic = Vec::new();
+    if let Ok(stages) = parsed
+        && let Some(word) = stages.first().and_then(|s| s.words.first())
+    {
+        for part in &word.parts {
+            let Part::Lit { bytes, .. } = part else {
+                return Vec::new();
+            };
+            topic.extend_from_slice(bytes);
+        }
+    }
+    topic
+}
+
+pub fn help_with_keys(query: &[u8], get: impl Fn(&[u8], &mut [u8]) -> i64) -> Vec<u8> {
     let query = query.trim_ascii();
     let mut out = Vec::new();
     if query.is_empty() {
@@ -151,12 +176,28 @@ pub fn help(query: &[u8]) -> Vec<u8> {
             out.push(b'\n');
         }
     }
+    let all_keys = query.eq_ignore_ascii_case(b"keys") || query.eq_ignore_ascii_case(b"shortcuts");
+    // Call 56 enumerates effective, movable bindings. Never cache a previous mapping.
+    for n in 0..64 {
+        let mut buf = [0; 64];
+        let len = get(alloc::format!("keys.{n}").as_bytes(), &mut buf);
+        let Some(row) = buf
+            .get(..len as usize)
+            .and_then(|b| core::str::from_utf8(b).ok())
+            .and_then(|s| s.trim_end().strip_prefix("key."))
+            .and_then(|s| s.split_once('='))
+        else {
+            break;
+        };
+        let (name, key) = row;
+        let action = name.replace('_', " ");
+        if all_keys || contains(key) || contains(&action) || contains(name) {
+            out.extend_from_slice(alloc::format!("{key}  Desktop: {action}\n").as_bytes());
+        }
+    }
     if !exact {
         for key in SHORTCUTS {
-            if query.eq_ignore_ascii_case(b"keys")
-                || query.eq_ignore_ascii_case(b"shortcuts")
-                || contains(key)
-            {
+            if all_keys || contains(key) {
                 out.extend_from_slice(key.as_bytes());
                 out.push(b'\n');
             }
@@ -170,6 +211,7 @@ pub fn help(query: &[u8]) -> Vec<u8> {
 
 #[test]
 fn offline_help() {
+    let help = |q: &[u8]| help_with_keys(q, |_, _| -1);
     for &(example, description) in EXAMPLES {
         let name = example.split_ascii_whitespace().next().unwrap_or_default();
         assert!(!name.is_empty() && !description.is_empty());
@@ -188,6 +230,42 @@ fn offline_help() {
     assert!(help(b"split pane").starts_with(b"Ctrl+H"));
     assert!(help(b"  ").starts_with(b"Offline help"));
     assert!(help(b"stale | rm >out").starts_with(b"No matches"));
+}
+
+#[test]
+fn contextual_help() {
+    for line in [
+        b"X=1 echo hello".as_slice(),
+        b"'echo' hello",
+        b"e\"ch\"o",
+        b"X=1 'echo",
+        b"echo >",
+    ] {
+        assert_eq!(draft_topic(line), b"echo");
+    }
+    for line in [b"".as_slice(), b"X=1", b"$CMD", b"echo$X", b"'"] {
+        assert!(draft_topic(line).is_empty());
+    }
+    for key in ["Super+K", "Super+J", "Super+K"] {
+        let read = |name: &[u8], buf: &mut [u8]| {
+            if name != b"keys.0" {
+                return -1;
+            }
+            let row = alloc::format!("key.keys={key}\n");
+            buf[..row.len()].copy_from_slice(row.as_bytes());
+            row.len() as i64
+        };
+        let result = help_with_keys(b"keys", read);
+        assert!(result.starts_with(alloc::format!("{key}  Desktop: keys\n").as_bytes()));
+        assert!(result.windows(6).any(|w| w == b"Ctrl+K"));
+        assert_eq!(
+            help_with_keys(key.as_bytes(), read),
+            alloc::format!("{key}  Desktop: keys\n").as_bytes()
+        );
+        if key == "Super+J" {
+            assert!(help_with_keys(b"Super+K", read).starts_with(b"No matches"));
+        }
+    }
 }
 
 /// Only positive decimal process IDs fit the GUI26 records.

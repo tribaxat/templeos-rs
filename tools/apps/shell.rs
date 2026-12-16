@@ -372,7 +372,7 @@ impl Sh {
         let args = &c.args[1..];
         match c.args[0].as_slice() {
             b"help" => {
-                let text = shell::help(&args.join(&b' '));
+                let text = shell::help_with_keys(&args.join(&b' '), settings_get);
                 return u8::from(!deliver(out, &text, files, &mut Vec::new()));
             }
             b"echo" => return u8::from(!deliver(out, &shell::echo(args), files, &mut Vec::new())),

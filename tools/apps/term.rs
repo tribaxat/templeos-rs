@@ -408,27 +408,19 @@ impl Pane {
             (0x6b, true) if mods == MOD_CTRL => {
                 let selected = self.term.selected();
                 let topic = if !selected.is_empty() {
-                    &selected[..]
+                    selected
                 } else if !self.field.selected().is_empty() {
-                    self.field.selected()
+                    self.field.selected().to_vec()
                 } else {
-                    self.field
-                        .text()
-                        .trim_ascii_start()
-                        .split(u8::is_ascii_whitespace)
-                        .next()
-                        .unwrap_or_default()
+                    shell::draft_topic(self.field.text())
                 };
-                self.term.push(b"[Help]\n", false);
-                self.term.push(&shell::help(topic), false);
-                self.term.scroll(usize::MAX, false);
-                if let Some(cwd) = self
-                    .shell
-                    .as_ref()
-                    .and_then(|sh| sh.pending.idle_directory())
-                {
-                    self.term.push(cwd, false);
-                    self.term.push(b" $ ", false);
+                if let Some(sh) = &mut self.shell {
+                    sh.pending.request_help(topic);
+                    if sh.pending.running() {
+                        self.note(b"help queued");
+                    }
+                } else {
+                    self.term.push(&shell::help_with_keys(&topic, settings_get), false);
                 }
                 return;
             }
@@ -569,6 +561,14 @@ impl Pane {
             } else {
                 self.term.push(m, err);
             }
+        }
+        if let Some((topic, cwd)) = sh.pending.take_help(&sh.clear) {
+            self.term.push(b"[Help]\n", false);
+            self.term.push(&shell::help_with_keys(&topic, settings_get), false);
+            self.term.scroll(usize::MAX, false);
+            self.term.push(cwd, false);
+            self.term.push(b" $ ", false);
+            changed = true;
         }
         while !sh.out.is_empty() && wait_poll(&[sh.to]) == 0 {
             if let Some(m) = sh.out.pop_front()

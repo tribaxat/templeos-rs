@@ -29,9 +29,13 @@ A left drag over the scrollback selects text. A copy places it on the clipboard 
 
 On an installed desktop or developer image, open Term and type `help`. The index is part of Term and shell and works with the network disconnected. It includes optional and developer tools. Use Tab on a command prefix to check installed names. From the initial directory, try `help grep`, then `cd Sample` and `cat hello.txt` to read the bundled example file.
 
-An exact command name opens its example. Other searches match text in examples, descriptions and shortcuts, ignoring ASCII case. Try `help line numbers`, `help keys` or `help split pane`. Shift+Up and Shift+Down scroll the results. Ctrl+F searches them. For current global bindings open the [key list](AD12-Shell.md#shortcuts-gui55) with Super+K by default. Settings also lists remaps.
+An exact command name opens its example. Other searches match text in examples, descriptions and shortcuts, ignoring ASCII case. Try `help line numbers`, `help keys` or `help split pane`. Shift+Up and Shift+Down scroll the results. Ctrl+F searches them. Each lookup reads the effective [desktop bindings](AD12-Shell.md#shortcuts-gui55) with call 56. For example, `help terminal` shows the current launch key. `help keys` includes the fixed window switcher and Terminal shortcuts.
 
-Ctrl+K looks up selected text or the first word of the draft without expanding it, sending input or adding to history. An empty draft shows the index. A stale topic suggests searches. For example, type `Edit hello.txt` and press Ctrl+K to see the save and close keys while keeping the draft. Only Enter submits the field. The shell's `help` built-in follows ordinary argument expansion and redirection rules. Neither route runs examples. An unknown command in Term still returns 127 and suggests help and completion.
+Ctrl+K looks up selected text or the first literal command without expanding it, sending input or adding to history. The parser skips assignments and redirections and handles quotes, so `X=1 echo hello` and `'echo' hello` both show echo. An unfinished quote or missing redirection target can still yield a command. An empty, variable-only or unparseable command shows the index. A stale topic suggests searches.
+
+During a command, the latest Ctrl+K request waits for the prompt, both negotiated output boundaries and any pending clear. Normal completion and cancellation release it. A shell restart discards it. Only Enter submits the field. The shell's `help` built-in follows ordinary argument expansion and redirection rules. Neither route runs examples. An unknown command in Term still returns 127 and suggests help and completion.
+
+The installed Terminal fixture boots without a network device. Its third modern boot checks remapping and reset, queued help after cancellation and end of input, a quoted draft, unchanged file and history, the unknown command's own status and a one-row scroll in both directions. The desktop and developer package lists supply coverage checks for examples. These boots use the fixture's package set.
 
 ## Tabs, panes and search (GUI60)
 

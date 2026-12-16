@@ -112,6 +112,9 @@ pub struct Pending {
     cancelled: bool,
     expect_prompt: bool,
     stderr_markers: bool,
+    // Either stream can get ahead. A prompt alone does not retire older stderr.
+    stderr_lead: i64,
+    help: Option<Vec<u8>>,
     cwd: Vec<u8>,
 }
 
@@ -129,6 +132,9 @@ impl Pending {
         if err {
             let marker = is_stderr_end(msg);
             self.stderr_markers |= marker;
+            if marker {
+                self.stderr_lead += 1;
+            }
             return marker;
         }
         // Only the stdout message immediately after a boundary belongs to the shell.
@@ -143,6 +149,7 @@ impl Pending {
             return false;
         };
         let tagged = word >> 56 == 0x80;
+        self.stderr_lead -= 1;
         let n = if tagged { word & 0xffff_ffff } else { word };
         self.cwd.clear();
         self.expect_prompt = true;
@@ -162,6 +169,21 @@ impl Pending {
         (self.lines == 0 && !self.cwd.is_empty()).then_some(&self.cwd)
     }
 
+    /// Keep only the latest request, never a line for the shell's input queue.
+    pub fn request_help(&mut self, topic: Vec<u8>) {
+        self.help = Some(topic);
+    }
+
+    pub fn take_help(&mut self, clear: &Clear) -> Option<(Vec<u8>, &[u8])> {
+        if clear.paused.is_some()
+            || ((self.stderr_markers || self.result.is_some()) && self.stderr_lead != 0)
+        {
+            return None;
+        }
+        self.idle_directory()?;
+        Some((self.help.take()?, &self.cwd))
+    }
+
     /// Old shells ignore the launch argument. Their stderr lacks boundaries,
     /// so display it literally without waiting for an acknowledgement.
     pub fn styled(&self, err: bool) -> bool {
@@ -178,6 +200,43 @@ impl Pending {
 mod tests {
     use super::*;
     use alloc::vec::Vec;
+
+    #[test]
+    fn help_waits_for_partial_output_prompt_and_both_streams() {
+        for status in [0, 130] {
+            let mut p = Pending::default();
+            let mut clear = Clear::default();
+            assert!(p.consume(&boundary(0), true));
+            assert!(p.consume(&boundary(0), false));
+            assert!(!p.consume(b"/ $ ", false));
+            p.submit();
+            let mut screen = crate::term::Term::new(0, 0, 640, 400);
+            assert!(!p.consume(b"partial", false));
+            screen.push_shell(b"partial", false);
+            p.request_help(b"old".to_vec());
+            p.request_help(b"echo".to_vec());
+            assert!(p.take_help(&clear).is_none());
+            assert!(!p.consume(b" line\n", false));
+            screen.push_shell(b" line\n", false);
+            assert_eq!(screen.line(0), Some((b"partial line".as_slice(), false)));
+            if status == 130 {
+                assert_eq!(p.cancel(), Some(false));
+            }
+            assert!(p.consume(&boundary(report(1, status, None)), false));
+            assert!(p.take_help(&clear).is_none());
+            assert!(!p.consume(b"/ $ ", false));
+            assert!(p.take_help(&clear).is_none());
+            assert!(p.consume(&boundary(0), true));
+            assert!(!clear.marker(1));
+            assert!(p.take_help(&clear).is_none());
+            assert!(clear.marker(2));
+            assert_eq!(
+                p.take_help(&clear),
+                Some((b"echo".to_vec(), b"/".as_slice()))
+            );
+            assert!(p.take_help(&clear).is_none());
+        }
+    }
 
     #[test]
     fn negotiated_results_preserve_startup_clear_and_old_shell_input() {
