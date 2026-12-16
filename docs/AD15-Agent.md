@@ -43,6 +43,8 @@ Before forwarding a confirmed install, the product panel sends FE on the private
 
 The session deadline caps exchanges, tools and permission tickets. Expiry drops the credential and requires reopening the project. The panel discards old output while locking. The runtime checks again after blocking output and before storing provisional history or completion. A patch child needs a distinct final authorization packet after the complete UTF-8 body. Closing its input alone cannot release a write.
 
+After the workspace scan and serialization, the agent checks authorization again before admitting a result to disk. Revocation discards tool output and keeps a confirmed mutation receipt or marks the effect uncertain. A committed patch can still end a cancelled turn. An admitted patch with no complete receipt or an I/O error stops automatic work. Remount and inspect before retrying. A queued install receipt survives channel close. Session ignores diagnostic messages when checking for queued cancellation.
+
 On the desktop the agent panel starts it (below); any other launcher starts `Agent` with the project as its argument and relays the user's lines.
 
 For Responses, an interrupted result exchange leaves the assistant call and the rendered tool result in the work record. Retry and resume resend the same native pair, followed by the user instructions in order. The agent takes the boundary from the stored result, so lines inside tool output cannot change where the instruction begins. This also applies after a reboot.

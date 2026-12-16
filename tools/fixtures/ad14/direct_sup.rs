@@ -31,6 +31,7 @@ enum Act {
     Later(u64, &'static str),
     Lock,
     Settle(&'static [u8]),
+    CloseAfterReceipt,
     /// Replaces the test build's `Hosts.TST`, as a DNS answer that changes.
     Hosts(String),
 }
@@ -92,6 +93,11 @@ fn drive(project: &str, steps: &[(&str, Act)]) {
             if l.strip_prefix(b"agent ").is_some_and(|r| r.starts_with(on.as_bytes())) {
                 next += 1;
                 match act {
+                    Act::CloseAfterReceipt => {
+                        send(h[1], &[0xfe]);
+                        send(h[1], b"install 0\n");
+                        close(h[1]);
+                    }
                     Act::Settle(receipt) => {
                         send(h[1], &[0xfe]);
                         send(h[1], &[0xff]);
@@ -217,14 +223,31 @@ fn main() -> u32 {
                 ("native locked", Act::Send("retry")),
                 ("work incomplete model unavailable", Act::Send("quit")),
             ]);
-            for name in ["OutputLock", "OutputExpiry", "StoreLock", "StreamExpiry", "FeedLock", "Receipt", "Unknown"] {
-                task(name, name);
+            for name in ["OutputLock", "OutputExpiry", "StoreLock", "StreamExpiry", "FeedLock", "Receipt", "Unknown",
+                         "EditLock", "ResultLock", "ResultExpiry", "ReceiptCancel", "SingleIo", "BatchIo"] {
+                if matches!(name, "ResultLock" | "ResultExpiry") {
+                    if project_create(name.as_bytes()) != 0 ||
+                        !put(format!("{name}/proof.txt").as_bytes(), b"private-result-marker") { return 8; }
+                    drive(name, &[("work waiting no task yet", Act::Send(name)), ("work ", Act::Send("quit"))]);
+                } else {
+                    task(name, name);
+                }
                 let Ok(work) = read_file(format!("{name}.WRK").as_bytes(), 1 << 20) else { return 6 };
                 let present = read_file(format!("{name}/proof.txt").as_bytes(), 128).is_ok();
-                if present != matches!(name, "Receipt" | "Unknown")
+                if present != matches!(name, "Receipt" | "Unknown" | "ResultLock" | "ResultExpiry" | "ReceiptCancel" | "SingleIo" | "BatchIo")
+                    || work.windows(b"private-result-marker".len()).any(|w| w == b"private-result-marker")
                     || work.windows(10).any(|w| w == b"stale-done") { return 7; }
+                if name == "EditLock" {
+                    if read_file(b"EditLock/concurrent.txt", 128).as_deref() != Ok(b"outside edit") { return 9; }
+                    drive(name, &[("work ", Act::Send("quit"))]);
+                }
+                if name == "BatchIo" && read_file(b"BatchIo/also.txt", 128).is_err() { return 10; }
                 debug(format!("sup effects checked {name}").as_bytes());
             }
+            session("ClosedInstall", &[
+                ("work waiting no task yet", Act::Send("ClosedInstall")),
+                ("install? ", Act::CloseAfterReceipt),
+            ]);
             for (name, receipt) in [("Installed", b"install 0\n".as_slice()), ("Recovery", b"install recovery\n")] {
                 session(name, &[
                     ("work waiting no task yet", Act::Send(name)),

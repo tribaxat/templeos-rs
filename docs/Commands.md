@@ -184,10 +184,8 @@ py -I tools/scripts/net_peer.py --selftest
 py -I tools/scripts/test_ad13_dns.py
 # AD14 model contract and Anthropic adapter (docs/AD14-Model.md): host tests of klib::model.
 cargo test -p klib --lib -- model::
-# AD14 real-service smoke test, ignored by default: one streamed request to api.anthropic.com through the tls crate
-# on the host. The credential is read at run time from TOS_MODEL_KEY_FILE (a file outside the repository) or
-# ANTHROPIC_API_KEY, never written anywhere; set one of them first. Needs the network; a few seconds.
-cargo test -p tls --test model_live -- --ignored
+# Live API checks require separate billing approval. Use Ctrl+K in AgentPanel
+# and enter a session-only key manually. See AD15-Agent.md, Native credentials.
 # AD14 in QEMU (WHPX, -cpu host, three boots): the fixture server's own check, then the install onto
 # target/ad14model/disk.img with the fixture credential as C:/Modern/Files/Model.KEY, and eleven streamed cases
 # (good, auth, overload, midstream, drop, early, garbage, cancel, wronghost, refused, silent with its 15 s deadline)

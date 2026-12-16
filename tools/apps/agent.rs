@@ -239,8 +239,18 @@ fn patch(proj: &[u8], args: &[&str]) -> ToolResult {
         agent::PatchError::Conflict(w) => (Status::Conflict, w.into()),
         agent::PatchError::Invalid(w) => (Status::Failed, w.into()),
     })?;
-    match put(&name, &new) {
+    // Keep the 4 MiB single-file contract. Never close an empty write
+    // buffer after a rejected append: exiting the patch child abandons it.
+    let h = tos::open(&name, tos::OPEN_WRITE).map_err(denied)?;
+    if tos::write(h, &new) != new.len() as i64 {
+        return Err((Status::Failed, String::from("patch append refused; nothing committed")));
+    }
+    let result = tos::close(h);
+    #[cfg(agent_test_root)]
+    let result = if proj == b"SingleIo" && result == 0 { tos::E_IO } else { result };
+    match result {
         0 => {}
+        tos::E_IO => return Err(uncertain_patch()),
         tos::E_RIGHTS => return Err(denied(tos::E_RIGHTS)),
         e => return Err((Status::Failed, format!("write failed ({e}); the file is unchanged"))),
     }
@@ -283,14 +293,22 @@ fn patch_files(proj: &[u8], args: &[&str], body: &str) -> ToolResult {
         return Err((Status::Limited, format!("the files' new contents pass 1 MiB together{none}")));
     }
     let set: Vec<(&[u8], &[u8])> = writes.iter().map(|(n, d)| (&n[..], &d[..])).collect();
-    match tos::files_write(&set) {
+    let result = tos::files_write(&set);
+    #[cfg(agent_test_root)]
+    let result = if proj == b"BatchIo" && result == set.len() as i64 { tos::E_IO } else { result };
+    match result {
         n if n == set.len() as i64 => {}
+        tos::E_IO => return Err(uncertain_patch()),
         tos::E_RIGHTS => return Err(denied(tos::E_RIGHTS)),
         e => return Err((Status::Failed, format!("write failed ({e}){none}"))),
     }
     let shown: Vec<(&str, Option<&[u8]>, &str)> =
         secs.iter().enumerate().map(|(i, sec)| (args[2 * i], olds[i].as_deref(), *sec)).collect();
     Ok((summary, agent::diffs(&shown)))
+}
+
+fn uncertain_patch() -> (Status, String) {
+    (Status::Incomplete, String::from("patch outcome uncertain; remount and inspect before retry"))
 }
 
 /// The tests' stall hook, compiled into test builds only (`agent_test_root`): a line
@@ -474,7 +492,9 @@ impl Input {
             let n = tos::recv(self.h, &mut m);
             if n < 0 {
                 self.open = false;
-                self.lines.clear();
+                // EOF revokes new work, but does not undo a supervisor receipt
+                // already delivered for the one outstanding submission.
+                self.lines.retain(|l| self.installing && l.starts_with("install "));
                 self.change = None;
                 break;
             }
@@ -1057,26 +1077,43 @@ impl Rt {
 
     /// Stores the work record; whether it was stored. A failure is shown, never hidden.
     fn save(&mut self) -> bool {
-        self.store(false)
+        self.store(None)
     }
 
-    fn store(&mut self, child_started: bool) -> bool {
+    /// Only dispatch supplies a terminal result. The Started record has
+    /// already consumed the provisional reply by then.
+    fn store(&mut self, terminal: Option<bool>) -> bool {
         let name = self.state_name();
+        #[cfg(agent_test_root)]
+        if self.project == "EditLock" && self.provisional.is_some() {
+            tos::files_write(&[(b"EditLock/concurrent.txt", b"outside edit")]);
+        }
         let ws = self.workspace();
-        if self.work.checkpoint(ws, self.profiles, child_started) {
+        let stale = self.work.checkpoint(ws, self.profiles, terminal == Some(true));
+        if stale {
             self.drift = "since the last save: workspace or profiles changed; verify again".into();
         }
         let mut encoded = self.work.save();
         #[cfg(agent_test_root)]
-        if self.project == "StoreLock" && self.provisional.is_some() {
+        if (matches!(self.project.as_str(), "StoreLock" | "EditLock") && self.provisional.is_some())
+            || (self.project == "ResultLock" && terminal.is_some()) {
             self.input.change = Some(Change::Lock);
         }
+        #[cfg(agent_test_root)]
+        if self.project == "ResultExpiry" && terminal.is_some() { self.input.session_end = now(); }
         // Check after the workspace scan and serialization. Nothing between
         // this fence and the write waits for a panel or a tool.
-        if let Some((msgs, records)) = self.provisional.take() && self.input.revoked() {
-            self.work.msgs.truncate(msgs);
-            self.work.records.truncate(records);
-            self.set(WorkStatus::Cancelled, "authorization ended");
+        let provisional = self.provisional.take();
+        if (provisional.is_some() || terminal.is_some()) && self.input.revoked() {
+            if let Some((msgs, records)) = provisional {
+                self.work.msgs.truncate(msgs);
+                self.work.records.truncate(records);
+                // checkpoint may have counted the discarded Started record.
+                if stale { self.work.invalidate(self.drift.clone()); }
+                self.set(WorkStatus::Cancelled, "authorization ended");
+            } else if let Some(started) = terminal {
+                self.revoke_result(started);
+            }
             encoded = self.work.save();
         }
         match encoded {
@@ -1092,6 +1129,35 @@ impl Rt {
                 false
             }
         }
+    }
+
+    fn revoke_result(&mut self, started: bool) {
+        let Some(r) = self.work.records.last_mut() else { return };
+        r.payload.clear();
+        r.kept = 0;
+        r.dropped = 0;
+        r.omitted = false;
+        if r.tool == Tool::Install {
+            // The supervisor owns the transaction. Keep the settled receipt
+            // and any stronger recovery instruction.
+            if r.status == Status::Unavailable { return; }
+        } else if started && r.tool.writes() {
+            if r.status != Status::Success {
+                r.status = Status::Incomplete;
+                r.detail = String::from("effects uncertain; inspect workspace before retry");
+                self.work.invalidate("effects uncertain; inspect workspace before retry".into());
+                return;
+            }
+            r.detail = if r.tool == Tool::Patch {
+                format!("completed before revocation: {}", r.detail)
+            } else {
+                String::from("completed before revocation; inspect workspace")
+            };
+        } else {
+            r.status = Status::Cancelled;
+            r.detail = String::from("authorization ended; inspect workspace");
+        }
+        self.set(WorkStatus::Cancelled, "authorization ended; inspect recorded effects");
     }
 
     fn set(&mut self, status: WorkStatus, reason: &str) {
@@ -1339,28 +1405,9 @@ impl Rt {
             self.run(&call)
         };
         #[cfg(agent_test_root)]
-        if self.project == "Receipt" || self.project == "Unknown" {
+        if self.project == "Receipt" {
             self.input.change = Some(Change::Lock);
         }
-        let revoked = self.input.revoked();
-        let (status, detail, ran) = if revoked && ran.child_started && call.tool.writes() {
-            // Preserve the receipt, never the child's untrusted payload. A
-            // stopped writer may have crossed its commit point before cancel.
-            let committed = status == Status::Success;
-            let detail = if committed && call.tool == Tool::Patch {
-                format!("completed before revocation: {detail}")
-            } else if committed {
-                String::from("completed before revocation; inspect workspace")
-            } else {
-                String::from("effects uncertain; inspect workspace before retry")
-            };
-            (if committed { status } else { Status::Incomplete }, detail,
-                Ran { child_started: true, exit: ran.exit, ..Ran::default() })
-        } else if revoked && call.tool != Tool::Install {
-            (Status::Cancelled, String::from("authorization ended; inspect workspace"), Ran {
-                child_started: ran.child_started, ..Ran::default()
-            })
-        } else { (status, detail, ran) };
         let r = self.work.records.last_mut().unwrap_or_else(|| unreachable!());
         r.status = status;
         r.detail = detail;
@@ -1369,7 +1416,6 @@ impl Rt {
         r.dropped = ran.dropped;
         r.payload = ran.out;
         r.secs = now().saturating_sub(t0);
-        let shown = r.render();
         // A patch or build that was stopped may have written; a stopped run keeps the revision,
         // so a run that hangs twice still meets the repeated-failure stop (verify counts both).
         if ran.child_started && Work::changed(r) && matches!(call.tool, Tool::Patch | Tool::Build) {
@@ -1379,12 +1425,15 @@ impl Rt {
         // A pending install can take the drive offline. Preserve its reboot
         // instruction even when store reports that the result could not be saved.
         let recovery_pending = stop && call.tool == Tool::Install && status == Status::Unavailable;
-        if revoked && !recovery_pending {
-            if status == Status::Incomplete {
-                self.work.invalidate("effects uncertain; inspect workspace before retry".into());
-            } else {
-                self.set(WorkStatus::Cancelled, "authorization ended; inspect recorded effects");
+        if call.tool == Tool::Patch && status == Status::Incomplete {
+            self.work.invalidate("patch outcome uncertain; remount and inspect before retry".into());
+            if ran.stopped == Some(Status::Cancelled) {
+                self.work.status = WorkStatus::Cancelled;
             }
+            stop = true;
+        } else if call.tool == Tool::Patch && status == Status::Success && ran.stopped.is_some() {
+            // A receipt proves publication, not permission for another turn.
+            self.set(WorkStatus::Cancelled, "patch committed before stop; inspect before retry");
             stop = true;
         }
         if !marked {
@@ -1392,7 +1441,7 @@ impl Rt {
             stop = true;
         }
         // A restart sees either Started or the result AND its stop state.
-        if !self.store(ran.child_started) && !recovery_pending {
+        if !self.store(Some(ran.child_started)) && !recovery_pending {
             self.set(WorkStatus::Incomplete, "result not saved; inspect workspace before retrying");
             stop = true;
         }
@@ -1403,10 +1452,17 @@ impl Rt {
             self.input.discard |= !self.input.held.is_empty();
             self.input.held.clear();
         }
-        for l in shown.lines() {
+        let Some(r) = self.work.records.last() else { return true };
+        let status = r.status;
+        for l in r.render().lines() {
             say(&format!("| {l}"));
         }
         say(&format!("result {id} {}", status.label()));
+        if !stop && self.input.revoked() {
+            self.set(WorkStatus::Cancelled, "authorization ended after result");
+            self.save();
+            return true;
+        }
         stop
     }
 
@@ -1421,11 +1477,19 @@ impl Rt {
                 let flags = if call.tool.writes() { 0 } else { ro };
                 let feed = (call.tool == Tool::Patch).then_some(call.body.as_bytes());
                 let mut ran = self.child(&args, flags, feed, call.tool, false);
+                #[cfg(agent_test_root)]
+                if self.project == "ReceiptCancel" { ran.stopped = Some(Status::Cancelled); }
                 let (head, rest) = ran.out.split_once('\n').unwrap_or((ran.out.as_str(), ""));
                 let (word, detail) = head.split_once(' ').unwrap_or((head, ""));
                 let (status, detail) = match (ran.stopped, word) {
-                    (_, "ok") if call.tool == Tool::Patch && ran.out.contains('\n') =>
-                        (Status::Success, detail.to_string()),
+                    _ if call.tool == Tool::Patch && ran.child_started => {
+                        match (ran.out.contains('\n'), word, Status::parse(word)) {
+                            (true, "ok", _) => (Status::Success, detail.to_string()),
+                            (true, _, Some(s)) if !matches!(s, Status::Started | Status::Success) =>
+                                (s, detail.to_string()),
+                            _ => uncertain_patch(),
+                        }
+                    }
                     (Some(s), _) if ran.exit.is_none() => (s, ran.out.clone()),
                     (Some(s), _) => (s, format!("stopped: {}", s.label())),
                     (None, "ok") => (Status::Success, detail.to_string()),
@@ -1807,7 +1871,7 @@ fn runtime(project: &[u8]) -> u32 {
     let mut rt = Rt {
         provisional: None,
         session: (cfg!(session_agent) && tos::env().any(|v| v == b"TOS_SESSION=1"))
-            || (cfg!(agent_test_root) && matches!(project, "Installed" | "Recovery")),
+            || (cfg!(agent_test_root) && matches!(project, "Installed" | "Recovery" | "ClosedInstall")),
         project: project.into(),
         work: Work::new(project),
         input,

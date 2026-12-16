@@ -801,11 +801,11 @@ def judge_followups(lines, served, built):
         if not any(re.match(r'agent \| exited Some\(-1\d\d\) before it was ready', l) for l in p):
             bad.append('launch: the startup fault did not end the launch as a fault')
     # Cancels 2 s after the tool's line, deadlines of 5 s; each within D + 3 s.
-    hook = ['cancelled', 'deadline', 'cancelled', 'cancelled', 'deadline', 'cancelled', 'deadline']
+    hook = ['cancelled', 'deadline', 'cancelled', 'incomplete', 'deadline', 'cancelled', 'deadline']
     if (p := session('Hook', hook)) is not None:
         c, d = (1, 5), (5, 8)
         timed('hook', p, [('cancelled', '-', *c), ('deadline', '-200', *d), ('cancelled', '-200', *c),
-                          ('cancelled', '-200', *c), ('deadline', '-', *d), ('cancelled', '-', *c),
+                          ('incomplete', '-200', *c), ('deadline', '-', *d), ('cancelled', '-', *c),
                           ('deadline', '-', *d)])
         need(bad, p, 'agent | cancelled before it started; nothing ran', 'agent | deadline before it started; nothing ran',
              'agent work waiting')

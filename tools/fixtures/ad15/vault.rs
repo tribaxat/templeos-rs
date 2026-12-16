@@ -19,6 +19,10 @@ pub fn focus_checks() -> bool {
 }
 
 pub fn ordering(app: &mut super::App) -> bool {
+    for v in &mut app.view[..5] { *v = b"active".to_vec(); }
+    app.building = true;
+    app.plan_next = true;
+    app.actions = b"stale".to_vec();
     let before = app.view.clone();
     app.vault = Some(Vault {
         stage: Stage::Locking, slot: super::Slot::OpenAi,
@@ -27,7 +31,11 @@ pub fn ordering(app: &mut super::App) -> bool {
     app.line(b"agent work done obsolete result");
     app.line(b"agent say obsolete result");
     if app.view != before || app.history.line(app.history.first()).is_some() { return false; }
+    app.line(b"agent native locked OpenAI");
+    if app.view[0] != b"Native locked" || !app.view[1..5].iter().all(|v| v.is_empty())
+        || app.building || app.plan_next || !app.actions.is_empty() { return false; }
     app.vault = None;
+    app.reset_view();
     true
 }
 

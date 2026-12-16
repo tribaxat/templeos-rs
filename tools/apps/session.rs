@@ -372,11 +372,19 @@ impl Panel {
     fn pump_with(&mut self, mut install: impl FnMut(&[u8], u64) -> i64) -> bool {
         let [proc, to, from, _] = self.h;
         let mut buf = [0; CHUNK];
-        for _ in 0..16 {
-            if wait_poll(&[from]) != 0 {
-                return true;
-            }
-            let n = recv(from, &mut buf);
+        let mut pending = None;
+        let mut remaining = 16;
+        while remaining > 0 || pending.is_some() {
+            let n = if let Some((next, n)) = pending.take() {
+                buf = next;
+                n
+            } else {
+                if wait_poll(&[from]) != 0 {
+                    return true;
+                }
+                remaining -= 1;
+                recv(from, &mut buf)
+            };
             if n < 0 {
                 if wait_poll(&[proc]) != 0 {
                     return true;
@@ -432,12 +440,25 @@ impl Panel {
                                 changed[p.len() + 1] ^= 1;
                                 changed
                             };
+                            // Look through one full channel of inert trace
+                            // messages. Preserve the first real control in FIFO
+                            // order and fail closed on EOF or a continuing flood.
+                            let mut next = [0; CHUNK];
+                            for _ in 0..16 {
+                                if wait_poll(&[from]) != 0 { break; }
+                                let n = recv(from, &mut next);
+                                if n < 0 { break; }
+                                if next[..n as usize].starts_with(b"panel ") {
+                                    debug(&next[..n as usize]);
+                                } else {
+                                    pending = Some((next, n));
+                                    break;
+                                }
+                            }
                             if clock_time().is_none_or(|now| now >= deadline) {
                                 debug(b"sup install expired");
                                 E_INVAL
-                            } else if wait_poll(&[from, proc]) != 2 {
-                                // Admission point for call 19. Leave cancellation
-                                // queued for the normal binding transition.
+                            } else if pending.is_some() || wait_poll(&[from, proc]) != 2 {
                                 debug(b"sup install superseded");
                                 E_INVAL
                             } else {

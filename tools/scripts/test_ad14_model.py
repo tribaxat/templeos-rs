@@ -473,9 +473,13 @@ class ResponsesServer(model_server.Server):
                 events = responses_stream('list', documented=True)
             elif name in ('OutputLock', 'OutputExpiry', 'StoreLock'):
                 events = responses_stream(text='first line\n@done stale-done')
-            elif name in ('FeedLock', 'Receipt', 'Unknown'):
+            elif name in ('ResultLock', 'ResultExpiry'):
+                events = responses_stream('read proof.txt')
+            elif name == 'BatchIo':
+                events = responses_stream('patch proof.txt new also.txt new\n@with\nwritten\n@next\n@with\nsecond')
+            elif name in ('FeedLock', 'Receipt', 'Unknown', 'ReceiptCancel', 'SingleIo'):
                 events = responses_stream('patch proof.txt new\n@with\nwritten')
-            elif name in ('Installed', 'Recovery'):
+            elif name in ('Installed', 'Recovery', 'ClosedInstall'):
                 events = responses_stream('install')
             elif name == 'CutRetry':
                 events = responses_stream(text='discard me')
@@ -534,16 +538,28 @@ def judge_responses(a15, log, lines, srv, reboot):
     expected = ['SwitchMessages', 'SwitchDrop', 'Switch', 'SwitchResult',
                 'Round', 'RoundResult', 'Replay', 'ReplayResult', 'Broken', 'Rate', 'Late', 'Cut', 'Plain',
                 'Framing', 'Shutdown', 'Cancel', 'Retry', 'Revoke', 'OutputLock', 'OutputExpiry',
-                'StoreLock', 'StreamExpiry', 'FeedLock', 'Receipt', 'Unknown', 'Installed', 'Recovery',
+                'StoreLock', 'StreamExpiry', 'FeedLock', 'Receipt', 'Unknown', 'EditLock',
+                'ResultLock', 'ResultExpiry', 'ReceiptCancel', 'SingleIo', 'BatchIo',
+                'ClosedInstall', 'Installed', 'Recovery',
                 'Live', 'Recover', 'DropResult', 'CutRetry', 'Resumed']
     for name, result in [('OutputLock', 'agent work cancelled'), ('OutputExpiry', 'agent work cancelled'),
                          ('StoreLock', 'agent work cancelled'), ('StreamExpiry', 'agent work cancelled'),
                          ('FeedLock', 'agent result 1 cancelled'), ('Receipt', 'agent result 1 success'),
-                         ('Unknown', 'agent result 1 incomplete')]:
+                         ('Unknown', 'agent result 1 incomplete'), ('EditLock', 'agent resume EditLock: 0 invocations'),
+                         ('ResultLock', 'agent result 1 cancelled'), ('ResultExpiry', 'agent result 1 cancelled'),
+                         ('ReceiptCancel', 'agent result 1 success'), ('SingleIo', 'agent result 1 incomplete'),
+                         ('BatchIo', 'agent result 1 incomplete')]:
         part = parts.get(name, [])
         a15.need(bad, part, result, f'sup effects checked {name}')
+        if any('private-result-marker' in l or l.startswith('agent exchange 2 ') for l in part):
+            bad.append(f'{name}: stale payload or unexpected automatic retry')
+        if name in ('Unknown', 'SingleIo', 'BatchIo'):
+            a15.need(bad, part, 'agent work incomplete patch outcome uncertain')
+        if name == 'ReceiptCancel':
+            a15.need(bad, part, 'agent work cancelled patch committed before stop')
         if any((name != 'StoreLock' and 'stale-done' in l) or l.startswith('agent work done') for l in part):
             bad.append(f'{name}: stale completion published')
+    a15.need(bad, parts.get('ClosedInstall', []), 'agent result 1 success', 'sup session ClosedInstall exit 0')
     for name, result in [('Installed', 'success'), ('Recovery', 'unavailable')]:
         part = parts.get(name, [])
         ordered = [next((i for i, l in enumerate(part) if l.startswith(p)), -1)

@@ -12,6 +12,7 @@ pub fn run(mode: &[u8]) -> u32 {
             if id == 1 { stdout(b"open Fence"); }
             stdout(format!("arm Fence {id} 9999999999").as_bytes());
             stdout(format!("install Fence {id}").as_bytes());
+            stdout(b"panel inert diagnostic");
             if id == 1 { stdout(b"cancel Fence"); }
             stderr(b"ready");
             if stdin(&mut buf) != want.len() as i64 || &buf[..want.len()] != want { return 2; }

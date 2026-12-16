@@ -653,8 +653,14 @@ impl App {
     fn line(&mut self, raw: &[u8]) {
         // Drain old output so a blocked writer can observe revocation. Nothing
         // from that turn may enter the view, logs or confirmation state.
-        if self.vault.as_ref().is_some_and(|v| v.stage == Stage::Locking)
-            && !(raw.starts_with(b"agent native locked") || raw.starts_with(b"agent native unavailable")) { return; }
+        if self.vault.as_ref().is_some_and(|v| v.stage == Stage::Locking) {
+            if !(raw.starts_with(b"agent native locked") || raw.starts_with(b"agent native unavailable")) { return; }
+            self.actions.clear();
+            self.plan_next = false;
+            self.building = false;
+            for i in 1..=4 { self.set(i, b""); }
+            self.set(0, if raw.starts_with(b"agent native locked") { b"Native locked" } else { b"Native unavailable" });
+        }
         if raw == b"agent native expired" {
             self.set(0, b"Session expired. Reopen the project.");
             if let Some(v) = &mut self.vault {
