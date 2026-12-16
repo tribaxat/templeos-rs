@@ -2354,12 +2354,15 @@ impl Desk {
             c.fill(Rect::new(0, 0, self.w, 1), ui::pal().edge);
             ui::button(c, self.element(0), b"Apps", at == Some(0), true);
             for n in 1..=4 {
-                ui::button(
-                    c,
-                    self.workspace_button(n),
+                let r = self.workspace_button(n);
+                let (x, _, width, _) = r.parts();
+                c.chrome(r, ui::pal().bg, n == self.workspace);
+                c.mono(
+                    x + (width - look::CELL) / 2,
+                    (PANEL - LINE) / 2,
                     &[b'0' + n],
-                    n == self.workspace,
-                    true,
+                    1,
+                    ui::pal().fg,
                 );
             }
             for (i, &item) in items.iter().take(layout.visible).enumerate() {
@@ -6646,6 +6649,15 @@ mod tests {
         d.set_look(Look::new(look::tests::SANS, look::tests::MONO));
         d.compose(&mut s);
         // The panel: its background, the focused task's bar, the Apps and Agent outlines.
+        for n in 1..=4 {
+            let x = d.workspace_button(n).parts().0 as usize;
+            let y = h - PANEL as usize;
+            let bg = s.get(x + 3, y + 6);
+            assert!(
+                (6..22).any(|dy| (5..16).any(|dx| s.get(x + dx, y + dy) != bg)),
+                "blank workspace {n}"
+            );
+        }
         assert_eq!(
             s.get(TASK_X as usize + 3 * TASK_W as usize, 480 - 1),
             PANEL_BG

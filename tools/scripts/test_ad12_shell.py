@@ -607,6 +607,9 @@ def workspace_pixels(path, size, scale):
     focus = pixel(TASK_X + 12, PANEL - 3)
     if focus == PANEL_BG or [pixel(left + 10 + i * 24, 4) == focus for i in range(4)] != [False, True, False, False]:
         return ['workspace 2 is not the only highlighted button']
+    for i in range(4):
+        if len({pixel(left + i * 24 + x, y) for x in range(5, 16) for y in range(6, 22)}) < 2:
+            return [f'blank workspace button {i + 1}']
     if pixel(TASK_X + TASK_W + 12, 6) != PANEL_BG:
         return ['a second task is visible on workspace 2']
     return []
