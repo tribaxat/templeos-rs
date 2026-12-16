@@ -347,6 +347,76 @@ def project(img, display, size):
     print(f'ok   {size} project')
 
 
+def recover(img, display, size):
+    """GUI71: autosave, crash, restore, discard, keep, an external change and a full drive."""
+    shots = {part: os.path.join(OUT, f'{size[0]}x{size[1]}-recover-{part}.ppm')
+             for part in ('prompt', 'changed', 'full')}
+    for path in shots.values():
+        if os.path.exists(path):
+            os.remove(path)
+
+    def see(*lines):
+        return '\x05' + '\x1f'.join(lines) + '\n'
+
+    def dump(part):
+        return PAUSE + mon('screendump ' + shots[part].replace(os.sep, '/'))
+    go = keys('alt-spc', 'ret')    # a launcher request: the supervisor's next step
+    actions = ''.join([
+        see('proc 2: open /w/r.txt'), 'X', see('proc 2: draft /w/r.txt'), go,
+        see('proc 3: draft found /w/r.txt at 1:1'), dump('prompt'),
+        keys('shift-tab', 'shift-tab', 'ret'), see('proc 3: restored draft of /w/r.txt'),
+        key('ctrl-z'), see('proc 3: undo'), key('ctrl-y'), see('proc 3: redo'),
+        # The file changed after the draft was taken: the first Save asks even so.
+        key('ctrl-s'), see('proc 3: external change /w/r.txt'), PAUSE, keys('tab', 'ret'),
+        see('proc 3: saved /w/r.txt 9 bytes'), go,
+        'Y', go, see('proc 1: changed'),
+        key('ctrl-s'), see('proc 3: external change /w/r.txt'), dump('changed'), key('ret'),
+        see('proc 3: save cancelled /w/r.txt'), go, see('proc 1: asked'),
+        key('ctrl-s'), see('proc 3: external change /w/r.txt'), PAUSE, keys('tab', 'ret'),
+        see('proc 3: saved /w/r.txt 10 bytes'), go,
+        'Z', see('proc 3: draft /w/r.txt'), go,
+        see('proc 4: draft found /w/r.txt'), PAUSE, keys('shift-tab', 'ret'),
+        see('proc 4: discarded draft of /w/r.txt'),
+        'W', see('proc 4: draft /w/r.txt'), go,
+        see('proc 5: draft found /w/r.txt'), PAUSE, key('ret'), see('proc 5: kept draft of /w/r.txt'),
+        'V', PAUSE, PAUSE, key('esc'), see('proc 5: unsaved /w/r.txt'), PAUSE, keys('shift-tab', 'ret'),
+        see('proc 5: bye'),
+        # Restore, undo to the file and close: no prompt, and the draft stays.
+        see('proc 1: redo step', 'proc 6: draft found /w/r.txt'), PAUSE, keys('shift-tab', 'shift-tab', 'ret'),
+        see('proc 6: restored draft of /w/r.txt'), key('ctrl-z'), see('proc 6: undo'), key('esc'),
+        see('proc 6: bye'),
+        see('proc 1: big', 'proc 7: open /w/big.txt'), '!', see('proc 7: draft /w/big.txt'), go,
+        see('proc 1: full '), 'q', see('proc 7: draft not saved: io-error; /w/big.txt unchanged'), go,
+        see('proc 1: draft intact'), key('ctrl-s'),
+        see('proc 7: draft removed to save /w/big.txt', 'proc 7: saved /w/big.txt 65502 bytes'),
+        'z', see('proc 7: draft not saved: low space; /w/big.txt unchanged'), dump('full'), go,
+        see('proc 1: freed'), 'y', see('proc 7: draft /w/big.txt'),
+        key('ctrl-s'), see('proc 7: saved /w/big.txt 65504 bytes'), key('esc'),
+        see('proc 1: recover done'), mon('quit'),
+    ])
+    log = run_kernel.run(timeout=600, keys=actions, ready=('recover', 1), image=img,
+                         boot_profile=b'modern\n', boot_display=display)
+    for line in log.splitlines():
+        if re.match(r'proc \d+: (open|draft|restored|discarded|kept|external|save|saved|undo|redo|bye|full|'
+                    r'freed|autosave)|test\tedit\.recover', line):
+            print(f'  [recover] {line}')
+    fails = [f'recover: {c} did not pass' for c in
+             ('draft', 'restored', 'asked', 'replaced', 'kept', 'redo', 'full', 'retry', 'saved', 'cleanup')
+             if f'test\tedit.recover.{c}\tpass' not in log]
+    # Drafts only while the text is unsaved; the kept one and a full drive are never written over.
+    if (log.count('proc 5: draft /w/') or log.count('proc 6: draft /w/')
+            or log.count('proc 7: draft /w/big.txt ') != 2):
+        fails.append('recover: a draft was written while held or on the full drive')
+    for bad in ('dialog unavailable', 'draw failed', 'panic', 'halted'):
+        if bad in log:
+            fails.append(f'recover: the log has {bad!r}')
+    if any(not os.path.exists(p) or ppm(p)[:2] != size for p in shots.values()):
+        fails.append('recover: missing capture')
+    if fails:
+        sys.stdout.write(log[-4000:])
+    return fails
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
@@ -357,6 +427,7 @@ def main():
     race = image(app, ' overwrite')
     find = image(app, ' find')
     tree = image(app, ' project')
+    rec = image(app, ' recover')
     for k in ('KERNEL_AHCI', 'KERNEL_NVME_FAULT', 'KERNEL_INSTALL_FAULT', 'KERNEL_JOURNAL_FAULT', 'KERNEL_USB',
               'KERNEL_AD5'):
         os.environ.pop(k, None)
@@ -367,6 +438,14 @@ def main():
     for name, display, size, k in CASES:
         if sys.argv[1:] == ['--project']:
             project(tree, display, size)
+            continue
+        found = recover(rec, display, size)
+        if found:
+            failed = True
+            print(f'FAILED [{name} recover]: ' + '; '.join(found))
+        else:
+            print(f'ok   {name} recover')
+        if sys.argv[1:] == ['--recover']:
             continue
         found = finder(find, display, size)
         if found:

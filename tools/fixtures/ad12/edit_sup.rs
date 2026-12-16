@@ -170,6 +170,217 @@ fn project() -> u32 {
     }
 }
 
+/// The top-level drafts of Edit (GUI71): their names.
+fn drafts() -> Vec<Vec<u8>> {
+    let mut buf = alloc::vec![0; 64 * 1024];
+    let n = dir_list(b"", &mut buf).max(0) as usize;
+    buf[..n]
+        .split(|&c| c == 0)
+        .filter(|e| e.starts_with(b"fEditDraft-"))
+        .map(|e| e[1..].to_vec())
+        .collect()
+}
+
+/// The single draft's bytes, or nothing when there are none or several.
+fn draft() -> Vec<u8> {
+    match &drafts()[..] {
+        [one] => get(one),
+        _ => Vec::new(),
+    }
+}
+
+/// Launches `Edit <file>` in `/w`; its process handle.
+fn edit(file: &[u8]) -> Option<u64> {
+    let req = [&2u32.to_le_bytes()[..], b"Edit\0", file, b"\0/w\0"].concat();
+    let mut out = [0; 4];
+    if launch(&req, 0, &mut out) != 0 {
+        return None;
+    }
+    close(out[1]);
+    close(out[2]);
+    Some(out[0])
+}
+
+/// Waits for the host's next launcher request, its signal to go on.
+fn signal() -> bool {
+    shell_take(&mut [0; 64]) == 4
+}
+
+/// Ends the editor as a crash would: no exit path of its own runs.
+fn crash(p: u64) -> bool {
+    let ended = cancel(p) == 0;
+    wait(p);
+    ended && close(p) == 0
+}
+
+/// Removes the filler files of the low-space step and their project.
+fn unfill() -> bool {
+    let mut buf = alloc::vec![0; 64 * 1024];
+    let n = dir_list(b"fill", &mut buf);
+    if n == E_NOENT {
+        return true;
+    }
+    n >= 0
+        && buf[..n as usize]
+            .split(|&c| c == 0)
+            .filter(|e| e.len() > 1)
+            .all(|e| remove(&[b"fill/", &e[1..]].concat()) == 0)
+        && remove(b"fill") == 0
+}
+
+/// Fills drive C: 4 MiB files until one is refused, then 64 KiB files until one is refused,
+/// so no run of 129 free blocks remains. The count of files written.
+fn fill() -> Option<usize> {
+    if project_create(b"fill") != 0 {
+        return None;
+    }
+    let mut n = 0;
+    for size in [FILE_MAX, 64 << 10] {
+        let data = alloc::vec![b'f'; size];
+        while n < 1000 && put(alloc::format!("fill/f{n}").as_bytes(), &data) {
+            n += 1;
+        }
+    }
+    Some(n)
+}
+
+/// The recovery scenario (GUI71): drafts written by autosave, a crash, an external change, a
+/// restore and save, a refused save over an external change, discard and keep, and a draft
+/// refused on a full drive while the saved file stays intact.
+fn recover() -> u32 {
+    const R0: &[u8] = b"one\ntwo\n";
+    const R1: &[u8] = b"one\ntwo\nthree\n";
+    let big: Vec<u8> = (0..65_500)
+        .map(|i| if i % 64 == 63 { b'\n' } else { b'b' })
+        .collect();
+    let stale = drafts().iter().all(|d| remove(d) == 0);
+    if !stale || !unfill() || !put(b"w/r.txt", R0) || !put(b"w/big.txt", &big) {
+        return 1;
+    }
+    let Some(p) = edit(b"r.txt") else { return 1 };
+    debug(b"ready recover");
+    // The host typed X and autosave wrote the draft: crash, then change the file outside.
+    if !signal() {
+        return 1;
+    }
+    let d = draft();
+    verdict(
+        b"edit.recover.draft",
+        get(b"w/r.txt") == R0
+            && d.starts_with(b"edit-draft 1\npath /w/r.txt\n")
+            && d.ends_with(b"\nXone\ntwo\n"),
+    );
+    if !crash(p) || !put(b"w/r.txt", R1) {
+        return 1;
+    }
+    let Some(p) = edit(b"r.txt") else { return 1 };
+    debug(b"crashed");
+    // Restored, compared by undo and redo, saved: the draft is gone and the file holds it.
+    if !signal() {
+        return 1;
+    }
+    verdict(
+        b"edit.recover.restored",
+        get(b"w/r.txt") == b"Xone\ntwo\n" && drafts().is_empty(),
+    );
+    // Y typed; the file changes outside; the host's Save is refused once.
+    if !signal() || !put(b"w/r.txt", b"external\n") {
+        return 1;
+    }
+    debug(b"changed");
+    if !signal() {
+        return 1;
+    }
+    verdict(b"edit.recover.asked", get(b"w/r.txt") == b"external\n");
+    debug(b"asked");
+    // Replaced after the question; then Z typed and drafted: crash, and Discard on reopening.
+    if !signal() {
+        return 1;
+    }
+    verdict(b"edit.recover.replaced", get(b"w/r.txt") == b"Xone\ntwoY\n");
+    if !signal() || !crash(p) {
+        return 1;
+    }
+    let Some(p) = edit(b"r.txt") else { return 1 };
+    debug(b"crashed again");
+    // Discarded; W typed and drafted: crash, and Cancel keeps the draft on reopening.
+    if !signal() || !crash(p) {
+        return 1;
+    }
+    let kept = draft();
+    let Some(p) = edit(b"r.txt") else { return 1 };
+    debug(b"crashed once more");
+    // Cancel kept it, V typed, Esc and Discard: the kept draft is still there, untouched.
+    let ended = wait(p) == 0;
+    close(p);
+    verdict(
+        b"edit.recover.kept",
+        ended
+            && kept.ends_with(b"\nWXone\ntwoY\n")
+            && draft() == kept
+            && get(b"w/r.txt") == b"Xone\ntwoY\n",
+    );
+    // Restored, undone to the file and closed: the draft is the only copy, so it stays.
+    let Some(p) = edit(b"r.txt") else { return 1 };
+    debug(b"redo step");
+    let ended = wait(p) == 0;
+    close(p);
+    verdict(
+        b"edit.recover.redo",
+        ended && draft() == kept && get(b"w/r.txt") == b"Xone\ntwoY\n",
+    );
+    if !drafts().iter().all(|d| remove(d) == 0) {
+        return 1;
+    }
+    let Some(p) = edit(b"big.txt") else { return 1 };
+    debug(b"big");
+    // A draft of the typed `!` exists; fill the drive.
+    if !signal() {
+        return 1;
+    }
+    let first = draft();
+    let Some(n) = fill() else { return 1 };
+    debug(&[b"full ", &num(n as i64)[..]].concat());
+    // Rewriting the draft failed: the old draft and the file are intact.
+    if !signal() {
+        return 1;
+    }
+    verdict(
+        b"edit.recover.full",
+        get(b"w/big.txt") == big
+            && first.ends_with(&[&b"\n!"[..], &big].concat())
+            && draft() == first,
+    );
+    debug(b"draft intact");
+    // Save gave the draft's blocks to the file; a new draft was refused for low space.
+    if !signal() {
+        return 1;
+    }
+    verdict(
+        b"edit.recover.retry",
+        get(b"w/big.txt") == [&b"!q"[..], &big].concat() && drafts().is_empty(),
+    );
+    if !unfill() {
+        return 1;
+    }
+    debug(b"freed");
+    let ended = wait(p) == 0;
+    close(p);
+    let saved = [&b"!qzy"[..], &big].concat();
+    verdict(
+        b"edit.recover.saved",
+        ended && get(b"w/big.txt") == saved && drafts().is_empty(),
+    );
+    verdict(
+        b"edit.recover.cleanup",
+        remove(b"w/big.txt") == 0 && remove(b"w/r.txt") == 0,
+    );
+    debug(b"recover done");
+    loop {
+        yield_now();
+    }
+}
+
 fn main() -> u32 {
     let mut a = args();
     let (Some(size), Some(crc)) = (a.next(), a.next()) else {
@@ -201,6 +412,7 @@ fn main() -> u32 {
         Some(b"overwrite") => return overwrite(),
         Some(b"find") => return find(),
         Some(b"project") => return project(),
+        Some(b"recover") => return recover(),
         _ => {}
     }
     // A stage name no earlier line holds: before the first event the runner counts plain text.
