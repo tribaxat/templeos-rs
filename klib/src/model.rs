@@ -69,6 +69,19 @@ pub enum Error {
     TooLarge,
     /// The request cannot be sent: a credential, host or bound it refuses.
     Invalid(&'static str),
+    /// The response ended for a reason other than a finished turn (`max_tokens`, `refusal`
+    /// and others): its text is incomplete and must not be acted on.
+    Stopped(String),
+}
+
+/// `Ok` when a response that ended with stop reason `reason` holds a finished turn
+/// (`end_turn`, or `stop_sequence` for a stop sequence the caller asked for); otherwise
+/// `Stopped` with the reason, so a cut or refused reply is never read as complete (#622).
+pub fn finished(reason: &str) -> Result<(), Error> {
+    match reason {
+        "end_turn" | "stop_sequence" => Ok(()),
+        r => Err(Error::Stopped(r.into())),
+    }
 }
 
 /// Bytes of a credential at most.
@@ -1339,6 +1352,25 @@ mod tests {
             run(chunk_line.as_bytes(), 100, false).2,
             Some(Error::TooLarge)
         );
+    }
+
+    #[test]
+    fn stop_reasons() {
+        assert_eq!(finished("end_turn"), Ok(()));
+        assert_eq!(finished("stop_sequence"), Ok(()));
+        for r in ["max_tokens", "refusal", "pause_turn", "tool_use", ""] {
+            assert_eq!(finished(r), Err(Error::Stopped(r.into())), "{r}");
+        }
+        // A refusal streams like any reply; only its stop reason tells it apart.
+        let events = sse(&[
+            r#"{"type":"content_block_delta","delta":{"type":"text_delta","text":"@tool li"}}"#,
+            r#"{"type":"message_delta","delta":{"stop_reason":"max_tokens"}}"#,
+            r#"{"type":"message_stop"}"#,
+        ]);
+        let r = [stream_head(), &chunked(events.as_bytes(), 8)].concat();
+        let (text, end, err) = run(&r, 5, true);
+        assert_eq!((text.as_str(), err), ("@tool li", None));
+        assert_eq!(finished(&end.unwrap()), Err(Error::Stopped("max_tokens".into())));
     }
 
     #[test]
