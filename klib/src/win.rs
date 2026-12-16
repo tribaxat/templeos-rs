@@ -1157,14 +1157,13 @@ pub struct Desk {
     keys_top: usize,
     /// The pins and recent projects (GUI56), the files to save (`STORE_PINS`, `STORE_RECENT`),
     /// every installed application, the open context menu and its rows, the windows that
-    /// asked for attention by id, and the hover tip as last damaged.
+    /// asked for attention by id.
     panel: Panel,
     store: u8,
     installed: Option<Vec<Vec<u8>>>,
     menu: Option<PanelMenu>,
     menu_list: List,
     attention: Vec<u32>,
-    tip_drawn: Option<(i64, i64, i64, i64)>,
 }
 
 /// Mouse motion scaled by a percentage (GUI37). The remainder of each axis carries to the
@@ -1232,7 +1231,6 @@ impl Desk {
             menu: None,
             menu_list: List::new(launcher_list(0), Vec::new()),
             attention: Vec::new(),
-            tip_drawn: None,
             usb_accent_source: 0,
             usb_owners: Default::default(),
             engaged: false,
@@ -1883,19 +1881,11 @@ impl Desk {
         Some(((x, self.h - PANEL - 2 - h, w, h), label))
     }
 
-    /// Damages the tip as last drawn and as it is now; `compose` calls it, so hover and focus
-    /// changes need no damage of their own.
+    /// The band above the panel where a tip can be. Damaging it never computes the tip: window
+    /// calls and the idle compose reach here close to the end of a process's kernel stack.
     fn damage_tip(&mut self) {
-        let now = self.tip().map(|t| t.0);
-        if now != self.tip_drawn {
-            if let Some(r) = self.tip_drawn {
-                self.damage(r);
-            }
-            if let Some(r) = now {
-                self.damage(r);
-            }
-            self.tip_drawn = now;
-        }
+        let h = LINE + 8;
+        self.damage((0, self.h - PANEL - h, self.w, h));
     }
 
     fn agent_index(&self) -> usize {
@@ -1973,11 +1963,8 @@ impl Desk {
     }
 
     fn damage_shell(&mut self) {
-        // The panel and the band above it where a tip can be: computing the tip here would
-        // build the task list inside window calls, deeper than a process's kernel stack.
-        let tip = LINE + 8;
-        self.damage((0, self.h - PANEL - tip, self.w, PANEL + tip));
-        self.tip_drawn = None;
+        self.damage((0, self.h - PANEL, self.w, PANEL));
+        self.damage_tip();
         // Both sides of a popup transition must repaint the active stack.
         if self.history.front().is_some_and(|n| self.now < n.until) {
             self.damage(self.toast_area());
@@ -3537,6 +3524,10 @@ impl Desk {
         if self.ptr != old {
             self.damage_pointer(old);
             self.damage_pointer(self.ptr);
+            // Over the panel, or just leaving it, the tip may appear, change or go.
+            if old.1.max(self.ptr.1) >= self.h - PANEL {
+                self.damage_tip();
+            }
         }
         let masked = self.dismissed;
         self.dismissed &= buttons;
@@ -3844,7 +3835,6 @@ impl Desk {
     /// windows from the bottom up with their frames and contents, then the pointer. Returns the
     /// area changed, `None` when nothing was damaged.
     pub fn compose(&mut self, s: &mut Surface) -> Option<Area> {
-        self.damage_tip();
         let snap = self.snap_preview();
         if snap != self.drawn_snap {
             for frame in [snap, self.drawn_snap].into_iter().flatten() {
