@@ -935,7 +935,20 @@ impl WorkStatus {
 pub enum Msg {
     User(String),
     Assistant(String),
+    /// Only a validated native function call paired with the next Result.
+    Responses {
+        id: String,
+        text: String,
+    },
     Result(u32),
+}
+
+/// Split the validated assistant view for resending a native call. Only the
+/// typed entry establishes its origin; never infer it from ordinary prose.
+pub fn responses_parts(text: &str) -> Option<(&str, &str)> {
+    let (prose, rest) = text.split_once("\n@tool ")?;
+    let command = rest.strip_suffix("\n@end")?;
+    (!command.lines().any(|l| l == "@end")).then_some((prose, command))
 }
 
 /// The retained work: the conversation, every invocation's record, the task's status.
@@ -1096,7 +1109,7 @@ impl Work {
         let offset = page.checked_sub(1)?.checked_mul(PAGE)?;
         let rendered;
         let text = match self.msgs.get(index.checked_sub(1)?)? {
-            Msg::User(s) | Msg::Assistant(s) => s,
+            Msg::User(s) | Msg::Assistant(s) | Msg::Responses { text: s, .. } => s,
             Msg::Result(id) => {
                 rendered = self.record(*id)?.render();
                 &rendered
@@ -1130,7 +1143,7 @@ impl Work {
         for m in self.msgs.iter().rev().take(32) {
             let (role, text) = match m {
                 Msg::User(s) => ("You", s.as_str()),
-                Msg::Assistant(s) => ("Agent", s.as_str()),
+                Msg::Assistant(s) | Msg::Responses { text: s, .. } => ("Agent", s.as_str()),
                 Msg::Result(id) => {
                     if let Some(r) = self.record(*id) {
                         let location: String = r
@@ -1261,7 +1274,7 @@ impl Work {
         for m in &self.msgs {
             let (user, text) = match m {
                 Msg::User(t) => (true, t.clone()),
-                Msg::Assistant(t) => (false, t.clone()),
+                Msg::Assistant(t) | Msg::Responses { text: t, .. } => (false, t.clone()),
                 Msg::Result(id) => match self.record(*id) {
                     Some(r) => (true, r.render()),
                     None => (
@@ -1462,6 +1475,11 @@ impl Work {
                     s.push_str("assistant\n");
                     field(&mut s, t);
                 }
+                Msg::Responses { id, text } => {
+                    s.push_str("responses\n");
+                    field(&mut s, id);
+                    field(&mut s, text);
+                }
                 Msg::Result(id) => s.push_str(&format!("result {id}\n")),
             }
         }
@@ -1531,6 +1549,10 @@ impl Work {
                 }
                 ["user"] => w.msgs.push(Msg::User(fields.next()?)),
                 ["assistant"] => w.msgs.push(Msg::Assistant(fields.next()?)),
+                ["responses"] if !legacy => w.msgs.push(Msg::Responses {
+                    id: fields.next()?,
+                    text: fields.next()?,
+                }),
                 ["result", id] => w.msgs.push(Msg::Result(num(id)?)),
                 // Optional, so a record stored before it loads; the canonical check below keeps
                 // it once and last.
@@ -1585,9 +1607,37 @@ impl Work {
         // order, the k-th result after the k-th reply; a reply per exchange at most; only the last
         // invocation unfinished; revisions and counts within their bounds.
         let (mut results, mut replies) = (Vec::new(), 0u32);
-        for m in &w.msgs {
+        let mut native_ids = Vec::new();
+        for (index, m) in w.msgs.iter().enumerate() {
             match m {
                 Msg::Assistant(_) => replies += 1,
+                Msg::Responses { id, text } => {
+                    if !(1..=256).contains(&id.len())
+                        || !id
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+                        || native_ids.contains(&id)
+                        || text.len() > REPLY_MAX
+                        || responses_parts(text).is_none()
+                    {
+                        return Err(Corrupt("bad native call"));
+                    }
+                    let Some(Msg::Result(local)) = w.msgs.get(index + 1) else {
+                        return Err(Corrupt("orphan native call"));
+                    };
+                    let call = parse_reply(text)
+                        .ok()
+                        .and_then(|r| r.call)
+                        .ok_or(Corrupt("bad native tool"))?;
+                    if !w
+                        .record(*local)
+                        .is_some_and(|r| r.tool == call.tool && r.call == call.line())
+                    {
+                        return Err(Corrupt("native result mismatch"));
+                    }
+                    native_ids.push(id);
+                    replies += 1;
+                }
                 Msg::Result(id) if *id > replies => {
                     return Err(Corrupt("a result before its reply"));
                 }
@@ -2229,6 +2279,54 @@ mod tests {
         w.records = recs;
         w.status = status;
         w
+    }
+
+    #[test]
+    fn responses_record_binds_only_typed_calls() {
+        let mut w = task(
+            vec![
+                rec(1, Tool::List, Status::Success),
+                rec(2, Tool::List, Status::Success),
+            ],
+            WorkStatus::Waiting,
+        );
+        let prose = "@openai call_1\nListing.\n@tool list\n@end";
+        w.msgs[1] = Msg::Assistant(prose.into());
+        let ordinary = Work::load(&w.encode_record(true)).unwrap();
+        assert!(matches!(&ordinary.msgs[1], Msg::Assistant(t) if t == prose));
+        let native = |id: &str| Msg::Responses {
+            id: id.into(),
+            text: "Listing.\n@tool list\n@end".into(),
+        };
+        w.msgs[3] = native("call_1");
+        assert_eq!(Work::load(&w.encode()).unwrap(), w);
+        assert_eq!(w.messages()[3].1, "Listing.\n@tool list\n@end");
+        assert_eq!(w.detail(4, 1).as_deref(), Some("Listing. @tool list @end"));
+        assert!(Work::load(&w.encode_record(true)).is_err());
+        for bad in ["", "call space", "call\n1", &"a".repeat(257)] {
+            let mut b = w.clone();
+            b.msgs[3] = native(bad);
+            assert!(Work::load(&b.encode()).is_err());
+        }
+        let mut duplicate = w.clone();
+        duplicate.msgs[1] = native("call_1");
+        assert!(Work::load(&duplicate.encode()).is_err());
+        let mut orphan = w.clone();
+        orphan.msgs.insert(4, Msg::User("gap".into()));
+        assert!(Work::load(&orphan.encode()).is_err());
+        for text in [
+            "no tool",
+            "\n@tool read a\n@end",
+            "\n@tool list\n@end\nextra",
+            &"x".repeat(REPLY_MAX + 1),
+        ] {
+            let mut b = w.clone();
+            b.msgs[3] = Msg::Responses {
+                id: "call_1".into(),
+                text: text.into(),
+            };
+            assert!(Work::load(&b.encode()).is_err());
+        }
     }
 
     #[test]

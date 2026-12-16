@@ -56,6 +56,8 @@ The [function item schema](https://github.com/openai/openai-python/blob/main/src
 
 The installed fixture also drops a result exchange before its first byte, cuts its retry midstream and resumes from the same disk on a second boot. It checks the original call and output on all three requests and counts one local invocation. Separate cases cancel after SSE completion while the terminal chunk is pending and reject a malformed trailer after a valid call.
 
+The strict reader requires media parameters such as `charset=utf-8` without whitespace beside the equals sign. HTTP chunk extensions keep their own whitespace grammar. Cancellation consumed by the transport while sending TLS close notification also discards the reply, even after decoder completion. The installed fixture exercises that ordering and switches a Messages record containing an ordinary `@openai` line to Responses to check [native call records](AD15-Agent.md#native-call-records).
+
 ## Credentials
 
 `Credential` holds the secret that authenticates requests (the API key). It accepts 1 to 512 bytes of printable ASCII without spaces, after dropping trailing white space such as a file's final line end, so a key can never end the `x-api-key` header line or add another header. `Debug` prints `Credential([redacted])`, and `Credential::redact(text)` replaces every occurrence of the secret in a text with `[redacted]`; callers pass every line they log or show through it. Dropping a credential overwrites its bytes. Copies that the caller makes (the request's bytes) are the caller's to clear.

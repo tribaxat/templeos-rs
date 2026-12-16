@@ -712,7 +712,7 @@ fn exchange(
     work: &Work,
     input: &mut Input,
     secs: u64,
-) -> Result<String, model::Error> {
+) -> Result<(String, Option<String>), model::Error> {
     let idle = Input { h: input.h, open: false, held: Vec::new(), lines: VecDeque::new(), discard: false };
     let cell = RefCell::new(core::mem::replace(input, idle));
     let r = converse(cfg, tls_cfg, key, work, &cell, secs);
@@ -727,7 +727,7 @@ fn converse(
     work: &Work,
     input: &RefCell<Input>,
     secs: u64,
-) -> Result<String, model::Error> {
+) -> Result<(String, Option<String>), model::Error> {
     let conv = work.messages();
     let msgs: Vec<Message> = conv
         .iter()
@@ -740,13 +740,11 @@ fn converse(
         while let [rest @ .., Msg::User(_)] = retained {
             retained = rest;
         }
-        if let [.., Msg::Assistant(answer), Msg::Result(result_id)] = retained
-            && let Some((id, body)) = answer.strip_prefix("@openai ").and_then(|s| s.split_once('\n'))
-            && let Some((prose, command)) = body.split_once("\n@tool ")
-            && let Some(command) = command.strip_suffix("\n@end")
+        if let [.., Msg::Responses { id, text }, Msg::Result(result_id)] = retained
             && let [prior @ .., assistant, output] = msgs.as_slice()
         {
-            let call = openai::Call { id: id.into(), command: command.into() };
+            let (prose, command) = agent::responses_parts(text).ok_or(model::Error::Invalid("native call"))?;
+            let call = openai::Call { id: id.clone(), command: command.into() };
             // Work::messages coalesces the rendered result and later user instructions.
             // Split at the actual record boundary, never at a marker inside tool output.
             let result = work.record(*result_id).ok_or(model::Error::Invalid("missing result"))?.render();
@@ -788,20 +786,34 @@ fn converse(
                     }
                 }
                 model::Event::End(reason) => {
+                    // Schedule the fixture command after HTTP commit and before close_notify.
+                    #[cfg(agent_test_root)]
+                    if cfg.responses && work.project == "Shutdown" && work.exchanges == 1 {
+                        input.borrow_mut().lines.push_back("cancel".into());
+                    }
                     let _ = c.close();
-                    if cfg.responses && input.borrow_mut().cancel() {
+                    // close_notify writes through Tcp::check, which can consume the
+                    // command even though the response has already committed.
+                    let cancelled = STOP.swap(0, Ordering::Relaxed) == 1;
+                    #[cfg(agent_test_root)]
+                    if cancelled {
+                        say("transport consumed cancel during shutdown");
+                    }
+                    if cancelled || (cfg.responses && input.borrow_mut().cancel()) {
                         return Err(model::Error::Cancelled);
                     }
                     if cfg.responses {
-                        if text.lines().any(|l| l.starts_with("@tool ") || l.starts_with("@openai ")) {
+                        if text.lines().any(|l| l.starts_with("@tool ")) {
                             return Err(model::Error::Protocol("tool in text"));
                         }
                         if let Some(call) = resp.call() {
-                            let marker = format!("@openai {}\n", call.id);
-                            if cfg.text_only || work.msgs.iter().any(|m| matches!(m, Msg::Assistant(t) if t.starts_with(&marker))) {
+                            if cfg.text_only || work.msgs.iter().any(|m| matches!(m, Msg::Responses { id, .. } if id == &call.id)) {
                                 return Err(model::Error::Protocol("unexpected or repeated call"));
                             }
-                            text = format!("{marker}{text}\n@tool {}\n@end", call.command);
+                            if key.redact(&call.id) != call.id {
+                                return Err(model::Error::Protocol("credential in call id"));
+                            }
+                            text = format!("{text}\n@tool {}\n@end", call.command);
                             if text.len() > agent::REPLY_MAX { return Err(model::Error::TooLarge); }
                             if !matches!(agent::parse_reply(&text), Ok(r) if r.call.is_some()) {
                                 return Err(model::Error::Protocol("workspace arguments"));
@@ -811,7 +823,7 @@ fn converse(
                             return Err(model::Error::Protocol("credential in reply"));
                         }
                     }
-                    return model::finished(&reason).map(|()| text);
+                    return model::finished(&reason).map(|()| (text, resp.call().map(|c| c.id.clone())));
                 }
             }
         }
@@ -1158,7 +1170,7 @@ impl Rt {
     }
 
     /// Runs one call; whether automatic work must stop.
-    fn dispatch(&mut self, call: Call) -> bool {
+    fn dispatch(&mut self, call: Call, native: Option<String>) -> bool {
         let line = call.line();
         let Some(id) = self.work.next_id() else {
             self.set(WorkStatus::Limited, "the invocation bound is used up");
@@ -1194,6 +1206,13 @@ impl Rt {
             payload: String::new(),
             omitted: false,
         });
+        // Promote the assistant entry only when a local record exists. Rejected
+        // attempts above stay ordinary history without an orphan native ID.
+        if let (Some(id), Some(msg)) = (native, self.work.msgs.last_mut())
+            && let Msg::Assistant(text) = msg
+        {
+            *msg = Msg::Responses { id, text: core::mem::take(text) };
+        }
         self.work.msgs.push(Msg::Result(id));
         // The started mark is durable before any effect, so a restart knows it ran; without
         // it nothing runs.
@@ -1492,10 +1511,9 @@ impl Rt {
                 "exchange {} inference remote model {} at {}:{}",
                 self.work.exchanges, cfg.name, cfg.host, cfg.port
             ));
-            let responses = cfg.responses;
             let reply = exchange(cfg, tls_cfg, key, &self.work, &mut self.input, self.exchange_secs)
                 .map_err(|e| key.redact(&format!("{e:?}")));
-            let text = match reply {
+            let (text, native) = match reply {
                 Ok(t) => t,
                 Err(e) if e == "Cancelled" => {
                     self.set(WorkStatus::Cancelled, "the user cancelled the exchange");
@@ -1515,7 +1533,7 @@ impl Rt {
                 break;
             }
             self.work.msgs.push(Msg::Assistant(text.clone()));
-            for l in text.lines().filter(|l| !responses || !l.starts_with("@openai ")) {
+            for l in text.lines() {
                 say(&format!("say {l}"));
             }
             match agent::parse_reply(&text) {
@@ -1526,7 +1544,7 @@ impl Rt {
                 }
                 Ok(r) => {
                     if let Some(call) = r.call {
-                        if self.dispatch(call) {
+                        if self.dispatch(call, native) {
                             self.publish();
                             return;
                         }

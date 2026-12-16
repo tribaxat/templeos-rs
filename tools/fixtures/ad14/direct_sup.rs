@@ -178,7 +178,10 @@ fn main() -> u32 {
         }
         [b"responses", port] => {
             hosts(&format!("tls.test 10.0.2.2:{}", txt(port)));
+            cfg("tls.test", "");
+            task("Switch", "Switch");
             put(b"Agent.CFG", b"model dns 443 tls.test openai-fixture\ntokens 256\n");
+            drive("Switch", &[("work ", Act::Send("retry")), ("work ", Act::Send("quit"))]);
             task("Round", "Round");
             task("Replay", "Replay");
             task("Broken", "Broken");
@@ -187,6 +190,7 @@ fn main() -> u32 {
             task("Cut", "Cut");
             task("Plain", "Plain");
             task("Framing", "Framing");
+            task("Shutdown", "Shutdown");
             session("Cancel", &[
                 ("work waiting no task yet", Act::Send("Cancel")),
                 ("exchange 1 inference", Act::Later(3, "cancel")),

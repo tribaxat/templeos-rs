@@ -1137,14 +1137,16 @@ pub mod anthropic {
             if n == 0 {
                 return false;
             }
-            rest = trim(&rest[n..]);
+            // Media parameters require name=value. Chunk extensions permit BWS
+            // on either side of '=' (RFC 9110 §5.6.6 and RFC 9112 §7.1.1).
+            rest = if media { &rest[n..] } else { trim(&rest[n..]) };
             let Some(value) = rest.strip_prefix(b"=") else {
                 if media {
                     return false;
                 }
                 continue;
             };
-            rest = trim(value);
+            rest = if media { value } else { trim(value) };
             if let Some(mut quoted) = rest.strip_prefix(b"\"") {
                 loop {
                     let Some((&b, tail)) = quoted.split_first() else {
@@ -1599,7 +1601,19 @@ mod tests {
             valid.feed(&[b]).unwrap()
         }
         assert!(valid.call().is_some());
+        let mut extension = Response::responses();
+        extension
+            .feed(
+                chunked
+                    .replace("\r\n0\r\n", "\r\n0; extra = value\r\n")
+                    .as_bytes(),
+            )
+            .unwrap();
+        assert!(extension.call().is_some());
         for malformed in [
+            chunked.replace("charset=utf-8", "charset = utf-8"),
+            chunked.replace("charset=utf-8", "charset\t=utf-8"),
+            chunked.replace("charset=utf-8", "charset= \"utf-8\""),
             chunked.replace("event-stream;", "event-streamx;"),
             chunked.replace("charset=utf-8", "invalid"),
             chunked.replace("\r\n\r\n", "\r\n\n"),

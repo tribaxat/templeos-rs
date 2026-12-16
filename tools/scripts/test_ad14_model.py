@@ -391,17 +391,43 @@ class ResponsesServer(model_server.Server):
         import time
         with self.ctx.wrap_socket(sock, server_side=True) as conn:
             f = conn.makefile('rb')
-            if f.readline() != b'POST /v1/responses HTTP/1.1\r\n':
-                return 'wrong route'
+            route = f.readline()
             headers = {}
             while line := f.readline().strip():
                 k, v = line.split(b':', 1)
                 headers[k.lower()] = v.strip()
+            if route == b'POST /v1/messages HTTP/1.1\r\n':
+                if headers.get(b'x-api-key') != self.script.encode() or b'authorization' in headers:
+                    return 'bad Messages authentication'
+                msgs = json.loads(f.read(int(headers[b'content-length'])))['messages']
+                if msgs[0]['content'] != 'Switch':
+                    return 'bad Messages task'
+                if len(msgs) > 1:
+                    return 'SwitchDrop'  # retain an ordinary assistant/result pair
+                prose = '@openai call_1\nListing.\n@tool list\n@end'
+                stream = SERVER_PARTS[1] + model_server.text_events(prose) + ends('end_turn')
+                conn.sendall(SERVER_PARTS[0] + model_server.chunk(b''.join(stream), 73) + b'0\r\n\r\n')
+                return 'SwitchMessages'
+            if route != b'POST /v1/responses HTTP/1.1\r\n':
+                return 'wrong route'
             if headers.get(b'authorization') != b'Bearer ' + self.script.encode() or b'x-api-key' in headers:
                 return 'bad authentication'
             req = json.loads(f.read(int(headers[b'content-length'])))
             history = req['input']
             name = history[0]['content'].splitlines()[0]
+            if name == 'Switch':
+                if (len(history) not in (3, 6) or history[1].get('role') != 'assistant'
+                        or not history[1]['content'].startswith('@openai call_1\n')
+                        or history[2].get('role') != 'user' or not history[2]['content'].startswith('@result 1 list')
+                        or 'Retry the last request' not in history[2]['content']):
+                    return 'ordinary history became a native call'
+                if len(history) == 6:
+                    call, result = history[-2:]
+                    if (call['type'] != 'function_call' or call['call_id'] != 'call_1'
+                            or result['type'] != 'function_call_output' or result['call_id'] != 'call_1'
+                            or not result['output'].startswith('@result 2 list\nstatus success')):
+                        return 'bad native result after switch'
+                    name = 'SwitchResult'
             if name.startswith('Answer in one short sentence'):
                 name = 'Live'
             if (req['model'] != 'openai-fixture' or req['max_output_tokens'] != 256 or not req['stream']
@@ -449,7 +475,7 @@ class ResponsesServer(model_server.Server):
                 events = responses_stream('list', documented=True)
             elif name == 'CutRetry':
                 events = responses_stream(text='discard me')
-            elif name in ('Live', 'RoundResult', 'Retry', 'Plain', 'Resumed'):
+            elif name in ('Live', 'RoundResult', 'Retry', 'Plain', 'Resumed', 'SwitchResult'):
                 events = responses_stream(text='@tool list\n@end' if name == 'Plain' else 'Verified reply.')
             else:
                 events = responses_stream('list', 'discard me' if name == 'Cancel' else 'Listing.')
@@ -502,11 +528,17 @@ def judge_responses(a15, log, lines, srv, reboot):
             or sum(l.startswith('agent work incomplete model error') for l in recover) != 2
             or any('discard me' in l for l in recover)):
         bad.append('wrong recovery attempts or partial text retained')
-    expected = ['Round', 'RoundResult', 'Replay', 'ReplayResult', 'Broken', 'Rate', 'Late', 'Cut', 'Plain',
-                'Framing', 'Cancel', 'Retry', 'Live', 'Recover', 'DropResult', 'CutRetry', 'Resumed']
+    switch = parts.get('Switch', [])
+    a15.need(bad, switch, 'agent resume Switch: 1 invocations, 2 exchanges', 'agent result 1 success',
+             'agent result 2 success', 'agent say Verified reply.')
+    if sum(l.startswith('agent tool ') for l in switch) != 2 or switch.count('sup session Switch exit 0') != 2:
+        bad.append('wrong cross-provider invocation or exit count')
+    expected = ['SwitchMessages', 'SwitchDrop', 'Switch', 'SwitchResult',
+                'Round', 'RoundResult', 'Replay', 'ReplayResult', 'Broken', 'Rate', 'Late', 'Cut', 'Plain',
+                'Framing', 'Shutdown', 'Cancel', 'Retry', 'Live', 'Recover', 'DropResult', 'CutRetry', 'Resumed']
     if [note for mode, note in srv.log] != expected:
         bad.append('unexpected Responses exchanges')
-    for name in ('Round', 'Replay', 'Broken', 'Rate', 'Late', 'Cut', 'Plain', 'Framing', 'Cancel', 'Live'):
+    for name in ('Round', 'Replay', 'Broken', 'Rate', 'Late', 'Cut', 'Plain', 'Framing', 'Shutdown', 'Cancel', 'Live'):
         part = parts.get(name, [])
         a15.need(bad, part, f'sup session {name} exit 0')
         tools = [l for l in part if l.startswith('agent tool ')]
@@ -514,7 +546,11 @@ def judge_responses(a15, log, lines, srv, reboot):
             bad.append(f'{name}: wrong tool count')
         if tools:
             a15.need(bad, part, 'agent tool 1 list', 'agent result 1 success')
-        if name in ('Round', 'Cancel', 'Live'):
+        if name == 'Shutdown':
+            a15.need(bad, part, 'agent transport consumed cancel during shutdown', 'agent work cancelled')
+            if any(l.startswith('agent say ') for l in part):
+                bad.append('shutdown cancellation published a reply')
+        elif name in ('Round', 'Cancel', 'Live'):
             a15.need(bad, part, 'agent say Verified reply.', 'agent work waiting')
         else:
             a15.need(bad, part, 'agent work incomplete model error')
