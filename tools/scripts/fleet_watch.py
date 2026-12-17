@@ -1,17 +1,21 @@
-"""Classify fleet threads and report quota stops, stalls and orphans once each (FA3 and FA5, issue #721).
+"""Classify fleet threads and report quota stops, stalls and orphans until acknowledged (FA3 and FA5, issue #721).
 
 py -I tools/scripts/fleet_watch.py [--dry-run] [--stall-minutes N] [--ledger PATH] [--database PATH] [--checkpoints DIR]
+py -I tools/scripts/fleet_watch.py --ack KEY [KEY ...] [--ledger PATH]
 
-Reads T3's state database read-only and the host process list. Each fleet thread (the coordinator, lane
-holders, checkpoint writers and the coordinator's children that ran in the last day) is one of:
+Reads T3's state database read-only and the host process list. Each fleet thread (the coordinator, lane holders,
+checkpoint writers that ran in the last day and the coordinator's children that ran in the last day; archived and
+deleted threads are skipped) is one of:
   ok         running, or idle without a lane or an owed report
   quota      its last run failed on the active provider's usage limit; resetAt says when it returns
   switch     its last run failed on a usage limit of a provider the fleet no longer uses; move it (FA2)
   slow-gate  idle, but a QEMU, Cargo or test process runs in its worktree; never stuck
   stuck      idle longer than the bound while it holds a lane or its last run did not complete
   unknown    the T3 schema or the process list could not be read
-Events are new since the last run and are recorded in the ledger's fleetWatch record, so each is printed once;
-with --dry-run nothing is recorded. Exit 0 always unless the arguments are bad; act only on "events".
+Each event is recorded in the ledger's fleetWatch record under the dispatch lock and printed on every run until the
+caller acts on it and runs --ack with its key, so an event survives a crash of the caller. An event whose
+condition cleared before it was acknowledged is dropped, except resume. --dry-run records nothing. A busy lock
+prints status busy and no events. Exit 0 unless the arguments are bad.
 """
 import argparse
 import json
@@ -40,6 +44,10 @@ def parse_time(text):
     return when.astimezone(timezone.utc) if when.tzinfo else None
 
 
+def stamp(when):
+    return when.strftime('%Y-%m-%dT%H:%M:%S')
+
+
 def usage_limit(db, run_id):
     """The usage-limit failure of a run as {'resetAt', 'message'}, or None."""
     for (payload,) in db.execute("SELECT payload_json FROM orchestration_v2_projection_turn_items "
@@ -53,11 +61,10 @@ def usage_limit(db, run_id):
 def exhausted(db, now):
     """{providerInstanceId: resetAt} for providers whose latest usage-limit failure has not reset or been followed
     by a completed run on that provider."""
-    since = (now - QUOTA_LOOKBACK).strftime('%Y-%m-%dT%H:%M:%S')
     limits = {}
     for run_id, instance, requested in db.execute(
             "SELECT run_id, provider_instance_id, requested_at FROM orchestration_v2_projection_runs "
-            "WHERE status='failed' AND requested_at>=? ORDER BY requested_at", (since,)):
+            "WHERE status='failed' AND requested_at>=? ORDER BY requested_at", (stamp(now - QUOTA_LOOKBACK),)):
         hit = usage_limit(db, run_id)
         if hit:
             limits[instance] = (requested, hit['resetAt'])
@@ -72,13 +79,18 @@ def exhausted(db, now):
 
 
 def fleet(ledger, db, checkpoints, now):
-    """{thread: {'role', 'lane', 'checkpoint'}} for the coordinator, lane holders, checkpoint writers and recent
-    children of the coordinator."""
+    """{thread: {'role', 'lane', 'checkpoint'}} and the checkpoint errors."""
     coordinator = ledger['coordinatorThreadId']
     threads = {coordinator: {'role': 'coordinator'}}
     for name, lane in (ledger.get('vmLanes') or {}).items():
         if lane.get('state') == 'granted' and lane.get('threadId'):
             threads.setdefault(lane['threadId'], {'role': 'implementer'})['lane'] = name
+    since = stamp(now - RECENT)
+
+    def recent(thread):
+        return db.execute('SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=? AND requested_at>=? '
+                          'LIMIT 1', (thread, since)).fetchone() is not None
+
     errors = []
     for path in sorted(Path(checkpoints).glob('*.json')) if Path(checkpoints).is_dir() else []:
         try:
@@ -86,16 +98,21 @@ def fleet(ledger, db, checkpoints, now):
         except checkpoint.CheckpointError as error:
             errors.append(str(error))
             continue
-        entry = threads.setdefault(record['thread'], {})
-        entry.update(role=record['role'], checkpoint=record)
-    since = (now - RECENT).strftime('%Y-%m-%dT%H:%M:%S')
+        # A finished owner's checkpoint stays on disk; only a lane or a recent run keeps it in the fleet.
+        if record['thread'] in threads or recent(record['thread']):
+            threads.setdefault(record['thread'], {}).update(role=record['role'], checkpoint=record)
     for thread, title in db.execute(
-            "SELECT t.thread_id, t.title FROM orchestration_v2_projection_threads t WHERE t.deleted_at IS NULL "
-            "AND t.archived_at IS NULL AND json_extract(t.payload_json, '$.lineage.parentThreadId')=? AND EXISTS "
+            "SELECT t.thread_id, t.title FROM orchestration_v2_projection_threads t "
+            "WHERE json_extract(t.payload_json, '$.lineage.parentThreadId')=? AND EXISTS "
             "(SELECT 1 FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id AND r.requested_at>=?)",
             (coordinator, since)):
         # shortcut: a child without a checkpoint is taken as a reviewer by its title; checkpoints carry the role.
         threads.setdefault(thread, {'role': 'reviewer' if 'review' in (title or '').lower() else 'implementer'})
+    for thread in list(threads):
+        row = db.execute('SELECT archived_at, deleted_at FROM orchestration_v2_projection_threads WHERE thread_id=?',
+                         (thread,)).fetchone()
+        if thread != coordinator and row and (row[0] or row[1]):
+            del threads[thread]
     return threads, errors
 
 
@@ -103,7 +120,7 @@ def classify(db, thread, info, ledger, active_instance, procs, now, stall):
     row = db.execute('SELECT payload_json FROM orchestration_v2_projection_threads WHERE thread_id=? '
                      'AND deleted_at IS NULL', (thread,)).fetchone()
     if not row:
-        return {'class': 'unknown', 'reason': 'no T3 thread'}
+        return {'role': info.get('role'), 'lane': info.get('lane'), 'class': 'unknown', 'reason': 'no T3 thread'}
     payload = json.loads(row[0])
     parent = (payload.get('lineage') or {}).get('parentThreadId')
     runs = db.execute('SELECT run_id, ordinal, status, provider_instance_id, requested_at, completed_at FROM '
@@ -147,7 +164,7 @@ def classify(db, thread, info, ledger, active_instance, procs, now, stall):
 
 
 def scan(ledger, database, checkpoints, procs, now, stall=STALL):
-    """The report without events: {'threads', 'exhausted', 'active', 'errors'} or {'status': 'unknown', ...}."""
+    """{'status': 'ok', 'threads', 'exhausted', 'active', 'activeInstance', 'errors'} or status unknown."""
     active_set = fleet_profile.active(ledger)[0]
     active_instance = fleet_profile.resolve(active_set, 'coordinator')['providerInstanceId']
     try:
@@ -157,7 +174,7 @@ def scan(ledger, database, checkpoints, procs, now, stall=STALL):
                       for thread, info in threads.items()}
             spent = exhausted(db, now)
     except (sqlite3.Error, ValueError, TypeError, AttributeError, KeyError) as error:
-        return {'status': 'unknown', 'reason': f'T3 state unreadable: {error}', 'threads': {}, 'events': []}
+        return {'status': 'unknown', 'reason': f'T3 state unreadable: {error}', 'threads': {}}
     return {'status': 'ok', 'active': active_set, 'activeInstance': active_instance, 'exhausted': spent,
             'threads': report, 'errors': errors}
 
@@ -192,13 +209,26 @@ def events(result, ledger, now, stall=STALL):
             out.append({'kind': 'quota', 'key': key, 'pauseSchedule': task, 'offer': offer, 'threads': stopped,
                         'message': text})
     for key, entry in old.items():
-        if entry.get('kind') == 'quota' and key not in current:
-            out.append({'kind': 'resume', 'key': key, 'resumeSchedule': task,
-                        'message': f"Fleet watchdog: the {entry.get('provider')} stop has cleared (reset or fleet "
-                                   f"switch); the coordinator schedule is enabled again."})
+        if entry.get('kind') != 'quota' or key in current:
+            continue
+        if me.get('class') == 'switch':
+            current[key] = entry  # the user switched; stay paused until the coordinator itself has moved
+            continue
+        out.append({'kind': 'resume', 'key': f'resume:{key}', 'resumeSchedule': task,
+                    'message': f"Fleet watchdog: the {entry.get('provider')} stop has cleared (reset, or the "
+                               "coordinator moved to the new set); the coordinator schedule is enabled again."})
     resuming = any(e['kind'] == 'resume' for e in out) or (resumed is not None and now - resumed < stall)
     for thread, r in threads.items():
         kind = r.get('class')
+        if thread != coordinator and kind == 'quota' and me.get('class') != 'quota':
+            key = f"thread-quota:{thread}:{r.get('resetAt')}"
+            current[key] = {'kind': 'thread-quota', 'thread': thread}
+            if key not in old:
+                out.append({'kind': 'thread-quota', 'key': key, 'thread': thread, 'resetAt': r.get('resetAt'),
+                            'lane': r.get('lane'),
+                            'message': f"{thread} stopped on its usage limit until {r.get('resetAt')} while the "
+                                       "coordinator runs; reap frees its lane, and it resumes after the reset."})
+            continue
         if kind not in ('switch', 'stuck'):
             continue
         if kind == 'stuck' and thread == coordinator and resuming:
@@ -209,8 +239,14 @@ def events(result, ledger, now, stall=STALL):
             continue
         role = r.get('role') or 'implementer'
         if kind == 'switch':
+            # A paused coordinator cannot move itself, so the watchdog moves it; the coordinator moves owners.
             out.append({'kind': 'switch', 'key': key, 'thread': thread, 'reason': r['reason'],
+                        'actor': 'watchdog' if thread == coordinator else 'coordinator',
                         'command': f'py -I tools/scripts/rollover.py plan "{thread}" {role}'})
+        elif thread == coordinator:
+            out.append({'kind': 'stuck', 'key': key, 'thread': thread, 'reason': r['reason'], 'notify': 'user',
+                        'message': f"Fleet watchdog: the coordinator has not run for {r.get('idleMinutes')} minutes. "
+                                   "Its schedule may be disabled or failing."})
         else:
             out.append({'kind': 'stuck', 'key': key, 'thread': thread, 'reason': r['reason'],
                         'message': 'Resume: read your checkpoint with `py -I tools/scripts/checkpoint.py read '
@@ -230,6 +266,7 @@ def events(result, ledger, now, stall=STALL):
 def main(argv=None, processes=verification.host_processes, clock=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--dry-run', action='store_true', help='print events without recording them')
+    parser.add_argument('--ack', nargs='+', metavar='KEY', help='acknowledge handled events')
     parser.add_argument('--stall-minutes', type=int, default=int(STALL.total_seconds() // 60))
     parser.add_argument('--ledger', type=Path, default=fleet_profile.LEDGER)
     parser.add_argument('--database', type=Path, default=verification.DATABASE)
@@ -237,22 +274,37 @@ def main(argv=None, processes=verification.host_processes, clock=None):
     args = parser.parse_args(argv)
     if args.stall_minutes < 15:
         parser.error('--stall-minutes must be at least 15, one coordinator tick')
+    if args.ack and args.dry_run:
+        parser.error('--ack records; it cannot be a dry run')
     now = clock or datetime.now(timezone.utc)
-    result = scan(fleet_profile.read(args.ledger), args.database, args.checkpoints, processes(), now,
-                  timedelta(minutes=args.stall_minutes))
-    if result['status'] != 'ok':
-        print(json.dumps(result))
-        return 0
-    found = {}
     stall = timedelta(minutes=args.stall_minutes)
+    procs = None if args.ack else processes()
+    out = {}
 
     def change(data):
-        new, current = events(result, data, now, stall)
-        found['events'] = new
-        record = data.get('fleetWatch') or {}
-        if args.dry_run or record.get('open') == current and not new:
+        record = dict(data.get('fleetWatch') or {})
+        unacked = dict(record.get('unacked') or {})
+        if args.ack:
+            out.update(status='ok', acked=[k for k in args.ack if unacked.pop(k, None) is not None])
+            out['events'] = list(unacked.values())
+            if not out['acked']:
+                return False
+            data['fleetWatch'] = {**record, 'unacked': unacked}
+            return None
+        # Classify under the lock, so the lanes, active set and open events are the ones written back.
+        result = scan(data, args.database, args.checkpoints, procs, now, stall)
+        out.update(result)
+        if result['status'] != 'ok':
+            out['events'] = []
             return False
-        data['fleetWatch'] = {**record, 'open': current, 'updatedAtUtc': now.isoformat()}
+        new, current = events(result, data, now, stall)
+        # An unacknowledged event stays while its condition holds; a resume stays until acknowledged.
+        unacked = {k: e for k, e in unacked.items() if e.get('kind') == 'resume' or k in current}
+        unacked.update({e['key']: e for e in new})
+        out['events'] = list(unacked.values())
+        if args.dry_run or (record.get('open') == current and not new and record.get('unacked') == unacked):
+            return False
+        data['fleetWatch'] = {**record, 'open': current, 'unacked': unacked, 'updatedAtUtc': now.isoformat()}
         if any(e['kind'] == 'resume' for e in new):
             data['fleetWatch']['resumedAtUtc'] = now.isoformat()
 
@@ -261,12 +313,12 @@ def main(argv=None, processes=verification.host_processes, clock=None):
     else:
         try:
             fleet_profile.write_locked(args.ledger, change, 'fleet_watch.py')
-        except SystemExit as error:  # BUSY: report nothing, so the next run emits the same events once
-            result.update(status='busy', reason=str(error), events=[])
-            print(json.dumps(result))
+        except SystemExit as error:
+            if not str(error).startswith('BUSY'):
+                raise
+            print(json.dumps({'status': 'busy', 'reason': str(error), 'events': []}))  # the next run retries
             return 0
-    result['events'] = found['events']
-    print(json.dumps(result))
+    print(json.dumps(out))
     return 0
 
 

@@ -5,8 +5,11 @@ py -I tools/scripts/rollover.py verify THREAD ROLE (--request-id ID | --since IS
 
 plan prints the T3 calls to make, in order, as JSON; it exits 1 when the thread is running or has no checkpoint.
 verify reads T3's state database read-only and exits 0 pass, 1 fail, 2 pending, 3 unknown. A fresh session is a
-new provider thread that starts at the sent run, carries no T3 context handoff, runs the resolved provider and
-model, and starts well below the old session's occupancy. A model-only switch fails; repair it by resending.
+new provider thread that starts at the sent run, carries no T3 context handoff and runs the resolved provider and
+model; the sent run must complete. Occupancy is reported but does not decide: a turn's only sample is taken at the
+end of its run, so a fresh session that worked long can read above the old one. After a fail (a model-only switch,
+carried context, the wrong model or a failed run), run plan again for a new send. Reuse a request id only while
+verify reports the send as not recorded.
 """
 import argparse
 import hashlib
@@ -23,10 +26,8 @@ import fleet_profile
 import verification
 
 EXIT = {'pass': 0, 'fail': 1, 'pending': 2, 'unknown': 3}
-# A fresh Claude or Codex session on this repository starts at 90-150k tokens of instructions and tools,
-# so "well below" is a ratio of the old session's last sample, not an absolute bound.
-FRESH_RATIO = 0.8
 OPEN_RUNS = {'queued', 'starting', 'preparing', 'running'}
+FAILED_RUNS = {'failed', 'cancelled', 'interrupted'}
 
 
 def connect(database):
@@ -79,6 +80,8 @@ def verify(database, thread, expected, request_id=None, since=None):
             ordinal, status, provider_thread, instance, payload = row
             model = (json.loads(payload).get('modelSelection') or {}).get('model')
             result.update(run=ordinal, runStatus=status, providerInstanceId=instance, model=model)
+            if status in FAILED_RUNS:
+                return done('fail', f'the sent run {ordinal} ended {status}; run plan again for a new send')
             if not provider_thread:
                 return done('pending' if status in OPEN_RUNS else 'fail', f'run {ordinal} {status} without a provider session')
             first = db.execute('SELECT first_run_ordinal FROM orchestration_v2_projection_provider_threads '
@@ -87,28 +90,28 @@ def verify(database, thread, expected, request_id=None, since=None):
                 return done('pending', 'the provider session is not projected yet')
             if first[0] != ordinal:
                 return done('fail', f'no fresh session: run {ordinal} continued the session that began at run '
-                                    f'{first[0]} (a model-only switch); resend with freshContext')
+                                    f'{first[0]} (a model-only switch); run plan again for a new send')
             handoff = db.execute('SELECT strategy FROM orchestration_v2_projection_context_handoffs '
                                  'WHERE target_run_id=? AND to_provider_thread_id=?', (run_id, provider_thread)).fetchone()
             if handoff:
                 return done('fail', f'T3 carried the earlier context into the new session ({handoff[0]}); '
-                                    'resend with freshContext')
+                                    'run plan again for a new send')
             if instance != expected['providerInstanceId'] or model != expected['model']:
                 return done('fail', f"the new session runs {instance} {model}, not "
                                     f"{expected['providerInstanceId']} {expected['model']}")
-            new = used_tokens(db, provider_thread, last=False)
-            if new is None:
-                return done('pending' if status in OPEN_RUNS else 'unknown', 'the new session has no context sample yet')
-            previous = db.execute('SELECT provider_thread_id FROM orchestration_v2_projection_provider_threads '
-                                  'WHERE thread_id=? AND first_run_ordinal<? ORDER BY first_run_ordinal DESC LIMIT 1',
-                                  (thread, ordinal)).fetchone()
-            old = used_tokens(db, previous[0], last=True) if previous else None
-            result.update(usedTokens=new, previousUsedTokens=old)
-            if old is None:
-                return done('unknown', 'the previous session has no context sample')
-            if new > FRESH_RATIO * old:
-                return done('fail', f'occupancy {new} did not drop well below the previous {old}')
-            return done('pass', f'fresh session at run {ordinal}: {new} tokens, previously {old}')
+            # Informational only: the most recent earlier session that recorded a sample (failed runs leave
+            # one-run sessions without one).
+            old = None
+            for (earlier,) in db.execute('SELECT provider_thread_id FROM orchestration_v2_projection_provider_threads '
+                                         'WHERE thread_id=? AND first_run_ordinal<? ORDER BY first_run_ordinal DESC',
+                                         (thread, ordinal)):
+                old = used_tokens(db, earlier, last=True)
+                if old is not None:
+                    break
+            result.update(usedTokens=used_tokens(db, provider_thread, last=False), previousUsedTokens=old)
+            if status != 'completed':
+                return done('pending', f'fresh session at run {ordinal} is still {status}')
+            return done('pass', f'fresh session at run {ordinal}')
     except (sqlite3.Error, ValueError, TypeError, AttributeError) as error:
         return done('unknown', f'T3 state unreadable: {error}')
 

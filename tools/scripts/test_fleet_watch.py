@@ -1,4 +1,4 @@
-"""Classify fixture fleets and check that each quota, stall and orphan event is reported once (FA3, issue #721)."""
+"""Classify fixture fleets and check that each quota, stall and orphan event is reported until acknowledged (FA3)."""
 import contextlib
 import io
 import json
@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import checkpoint
 import fleet_watch as fw
 from test_rollover import T3
 
@@ -42,13 +43,20 @@ class Watch(unittest.TestCase):
     def update(self, **data):
         self.save(**{**json.loads(self.ledger.read_text(encoding='utf-8')), **data})
 
-    def watch(self, *extra, clock=NOW, procs='default'):
+    def main(self, *argv, clock=NOW, procs='default'):
         out = io.StringIO()
         processes = (lambda: self.procs) if procs == 'default' else (lambda: procs)
         with contextlib.redirect_stdout(out):
             self.assertEqual(fw.main(['--ledger', str(self.ledger), '--database', str(self.t3.path),
-                                      '--checkpoints', str(self.root / 'cp'), *extra], processes, clock), 0)
+                                      '--checkpoints', str(self.root / 'cp'), *argv], processes, clock), 0)
         return json.loads(out.getvalue())
+
+    def watch(self, *extra, clock=NOW, procs='default', ack=True):
+        """One watchdog run; by default the caller then acknowledges every event it printed."""
+        result = self.main(*extra, clock=clock, procs=procs)
+        if ack and result.get('events') and '--dry-run' not in extra:
+            self.main('--ack', *[e['key'] for e in result['events']])
+        return result
 
     def kinds(self, result):
         return sorted(e['kind'] for e in result['events'])
@@ -69,6 +77,14 @@ class Watch(unittest.TestCase):
         for _ in range(2):
             self.assertEqual(self.watch()['events'], [])
 
+    def test_unacknowledged_event_repeats_after_a_crash(self):
+        self.quota_stop()
+        first = self.watch(ack=False)  # the caller died before acting
+        again = self.watch(ack=False)
+        self.assertEqual(again['events'], first['events'])
+        self.main('--ack', first['events'][0]['key'])
+        self.assertEqual(self.watch()['events'], [])
+
     def test_both_providers_exhausted_offers_no_switch(self):
         self.t3.thread('other')
         self.t3.run('other', 1, 'x', status='failed', at='2026-12-17T11:00:00.000Z', instance='claudeAgent',
@@ -82,28 +98,36 @@ class Watch(unittest.TestCase):
         self.quota_stop()
         self.watch()
         later = self.watch(clock=datetime(2026, 12, 23, 16, 0, tzinfo=timezone.utc))
-        self.assertEqual(self.kinds(later), ['resume', 'stuck'])  # the coordinator owes a tick, the owner a report
+        self.assertEqual(self.kinds(later), ['resume', 'stuck'])  # the owner owes a report; the coordinator waits
         resume = next(e for e in later['events'] if e['kind'] == 'resume')
         self.assertEqual(resume['resumeSchedule'], 'sched-1')
         self.assertEqual(self.watch(clock=datetime(2026, 12, 23, 16, 5, tzinfo=timezone.utc))['events'], [])
-        # No tick within one stall bound of the resume: now the coordinator itself is stuck.
+        # No tick within one stall bound of the resume: now the coordinator itself is stuck, and the user is told.
         late = self.watch(clock=datetime(2026, 12, 23, 17, 0, tzinfo=timezone.utc))['events']
-        self.assertEqual([(e['kind'], e['thread']) for e in late], [('stuck', COORD)])
+        self.assertEqual([(e['kind'], e['thread'], e['notify']) for e in late], [('stuck', COORD, 'user')])
 
     def test_missing_reset_time_stays_quota(self):
         self.quota_stop(reset=None)
         self.assertEqual(self.watch()['threads'][COORD]['class'], 'quota')
 
-    def test_fleet_switch_resumes_and_moves_stopped_threads(self):
+    def test_fleet_switch_stays_paused_until_the_coordinator_moved(self):
         self.quota_stop()
         self.watch()
         self.update(fleetProfile={'set': 'claude'})
         result = self.watch()
-        self.assertEqual(result['threads'][OWNER]['class'], 'switch')
-        self.assertEqual(self.kinds(result), ['resume', 'switch', 'switch'])
-        moves = {e['thread']: e['command'] for e in result['events'] if e['kind'] == 'switch'}
-        self.assertIn(f'rollover.py plan "{OWNER}" implementer', moves[OWNER])
-        self.assertIn('coordinator', moves[COORD])
+        self.assertEqual(self.kinds(result), ['switch', 'switch'])  # no resume while the coordinator is on codex
+        moves = {e['thread']: e for e in result['events']}
+        self.assertEqual((moves[COORD]['actor'], moves[OWNER]['actor']), ('watchdog', 'coordinator'))
+        self.assertIn(f'rollover.py plan "{OWNER}" implementer', moves[OWNER]['command'])
+        self.assertEqual(self.watch()['events'], [])
+        self.t3.run(COORD, 2, 'c2', at='2026-12-17T11:58:00.000Z')  # the fresh claude session ran
+        self.assertEqual(self.kinds(self.watch()), ['resume'])
+
+    def test_owner_quota_alerts_while_the_coordinator_runs(self):
+        self.t3.run(COORD, 1, 'c1', at='2026-12-17T11:55:00.000Z', instance='codex')
+        self.t3.run(OWNER, 1, 'o1', status='failed', at='2026-12-17T11:00:00.000Z', instance='codex', limit=RESET)
+        [event] = self.watch()['events']
+        self.assertEqual((event['kind'], event['thread'], event['lane']), ('thread-quota', OWNER, 'lane1'))
         self.assertEqual(self.watch()['events'], [])
 
     def test_stuck_owner_once_per_episode(self):
@@ -117,6 +141,13 @@ class Watch(unittest.TestCase):
         self.assertEqual(self.watch()['events'], [])
         self.t3.run(OWNER, 2, 'o1', at='2026-12-17T10:30:00.000Z')
         self.assertEqual(self.kinds(self.watch()), ['stuck'])
+
+    def test_cleared_unacknowledged_stall_is_dropped(self):
+        self.t3.run(COORD, 1, 'c1', at='2026-12-17T11:55:00.000Z')
+        self.t3.run(OWNER, 1, 'o1', at='2026-12-17T10:00:00.000Z')
+        self.assertEqual(self.kinds(self.watch(ack=False)), ['stuck'])
+        self.t3.run(OWNER, 2, 'o1', status='running', at='2026-12-17T11:59:00.000Z')
+        self.assertEqual(self.watch(ack=False)['events'], [])
 
     def test_slow_gate_is_never_stuck(self):
         self.t3.run(COORD, 1, 'c1', at='2026-12-17T11:55:00.000Z')
@@ -134,6 +165,20 @@ class Watch(unittest.TestCase):
         self.t3.run(OWNER, 1, 'o1', at='2026-12-17T06:00:00.000Z')
         result = self.watch()
         self.assertEqual(result['threads'][OWNER]['class'], 'ok')
+        self.assertEqual(result['events'], [])
+
+    def test_old_checkpoints_and_archived_threads_leave_the_fleet(self):
+        self.update(vmLanes={'lane1': {'state': 'free'}})
+        self.t3.run(COORD, 1, 'c1', at='2026-12-17T11:55:00.000Z')
+        old = 'thread:delegated-task:finished'
+        self.t3.thread(old, parent=COORD)
+        self.t3.run(old, 1, 'f', status='failed', at='2026-12-10T10:00:00.000Z')
+        checkpoint.write(self.root / 'cp', 'implementer', old, {'next': 'merged'})
+        self.t3.run(OWNER, 1, 'o1', status='failed', at='2026-12-17T10:00:00.000Z')
+        self.t3.db.execute("UPDATE orchestration_v2_projection_threads SET archived_at='x' WHERE thread_id=?", (OWNER,))
+        self.t3.db.commit()
+        result = self.watch()
+        self.assertEqual(set(result['threads']), {COORD})
         self.assertEqual(result['events'], [])
 
     def test_orphan_reported_once(self):
@@ -156,6 +201,12 @@ class Watch(unittest.TestCase):
         self.assertEqual((busy['status'], busy['events']), ('busy', []))
         (self.root / 'dispatch.lock').unlink()
         self.assertEqual(self.kinds(self.watch()), ['quota'])
+
+    def test_bad_ledger_is_an_error_not_busy(self):
+        self.update(fleetProfile={'set': 'bogus'})
+        with self.assertRaises(SystemExit) as caught, contextlib.redirect_stdout(io.StringIO()):
+            fw.main(['--ledger', str(self.ledger), '--database', str(self.t3.path)], lambda: [], NOW)
+        self.assertIn('fleetProfile is invalid', str(caught.exception))
 
     def test_schema_drift_is_unknown(self):
         self.t3.db.execute('DROP TABLE orchestration_v2_projection_turn_items')

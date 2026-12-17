@@ -937,19 +937,23 @@ py -I tools/scripts/test_checkpoint.py
 # checkpoint, and otherwise prints the calls in order: t3_thread_configure with the active set's model for ROLE,
 # t3_thread_send with freshContext, mode queue, a clientRequestId stable until the thread runs again, and the
 # checkpoint pointer, then the verify command. verify reads T3's database read-only and exits 0 pass, 1 fail,
-# 2 pending, 3 unknown. It passes only for a new provider session that starts at the sent run, received no T3
-# context handoff, runs the resolved provider and model and starts at most 80% of the old session's last sample.
-# A model-only switch fails; resend the fresh session.
+# 2 pending, 3 unknown. It passes only when the sent run completed in a new provider session that starts at that
+# run, received no T3 context handoff and runs the resolved provider and model. Occupancy is reported, not judged:
+# a turn's only sample is taken at the end of its run. A model-only switch, carried context, the wrong model or a
+# failed sent run fails; run plan again for a new send. Reuse a request id only while the send is not recorded.
 py -I tools/scripts/rollover.py plan THREAD ROLE [--ledger PATH] [--database PATH] [--checkpoints DIR]
 py -I tools/scripts/rollover.py verify THREAD ROLE --request-id ID|--since ISO [--ledger PATH] [--database PATH]
 py -I tools/scripts/test_rollover.py
 # Quota, stall and orphan watchdog (FA3 and FA5, #721). Classifies the coordinator, lane holders, checkpoint
-# writers and the coordinator's children that ran in the last day as ok, quota, switch, slow-gate, stuck or
-# unknown, and prints each new event once (quota, resume, switch, stuck, orphan), recording it in the ledger's
-# fleetWatch record under the dispatch lock. --dry-run records nothing; a busy lock prints status busy and no
-# events. Stuck means idle past --stall-minutes (default 45) while holding a lane, owing a report (last run not
-# completed) or being the coordinator; a QEMU, Cargo or test process in the worktree makes it slow-gate instead.
+# writers and the coordinator's children that ran in the last day (not archived) as ok, quota, switch,
+# slow-gate, stuck or unknown. Events (quota, resume, thread-quota, switch, stuck, orphan) are recorded in the
+# ledger's fleetWatch record under the dispatch lock and printed on every run until --ack KEY acknowledges them;
+# one whose condition cleared first is dropped, except resume. --dry-run records nothing; a busy lock prints
+# status busy and no events. Stuck means idle past --stall-minutes (default 45) while holding a lane, owing a
+# report (last run not completed) or being the coordinator; a QEMU, Cargo or test process in the worktree makes it
+# slow-gate instead.
 py -I tools/scripts/fleet_watch.py [--dry-run] [--stall-minutes N] [--ledger PATH] [--database PATH] [--checkpoints DIR]
+py -I tools/scripts/fleet_watch.py --ack KEY [KEY ...] [--ledger PATH]
 py -I tools/scripts/test_fleet_watch.py
 # The generated files: klib/src/hc.rs (from Kernel/KernelA.HH) and kernel/src/exports.rs (from kernel/exports.txt)
 sh tools/scripts/gen.sh

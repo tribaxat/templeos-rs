@@ -242,6 +242,14 @@ class Checkpoints(unittest.TestCase):
             self.assertEqual(cp.load(target)['thread'], thread)
         self.assertEqual(cp.write(self.dir, 'implementer', 'console', self.fields).name, 'console.json')
 
+    def test_case_variants_and_hash_shaped_ids_get_their_own_files(self):
+        hashed = cp.stem('a:b')
+        ids = ['Owner-1', 'owner-1', 'OWNER-1', 'a:b', hashed]
+        targets = {cp.write(self.dir, 'implementer', t, self.fields).name.lower() for t in ids}
+        self.assertEqual(len(targets), len(ids))
+        for thread in ids:
+            self.assertEqual(cp.load(cp.path_for(self.dir, thread))['thread'], thread)
+
     def test_thread_differs_from_file_name(self):
         cp.write(self.dir, 'implementer', 'owner-1', self.fields)
         (self.dir / 'owner-1.json').replace(self.dir / 'owner-2.json')

@@ -26,6 +26,7 @@ THREAD = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}')
 RESERVED = {'con', 'prn', 'aux', 'nul', *(f'{d}{n}' for d in ('com', 'lpt') for n in range(10))}
 REPLACE_TRIES = 5  # os.replace fails on Windows while a reader holds the target open
 SHA = re.compile(r'[0-9a-f]{7,64}')
+HASHED = re.compile(r'-[0-9a-f]{16}$')
 # Optional record fields and their types; the writer sets schema, role, thread and updatedAtUtc.
 FIELDS = {'issue': int, 'worktree': str, 'branch': str, 'head': str, 'pr': int, 'prHead': str,
           'gates': list, 'lane': str, 'cargo': str, 'review': str, 'next': str}
@@ -44,11 +45,12 @@ def valid_thread(thread):
 
 def stem(thread):
     """The file name stem: the id itself when it is a safe file name, else a readable prefix and a hash."""
-    if (THREAD.fullmatch(thread) and not thread.lower().endswith('.json')
-            and thread.split('.')[0].lower() not in RESERVED):
+    # Plain names are lower case (NTFS ignores case) and never look like a hashed stem, so two ids never share a file.
+    if (THREAD.fullmatch(thread) and thread == thread.lower() and not HASHED.search(thread)
+            and not thread.endswith('.json') and thread.split('.')[0] not in RESERVED):
         return thread
     # No '.' survives, so Windows never sees a reserved base name such as aux.1.
-    safe = re.sub(r'[^A-Za-z0-9_-]+', '_', thread).strip('_-')[:64] or 'thread'
+    safe = re.sub(r'[^a-z0-9_-]+', '_', thread.lower()).strip('_-')[:64] or 'thread'
     return f"{safe}-{hashlib.sha256(thread.encode('utf-8')).hexdigest()[:16]}"
 
 

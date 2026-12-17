@@ -117,9 +117,27 @@ class Verify(unittest.TestCase):
         self.t3.run('t', 3, 'new', request='r1', fresh=True, used=100_000, instance='codex', model='gpt')
         self.assertIn('runs codex gpt', self.check()['reason'])
 
-    def test_occupancy_must_drop(self):
-        self.t3.run('t', 3, 'new', request='r1', fresh=True, used=390_000)
-        self.assertIn('did not drop', self.check()['reason'])
+    def test_long_first_turn_still_passes(self):
+        # A turn's only sample is taken at the end of its run, so a busy fresh session can read above the old one.
+        self.t3.run('t', 3, 'new', request='r1', fresh=True, used=854_000)
+        result = self.check()
+        self.assertEqual(result['status'], 'pass', result)
+        self.assertEqual(result['usedTokens'], 854_000)
+
+    def test_failed_send_fails_so_plan_sends_again(self):
+        for status in ('failed', 'cancelled', 'interrupted'):
+            self.t3.db.execute('DELETE FROM orchestration_v2_projection_runs WHERE ordinal=3')
+            self.t3.db.execute('DELETE FROM orchestration_v2_projection_messages')
+            self.t3.run('t', 3, f'new-{status}', status=status, request='r1', fresh=True)
+            result = self.check()
+            self.assertEqual(result['status'], 'fail', status)
+            self.assertIn('run plan again', result['reason'])
+
+    def test_previous_session_sample_skips_failed_one_run_sessions(self):
+        self.t3.run('t', 3, 'stub', status='failed', fresh=True)  # a failed run's own session, no sample
+        self.t3.run('t', 4, 'new', request='r1', fresh=True, used=120_000)
+        result = self.check()
+        self.assertEqual((result['status'], result['previousUsedTokens']), ('pass', 400_000))
 
     def test_pending_states(self):
         self.assertEqual(self.check()['status'], 'pending')  # send not recorded
@@ -132,13 +150,15 @@ class Verify(unittest.TestCase):
         self.assertEqual(self.check()['status'], 'pending')
         self.t3.db.execute("UPDATE orchestration_v2_projection_runs SET status='completed' WHERE ordinal=3")
         self.t3.db.commit()
-        self.assertEqual(self.check()['status'], 'unknown')  # never pass without a sample
+        result = self.check()
+        self.assertEqual((result['status'], result['usedTokens']), ('pass', None))  # samples only inform
 
-    def test_previous_sample_unknown(self):
+    def test_previous_sample_missing_still_passes(self):
         self.t3.db.execute('DELETE FROM orchestration_v2_projection_provider_turns')
         self.t3.db.commit()
         self.t3.run('t', 3, 'new', request='r1', fresh=True, used=100_000)
-        self.assertEqual(self.check()['status'], 'unknown')
+        result = self.check()
+        self.assertEqual((result['status'], result['previousUsedTokens']), ('pass', None))
 
     def test_duplicate_send_uses_first_run(self):
         self.t3.run('t', 3, 'new', request='r1', fresh=True, used=100_000)
