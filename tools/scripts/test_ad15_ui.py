@@ -956,7 +956,7 @@ def capture():
             raise SystemExit('capture during protected interval or failed save')
         # The Save modal takes focus and gives it back to the panel. Kernel lines trail the
         # relayed ones, so the guest's own check (Confirm only while active) orders them.
-        # Expected tail: panel, display modal, panel, Save modal, panel.
+        # Log sanity only. Expected tail: panel, display modal, panel, Save modal, panel.
         focus = re.findall(r'^win focus (\d+)', log.split('proc 1: capture saved', 1)[0], re.M)
         if len(focus) < 3 or focus[-1] != focus[-3] or focus[-2] == focus[-1]:
             raise SystemExit('Save modal focus did not return to the panel')

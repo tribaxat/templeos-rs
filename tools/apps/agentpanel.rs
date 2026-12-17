@@ -94,7 +94,8 @@ fn credential_window(parent: u64) -> Result<u64, i64> {
 }
 
 /// Enter dismisses the code only after this long without any event, so a held or
-/// repeated Enter cannot close it unseen.
+/// repeated Enter cannot close it unseen. Assumes a typematic delay of at most
+/// 500 ms; AD12 lets the user set a longer one, which this guard does not cover.
 const QUIET_MS: u64 = 500;
 
 /// Shows a new unlock code only in the kernel-protected modal (AD11 GUI13) until Enter
