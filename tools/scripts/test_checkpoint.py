@@ -127,7 +127,105 @@ class Checkpoints(unittest.TestCase):
         self.assertFalse(self.dir.exists() and any(self.dir.iterdir()))
         code, _, err = self.run_main('write', 'implementer', 'owner-1', '--json', '-', stdin='{')
         self.assertEqual(code, 2)
-        self.assertIn('input is not valid JSON', err)
+        self.assertIn('input is not valid UTF-8 JSON', err)
+
+    def test_non_ascii_round_trip_through_pipes(self):
+        script = Path(cp.__file__)
+        env = dict(os.environ, PYTHONIOENCODING='')  # keep the console code page default
+        fields = dict(self.fields, next='go → now é')
+        put = subprocess.run([sys.executable, '-I', str(script), '--dir', str(self.dir), 'write',
+                              'implementer', 'owner-1', '--json', '-'], input=json.dumps(fields, ensure_ascii=False).encode('utf-8'),
+                             capture_output=True, env=env)
+        self.assertEqual(put.returncode, 0, put.stderr)
+        self.assertEqual(cp.load(self.dir / 'owner-1.json')['next'], 'go → now é')
+        for extra in ([], ['--raw']):
+            got = subprocess.run([sys.executable, '-I', str(script), '--dir', str(self.dir), 'read',
+                                  'owner-1', *extra], capture_output=True, env=env)
+            self.assertEqual(got.returncode, 0, got.stderr)
+            self.assertIn('go → now é', got.stdout.decode('utf-8'))
+
+    def test_utf16_file_and_lone_surrogate_exit_2(self):
+        utf16 = self.root / 'in16.json'
+        utf16.write_text(json.dumps(self.fields), encoding='utf-16')
+        code, _, err = self.run_main('write', 'implementer', 'owner-1', '--json', str(utf16))
+        self.assertEqual(code, 2)
+        self.assertIn('not valid UTF-8 JSON', err)
+        code, _, err = self.run_main('write', 'implementer', 'owner-1', '--json', '-',
+                                     stdin=json.dumps(dict(self.fields, next='\udc00')))
+        self.assertEqual(code, 2, err)
+        self.assertFalse((self.dir / 'owner-1.json').exists())
+
+    def test_verify_without_worktree_and_with_detached_head(self):
+        cp.write(self.dir, 'implementer', 'none', dict(self.fields, worktree=None))
+        code, out, _ = self.run_main('read', 'none', '--verify')
+        self.assertEqual(code, 1)
+        self.assertIn('MISMATCH: no worktree recorded', out)
+        git(self.repo, 'checkout', '-q', '--detach')
+        cp.write(self.dir, 'implementer', 'owner-1', self.fields)
+        code, out, _ = self.run_main('read', 'owner-1', '--verify')
+        self.assertEqual(code, 1)
+        self.assertIn('branch: recorded fa1-fixture, worktree detached HEAD', out)
+        cp.write(self.dir, 'implementer', 'owner-1', dict(self.fields, branch=None))
+        self.assertEqual(self.run_main('read', 'owner-1', '--verify')[0], 0)
+
+    def test_directory_inside_another_repository(self):
+        inner = self.repo / 'sub'
+        inner.mkdir()
+        cp.write(self.dir, 'implementer', 'owner-1', dict(self.fields, worktree=str(inner)))
+        code, out, _ = self.run_main('read', 'owner-1', '--verify')
+        self.assertEqual(code, 1)
+        self.assertIn('is not a worktree root', out)
+        plain = self.root / 'plain'
+        plain.mkdir()
+        self.assertIn('is not a git worktree', cp.verify(dict(self.fields, worktree=str(plain)))[0])
+
+    def test_fsync_failure_and_stale_temp_files(self):
+        path = cp.write(self.dir, 'implementer', 'owner-1', self.fields)
+        before = path.read_bytes()
+        with mock.patch('os.fsync', side_effect=OSError('disk full')):
+            with self.assertRaises(OSError):
+                cp.write(self.dir, 'implementer', 'owner-1', dict(self.fields, next='other'))
+        self.assertEqual(path.read_bytes(), before)
+        stale = self.dir / '.owner-1~killed.tmp'
+        other = self.dir / '.owner-1-b~killed.tmp'
+        stale.write_text('half')
+        other.write_text('half')
+        cp.write(self.dir, 'implementer', 'owner-1', self.fields)
+        self.assertFalse(stale.exists())
+        self.assertTrue(other.exists(), 'another thread lost its temp file')
+
+    def test_locked_target_is_retried_then_refused(self):
+        path = cp.write(self.dir, 'implementer', 'owner-1', self.fields)
+        real = os.replace
+        calls = []
+
+        def flaky(src, dst):
+            calls.append(src)
+            if len(calls) < 3:
+                raise PermissionError('in use')
+            real(src, dst)
+
+        with mock.patch('time.sleep'), mock.patch('os.replace', side_effect=flaky):
+            cp.write(self.dir, 'implementer', 'owner-1', dict(self.fields, next='after retry'))
+        self.assertEqual(cp.load(path)['next'], 'after retry')
+        with mock.patch('time.sleep'), mock.patch('os.replace', side_effect=PermissionError('in use')):
+            with self.assertRaisesRegex(cp.CheckpointError, 'locked'):
+                cp.write(self.dir, 'implementer', 'owner-1', dict(self.fields, next='never'))
+        self.assertEqual(cp.load(path)['next'], 'after retry')
+        self.assertEqual([p.name for p in self.dir.iterdir()], ['owner-1.json'])
+
+    def test_json_suffix_and_reserved_thread_ids(self):
+        for thread in ('foo.json', 'FOO.JSON', 'nul', 'CON', 'aux.1', 'com1', 'Lpt9', 'prn'):
+            with self.assertRaises(cp.CheckpointError, msg=thread):
+                cp.write(self.dir, 'implementer', thread, self.fields)
+        cp.write(self.dir, 'implementer', 'console', self.fields)
+
+    def test_thread_differs_from_file_name(self):
+        cp.write(self.dir, 'implementer', 'owner-1', self.fields)
+        (self.dir / 'owner-1.json').replace(self.dir / 'owner-2.json')
+        code, _, err = self.run_main('read', 'owner-2')
+        self.assertEqual(code, 2)
+        self.assertIn("holds thread 'owner-1'", err)
 
     def test_two_threads_with_the_same_issue_stay_separate(self):
         cp.write(self.dir, 'implementer', 'owner-1', self.fields)

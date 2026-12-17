@@ -909,7 +909,9 @@ py -I tools/scripts/fleet_profile.py [--ledger PATH] show|set codex|claude [--no
 # head, pr, prHead, gates (command, inputsHead, result, log), lane, cargo, review and next (required); unknown
 # fields, a malformed or oversized file (64 KiB) and an unknown schema version are refused with exit status 2.
 # read takes a thread id or a checkpoint path and prints branch, head, gates and next action; --verify compares
-# head and branch with the worktree and prints each mismatch with exit status 1. Host tests: test_checkpoint.py.
+# head and branch with the worktree and prints each mismatch with exit status 1. It checks only the local head and
+# branch, not the pull request head on GitHub. Thread ids ending in .json and Windows device names (nul, con,
+# com1 and so on) are refused. Input and output are UTF-8. Host tests: test_checkpoint.py.
 py -I tools/scripts/checkpoint.py [--dir DIR] write coordinator|implementer|reviewer THREAD --json FILE|-
 py -I tools/scripts/checkpoint.py [--dir DIR] read THREAD|PATH.json [--verify] [--raw]
 py -I tools/scripts/test_checkpoint.py

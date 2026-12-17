@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -19,6 +20,9 @@ SCHEMA = 1
 MAX_BYTES = 64 * 1024
 ROLES = ('coordinator', 'implementer', 'reviewer')
 THREAD = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}')
+# Windows device names stay reserved with any extension (nul.json opens the null device).
+RESERVED = {'con', 'prn', 'aux', 'nul', *(f'{d}{n}' for d in ('com', 'lpt') for n in range(10))}
+REPLACE_TRIES = 5  # os.replace fails on Windows while a reader holds the target open
 SHA = re.compile(r'[0-9a-f]{7,64}')
 # Optional record fields and their types; the writer sets schema, role, thread and updatedAtUtc.
 FIELDS = {'issue': int, 'worktree': str, 'branch': str, 'head': str, 'pr': int, 'prHead': str,
@@ -30,8 +34,13 @@ class CheckpointError(Exception):
     pass
 
 
+def valid_thread(thread):
+    return (isinstance(thread, str) and THREAD.fullmatch(thread) is not None
+            and not thread.lower().endswith('.json') and thread.split('.')[0].lower() not in RESERVED)
+
+
 def path_for(directory, thread):
-    if not THREAD.fullmatch(thread):
+    if not valid_thread(thread):
         raise CheckpointError(f'invalid thread id {thread!r}')
     return directory / f'{thread}.json'
 
@@ -53,7 +62,7 @@ def validate(record):
         raise CheckpointError(f"unknown schema version {record.get('schema')!r} (expected {SCHEMA})")
     if record.get('role') not in ROLES:
         raise CheckpointError(f"role must be one of {', '.join(ROLES)}")
-    if not isinstance(record.get('thread'), str) or not THREAD.fullmatch(record['thread']):
+    if not valid_thread(record.get('thread')):
         raise CheckpointError('thread is missing or invalid')
     if not isinstance(record.get('updatedAtUtc'), str):
         raise CheckpointError('updatedAtUtc is missing')
@@ -89,13 +98,23 @@ def write(directory, role, thread, fields):
         raise CheckpointError(f'checkpoint is {len(data)} bytes; the limit is {MAX_BYTES}')
     target = path_for(directory, thread)
     directory.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=directory, prefix=f'.{thread}-', suffix='.tmp')
+    # '~' never occurs in a thread id, so this matches only this thread's leftovers from a killed writer.
+    for stale in directory.glob(f'.{thread}~*.tmp'):
+        stale.unlink(missing_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=f'.{thread}~', suffix='.tmp')
     try:
         with os.fdopen(fd, 'wb') as out:
             out.write(data)
             out.flush()
             os.fsync(out.fileno())
-        os.replace(tmp, target)
+        for attempt in range(REPLACE_TRIES):
+            try:
+                os.replace(tmp, target)
+                break
+            except PermissionError:
+                if attempt == REPLACE_TRIES - 1:
+                    raise CheckpointError(f'{target} stayed locked by another process; retry the write')
+                time.sleep(0.1)
         tmp = None
     finally:
         if tmp:
@@ -114,7 +133,10 @@ def load(path):
         record = json.loads(path.read_text(encoding='utf-8'))
     except (UnicodeDecodeError, ValueError) as err:
         raise CheckpointError(f'{path} is not valid JSON: {err}')
-    return validate(record)
+    validate(record)
+    if record['thread'] != path.stem:
+        raise CheckpointError(f"{path} holds thread {record['thread']!r}, not {path.stem!r}")
+    return record
 
 
 def git(worktree, *args):
@@ -129,6 +151,12 @@ def verify(record):
         return ['no worktree recorded']
     if not Path(worktree).is_dir():
         return [f'worktree {worktree} is missing']
+    # git -C in a plain directory inside another repository would answer for that repository.
+    top = git(worktree, 'rev-parse', '--show-toplevel')
+    if top is None:
+        return [f'{worktree} is not a git worktree']
+    if os.path.normcase(Path(top).resolve()) != os.path.normcase(Path(worktree).resolve()):
+        return [f'{worktree} is not a worktree root; git answers for {top}']
     problems = []
     head = git(worktree, 'rev-parse', 'HEAD')
     if head is None:
@@ -137,7 +165,8 @@ def verify(record):
         problems.append(f"head: recorded {record.get('head')}, worktree {head}")
     branch = git(worktree, 'rev-parse', '--abbrev-ref', 'HEAD')
     if record.get('branch') and branch != record['branch']:
-        problems.append(f"branch: recorded {record['branch']}, worktree {branch}")
+        problems.append(f"branch: recorded {record['branch']}, worktree "
+                        f"{'detached HEAD' if branch == 'HEAD' else branch}")
     return problems
 
 
@@ -168,11 +197,11 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.command == 'write':
-            text = sys.stdin.read() if args.json == '-' else Path(args.json).read_text(encoding='utf-8')
             try:
+                text = sys.stdin.read() if args.json == '-' else Path(args.json).read_text(encoding='utf-8-sig')
                 fields = json.loads(text)
-            except ValueError as err:
-                raise CheckpointError(f'input is not valid JSON: {err}')
+            except ValueError as err:  # includes UnicodeDecodeError
+                raise CheckpointError(f'input is not valid UTF-8 JSON: {err}')
             print(write(args.dir, args.role, args.thread, fields))
             return 0
         given = Path(args.thread)
@@ -186,10 +215,14 @@ def main(argv=None):
                 return 1
             print('verified: worktree matches the checkpoint')
         return 0
-    except (CheckpointError, OSError) as err:
+    except (CheckpointError, OSError, UnicodeError) as err:  # UnicodeError: a lone surrogate in the input
         print(f'checkpoint: {err}', file=sys.stderr)
         return 2
 
 
 if __name__ == '__main__':
+    # Pipes default to the console code page on Windows; checkpoints are UTF-8.
+    sys.stdin.reconfigure(encoding='utf-8-sig')
+    sys.stdout.reconfigure(encoding='utf-8')
+    sys.stderr.reconfigure(encoding='utf-8', errors='backslashreplace')
     sys.exit(main())
