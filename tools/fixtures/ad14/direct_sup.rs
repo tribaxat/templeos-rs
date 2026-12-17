@@ -91,13 +91,34 @@ fn drive(project: &str, steps: &[(&str, Act)]) {
             b"agent fixture pause receiver\n" => {
                 measured = Some(0usize);
                 pause(2);
+                if matches!(project, "CutCancel" | "CutExpiry") {
+                    // Never drain stdout. Observe the stop on disk while
+                    // the child is still alive, then interrupt and reopen.
+                    let expected = if project == "CutCancel" {
+                        send(h[1], b"cancel\n");
+                        "cancelled"
+                    } else { "limited" };
+                    let path = format!("{project}.WRK");
+                    let until = clock_time().unwrap_or(0).saturating_add(5);
+                    while clock_time().is_some_and(|t| t < until) {
+                        if let Ok(data) = read_file(path.as_bytes(), 1 << 20)
+                            && data.split(|&b| b == b'\n').nth(2) == Some(format!("status {expected}").as_bytes())
+                            && wait_poll(&[h[0]]) == 1 {
+                            debug(format!("sup stalled durable {expected}").as_bytes());
+                            break;
+                        }
+                        yield_now();
+                    }
+                    cancel(h[0]);
+                    break;
+                }
                 if project == "StopOutput" {
                     send(h[1], b"cancel\n");
                     pause(1);
                 }
             }
             b"agent fixture filler\n" | b"\n" => {}
-            b"agent fixture result queue full\n" => {
+            msg if msg.strip_prefix(b"\n").unwrap_or(msg).starts_with(b"agent fixture result queue full\n") => {
                 if let Some(bytes) = measured.take() {
                     debug(format!("sup stalled output bytes {bytes}").as_bytes());
                 }
@@ -246,8 +267,9 @@ fn main() -> u32 {
                          "EditLock", "ResultLock", "ResultExpiry", "ReceiptCancel", "SingleIo", "BatchIo",
                          "ConflictLock", "FailedLock", "ConflictCancel", "FailedCancel", "AfterResult",
                          "RefuseResult", "UncertainStore", "KeepOutput", "NextCancel", "BeforeOutput", "MidOutput",
-                         "OpenOutput", "StopOutput", "LastSlot"] {
-                let output = matches!(name, "BeforeOutput" | "MidOutput" | "OpenOutput" | "StopOutput");
+                         "OpenOutput", "StopOutput", "CutExpiry", "CutCancel", "StopRefuse", "StopIo", "LastSlot"] {
+                let output = matches!(name, "BeforeOutput" | "MidOutput" | "OpenOutput" | "StopOutput"
+                    | "CutExpiry" | "CutCancel" | "StopRefuse" | "StopIo");
                 let queued = matches!(name, "ReceiptCancel" | "ConflictCancel" | "FailedCancel" | "NextCancel" | "LastSlot");
                 if matches!(name, "ResultLock" | "ResultExpiry" | "KeepOutput") || output {
                     let prefix = if output { "p".repeat(CHUNK) } else { String::new() };

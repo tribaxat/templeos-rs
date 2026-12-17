@@ -95,6 +95,23 @@ pub fn ordering(app: &mut super::App) -> bool {
         || app.history.line(app.history.first()).is_some() { return false; }
     app.detach();
     if !app.install_reply(b"42 recovery") || !app.detached.is_empty() { return false; }
+    let size = app.size;
+    app.draw();
+    let handle = app.h;
+    app.h = 0;
+    app.draw();
+    app.h = handle;
+    app.key(27, 0);
+    if app.settlements.len() != 5 { return false; }
+    for (w, h) in [(size.0, super::TOP as usize - 1), (size.0, super::TOP as usize + 10), (96, size.1)] {
+        app.draw();
+        app.resize(w, h);
+        app.key(27, 0);
+        app.draw();
+        app.key(27, 0);
+        if app.settlements.len() != 5 { return false; }
+        app.resize(size.0, size.1);
+    }
     for expected in [b"Origin reboot and verify install  Esc".as_slice(),
                      b"unread install committed  Esc", b"consume install committed  Esc",
                      b"Former install committed  Esc", b"Next reboot and verify install  Esc"] {

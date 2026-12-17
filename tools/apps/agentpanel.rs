@@ -964,6 +964,7 @@ impl App {
     }
 
     fn resize(&mut self, w: usize, h: usize) {
+        self.notice_drawn = false;
         self.size = (w, h);
         self.term.set_height(h as i64 - TOP - 32);
         self.history.set_height(h as i64 - TOP - 32);
@@ -971,6 +972,7 @@ impl App {
     }
 
     fn draw(&mut self) {
+        self.notice_drawn = false;
         let (w, h) = (self.size.0.min(W), self.size.1);
         let mut px = alloc::vec![ui::pal().bg; w * h];
         let Some(c) = Canvas::new(&mut px, w) else { return };
@@ -980,7 +982,6 @@ impl App {
             if let Some(notice) = self.settlements.first() {
                 c.text(8, 164, notice, w.saturating_sub(16) / 8, ui::pal().focus);
             }
-            self.notice_drawn = false;
             let r = window_draw(self.h, 0, 0, w as u32, &px);
             px.fill(0);
             core::hint::black_box(&px);
@@ -1006,12 +1007,15 @@ impl App {
         } else {
             &controls
         };
-        c.text(4, TOP - ui::ROW - 2, hint, (W - 8) / 8, ui::pal().focus);
+        // The bottom controls can cover the row even when the frame fits.
+        let width = c.width(hint);
+        let drawn = c.text(4, TOP - ui::ROW - 2, hint, w.saturating_sub(8) / 8, ui::pal().focus);
         if self.raw { self.term.draw(&mut c, false); } else { self.history.draw(&mut c, false); }
         self.field.draw(&mut c, self.active && !self.confirm);
         ui::button(&mut c, cancel_rect(h), b"Cancel", false, self.agent.is_some());
         let r = window_draw(self.h, 0, 0, w as u32, &px);
-        self.notice_drawn = r >= 0 && !self.settlements.is_empty();
+        self.notice_drawn = r >= 0 && !self.settlements.is_empty()
+            && drawn == width && field_rect(h).parts().1 >= TOP;
         if r < 0 {
             report(&[format!("panel draw failed {r}").as_bytes()]);
         }

@@ -481,7 +481,8 @@ class ResponsesServer(model_server.Server):
                 if 'Resume from' not in str(history) or '@result 1 list' not in str(history):
                     return 'lost last-slot receipt'
                 events = responses_stream(text='Last slot resumed.')
-            elif name in ('BeforeOutput', 'MidOutput', 'OpenOutput', 'StopOutput'):
+            elif name in ('BeforeOutput', 'MidOutput', 'OpenOutput', 'StopOutput',
+                          'CutExpiry', 'CutCancel', 'StopRefuse', 'StopIo'):
                 events = responses_stream('read proof.txt 0 8192')
             elif name in ('FailedCancel', 'FailedLock'):
                 events = responses_stream('patch proof.txt new\nold\n@with\nwritten')
@@ -554,7 +555,8 @@ def judge_responses(a15, log, lines, srv, reboot):
                 'ResultLock', 'ResultExpiry', 'ReceiptCancel', 'SingleIo', 'BatchIo',
                 'ConflictLock', 'FailedLock', 'ConflictCancel', 'FailedCancel', 'AfterResult',
                 'RefuseResult', 'UncertainStore', 'KeepOutput', 'KeepOutput',
-                'NextCancel', 'BeforeOutput', 'MidOutput', 'OpenOutput', 'StopOutput', 'LastSlot', 'LastSlot',
+                'NextCancel', 'BeforeOutput', 'MidOutput', 'OpenOutput', 'StopOutput',
+                'CutExpiry', 'CutCancel', 'StopRefuse', 'StopIo', 'LastSlot', 'LastSlot',
                 'ClosedInstall', 'Installed', 'Recovery',
                 'Live', 'Recover', 'DropResult', 'CutRetry', 'Resumed']
     for name, result in [('OutputLock', 'agent work cancelled'), ('OutputExpiry', 'agent work limited'),
@@ -614,6 +616,27 @@ def judge_responses(a15, log, lines, srv, reboot):
         a15.need(bad, part, 'agent resume 1 read proof.txt 0 8192 success:', f'sup effects checked {name}')
     a15.need(bad, parts.get('StopOutput', []), 'agent work cancelled authorization ended after result')
     a15.need(bad, parts.get('OpenOutput', []), 'agent | @end', 'agent result 1 success')
+    for name, state, ready, resumed_state in [
+            ('CutExpiry', 'limited', 'false', 'waiting session renewed'),
+            ('CutCancel', 'cancelled', 'true', 'cancelled authorization ended after result')]:
+        part = parts.get(name, [])
+        a15.need(bad, part, f'sup stalled durable {state}', f'sup session {name} exit -200',
+                 f'agent resume {name}: 1 invocations, 1 exchanges, 0 interrupted',
+                 'agent resume 1 read proof.txt 0 8192 success:', f'agent work {resumed_state}',
+                 f'sup effects checked {name}')
+        if f'fixture {name} full before stop model_ready={ready}' not in log:
+            bad.append(f'{name}: missing full queue or wrong credential lifetime')
+        if any(l.startswith(('agent result ', 'agent exchange 2 ', 'agent work incomplete')) for l in part):
+            bad.append(f'{name}: unexpected delivery, continuation or interrupted stop')
+    for name, reason, reopened in [
+            ('StopRefuse', 'stop not saved', 'incomplete interrupted before work ended'),
+            ('StopIo', 'work record commit uncertain', 'waiting session renewed')]:
+        part = parts.get(name, [])
+        a15.need(bad, part, 'sup stalled output bytes 4096', 'agent result 1 success',
+                 f'agent work incomplete {reason}', 'agent resume 1 read proof.txt 0 8192 success:',
+                 f'agent work {reopened}', f'sup effects checked {name}')
+        if any('private-result-marker' in l or l.startswith('agent exchange 2 ') for l in part):
+            bad.append(f'{name}: payload or continuation after failed stop save')
     last = parts.get('LastSlot', [])
     a15.need(bad, last, 'agent work cancelled authorization ended before exchange',
              'agent resume LastSlot: 1 invocations, 63 exchanges', 'agent resume 1 list success:',
