@@ -114,22 +114,46 @@ def _paths(ledger, names, worktree=None):
     return {_norm(p) for p in paths if isinstance(p, str) and p.strip()}
 
 
-def _busy(procs, paths):
-    # The caller and its ancestors (the owner's own shell naming its worktree) never hold the lane.
-    # shortcut: a dead ancestor's PID reused by a tool would be skipped; compare creation times if that bites.
-    caller, pid = set(), os.getpid()
-    parents = {p.get('pid'): p.get('parentPid') for p in procs}
-    while pid is not None and pid not in caller:
-        caller.add(pid)
-        pid = parents.get(pid)
-    return next((p for p in procs if p.get('pid') not in caller and _uses(p, paths)), None)
+def _chain(by_pid, pid):
+    """pid and its live ancestors, oldest last, without cycles."""
+    seen = []
+    while pid is not None and pid not in seen and pid in by_pid:
+        seen.append(pid)
+        pid = by_pid[pid].get('parentPid')
+    return seen
+
+
+def _busy(procs, paths, unattributed):
+    """The first tool process attributed to paths: it or an ancestor names one of them.
+
+    With unattributed (reap), a tool whose chain names no worktree at all also counts. The caller and its
+    ancestors (the owner's own shell naming its worktree) never count.
+    """
+    # shortcut: a dead ancestor's PID reused by another process links the wrong chain; compare creation
+    # times if that bites.
+    by_pid = {p.get('pid'): p for p in procs}
+    caller = set(_chain(by_pid, os.getpid())) | {os.getpid()}
+    roots = {p.rsplit('/', 1)[0] + '/' for p in paths}
+    for proc in procs:
+        if proc.get('pid') in caller or not _tool(proc, paths):
+            continue
+        text = ' '.join(_norm(str(by_pid[p].get('commandLine') or '')) for p in _chain(by_pid, proc.get('pid')))
+        text = text or _norm(str(proc.get('commandLine') or ''))
+        if any(p in text for p in paths):
+            return proc
+        # shortcut: Windows gives no process working directory here, so reap treats a tool whose chain names
+        # no sibling worktree (relative paths) as possibly the owner's; upgrade if a cwd probe becomes available.
+        if unattributed and not any(r in text for r in roots):
+            return proc
+    return None
 
 
 def release(ledger, owner, reason='owner released', *, processes, worktree=None, clock=None):
     """Free the owner's primary and secondary lanes in the locked snapshot. Returns their names.
 
     Trusted caller: only the owner (or the coordinator for it) calls this; the thread id is not authenticated.
-    Refuses while a tool process may use the owner's worktree or a lane's run directory.
+    Refuses while a tool process attributed to the owner runs: it or an ancestor names the owner's worktree
+    or a lane's run directory. Unattributed processes of other owners do not block it.
     """
     if not owner:
         raise ValueError('owner thread required')
@@ -139,7 +163,7 @@ def release(ledger, owner, reason='owner released', *, processes, worktree=None,
     procs = processes()
     if procs is None:
         raise ValueError('process list unavailable')
-    busy = _busy(procs, _paths(ledger, names, worktree))
+    busy = _busy(procs, _paths(ledger, names, worktree), unattributed=False)
     if busy:
         raise ValueError(f"process {busy.get('pid')} {busy.get('name')} may use the lane")
     stamp = (clock or datetime.now(timezone.utc)).isoformat()
@@ -148,19 +172,14 @@ def release(ledger, owner, reason='owner released', *, processes, worktree=None,
     return names
 
 
-def _uses(proc, paths):
+def _tool(proc, paths):
     name = str(proc.get('name') or '').lower().removesuffix('.exe')
     line = _norm(str(proc.get('commandLine') or ''))
-    named = any(p in line for p in paths)
     if name in SHELLS:
-        return named
+        return any(p in line for p in paths)
     # Long-lived host helpers such as the model bridges are not gates.
-    if not (name.startswith('qemu') or name in TOOLS or (name.startswith(('py', 'python')) and any(
-            s in line for s in ('test_', 'run_kernel', 'tos_ref')))):
-        return False
-    # shortcut: Windows gives no process working directory here, so a tool that names no sibling
-    # worktree (relative paths) may be the owner's; upgrade if a cwd probe becomes available.
-    return named or not any(p.rsplit('/', 1)[0] + '/' in line for p in paths)
+    return name.startswith('qemu') or name in TOOLS or (name.startswith(('py', 'python')) and any(
+        s in line for s in ('test_', 'run_kernel', 'tos_ref')))
 
 
 def _identity(lane):
@@ -227,7 +246,7 @@ def reap(ledger, threads, processes, *, clock=None, expected=None):
         if not paths:
             report['kept'][owner] = 'owner worktree unknown'
             continue
-        busy = _busy(procs, paths)
+        busy = _busy(procs, paths, unattributed=True)
         if busy:
             report['kept'][owner] = f"process {busy.get('pid')} {busy.get('name')} may use the lane"
             continue

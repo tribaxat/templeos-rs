@@ -213,8 +213,26 @@ class Reap(unittest.TestCase):
                  dict(pid=71, parentPid=1, name='bash.exe', commandLine=f'-c "cd {WT}t3-bbb && cargo test"')]
         with self.assertRaisesRegex(ValueError, 'process 71'):
             v.release(self.ledger, 'b', processes=lambda: chain)
-        released = v.release(self.ledger, 'b', 'PR ready', processes=lambda: chain[:3] + [dict(qemu, commandLine=WT + 't3-aaa')],
-                             clock=NOW)
+        # A QEMU with relative paths whose ancestor names the owner's worktree is the owner's. (A shell
+        # naming it would itself count; node, the agent host here, does not.)
+        child = [dict(pid=80, parentPid=81, name='node.exe', commandLine=f'agent.js --cwd {WT}t3-bbb'),
+                 dict(pid=81, parentPid=None, name='explorer.exe'),
+                 dict(pid=82, parentPid=83, name='qemu-system-x86_64.exe', commandLine='-drive file=target/runs/1/d'),
+                 dict(pid=83, parentPid=80, name='python.exe', commandLine='-I tools/scripts/test_x.py')]
+        with self.assertRaisesRegex(ValueError, 'process 82'):
+            v.release(self.ledger, 'b', processes=lambda: child)
+        # Another owner's unattributed test blocks reap of every lane, but not the owner's own release.
+        other = [dict(pid=90, parentPid=91, name='py.exe', commandLine='-I tools/scripts/test_x.py'),
+                 dict(pid=91, parentPid=None, name='sh.exe', commandLine='-c "py -I tools/scripts/test_x.py"')]
+        report = v.reap(self.ledger, self.threads.get, lambda: other, clock=NOW)
+        self.assertEqual((report['freed'], report['kept']['b']), ({}, 'process 90 py.exe may use the lane'))
+        # The same test under a shell naming another worktree is attributed there, so reap frees b.
+        ledger = json.loads(json.dumps(self.ledger))
+        moved = [other[0], dict(other[1], commandLine=f'-c "cd {WT}t3-ccc && py -I tools/scripts/test_x.py"')]
+        report = v.reap(ledger, self.threads.get, lambda: moved, clock=NOW)
+        self.assertIn('lane3', report['freed'])
+        released = v.release(self.ledger, 'b', 'PR ready', clock=NOW,
+                             processes=lambda: chain[:3] + other + [dict(qemu, commandLine=WT + 't3-aaa')])
         self.assertCountEqual(released, ['lane3', 'lane4'])
         self.assertEqual(self.lanes['lane4']['reason'], 'PR ready')
         self.assertEqual(self.lanes['lane1']['state'], 'granted')
