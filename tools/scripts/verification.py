@@ -115,11 +115,19 @@ def _paths(ledger, names, worktree=None):
 
 
 def _chain(by_pid, pid):
-    """pid and its live ancestors, oldest last, without cycles."""
+    """pid and its live ancestors, oldest last, without cycles.
+
+    Windows reuses PIDs: a parent created after its child, or at an unknown time, is not the real parent
+    (that one exited), so the chain stops there.
+    """
     seen = []
     while pid is not None and pid not in seen and pid in by_pid:
         seen.append(pid)
-        pid = by_pid[pid].get('parentPid')
+        parent = by_pid.get(by_pid[pid].get('parentPid'))
+        born, parent_born = by_pid[pid].get('created'), (parent or {}).get('created')
+        if parent is None or type(born) is not int or type(parent_born) is not int or parent_born > born:
+            break
+        pid = parent.get('pid')
     return seen
 
 
@@ -129,8 +137,6 @@ def _busy(procs, paths, unattributed):
     With unattributed (reap), a tool whose chain names no worktree at all also counts. The caller and its
     ancestors (the owner's own shell naming its worktree) never count.
     """
-    # shortcut: a dead ancestor's PID reused by another process links the wrong chain; compare creation
-    # times if that bites.
     by_pid = {p.get('pid'): p for p in procs}
     caller = set(_chain(by_pid, os.getpid())) | {os.getpid()}
     roots = {p.rsplit('/', 1)[0] + '/' for p in paths}
@@ -199,7 +205,7 @@ def reap(ledger, threads, processes, *, clock=None, expected=None):
 
     threads(thread_id) returns {'state': 'stopped'|..., 'outcome', 'worktree'}; only 'stopped' (the last
     run ended completed or failed, none running) qualifies. processes() returns dicts with pid, parentPid,
-    name and commandLine, or None when unknown. expected maps lane names to _identity() when the probes ran before
+    name, commandLine and created (FILETIME), or None when unknown. expected maps lane names to _identity() when the probes ran before
     the lock; a lane that changed since is kept. Lanes granted less than GRACE ago, or at an unknown
     time, are kept. Returns {'freed': {lane: reason}, 'kept': {owner or lane: reason}}.
     """
@@ -287,9 +293,10 @@ def t3_threads(database):
 
 
 def host_processes():
-    """Running processes as dicts with pid, parentPid, name and commandLine, or None when unavailable."""
+    """Running processes as dicts with pid, parentPid, name, commandLine and created, or None when unavailable."""
     script = ('[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-CimInstance Win32_Process | '
-              'Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress')
+              'Select-Object ProcessId,ParentProcessId,Name,CommandLine,'
+              '@{n="Created";e={if ($_.CreationDate) {$_.CreationDate.ToFileTimeUtc()}}} | ConvertTo-Json -Compress')
     try:
         out = subprocess.run(['powershell', '-NoProfile', '-NonInteractive', '-Command', script],
                              capture_output=True, timeout=120, check=True).stdout
@@ -301,7 +308,7 @@ def host_processes():
     if not isinstance(rows, list) or not rows or not all(isinstance(r, dict) for r in rows):
         return None
     return [dict(pid=r.get('ProcessId'), parentPid=r.get('ParentProcessId'), name=r.get('Name'),
-                 commandLine=r.get('CommandLine')) for r in rows]
+                 commandLine=r.get('CommandLine'), created=r.get('Created')) for r in rows]
 
 
 def main(argv=None, threads=None, processes=host_processes):

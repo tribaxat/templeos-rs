@@ -207,23 +207,35 @@ class Reap(unittest.TestCase):
             self.assertEqual(self.lanes['lane3']['state'], 'granted')
         # The owner's own shell chain names its worktree; another bash doing so still holds the lane.
         me = os.getpid()
-        chain = [dict(pid=me, parentPid=70, name='python.exe', commandLine='verification.py release b'),
-                 dict(pid=70, parentPid=60, name='bash.exe', commandLine=f'-c "cd {WT}t3-bbb && py -I ..."'),
-                 dict(pid=60, parentPid=70, name='pwsh.exe', commandLine=f'-c cd {WT}t3-bbb'),
-                 dict(pid=71, parentPid=1, name='bash.exe', commandLine=f'-c "cd {WT}t3-bbb && cargo test"')]
+        chain = [dict(pid=me, parentPid=70, created=3, name='python.exe', commandLine='verification.py release b'),
+                 dict(pid=70, parentPid=60, created=2, name='bash.exe', commandLine=f'-c "cd {WT}t3-bbb && py -I ..."'),
+                 dict(pid=60, parentPid=70, created=1, name='pwsh.exe', commandLine=f'-c cd {WT}t3-bbb'),
+                 dict(pid=71, parentPid=1, created=4, name='bash.exe', commandLine=f'-c "cd {WT}t3-bbb && cargo test"')]
         with self.assertRaisesRegex(ValueError, 'process 71'):
             v.release(self.ledger, 'b', processes=lambda: chain)
         # A QEMU with relative paths whose ancestor names the owner's worktree is the owner's. (A shell
         # naming it would itself count; node, the agent host here, does not.)
-        child = [dict(pid=80, parentPid=81, name='node.exe', commandLine=f'agent.js --cwd {WT}t3-bbb'),
-                 dict(pid=81, parentPid=None, name='explorer.exe'),
-                 dict(pid=82, parentPid=83, name='qemu-system-x86_64.exe', commandLine='-drive file=target/runs/1/d'),
-                 dict(pid=83, parentPid=80, name='python.exe', commandLine='-I tools/scripts/test_x.py')]
+        child = [dict(pid=80, parentPid=81, created=2, name='node.exe', commandLine=f'agent.js --cwd {WT}t3-bbb'),
+                 dict(pid=81, parentPid=None, created=1, name='explorer.exe'),
+                 dict(pid=82, parentPid=83, created=4, name='qemu-system-x86_64.exe',
+                      commandLine='-drive file=target/runs/1/d'),
+                 dict(pid=83, parentPid=80, created=3, name='python.exe', commandLine='-I tools/scripts/test_x.py')]
         with self.assertRaisesRegex(ValueError, 'process 82'):
             v.release(self.ledger, 'b', processes=lambda: child)
         # Another owner's unattributed test blocks reap of every lane, but not the owner's own release.
-        other = [dict(pid=90, parentPid=91, name='py.exe', commandLine='-I tools/scripts/test_x.py'),
-                 dict(pid=91, parentPid=None, name='sh.exe', commandLine='-c "py -I tools/scripts/test_x.py"')]
+        other = [dict(pid=90, parentPid=91, created=2, name='py.exe', commandLine='-I tools/scripts/test_x.py'),
+                 dict(pid=91, parentPid=None, created=1, name='sh.exe', commandLine='-c "py -I tools/scripts/test_x.py"')]
+        # An orphan QEMU in b's run directory whose parent PID was reused by a newer process naming another
+        # worktree (or whose times are unknown) stays unattributed, so reap keeps the lane.
+        for parent_born, born in ((9, 5), (None, 5), (1, None)):
+            orphan = [dict(pid=95, parentPid=96, created=born, name='qemu-system-x86_64.exe',
+                           commandLine='-drive file=target/runs/7/disk'),
+                      dict(pid=96, parentPid=None, created=parent_born, name='node.exe', commandLine=f'{WT}t3-ccc')]
+            report = v.reap(json.loads(json.dumps(self.ledger)), self.threads.get, lambda: orphan, clock=NOW)
+            self.assertEqual((report['freed'], report['kept']['b']), ({}, 'process 95 qemu-system-x86_64.exe may use the lane'))
+        orphan[1]['created'], orphan[0]['created'] = 1, 5  # the real, older parent attributes it elsewhere
+        self.assertIn('lane3', v.reap(json.loads(json.dumps(self.ledger)), self.threads.get, lambda: orphan,
+                                      clock=NOW)['freed'])
         report = v.reap(self.ledger, self.threads.get, lambda: other, clock=NOW)
         self.assertEqual((report['freed'], report['kept']['b']), ({}, 'process 90 py.exe may use the lane'))
         # The same test under a shell naming another worktree is attributed there, so reap frees b.
