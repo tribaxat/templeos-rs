@@ -1,0 +1,141 @@
+"""Host tests for checkpoint.py: atomic writes, validation, --verify and the rollover reading."""
+import contextlib
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import checkpoint as cp
+
+
+def git(cwd, *args):
+    return subprocess.run(['git', '-C', str(cwd), *args], check=True, capture_output=True,
+                          text=True).stdout.strip()
+
+
+class Checkpoints(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix='tos-checkpoint-')
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.dir = self.root / 'checkpoints'
+        self.repo = self.root / 'wt'
+        self.repo.mkdir()
+        git(self.repo, 'init', '-q', '-b', 'fa1-fixture')
+        git(self.repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q',
+            '--allow-empty', '-m', 'one')
+        self.head = git(self.repo, 'rev-parse', 'HEAD')
+        self.fields = {
+            'issue': 710, 'worktree': str(self.repo), 'branch': 'fa1-fixture', 'head': self.head,
+            'pr': 714, 'prHead': self.head, 'lane': None, 'cargo': None, 'review': 'requested',
+            'gates': [{'command': 'py -I tools/scripts/test_checkpoint.py', 'inputsHead': self.head,
+                       'result': 'pass', 'log': 'target/logs/checkpoint.txt'}],
+            'next': 'wait for the independent review, then run check_docs.py'}
+
+    def run_main(self, *argv, stdin=None):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+                mock.patch('sys.stdin', io.StringIO(stdin or '')):
+            code = cp.main(['--dir', str(self.dir), *argv])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_default_dir_is_next_to_the_ledger(self):
+        self.assertEqual(cp.DIR.parent.name, 'templeos-rs')
+        self.assertNotEqual(self.dir, cp.DIR)
+
+    def test_fresh_session_reads_a_fixture_path_alone(self):
+        path = cp.write(self.dir, 'implementer', 'owner-1', self.fields)
+        code, out, _ = self.run_main('read', str(path), '--verify')
+        self.assertEqual(code, 0, out)
+        for text in ('branch: fa1-fixture', f'head: {self.head}',
+                     'gate: py -I tools/scripts/test_checkpoint.py -> pass',
+                     'next: wait for the independent review', 'verified'):
+            self.assertIn(text, out)
+
+    def test_write_from_stdin_and_read_by_thread(self):
+        code, out, err = self.run_main('write', 'reviewer', 'rev-2', '--json', '-',
+                                       stdin=json.dumps(self.fields))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(Path(out.strip()), self.dir / 'rev-2.json')
+        code, out, _ = self.run_main('read', 'rev-2', '--raw')
+        record = json.loads(out)
+        self.assertEqual((record['schema'], record['role'], record['issue']), (1, 'reviewer', 710))
+        self.assertTrue(record['updatedAtUtc'].endswith('+00:00'))
+
+    def test_crash_mid_write_keeps_the_old_file(self):
+        path = cp.write(self.dir, 'implementer', 'owner-1', self.fields)
+        before = path.read_bytes()
+        with mock.patch('os.replace', side_effect=OSError('power cut')):
+            with self.assertRaises(OSError):
+                cp.write(self.dir, 'implementer', 'owner-1', dict(self.fields, next='other'))
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual([p.name for p in self.dir.iterdir()], ['owner-1.json'])
+
+    def test_stale_head_after_a_later_commit(self):
+        cp.write(self.dir, 'implementer', 'owner-1', self.fields)
+        git(self.repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q',
+            '--allow-empty', '-m', 'two')
+        code, out, _ = self.run_main('read', 'owner-1', '--verify')
+        self.assertEqual(code, 1)
+        self.assertIn(f'MISMATCH: head: recorded {self.head}', out)
+
+    def test_other_branch_is_reported(self):
+        cp.write(self.dir, 'implementer', 'owner-1', dict(self.fields, branch='main'))
+        code, out, _ = self.run_main('read', 'owner-1', '--verify')
+        self.assertEqual(code, 1)
+        self.assertIn('MISMATCH: branch: recorded main, worktree fa1-fixture', out)
+
+    def test_missing_worktree(self):
+        cp.write(self.dir, 'implementer', 'owner-1', dict(self.fields, worktree=str(self.root / 'gone')))
+        code, out, _ = self.run_main('read', 'owner-1', '--verify')
+        self.assertEqual(code, 1)
+        self.assertIn('is missing', out)
+
+    def test_malformed_oversized_and_unknown_schema_files(self):
+        self.dir.mkdir()
+        cases = {'bad': ('{"schema": 1,', 'not valid JSON'),
+                 'big': (' ' * (cp.MAX_BYTES + 1), 'the limit is'),
+                 'new': (json.dumps({'schema': 2, 'role': 'reviewer', 'thread': 'new',
+                                     'updatedAtUtc': 'x', 'next': 'y'}), 'unknown schema version 2'),
+                 'odd': (json.dumps({'schema': 1, 'role': 'reviewer', 'thread': 'odd',
+                                     'updatedAtUtc': 'x', 'next': 'y', 'extra': 1}), "unknown field 'extra'")}
+        for name, (text, message) in cases.items():
+            (self.dir / f'{name}.json').write_text(text, encoding='utf-8')
+            code, out, err = self.run_main('read', name)
+            self.assertEqual(code, 2, name)
+            self.assertIn(message, err, name)
+            self.assertEqual(out, '', name)
+        self.assertIn('no checkpoint', self.run_main('read', 'absent')[2])
+
+    def test_invalid_input_is_refused_and_nothing_written(self):
+        bad = [dict(self.fields, next=''), dict(self.fields, issue='710'), dict(self.fields, issue=True),
+               dict(self.fields, head='HEAD'), dict(self.fields, gates=[{'command': 'x'}]),
+               dict(self.fields, role='coordinator'), dict(self.fields, surprise=1),
+               dict(self.fields, next='x' * cp.MAX_BYTES), ['not', 'an', 'object']]
+        for fields in bad:
+            with self.assertRaises(cp.CheckpointError, msg=repr(fields)[:80]):
+                cp.write(self.dir, 'implementer', 'owner-1', fields)
+        for thread in ('../ledger', '', '.hidden', 'a/b', 'x' * 129):
+            with self.assertRaises(cp.CheckpointError, msg=thread):
+                cp.write(self.dir, 'implementer', thread, self.fields)
+        self.assertFalse(self.dir.exists() and any(self.dir.iterdir()))
+        code, _, err = self.run_main('write', 'implementer', 'owner-1', '--json', '-', stdin='{')
+        self.assertEqual(code, 2)
+        self.assertIn('input is not valid JSON', err)
+
+    def test_two_threads_with_the_same_issue_stay_separate(self):
+        cp.write(self.dir, 'implementer', 'owner-1', self.fields)
+        cp.write(self.dir, 'reviewer', 'rev-2', dict(self.fields, next='review head'))
+        cp.write(self.dir, 'implementer', 'owner-1', dict(self.fields, next='push'))
+        self.assertEqual(cp.load(self.dir / 'rev-2.json')['next'], 'review head')
+        self.assertEqual(cp.load(self.dir / 'owner-1.json')['next'], 'push')
+
+
+if __name__ == '__main__':
+    unittest.main()
