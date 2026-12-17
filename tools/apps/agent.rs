@@ -294,8 +294,10 @@ fn patch_files(proj: &[u8], args: &[&str], body: &str) -> ToolResult {
     Ok((summary, agent::diffs(&shown)))
 }
 
+const PATCH_RECOVERY: &str = "patch outcome uncertain; remount and inspect before retry";
+
 fn uncertain_patch() -> (Status, String) {
-    (Status::Incomplete, String::from("patch outcome uncertain; remount and inspect before retry"))
+    (Status::Incomplete, String::from(PATCH_RECOVERY))
 }
 
 /// The tests' stall hook, compiled into test builds only (`agent_test_root`): a line
@@ -355,7 +357,7 @@ fn tool_main(mut a: impl Iterator<Item = &'static [u8]>) -> u32 {
         spin();
     }
     #[cfg(agent_test_root)]
-    if proj == Some(b"Unknown") && r.is_ok() { return 1; } // lose the receipt after commit
+    if matches!(proj, Some(b"Unknown" | b"PatchFence" | b"PatchWait")) && r.is_ok() { return 1; }
     let (head, body, code) = match r {
         Ok((s, b)) => (format!("ok {s}"), b, 0),
         Err((st, d)) => (format!("{} {d}", st.label()), String::new(), 1),
@@ -441,6 +443,8 @@ fn observe_source(app: &str, project: &str) -> (Status, String, Ran) {
 
 enum Change {
     Lock,
+    Refused,
+    Expired,
     Activate(Slot, Credential),
 }
 
@@ -461,6 +465,7 @@ struct Input {
     // A pending replacement is a sticky revocation of the executing turn. Only
     // the outer idle loop can consume it, after TLS and children have stopped.
     change: Option<Change>,
+    slot: Option<Slot>,
     installing: bool,
     session_end: u64,
     expired: bool,
@@ -493,7 +498,11 @@ impl Input {
                 continue;
             }
             if n > 0 && m[0] == 0xff {
-                self.change = Some(Change::decode(&m[..n as usize]));
+                self.change = Some(match Change::decode(&m[..n as usize]) {
+                    Change::Activate(..) if self.expired() => Change::Expired,
+                    Change::Activate(slot, _) if Some(slot) != self.slot => Change::Refused,
+                    change => change,
+                });
                 model::wipe(&mut m);
                 self.lines.retain(|l| l == "quit" || (self.installing && l.starts_with("install ")));
                 self.held.clear();
@@ -518,6 +527,11 @@ impl Input {
 
     fn expired(&mut self) -> bool {
         self.expired |= now() >= self.session_end;
+        if self.expired && matches!(self.change, Some(Change::Activate(..))) {
+            self.change = Some(Change::Expired);
+            #[cfg(agent_test_root)]
+            tos::debug(b"fixture pending activation expired");
+        }
         self.expired
     }
 
@@ -556,18 +570,18 @@ impl Input {
     }
 
     // Dropping the credential must never wait for space to report expiry.
-    fn release_expired(&mut self, model: &mut Model) {
-        if self.expired && model.is_ok() {
+    fn release_expired(&mut self, model: &mut Model) -> bool {
+        if self.expired() && model.is_ok() {
             *model = Err(String::from("session expired; reopen the project"));
             self.expiry_notice = true;
         }
+        self.expired
     }
 
     /// The next line, waiting for it; None once input has ended.
     fn next(&mut self, work: &Work, model: &mut Model) -> Option<String> {
         loop {
             self.pump();
-            self.expired();
             self.release_expired(model);
             if core::mem::take(&mut self.expiry_notice) {
                 say("native expired");
@@ -1099,22 +1113,19 @@ impl Rt {
 
     /// Stores the work record; whether it was stored. A failure is shown, never hidden.
     fn save(&mut self) -> bool {
-        self.store(None)
-    }
-
-    /// Only dispatch supplies a terminal result. The Started record has
-    /// already consumed the provisional reply by then.
-    fn store(&mut self, terminal: Option<bool>) -> bool {
         if self.uncertain_store { return false; }
-        match self.write_record(terminal) {
+        match self.write_record(None) {
             Ok(()) => true,
             Err(message) => {
+                self.input.release_expired(&mut self.model);
                 say(&message);
                 false
             }
         }
     }
 
+    /// Only dispatch supplies a terminal result. The Started record has
+    /// already consumed the provisional reply by then.
     fn write_record(&mut self, terminal: Option<bool>) -> Result<(), String> {
         let name = self.state_name();
         #[cfg(agent_test_root)]
@@ -1148,23 +1159,34 @@ impl Rt {
             self.input.change = Some(Change::Lock);
         }
         #[cfg(agent_test_root)]
-        if self.project == "ResultExpiry" && terminal.is_some() { self.input.session_end = now(); }
+        if matches!(self.project.as_str(), "ResultExpiry" | "PatchFence") && terminal.is_some() {
+            self.input.session_end = now();
+        }
         #[cfg(agent_test_root)]
-        if terminal.is_some() && matches!(self.project.as_str(), "ReceiptCancel" | "ConflictCancel" | "FailedCancel") {
+        if terminal.is_some() && matches!(self.project.as_str(),
+            "ReceiptCancel" | "ConflictCancel" | "FailedCancel" | "CancelRefuse" | "CancelIo") {
             self.input.queue_cancel();
         }
         // Check after the workspace scan and serialization. Nothing between
         // this fence and the write waits for a panel or a tool.
         let provisional = self.provisional.take();
-        let revoked = (provisional.is_some() || terminal.is_some()) && self.input.revoked();
-        self.input.release_expired(&mut self.model);
+        let fenced = provisional.is_some() || terminal.is_some();
+        let revoked = fenced && self.input.revoked();
+        let expired = self.input.release_expired(&mut self.model);
+        let revoked = revoked || fenced && expired;
         // A plain cancel stops continuation without invalidating a completed
         // child's receipt. Leave duplicate cancels for the command loop.
         let cancelled = !revoked && terminal.is_some() && self.work.status == WorkStatus::Active
             && self.input.take_cancel();
         if revoked || cancelled {
             if cancelled {
+                #[cfg(agent_test_root)]
+                if matches!(self.project.as_str(), "CancelRefuse" | "CancelIo") { self.input.session_end = now(); }
                 self.end_turn("cancelled after tool completion");
+                #[cfg(agent_test_root)]
+                if matches!(self.project.as_str(), "CancelRefuse" | "CancelIo") && self.model.is_err() {
+                    tos::debug(b"fixture cancel expired before publication");
+                }
             } else if let Some((msgs, records)) = provisional {
                 self.work.msgs.truncate(msgs);
                 self.work.records.truncate(records);
@@ -1184,13 +1206,13 @@ impl Rt {
                 // Duplicate targets force an actual call 40 refusal before
                 // staging. The Started record must still load on restart.
                 #[cfg(agent_test_root)]
-                let set = if self.project == "RefuseResult" && terminal.is_some()
+                let set = if matches!(self.project.as_str(), "RefuseResult" | "CancelRefuse") && terminal.is_some()
                     || self.project == "StopRefuse" && self.work.status == WorkStatus::Limited {
                     &[file, file][..]
                 } else { &set[..] };
                 let r = if save_fails(&name) { tos::E_LIMIT } else { tos::files_write(&set) };
                 #[cfg(agent_test_root)]
-                let r = if r == 1 && (self.project == "UncertainStore" && terminal.is_some()
+                let r = if r == 1 && (matches!(self.project.as_str(), "UncertainStore" | "CancelIo") && terminal.is_some()
                     || self.project == "StopIo" && self.work.status == WorkStatus::Limited) { tos::E_IO } else { r };
                 match r {
                     1 => { self.work = candidate; Ok(()) }
@@ -1220,8 +1242,8 @@ impl Rt {
             // Complete patch headers are trusted receipts, including conflicts
             // and definite refusal. Missing or ambiguous headers are Incomplete.
             if r.status == Status::Incomplete {
-                self.work.invalidate("patch outcome uncertain; remount and inspect before retry".into());
-                if !self.input.expired { return; }
+                self.work.invalidate(PATCH_RECOVERY.into());
+                return;
             }
         } else if started && r.tool.writes() {
             if r.status != Status::Success {
@@ -1239,17 +1261,22 @@ impl Rt {
         self.end_turn("authorization ended; inspect recorded effects");
     }
 
+    fn recovery_pending(&self) -> bool {
+        self.work.reason.starts_with("install recovery pending") || self.work.reason == PATCH_RECOVERY
+    }
+
     fn recovery(&mut self) {
-        if !self.work.reason.starts_with("install recovery pending") {
+        if !self.recovery_pending() {
             self.set(WorkStatus::Incomplete, "work record commit uncertain; reboot and inspect before retry");
         }
     }
 
     fn end_turn(&mut self, reason: &str) {
+        let expired = self.input.release_expired(&mut self.model);
         if self.uncertain_store {
             self.recovery();
-        } else if !self.work.reason.starts_with("install recovery pending") {
-            if self.input.expired() {
+        } else if !self.recovery_pending() {
+            if expired {
                 self.set(WorkStatus::Limited, "the session deadline passed; inspect recorded effects");
             } else {
                 self.set(WorkStatus::Cancelled, reason);
@@ -1267,9 +1294,13 @@ impl Rt {
             self.work.exchanges, agent::EXCHANGES_MAX, self.work.records.len(), agent::INVOCATIONS_MAX));
     }
 
-    fn publish(&self) {
-        let admission = self.work.admission(self.input.expired || now() >= self.input.session_end);
-        say(&format!("actions {}", admission.hint()));
+    fn publish(&mut self) {
+        let expired = self.input.release_expired(&mut self.model);
+        if self.work.reason == PATCH_RECOVERY {
+            say("actions remount and inspect before giving new instructions");
+        } else {
+            say(&format!("actions {}", self.work.admission(expired).hint()));
+        }
         say(&format!("work {} {}", self.work.status.label(), self.work.reason));
     }
 
@@ -1525,9 +1556,8 @@ impl Rt {
         self.work.stop_after();
         // A pending install can take the drive offline. Preserve its reboot
         // instruction even when store reports that the result could not be saved.
-        let recovery_pending = self.work.reason.starts_with("install recovery pending");
         if call.tool == Tool::Patch && status == Status::Incomplete {
-            self.work.invalidate("patch outcome uncertain; remount and inspect before retry".into());
+            self.work.invalidate(PATCH_RECOVERY.into());
             if ran.stopped == Some(Status::Cancelled) {
                 self.work.status = WorkStatus::Cancelled;
             }
@@ -1542,7 +1572,15 @@ impl Rt {
             self.set(WorkStatus::Incomplete, "cannot save invocation; nothing ran");
         }
         // A restart sees either Started or the result AND its stop state.
-        let stored = self.store(Some(ran.child_started));
+        let mut diagnostic = String::new();
+        let stored = !self.uncertain_store && match self.write_record(Some(ran.child_started)) {
+            Ok(()) => true,
+            Err(message) => {
+                diagnostic = format!("agent {message}\n");
+                false
+            }
+        };
+        let recovery_pending = self.recovery_pending();
         if !stored && !recovery_pending {
             if self.uncertain_store { self.recovery(); }
             else { self.set(WorkStatus::Incomplete, "result not saved; inspect workspace before retrying"); }
@@ -1593,14 +1631,32 @@ impl Rt {
                     partial = i != 0;
                     break 'output;
                 }
-                if tos::send(out, chunk) < 0 { break 'output; }
+                // An oversized test message exercises real send rejection
+                // without exhausting the shared channel byte budget.
+                #[cfg(agent_test_root)]
+                let chunk = if i == 1 && matches!(self.project.as_str(), "SendFail" | "FrameFail") {
+                    &[0; tos::CHUNK + 1][..]
+                } else { chunk };
+                if tos::send(out, chunk) < 0 {
+                    #[cfg(agent_test_root)]
+                    tos::debug(b"fixture rejected continuation");
+                    partial = i != 0;
+                    break 'output;
+                }
             }
         }
         // A full queue may outlive this process. Commit an observed stop
         // before waiting to frame the receipt, and keep sampling controls
         // if the queue filled on the last payload message.
         let mut can_save = stored && !recovery_pending;
-        let mut diagnostic = String::new();
+        #[cfg(agent_test_root)]
+        if self.project == "PatchWait" {
+            say("fixture pause receiver");
+            for _ in 0..16 { say("fixture filler"); }
+            if tos::wait_poll(&[out]) == 1 {
+                self.input.session_end = now().saturating_add(1);
+            }
+        }
         let mut receipt = String::new();
         if partial { receipt.push('\n'); }
         #[cfg(agent_test_root)]
@@ -1618,11 +1674,28 @@ impl Rt {
             self.settle_output(&mut can_save, &mut diagnostic);
             // Framing, fixed status and bounded store error fit one slot.
             receipt.push_str(&diagnostic);
-            tos::send(out, receipt.as_bytes());
+            let message = receipt.as_bytes();
+            #[cfg(agent_test_root)]
+            let message = if self.project == "FrameFail" { &[0; tos::CHUNK + 1][..] } else { message };
+            if tos::send(out, message) < 0 && partial {
+                #[cfg(agent_test_root)]
+                tos::debug(b"fixture rejected framed receipt");
+                // Rejection consumed no slot. End the partial line before
+                // any later control. If even that fails, abandon the stream.
+                if tos::send(out, b"\n") < 0 {
+                    tos::close(out);
+                    self.input.open = false;
+                    self.input.change = None;
+                    self.input.lines.clear();
+                    return true;
+                }
+            }
             break;
         }
         #[cfg(agent_test_root)]
-        if matches!(self.project.as_str(), "AfterResult" | "OpenOutput") { self.input.session_end = now(); }
+        if matches!(self.project.as_str(), "AfterResult" | "OpenOutput" | "SendFail" | "FrameFail") {
+            self.input.session_end = now();
+        }
         let mut late = String::new();
         self.settle_output(&mut can_save, &mut late);
         if !late.is_empty() { tos::stdout(late.as_bytes()); }
@@ -1632,6 +1705,10 @@ impl Rt {
     fn settle_output(&mut self, can_save: &mut bool, diagnostic: &mut String) {
         let revoked = self.input.revoked();
         self.input.release_expired(&mut self.model);
+        #[cfg(agent_test_root)]
+        if self.project == "PatchWait" && self.input.expired && self.model.is_err() && tos::wait_poll(&[tos::block().handles[0]]) == 1 {
+            tos::debug(b"fixture expired at patch receipt wait");
+        }
         if !*can_save { return; }
         let active = self.work.status == WorkStatus::Active;
         if !(active && (revoked || self.input.take_cancel())
@@ -1821,6 +1898,7 @@ impl Rt {
             // Approval already handed to Session is a transaction, not a
             // revocable question. Drain its receipt even when lock raced it.
             let revoked = self.input.revoked();
+            self.input.release_expired(&mut self.model);
             let settling = op == "install" && self.session && self.input.installing;
             let reply = if settling || (!revoked && now() < deadline) {
                 self.input.lines.iter().position(|l| l.starts_with(&prefix))
@@ -1871,7 +1949,12 @@ impl Rt {
     /// Exchanges and tools until the model waits for the user, claims completion, or a bound,
     /// a failure or a cancel stops the work.
     fn turns(&mut self, line: &str) {
-        let admission = self.work.admission(self.input.expired());
+        let expired = self.input.release_expired(&mut self.model);
+        if self.work.reason == PATCH_RECOVERY && matches!(line, "resume" | "retry" | "continue") {
+            self.publish();
+            return;
+        }
+        let admission = self.work.admission(expired);
         if !admission.accepts(line) {
             say(admission.hint());
             self.publish();
@@ -1942,11 +2025,11 @@ impl Rt {
             }
             self.work.exchanges += 1;
             let reply = exchange(cfg, tls_cfg, key, &self.work, &mut self.input, self.exchange_secs);
-            self.progress();
             if self.input.revoked() {
                 self.end_turn("authorization ended");
                 break;
             }
+            self.progress();
             // In the shutdown fixture the diagnostic redactor would erase the
             // entire error name. Never change the credential used on the wire.
             #[cfg(agent_test_root)]
@@ -2073,7 +2156,10 @@ fn runtime(project: &[u8]) -> u32 {
         };
         Ok((c, key, tls_config(via_bridge)?))
     });
-    let input = Input { h: tos::block().handles[1], open: true,
+    let slot = cfg.as_ref().ok().and_then(ModelCfg::slot);
+    #[cfg(agent_test_root)]
+    let slot = if project == "CutExpiry" { Some(Slot::OpenAi) } else { slot };
+    let input = Input { h: tos::block().handles[1], open: true, slot,
         session_end: now().saturating_add(session_secs), ..Input::default() };
     let mut rt = Rt {
         uncertain_store: false,
@@ -2110,7 +2196,12 @@ fn runtime(project: &[u8]) -> u32 {
                 // an interrupted tool, another process or the user): the record proves nothing
                 // about them until they are inspected, and nothing is run again.
                 let (changed, drift) = agent::drift(rt.work.snap, || rt.workspace(), profiles);
-                if let Some(c) = changed {
+                // Older records may have replaced this recovery stop with
+                // Limited. A new session renews time, never patch evidence.
+                if rt.work.records.last().is_some_and(|r| r.tool == Tool::Patch
+                    && r.status == Status::Incomplete && r.detail == PATCH_RECOVERY) {
+                    rt.work.invalidate(PATCH_RECOVERY.into());
+                } else if let Some(c) = changed {
                     say(&format!("resume {c} changed since the record was stored; inspect before trying again"));
                     rt.work.invalidate(format!("{c} changed since the record was stored"));
                 } else if rt.work.status == WorkStatus::Limited {
@@ -2155,12 +2246,17 @@ fn runtime(project: &[u8]) -> u32 {
             new_asked = false;
             if let Ok(c) = &cfg && c.host != bridge::NAME {
                 rt.model = Err(String::from("native credential locked"));
-                if let Change::Activate(slot, key) = change {
+                if matches!(change, Change::Expired) {
+                    say("native refused: session expired");
+                } else if matches!(change, Change::Refused) {
+                    say("native refused: check provider, DNS, HTTPS and clock");
+                } else if let Change::Activate(slot, key) = change {
                     if c.slot() == Some(slot) && !rt.input.expired() {
                         rt.model = tls_config(false).map(|tls| (c.clone(), key, tls));
+                    } else {
+                        drop(key);
                     }
-                    if rt.input.expired() {
-                        rt.model = Err(String::from("session expired; reopen the project"));
+                    if rt.input.release_expired(&mut rt.model) {
                         say("native refused: session expired");
                         continue;
                     }
@@ -2173,6 +2269,7 @@ fn runtime(project: &[u8]) -> u32 {
                     });
                 }
             } else {
+                drop(change);
                 say("native unavailable: check Agent.CFG");
             }
             continue;

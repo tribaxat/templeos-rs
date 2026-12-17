@@ -482,7 +482,7 @@ class ResponsesServer(model_server.Server):
                     return 'lost last-slot receipt'
                 events = responses_stream(text='Last slot resumed.')
             elif name in ('BeforeOutput', 'MidOutput', 'OpenOutput', 'StopOutput',
-                          'CutExpiry', 'CutCancel', 'StopRefuse', 'StopIo'):
+                          'CutExpiry', 'CutCancel', 'StopRefuse', 'StopIo', 'SendFail', 'FrameFail'):
                 events = responses_stream('read proof.txt 0 8192')
             elif name in ('FailedCancel', 'FailedLock'):
                 events = responses_stream('patch proof.txt new\nold\n@with\nwritten')
@@ -490,7 +490,8 @@ class ResponsesServer(model_server.Server):
                 events = responses_stream('patch proof.txt 0123456789abcdef\nold\n@with\nwritten')
             elif name == 'BatchIo':
                 events = responses_stream('patch proof.txt new also.txt new\n@with\nwritten\n@next\n@with\nsecond')
-            elif name in ('FeedLock', 'Receipt', 'Unknown', 'ReceiptCancel', 'SingleIo', 'RefuseResult', 'UncertainStore'):
+            elif name in ('FeedLock', 'Receipt', 'Unknown', 'ReceiptCancel', 'SingleIo', 'RefuseResult', 'UncertainStore',
+                          'PatchFence', 'PatchWait', 'CancelRefuse', 'CancelIo'):
                 events = responses_stream('patch proof.txt new\n@with\nwritten')
             elif name in ('Installed', 'Recovery', 'ClosedInstall'):
                 events = responses_stream('install')
@@ -557,6 +558,7 @@ def judge_responses(a15, log, lines, srv, reboot):
                 'RefuseResult', 'UncertainStore', 'KeepOutput', 'KeepOutput',
                 'NextCancel', 'BeforeOutput', 'MidOutput', 'OpenOutput', 'StopOutput',
                 'CutExpiry', 'CutCancel', 'StopRefuse', 'StopIo', 'LastSlot', 'LastSlot',
+                'PatchFence', 'PatchWait', 'CancelRefuse', 'CancelIo', 'SendFail', 'FrameFail',
                 'ClosedInstall', 'Installed', 'Recovery',
                 'Live', 'Recover', 'DropResult', 'CutRetry', 'Resumed']
     for name, result in [('OutputLock', 'agent work cancelled'), ('OutputExpiry', 'agent work limited'),
@@ -637,6 +639,39 @@ def judge_responses(a15, log, lines, srv, reboot):
                  f'agent work {reopened}', f'sup effects checked {name}')
         if any('private-result-marker' in l or l.startswith('agent exchange 2 ') for l in part):
             bad.append(f'{name}: payload or continuation after failed stop save')
+    for marker, count in [('fixture pending activation expired', 1),
+                          ('fixture cancel expired before publication', 2),
+                          ('fixture rejected continuation', 2), ('fixture rejected framed receipt', 1)]:
+        if log.count(marker) != count:
+            bad.append(f'wrong count for {marker}')
+    if 'fixture expired at patch receipt wait' not in log:
+        bad.append('patch receipt did not stall across expiry')
+    for name in ('PatchFence', 'PatchWait'):
+        part = parts.get(name, [])
+        reason = 'patch outcome uncertain; remount and inspect before retry'
+        a15.need(bad, part, 'agent result 1 incomplete', 'agent native expired',
+                 f'agent resume {name}: 1 invocations, 1 exchanges, 0 interrupted',
+                 f'sup effects checked {name}')
+        if (part.count(f'agent work incomplete {reason}') != 3
+                or not any(l.startswith('agent resume 1 patch ') and l.endswith(reason) for l in part)
+                or any(l.startswith(('agent request resume', 'agent exchange 2 ', 'agent work waiting session renewed'))
+                       or l.startswith('agent actions ') and 'resume' in l for l in part)):
+            bad.append(f'{name}: patch recovery lost or routine resume offered')
+    for name, reason, interrupted in [('CancelRefuse', 'result not saved', 1),
+                                      ('CancelIo', 'work record commit uncertain', 0)]:
+        part = parts.get(name, [])
+        a15.need(bad, part, 'agent fixture awaiting cancellation', 'agent result 1 success',
+                 f'agent work incomplete {reason}', f'sup effects checked {name}',
+                 f'agent resume {name}: 1 invocations, 1 exchanges, {interrupted} interrupted')
+        if name == 'CancelIo' and not any(l.startswith('agent resume 1 patch ') and ' success:' in l for l in part):
+            bad.append('ambiguous terminal write lost committed patch receipt')
+    for name in ('SendFail', 'FrameFail'):
+        part = parts.get(name, [])
+        a15.need(bad, part, 'sup partial result framed', 'agent actions quit and reopen to renew session',
+                 'agent work limited the session deadline passed', 'agent work waiting session renewed',
+                 'agent resume 1 read proof.txt 0 8192 success:', f'sup effects checked {name}')
+        if part.count('agent result 1 success') != int(name == 'SendFail'):
+            bad.append(f'{name}: unexpected control framing')
     last = parts.get('LastSlot', [])
     a15.need(bad, last, 'agent work cancelled authorization ended before exchange',
              'agent resume LastSlot: 1 invocations, 63 exchanges', 'agent resume 1 list success:',
