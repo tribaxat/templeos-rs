@@ -6,13 +6,13 @@
 #![no_main]
 extern crate alloc;
 
-#[path = "../../klib/src/display.rs"]
+#[path = "../../desktop/src/display.rs"]
 #[allow(dead_code)]
 mod display;
 #[path = "../../klib/src/font.rs"]
 #[allow(dead_code)]
 mod font;
-#[path = "../../klib/src/look.rs"]
+#[path = "../../desktop/src/look.rs"]
 #[allow(dead_code)]
 mod look;
 #[path = "../../klib/src/prefs.rs"]
@@ -23,7 +23,7 @@ mod procs;
 #[path = "../sdk/tos.rs"]
 #[allow(dead_code)]
 mod tos;
-#[path = "../../klib/src/ui.rs"]
+#[path = "../../desktop/src/ui.rs"]
 #[allow(dead_code)]
 mod ui;
 

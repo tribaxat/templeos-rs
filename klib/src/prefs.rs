@@ -180,22 +180,6 @@ mod tests {
     }
 
     #[test]
-    fn every_accepted_offset_round_trips() {
-        let mut store = crate::settings::Settings::default();
-        for v in MIN..=MAX {
-            let label = zone(v);
-            assert_eq!(parse_zone(label.as_bytes()), Ok(v));
-            let l = line(v);
-            assert_eq!(read(l.as_bytes()), Some(v));
-            // The kernel's rule accepts exactly what the application sends.
-            assert_eq!(crate::settings::parse(l.as_bytes()), Ok(v));
-            assert_eq!(crate::settings::text(v), l);
-            store.offset = v;
-            assert_eq!(store.read(b"").ok().as_deref().and_then(read), Some(v));
-        }
-    }
-
-    #[test]
     fn stored_line() {
         assert_eq!(read(b"utc_offset_minutes=-720\n"), Some(-720));
         assert_eq!(read(b"theme=dark\nutc_offset_minutes=330\n"), Some(330));

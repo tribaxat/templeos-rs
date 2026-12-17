@@ -16,19 +16,19 @@ use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::vec::Vec;
 #[cfg(not(test))]
-#[path = "../../klib/src/display.rs"]
+#[path = "../../desktop/src/display.rs"]
 mod display;
 #[cfg(not(test))]
 #[path = "../../klib/src/font.rs"]
 mod font;
 #[cfg(not(test))]
-#[path = "../../klib/src/look.rs"]
+#[path = "../../desktop/src/look.rs"]
 mod look;
 #[cfg(not(test))]
 #[path = "../sdk/tos.rs"]
 mod tos;
 #[cfg(not(test))]
-#[path = "../../klib/src/ui.rs"]
+#[path = "../../desktop/src/ui.rs"]
 mod ui;
 use procs::Entry;
 

@@ -1,7 +1,7 @@
 //! Everything taken from the firmware before `ExitBootServices`.
 //! It replaces the BIOS calls of `Kernel/KStart16.HC:80-151`.
 use crate::log;
-use klib::display::{self, Mode, Pick};
+use desktop::display::{self, Mode, Pick};
 use klib::update::{self, HANDOVER_LEN, Handover};
 use uefi::boot::{self, AllocateType, MemoryType};
 use uefi::mem::memory_map::{MemoryMap, MemoryMapOwned};
@@ -29,7 +29,7 @@ pub struct FrameBuffer {
 }
 
 /// The modern profile's screen (AD11): the GOP mode chosen and set before `ExitBootServices`
-/// by `klib::display::choose`, and a back buffer of the frame buffer's geometry.
+/// by `desktop::display::choose`, and a back buffer of the frame buffer's geometry.
 pub struct Display {
     pub fb: FrameBuffer,
     /// `stride * height` pixels in pages of their own that stay allocated.
@@ -42,7 +42,7 @@ pub struct Display {
     pub request: Result<Option<display::Request>, &'static str>,
     pub scale: usize,
     pub resolutions: [(u16, u16); MAX_MODES],
-    /// `\Fonts\Sans.TTF` and `\Fonts\Mono.TTF`, at most `klib::look::FONT_MAX` bytes each:
+    /// `\Fonts\Sans.TTF` and `\Fonts\Mono.TTF`, at most `desktop::look::FONT_MAX` bytes each:
     /// the desktop's faces (docs/AD12-Look.md), `Ok(None)` without the file.
     pub fonts: [Result<Option<&'static [u8]>, &'static str>; 2],
 }
@@ -362,7 +362,7 @@ fn modern_display(
         mem.as_ptr().write_bytes(0, bytes);
         core::slice::from_raw_parts_mut(mem.as_ptr().cast::<u32>(), bytes / 4)
     };
-    let font = |name| load(name, klib::look::FONT_MAX).map(|f| f.map(|b| &*b));
+    let font = |name| load(name, desktop::look::FONT_MAX).map(|f| f.map(|b| &*b));
     let mut resolutions = [(0, 0); MAX_MODES];
     for (dst, m) in resolutions
         .iter_mut()
@@ -573,8 +573,8 @@ pub fn collect_and_exit() -> Result<BootInfo, &'static str> {
             select: file(selector, update::KERNEL_MAX as usize),
             profile: load(uefi::cstr16!("EFI\\TOS\\PROFILE.TXT"), 64).map(|f| f.map(|b| &*b)),
             fonts: [
-                file(uefi::cstr16!("Fonts\\Sans.TTF"), klib::look::FONT_MAX),
-                file(uefi::cstr16!("Fonts\\Mono.TTF"), klib::look::FONT_MAX),
+                file(uefi::cstr16!("Fonts\\Sans.TTF"), desktop::look::FONT_MAX),
+                file(uefi::cstr16!("Fonts\\Mono.TTF"), desktop::look::FONT_MAX),
             ],
         }
     } else {

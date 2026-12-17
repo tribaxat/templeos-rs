@@ -23,23 +23,23 @@
 extern crate alloc;
 
 #[allow(dead_code)]
-#[path = "../../klib/src/display.rs"]
+#[path = "../../desktop/src/display.rs"]
 mod display;
 #[path = "../../klib/src/font.rs"]
 mod font;
 #[allow(dead_code)]
-#[path = "../../klib/src/look.rs"]
+#[path = "../../desktop/src/look.rs"]
 mod look;
 #[allow(dead_code)]
 #[path = "../../klib/src/model.rs"]
 mod model;
 #[allow(dead_code)]
-#[path = "../../klib/src/term.rs"]
+#[path = "../../desktop/src/term.rs"]
 mod term;
 #[path = "../sdk/tos.rs"]
 mod tos;
 #[allow(dead_code)]
-#[path = "../../klib/src/ui.rs"]
+#[path = "../../desktop/src/ui.rs"]
 mod ui;
 
 use alloc::format;

@@ -27,18 +27,18 @@ extern crate alloc;
 
 #[cfg(widgets)]
 #[allow(dead_code)]
-#[path = "../../../klib/src/display.rs"]
+#[path = "../../../desktop/src/display.rs"]
 mod display;
 #[cfg(widgets)]
 #[path = "../../../klib/src/font.rs"]
 mod font;
 #[cfg(widgets)]
 #[allow(dead_code)]
-#[path = "../../../klib/src/look.rs"]
+#[path = "../../../desktop/src/look.rs"]
 mod look;
 #[cfg(widgets)]
 #[allow(dead_code)]
-#[path = "../../../klib/src/ui.rs"]
+#[path = "../../../desktop/src/ui.rs"]
 mod ui;
 
 #[path = "../../sdk/tos.rs"]

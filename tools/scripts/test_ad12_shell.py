@@ -7,7 +7,7 @@ Usage: py -I tools/scripts/test_ad12_shell.py
 1. Makes target/ad12shell/disk.img and installs onto it with a compatibility boot (as
    test_ad7_services.py does): drive C on QEMU's NVMe disk.
 2. Builds tools/fixtures/ad12/shell_sup.rs (the session supervisor) and notes.rs (the application,
-   which includes klib/src/ui.rs and klib/src/font.rs beside the SDK) as static PIE ELF images (D15).
+   which includes desktop/src/ui.rs and klib/src/font.rs beside the SDK) as static PIE ELF images (D15).
 3. Boots the modern profile twice on that disk, at the firmware's 1280x800 (scale 1) and with
    Display.TXT asking for 1920x1080 (scale 2), TOS_QEMU_ARGS_BASE default "-accel whpx -cpu host",
    with no network device. Between boots a compatibility boot seeds C:/Modern/Settings.TXT
@@ -74,13 +74,13 @@ LAUNCHER_BG = b'\x23\x28\x34'   # klib::ui::BG
 
 
 def win_rs():
-    """The key list's rows and columns, read from klib/src/win.rs so the box cannot drift."""
-    with open(os.path.join(ROOT, 'klib/src/win.rs'), encoding='utf-8') as f:
+    """The key list's rows and columns, read from desktop/src/win.rs so the box cannot drift."""
+    with open(os.path.join(ROOT, 'desktop/src/win.rs'), encoding='utf-8') as f:
         src = f.read()
     table = re.search(r'pub const GLOBAL_KEYS[^=]*= &\[(.*?)\n\];', src, re.S)
     cols = [re.search(rf'^const {c}: usize = (\d+);', src, re.M) for c in ('KEY_COLS', 'LABEL_COLS')]
     if not table or not all(cols):
-        sys.exit('test_ad12_shell.py: GLOBAL_KEYS, KEY_COLS or LABEL_COLS not found in klib/src/win.rs')
+        sys.exit('test_ad12_shell.py: GLOBAL_KEYS, KEY_COLS or LABEL_COLS not found in desktop/src/win.rs')
     return table[1].count('\n    ('), int(cols[0][1]) + 1 + int(cols[1][1])
 
 
@@ -700,7 +700,7 @@ STEPS = [
 
 def build():
     os.makedirs(OUT, exist_ok=True)
-    look = ad6.look_args()   # the apps include klib/src/look.rs
+    look = ad6.look_args()   # the apps include desktop/src/look.rs
     for elf, src in BUILDS:
         cmd = [ad6.RUSTC, '--edition', '2024', '--target', 'x86_64-unknown-none', '-C', 'code-model=small',
                '-C', 'relocation-model=pie', '-C', 'panic=abort', '-C', 'link-arg=--entry=_start',

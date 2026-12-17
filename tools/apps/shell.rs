@@ -17,7 +17,7 @@ mod procs;
 #[path = "../../klib/src/shell/mod.rs"]
 mod shell;
 #[allow(dead_code)]
-#[path = "../../klib/src/shell_session.rs"]
+#[path = "../../desktop/src/shell_session.rs"]
 mod shell_session;
 #[path = "../sdk/tos.rs"]
 mod tos;

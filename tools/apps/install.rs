@@ -4,15 +4,15 @@
 #![allow(dead_code)]
 extern crate alloc;
 
-#[path = "../../klib/src/display.rs"]
+#[path = "../../desktop/src/display.rs"]
 mod display;
 #[path = "../../klib/src/font.rs"]
 mod font;
-#[path = "../../klib/src/look.rs"]
+#[path = "../../desktop/src/look.rs"]
 mod look;
 #[path = "../sdk/tos.rs"]
 mod tos;
-#[path = "../../klib/src/ui.rs"]
+#[path = "../../desktop/src/ui.rs"]
 mod ui;
 
 use alloc::{format, vec, vec::Vec};

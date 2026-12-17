@@ -94,7 +94,7 @@ STEPS = [
 
 def build():
     os.makedirs(OUT, exist_ok=True)
-    look = ad6.look_args()   # the apps include klib/src/look.rs
+    look = ad6.look_args()   # the apps include desktop/src/look.rs
     for elf, src in BUILDS:
         cmd = [ad6.RUSTC, '--edition', '2024', '--target', 'x86_64-unknown-none', '-C', 'code-model=small',
                '-C', 'relocation-model=pie', '-C', 'panic=abort', '-C', 'link-arg=--entry=_start',

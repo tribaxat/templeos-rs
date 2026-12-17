@@ -287,6 +287,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "desktop"
+version = "0.1.0"
+dependencies = [
+ "fontdue",
+ "klib",
+ "tiny-skia",
+]
+
+[[package]]
 name = "digest"
 version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -515,6 +524,7 @@ dependencies = [
 name = "kernel"
 version = "0.1.0"
 dependencies = [
+ "desktop",
  "holyc",
  "klib",
  "uefi",
@@ -525,9 +535,7 @@ dependencies = [
 name = "klib"
 version = "0.1.0"
 dependencies = [
- "fontdue",
  "sha2",
- "tiny-skia",
 ]
 
 [[package]]

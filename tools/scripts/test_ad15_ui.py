@@ -476,7 +476,7 @@ def widgets():
 
 def build(agent_root='agent_test_root', *, vault=False, confirmation=False):
     sizes = ad15.build_apps(agent_root)
-    look = ad6.look_args()   # the panel includes klib/src/look.rs
+    look = ad6.look_args()   # the panel includes desktop/src/look.rs
     look = [*look, *ad15.tls_args()]
     if vault:
         look += ['--cfg', 'vault_fixture']

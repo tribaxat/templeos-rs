@@ -548,7 +548,7 @@ pub fn update_io<T>(
 /// CPU0 holds the disk lock, with no outstanding controller references.
 /// The caller keeps that lock through the settings transaction.
 pub unsafe fn display_target(
-    admitted: Option<klib::display::DisplayDisk>,
+    admitted: Option<desktop::display::DisplayDisk>,
     drive_c: *mut CBlkDev,
 ) -> Result<(), Throw> {
     // SAFETY: the lock excludes mounting, detaching and concurrent I/O.
@@ -559,7 +559,7 @@ pub unsafe fn display_target(
         d.filter(|d| !d.offline && !bd.is_null() && bd != (&raw const SDK_BD).read())
             .map(|d| {
                 (
-                    klib::display::Namespace {
+                    desktop::display::Namespace {
                         controller: d.bdf,
                         nsid: DATA_NSID,
                     },
@@ -567,7 +567,7 @@ pub unsafe fn display_target(
                 )
             })
     };
-    let guid = klib::display::save_guid(admitted, mounted, drive_c).ok_or(Throw::Drv)?;
+    let guid = desktop::display::save_guid(admitted, mounted, drive_c).ok_or(Throw::Drv)?;
     update_io(&guid, None, |_| ()).map_err(|_| Throw::Drv)
 }
 

@@ -52,7 +52,7 @@ def product_apps(directory, flags, test_root, legacy=False):
     libs, search = {}, {}
     for crates, settings in [(['tls'], {'CARGO_PROFILE_RELEASE_OPT_LEVEL': 'z',
                                         'CARGO_TARGET_DIR': os.path.join(ROOT, 'target', 'session-tls')}),
-                             (['klib', 'wasirt'], {})]:
+                             (['klib', 'desktop', 'wasirt'], {})]:
         cmd = [run_kernel.cargo(), 'build', '--release', '--target', 'x86_64-unknown-none',
                '--message-format=json', *[a for c in crates for a in ('-p', c)]]
         output = subprocess.check_output(cmd, cwd=ROOT, env=dict(os.environ, **settings), text=True)
