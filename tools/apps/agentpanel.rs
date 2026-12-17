@@ -136,7 +136,8 @@ fn show_code(parent: u64, code: &[u8; 32]) -> Result<bool, i64> {
                 Ok(Some([EV_KEY, 10, 0, _])) if settled => break Ok(true),
                 Ok(Some([EV_KEY, 27, ..] | [EV_CLOSE, ..] | [EV_FOCUS, 0, ..])) => break Ok(false),
                 Ok(Some(_)) => settled = false,
-                Ok(None) => settled = wait_timeout(&[child], QUIET_MS) == 1,
+                // Only an event clears it; waking for one must not.
+                Ok(None) => settled |= wait_timeout(&[child], QUIET_MS) == 1,
                 Err(e) => break Err(e),
             }
         }
