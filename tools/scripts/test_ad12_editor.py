@@ -605,7 +605,7 @@ def draft_cases(base, app, display, size):
         name = f'{mode}-{fault}' if fault else mode
         with open(os.path.join(OUT, f'{size[0]}-{name}.log'), 'w', newline='\n') as f:
             f.write(log)
-        expected = f'journal: fault {fault} stops machine' if fault else 'proc 1: draft cases passed'
+        expected = f'journal: fault {fault} stops the machine' if fault else 'proc 1: draft cases passed'
         if (expected not in log or 'proc 1: ready drafts' not in log or 'drive read-only' in log
                 or 'panic' in log or mode == 'fragment' and 'drive C has no run of' not in log
                 or mode == 'replay' and not re.search(r'journal: partition 5 .*replayed [1-9]\d* blocks', log)
