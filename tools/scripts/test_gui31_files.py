@@ -23,13 +23,25 @@ from test_install import need
 OUT = images.dist.ROOT / 'target/gui31'
 SOURCE = b'fn main() {}\n'
 SAVED = b'//' + SOURCE
-TRASH = f'EveTrash/T{zlib.crc32(b"A/src/temp.rs"):08x}-A_ssrc_stemp.rs'
+STORE = 'EveTrash/GUI68'
+TOKEN = f'{zlib.crc32(b"A/src/temp.rs"):08x}'
+TRASH = f'{STORE}/T{TOKEN}'
+INDEX = f'{STORE}/R{TOKEN}'
+
+
+def keep_run(label):
+    run = Path(services.latest_run())
+    for name in ('run.json', 'source.diff'):
+        if (run / name).exists():
+            shutil.copyfile(run / name, OUT / f'{label}-{name}')
 
 
 def check_trash(disk, payload, source):
     with tempfile.TemporaryDirectory(dir=OUT) as tmp:
         app_export.extract(disk, tmp)
         root = Path(tmp) / 'Modern/Files'
+        assert (root / STORE / 'Format').read_bytes() == b'Eve Files Trash v1'
+        assert (root / INDEX).read_bytes() == b'A/src/temp.rs'
         for name, expected in [(TRASH, payload), ('A/src/temp.rs', source)]:
             path = root / name
             if expected is None:
@@ -137,6 +149,7 @@ def rollback():
         def boot(label, mode='', fault=None):
             log = services.boot('-accel whpx -cpu host -nic none', fault=fault, timeout=180,
                                 image=services.image(mode), boot_profile=b'modern\n', ready=('modern', 1))
+            keep_run(label)
             (OUT / f'{label}.log').write_text(log, encoding='utf-8', newline='\n')
             need(log, 'nvme: 1 of 6 partitions mounted')
             return log
@@ -218,6 +231,7 @@ def scenario(directory):
         def boot(stage, keys):
             log = run_kernel.run(timeout=180, esp=False, ready=('proc 1: ready session', 1),
                                  keys='\x01' + keys + '\x01\x02quit\n')
+            keep_run(f'{stage}{scale}')
             (OUT / f'{stage}{scale}.log').write_text(log, encoding='utf-8', newline='\n')
             need(log, 'select: starting slot A', f'scale {scale},', 'proc 1: launch Files',
                  'files list /A ')
@@ -251,9 +265,11 @@ def scenario(directory):
         purge = OUT / f'purge{scale}.ppm'
         for shot in (trash, purge):
             shot.unlink(missing_ok=True)
-        log = boot('trash', launch + key('down') + 'dt\x01' + key('backspace') + '\x01'
+        log = boot('trash', launch + 'nempty\nd\x01' + key('ret') + '\x01' + accept
+                   + key('down') + accept + 't\x01' + key('backspace') + '\x01'
                    + key('down') + key('ret') + '\x01' + key('down') + accept + 't' + capture(trash))
-        need(log, 'files list /EveTrash 0', f'files d A/src/temp.rs -> {TRASH} 0', 'files list /EveTrash 1')
+        need(log, 'files cancel A/empty', 'files d A/empty ->  0', 'files d A/src ->  -11',
+             f'files list /{STORE} 0', f'files d A/src/temp.rs -> {TRASH} 0', f'files list /{STORE} 1')
         check_trash(disk, SOURCE, None)
         log = boot('conflict', 'echo occupied > A/src/temp.rs\n\x01' + nested + 't\x01'
                    + key('ret') + '\x01d' + capture(purge) + key('ret'))
@@ -261,6 +277,13 @@ def scenario(directory):
         check_trash(disk, SOURCE, b'occupied\n')
         for shot in (trash, purge):
             assert ppm(shot)[:2] == size
+        fork = OUT / 'competitor.img'
+        shutil.copyfile(disk, fork)
+        os.environ['TOS_QEMU_ARGS'] = args.replace(base, fork.as_posix())
+        log = boot('purge', nested + 't\x01' + accept)
+        need(log, f'files d {TRASH} ->  0')
+        check_trash(fork, None, b'occupied\n')
+        os.environ['TOS_QEMU_ARGS'] = args.replace(base, disk.as_posix())
         log = boot('restore', nested + key('down') + 'rkept.rs\nt\x01' + key('ret'))
         need(log, f'files o {TRASH} -> A/src/temp.rs 0')
         check_trash(disk, None, SOURCE)
@@ -275,6 +298,50 @@ def scenario(directory):
             need(result, 'shell open Edit A/src/main.rs', 'proc 1: launch Edit A/src/main.rs',
                  'open /A/src/main.rs line 1 col 1', 'title /A/src/main.rs - Edit')
         check_disk(disk, True)
+        if scale == 1:
+            # Exercise a managed root as an ordinary selection and destination.
+            with tempfile.TemporaryDirectory(dir=OUT) as tmp:
+                app_export.extract(disk, tmp)
+                root = Path(tmp) / 'Modern/Files'
+                position = sorted(p.name for p in root.iterdir()).index('EveTrash')
+            log = boot('guards', launch + 'm/EveTrash/GUI68/intruder\n' + key('backspace')
+                       + key('down') * position + 'rdisplaced\nm/moved\n' + key('ret'))
+            assert log.count('files error -100') == 4, log[-1600:]
+            check_trash(disk, None, None)
+            check_disk(disk, True)
+
+            # Restore an exact 75-byte path with two maximum-length components.
+            folder, leaf = 'A' * 37, '_' * 37
+            long = folder + '/' + leaf
+            log = boot('long', f'mkdir {folder}\n\x01echo wide > {long}\n\x01' + launch
+                       + key('backspace') + key('down') + key('ret') + '\x01'
+                       + accept + 't\x01' + key('ret'))
+            need(log, f'files d {long} -> {STORE}/T', f' -> {long} 0')
+            with tempfile.TemporaryDirectory(dir=OUT) as tmp:
+                app_export.extract(disk, tmp)
+                assert (Path(tmp) / 'Modern/Files' / long).read_bytes() == b'wide\n'
+
+            # Bad metadata must never authorize a move or a permanent deletion.
+            log = boot('malformed', f'echo broken > {INDEX}\n\x01echo keep > {TRASH}\n\x01'
+                       + launch + 't\x01' + key('ret') + '\x01d')
+            assert log.count('files error -101') == 2, log[-1600:]
+            with tempfile.TemporaryDirectory(dir=OUT) as tmp:
+                app_export.extract(disk, tmp)
+                root = Path(tmp) / 'Modern/Files'
+                assert (root / TRASH).read_bytes() == b'keep\n'
+                assert not (root / 'A/src/temp.rs').exists()
+
+            shutil.copyfile(base, fork)
+            os.environ['TOS_QEMU_ARGS'] = args.replace(base, fork.as_posix())
+            log = boot('collision', 'mkdir A\n\x01echo original > A/item\n\x01mkdir EveTrash\n\x01'
+                       + 'echo private > EveTrash/notes\n\x01' + launch + 't\x01' + accept)
+            assert log.count('files error -100') == 2, log[-1600:]
+            with tempfile.TemporaryDirectory(dir=OUT) as tmp:
+                app_export.extract(fork, tmp)
+                root = Path(tmp) / 'Modern/Files'
+                assert (root / 'A/item').read_bytes() == b'original\n'
+                assert (root / 'EveTrash/notes').read_bytes() == b'private\n'
+                assert not (root / STORE).exists()
         print(f'ok {size}: Files, cancel, delete, registered open, save, reboot and retained bytes')
 
 
