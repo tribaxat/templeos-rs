@@ -120,8 +120,22 @@ class Watch(unittest.TestCase):
         self.assertEqual((moves[COORD]['actor'], moves[OWNER]['actor']), ('watchdog', 'coordinator'))
         self.assertIn(f'rollover.py plan "{OWNER}" implementer', moves[OWNER]['command'])
         self.assertEqual(self.watch()['events'], [])
-        self.t3.run(COORD, 2, 'c2', at='2026-12-17T11:58:00.000Z')  # the fresh claude session ran
+        self.t3.run(COORD, 2, 'c2', status='running', at='2026-12-17T11:58:00.000Z')
+        self.assertEqual(self.watch()['events'], [])  # started is not proven
+        self.t3.db.execute("UPDATE orchestration_v2_projection_runs SET status='failed' WHERE run_id='run:mcp:launch:coord:2'")
+        self.t3.db.commit()
+        self.assertEqual(self.watch()['events'], [])  # a failed fresh run keeps the schedule paused
+        self.t3.run(COORD, 3, 'c3', at='2026-12-17T11:59:00.000Z')  # the fresh claude session completed
         self.assertEqual(self.kinds(self.watch()), ['resume'])
+
+    def test_new_reset_time_keeps_the_schedule_paused(self):
+        self.quota_stop()
+        self.watch()
+        self.t3.run(COORD, 2, 'c2', status='failed', at='2026-12-17T11:55:00.000Z', instance='codex',
+                    limit='2026-12-24T09:00:00.000Z')
+        result = self.watch()
+        self.assertEqual(self.kinds(result), ['quota'])
+        self.assertIn('2026-12-24T09:00', result['events'][0]['key'])
 
     def test_owner_quota_alerts_while_the_coordinator_runs(self):
         self.t3.run(COORD, 1, 'c1', at='2026-12-17T11:55:00.000Z', instance='codex')

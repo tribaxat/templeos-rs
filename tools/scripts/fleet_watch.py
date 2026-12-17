@@ -211,8 +211,12 @@ def events(result, ledger, now, stall=STALL):
     for key, entry in old.items():
         if entry.get('kind') != 'quota' or key in current:
             continue
-        if me.get('class') == 'switch':
-            current[key] = entry  # the user switched; stay paused until the coordinator itself has moved
+        if me.get('class') == 'quota':
+            continue  # a new reset time replaced this key; the schedule stays paused under the new one
+        reset = parse_time(entry.get('resetAt'))
+        if me.get('runStatus') != 'completed' and (reset is None or reset > now):
+            # Before the reset only a completed coordinator run on the new set proves the switch worked.
+            current[key] = entry
             continue
         out.append({'kind': 'resume', 'key': f'resume:{key}', 'resumeSchedule': task,
                     'message': f"Fleet watchdog: the {entry.get('provider')} stop has cleared (reset, or the "
