@@ -92,7 +92,9 @@ fn drive(project: &str, steps: &[(&str, Act)]) {
         }
         // Count complete IPC messages before debug truncates long lines.
         match &m[..n as usize] {
-            b"agent fixture pause control\n" if project == "CloseOutput" => {
+            msg if project == "CloseOutput" && msg == b"agent fixture pause control\n"
+                || project == "CloseAfter" && msg == b"agent result 1 success\n" => {
+                if project == "CloseAfter" { debug(b"sup read successful receipt before close"); }
                 close(h[2]);
                 send(h[1], b"\n");
                 // Keep stdin open. A lost output channel alone must end Agent.
@@ -292,11 +294,11 @@ fn main() -> u32 {
                          "RefuseResult", "UncertainStore", "KeepOutput", "NextCancel", "BeforeOutput", "MidOutput",
                          "OpenOutput", "StopOutput", "CutExpiry", "CutCancel", "StopRefuse", "StopIo", "LastSlot",
                          "PatchFence", "PatchWait", "CancelRefuse", "CancelIo", "SendFail", "FrameFail",
-                         "LateRefuse", "CloseOutput"] {
+                         "LateRefuse", "CloseOutput", "CloseAfter", "EncodeExpiry"] {
                 let output = matches!(name, "BeforeOutput" | "MidOutput" | "OpenOutput" | "StopOutput"
                     | "CutExpiry" | "CutCancel" | "StopRefuse" | "StopIo" | "SendFail" | "FrameFail");
                 let queued = matches!(name, "ReceiptCancel" | "ConflictCancel" | "FailedCancel" | "NextCancel"
-                    | "LastSlot" | "CancelRefuse" | "CancelIo");
+                    | "LastSlot" | "CancelRefuse" | "CancelIo" | "EncodeExpiry");
                 let patch_recovery = matches!(name, "PatchFence" | "PatchWait");
                 if matches!(name, "ResultLock" | "ResultExpiry" | "KeepOutput") || output {
                     let prefix = if output { "p".repeat(CHUNK) } else { String::new() };
@@ -311,14 +313,14 @@ fn main() -> u32 {
                     task(name, name);
                 }
                 let Ok(work) = read_file(format!("{name}.WRK").as_bytes(), 1 << 20) else { return 6 };
-                if matches!(name, "CancelIo" | "ReceiptCancel") {
+                if matches!(name, "CancelIo" | "ReceiptCancel" | "EncodeExpiry") {
                     let has_diff = work.windows(b"--- proof.txt\n+++ proof.txt".len())
                         .any(|w| w == b"--- proof.txt\n+++ proof.txt");
                     if has_diff != (name == "ReceiptCancel") { return 12; }
                     debug(format!("sup {name} stored diff {has_diff}").as_bytes());
                 }
                 let present = read_file(format!("{name}/proof.txt").as_bytes(), CHUNK + 128).is_ok();
-                if present != (output || patch_recovery || matches!(name, "Receipt" | "Unknown" | "ResultLock" | "ResultExpiry" | "ReceiptCancel" | "SingleIo" | "BatchIo" | "RefuseResult" | "UncertainStore" | "KeepOutput" | "CancelRefuse" | "CancelIo"))
+                if present != (output || patch_recovery || matches!(name, "Receipt" | "Unknown" | "ResultLock" | "ResultExpiry" | "ReceiptCancel" | "SingleIo" | "BatchIo" | "RefuseResult" | "UncertainStore" | "KeepOutput" | "CancelRefuse" | "CancelIo" | "EncodeExpiry"))
                     || work.windows(b"private-result-marker".len()).any(|w| w == b"private-result-marker") != (output || name == "KeepOutput")
                     || work.windows(10).any(|w| w == b"stale-done") { return 7; }
                 if name == "EditLock" {
@@ -332,7 +334,7 @@ fn main() -> u32 {
                                   ("work ", Act::Send("quit"))]);
                 } else if name == "LastSlot" {
                     drive(name, &[("work ", Act::Send("resume")), ("work ", Act::Send("quit"))]);
-                } else if output || queued || matches!(name, "RefuseResult" | "UncertainStore" | "AfterResult" | "ResultExpiry" | "KeepOutput" | "LateRefuse" | "CloseOutput") {
+                } else if output || queued || matches!(name, "RefuseResult" | "UncertainStore" | "AfterResult" | "ResultExpiry" | "KeepOutput" | "LateRefuse" | "CloseOutput" | "CloseAfter") {
                     drive(name, &[("work ", Act::Send("quit"))]);
                 }
                 debug(format!("sup effects checked {name}").as_bytes());

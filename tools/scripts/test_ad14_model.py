@@ -491,7 +491,7 @@ class ResponsesServer(model_server.Server):
             elif name == 'BatchIo':
                 events = responses_stream('patch proof.txt new also.txt new\n@with\nwritten\n@next\n@with\nsecond')
             elif name in ('FeedLock', 'Receipt', 'Unknown', 'ReceiptCancel', 'SingleIo', 'RefuseResult', 'UncertainStore',
-                          'PatchFence', 'PatchWait', 'CancelRefuse', 'CancelIo'):
+                          'PatchFence', 'PatchWait', 'CancelRefuse', 'CancelIo', 'EncodeExpiry'):
                 events = responses_stream('patch proof.txt new\n@with\nwritten')
             elif name in ('Installed', 'Recovery', 'ClosedInstall'):
                 events = responses_stream('install')
@@ -559,7 +559,7 @@ def judge_responses(a15, log, lines, srv, reboot):
                 'NextCancel', 'BeforeOutput', 'MidOutput', 'OpenOutput', 'StopOutput',
                 'CutExpiry', 'CutCancel', 'StopRefuse', 'StopIo', 'LastSlot', 'LastSlot',
                 'PatchFence', 'PatchWait', 'CancelRefuse', 'CancelIo', 'SendFail', 'FrameFail',
-                'LateRefuse', 'CloseOutput',
+                'LateRefuse', 'CloseOutput', 'CloseAfter', 'EncodeExpiry',
                 'ClosedInstall', 'Installed', 'Recovery',
                 'Live', 'Recover', 'DropResult', 'CutRetry', 'Resumed']
     for name, result in [('OutputLock', 'agent work cancelled'), ('OutputExpiry', 'agent work limited'),
@@ -678,17 +678,29 @@ def judge_responses(a15, log, lines, srv, reboot):
             bad.append(f'{name}: patch recovery lost during idle, resume or retry')
     a15.need(bad, parts.get('ReceiptCancel', []), 'sup ReceiptCancel stored diff true')
     a15.need(bad, parts.get('CancelIo', []), 'sup CancelIo stored diff false')
+    encoded = parts.get('EncodeExpiry', [])
+    a15.need(bad, encoded, 'agent fixture awaiting cancellation', 'agent result 1 success',
+             'sup EncodeExpiry stored diff false', 'agent work limited the session deadline passed',
+             'agent resume EncodeExpiry: 1 invocations, 1 exchanges, 0 interrupted',
+             'agent work waiting session renewed', 'sup effects checked EncodeExpiry')
+    if ('fixture cancelled diff encoded before expiry' not in log
+            or not any(l.startswith('agent resume 1 patch ') and ' success:' in l for l in encoded)
+            or any(l.startswith(('agent | ', 'agent exchange 2 ')) for l in encoded)):
+        bad.append('expiry after cancellation encoding lost receipt or published stale output')
     late = parts.get('LateRefuse', [])
     a15.need(bad, late, 'agent result 1 success', 'agent state not saved: error',
              'agent work incomplete stop not saved', 'agent native refused: session expired',
              'agent resume 1 list success:', 'sup effects checked LateRefuse')
     if 'fixture expired both owners before stalled diagnostic' not in log:
         bad.append('late refusal retained credentials while reporting')
-    closed = parts.get('CloseOutput', [])
-    a15.need(bad, closed, 'sup output closure ended Agent', 'sup session CloseOutput exit 0',
-             'agent resume CloseOutput: 1 invocations, 1 exchanges', 'agent resume 1 list success:',
-             'sup effects checked CloseOutput')
-    if any(l.startswith('agent exchange 2 ') for l in late + closed):
+    for name in ('CloseOutput', 'CloseAfter'):
+        closed = parts.get(name, [])
+        a15.need(bad, closed, 'sup output closure ended Agent', f'sup session {name} exit 0',
+                 f'agent resume {name}: 1 invocations, 1 exchanges', 'agent resume 1 list success:',
+                 f'sup effects checked {name}')
+    a15.need(bad, parts.get('CloseAfter', []), 'sup read successful receipt before close',
+             'agent work cancelled authorization ended before exchange')
+    if any(l.startswith('agent exchange 2 ') for l in late + parts.get('CloseOutput', []) + parts.get('CloseAfter', [])):
         bad.append('unexpected continuation after late refusal or closed stream')
     for name in ('SendFail', 'FrameFail'):
         part = parts.get(name, [])

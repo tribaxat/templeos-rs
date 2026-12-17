@@ -1204,21 +1204,37 @@ impl Rt {
         }
         #[cfg(agent_test_root)]
         if terminal.is_some() && matches!(self.project.as_str(),
-            "ReceiptCancel" | "ConflictCancel" | "FailedCancel" | "CancelRefuse" | "CancelIo") {
+            "ReceiptCancel" | "ConflictCancel" | "FailedCancel" | "CancelRefuse" | "CancelIo" | "EncodeExpiry") {
             self.input.queue_cancel();
         }
-        // Check after the workspace scan and serialization. Nothing between
-        // this fence and the write waits for a panel or a tool.
+        let refuse = save_fails(&name);
         let provisional = self.provisional.take();
         let fenced = provisional.is_some() || terminal.is_some();
-        let revoked = fenced && self.input.revoked();
-        let expired = self.input.release_expired(&mut self.model);
-        let revoked = revoked || fenced && expired;
         // A plain cancel stops continuation without invalidating a completed
         // child's receipt. Leave duplicate cancels for the command loop.
-        let cancelled = !revoked && terminal.is_some() && self.work.status == WorkStatus::Active
-            && self.input.take_cancel();
-        if revoked || cancelled {
+        if terminal.is_some() && self.work.status == WorkStatus::Active
+            && !self.input.revoked() && self.input.take_cancel() {
+            #[cfg(agent_test_root)]
+            if matches!(self.project.as_str(), "CancelRefuse" | "CancelIo") { self.input.session_end = now(); }
+            self.end_turn("cancelled after tool completion");
+            #[cfg(agent_test_root)]
+            if self.input.expired && self.model.is_err() {
+                tos::debug(b"fixture cancel expired before publication");
+            }
+            candidate = self.work.clone();
+            encoded = candidate.save();
+            #[cfg(agent_test_root)]
+            if self.project == "EncodeExpiry" && encoded.as_ref().is_some_and(|bytes|
+                bytes.windows(b"--- proof.txt".len()).any(|w| w == b"--- proof.txt")) {
+                tos::debug(b"fixture cancelled diff encoded before expiry");
+                self.input.session_end = now();
+            }
+        }
+        // Every candidate with new payload, including a re-encoded cancel,
+        // passes the same final check. Only a stripped record is rebuilt here.
+        let revoked = fenced && self.input.revoked();
+        let expired = self.input.release_expired(&mut self.model);
+        if fenced && (revoked || expired) {
             if let Some((msgs, records)) = provisional {
                 self.work.msgs.truncate(msgs);
                 self.work.records.truncate(records);
@@ -1226,18 +1242,7 @@ impl Rt {
                 if stale { self.work.invalidate(self.drift.clone()); }
                 self.end_turn("authorization ended");
             } else if let Some(started) = terminal {
-                #[cfg(agent_test_root)]
-                if cancelled && matches!(self.project.as_str(), "CancelRefuse" | "CancelIo") {
-                    self.input.session_end = now();
-                }
-                // A plain cancel preserves authorized output only if the
-                // final stop decision still has a live session.
-                if cancelled { self.end_turn("cancelled after tool completion"); }
-                if revoked || self.input.expired { self.revoke_result(started); }
-                #[cfg(agent_test_root)]
-                if cancelled && self.input.expired && self.model.is_err() {
-                    tos::debug(b"fixture cancel expired before publication");
-                }
+                self.revoke_result(started);
             }
             candidate = self.work.clone();
             encoded = candidate.save();
@@ -1254,7 +1259,7 @@ impl Rt {
                     || self.project == "StopRefuse" && self.work.status == WorkStatus::Limited {
                     &[file, file][..]
                 } else { &set[..] };
-                let r = if save_fails(&name) { tos::E_LIMIT } else { tos::files_write(&set) };
+                let r = if refuse { tos::E_LIMIT } else { tos::files_write(&set) };
                 #[cfg(agent_test_root)]
                 if self.project == "LateRefuse" && r < 0 && self.model.is_ok()
                     && matches!(self.input.change, Some(Change::Activate(..))) {
@@ -1773,6 +1778,12 @@ impl Rt {
         }
         let mut late = String::new();
         #[cfg(agent_test_root)]
+        if self.project == "CloseAfter" {
+            // The receiver closes stdout after reading the receipt, then
+            // acknowledges on still-open stdin before the next announcement.
+            tos::wait_timeout(&[self.input.h], 5000);
+        }
+        #[cfg(agent_test_root)]
         if self.project == "LateRefuse" && tos::wait_poll(&[out]) == 1 {
             tos::debug(b"fixture receipt filled final slot");
             tos::wait_timeout(&[self.input.h], 5000);
@@ -2083,18 +2094,19 @@ impl Rt {
                 self.set(WorkStatus::Limited, "the exchange bound is used up; type new twice to start a new task on this workspace");
                 break;
             }
-            let (cfg, key, tls_cfg) = match &self.model {
-                Ok(m) => m,
+            let cfg = match &self.model {
+                Ok((cfg, _, _)) => cfg,
                 Err(e) => {
                     let e = format!("model unavailable: {e}");
                     self.set(WorkStatus::Incomplete, &e);
                     break;
                 }
             };
-            say(&format!(
+            let announcement = format!(
                 "exchange {} inference remote model {} at {}:{}",
                 self.work.exchanges + 1, cfg.name, cfg.host, cfg.port
-            ));
+            );
+            self.input.report(&mut self.model, &announcement);
             #[cfg(agent_test_root)]
             if self.project == "LastSlot" && line != "resume" && self.work.exchanges == agent::EXCHANGES_MAX - 1 {
                 self.input.queue_cancel();
@@ -2103,6 +2115,7 @@ impl Rt {
                 self.end_turn("authorization ended before exchange");
                 break;
             }
+            let Ok((cfg, key, tls_cfg)) = &self.model else { break };
             self.work.exchanges += 1;
             let reply = exchange(cfg, tls_cfg, key, &self.work, &mut self.input, self.exchange_secs);
             if self.input.revoked() {
