@@ -103,7 +103,7 @@ After confirmation Edit verifies the store again and checks the saved path again
 
 ## Source locations
 
-`klib::edit::location` reads the location at the start of a line, after leading blanks and an optional `--> `:
+`desktop::edit::location` reads the location at the start of a line, after leading blanks and an optional `--> `:
 
 | Producer | Form | Example |
 |---|---|---|
@@ -156,7 +156,7 @@ The supervisor adds a directory with 129 files. The test cancels an active scan 
 
 ## Limitations
 
-- Files are at most 64 KiB (`TEXT_MAX`), below the file service's 4 MiB; a larger file is refused, never cut. That bound keeps a file within 65,537 lines, which the five-digit line-number gutter shows; `klib::edit` itself does not bound the line count.
+- Files are at most 64 KiB (`TEXT_MAX`), below the file service's 4 MiB; a larger file is refused, never cut. That bound keeps a file within 65,537 lines, which the five-digit line-number gutter shows; `desktop::edit` itself does not bound the line count.
 - Text is bytes: a byte shows as its 8x8 glyph, a tab as one cell, and columns count bytes, in the status line and in a location alike; rustc counts characters, so a location's column past a multi-byte character lands earlier on the line. The cursor never rests inside a UTF-8 sequence: moves, Backspace and columns step over a character whole, and a stray continuation byte joins the character before it. Typing and pasting keep printable ASCII, tab, line feed and bytes from 0x80; other control bytes are dropped, carriage returns included.
 - Up on the first line and Down on the last keep the cursor on that line. A failed allocation ends the application (the SDK's allocator returns null, which Rust's `alloc` treats as fatal), as for `ui::TextField`; the file on the disk is unchanged until a save completes.
 - Find is case-sensitive and searches forward only. Patterns are literal bytes. The editor has no removal or renaming.

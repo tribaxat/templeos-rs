@@ -1,6 +1,6 @@
 # AD12: anti-aliased text and the look of the modern desktop
 
-Status: issue #295 (`AD12-look`). Implemented and tested: anti-aliased text in two faces and rounded, shaded shapes in the window service, the panel, the launcher, the shared widgets `klib::ui`, the terminal and the editor of the modern profile, with a fallback to the 8x8 font. The dependency decision is D18 and the design decision is I83, both in section 10 of [RustPort-Plan.md](RustPort-Plan.md). The window service is described in [AD11-Windows.md](AD11-Windows.md) and the shell in [AD12-Shell.md](AD12-Shell.md); their rules all still hold. The compatibility profile's 640x480, 16-colour display does not use any of this (decision 4).
+Status: issue #295 (`AD12-look`). Implemented and tested: anti-aliased text in two faces and rounded, shaded shapes in the window service, the panel, the launcher, the shared widgets `desktop::ui`, the terminal and the editor of the modern profile, with a fallback to the 8x8 font. The dependency decision is D18 and the design decision is I83, both in section 10 of [RustPort-Plan.md](RustPort-Plan.md). The window service is described in [AD11-Windows.md](AD11-Windows.md) and the shell in [AD12-Shell.md](AD12-Shell.md); their rules all still hold. The compatibility profile's 640x480, 16-colour display does not use any of this (decision 4).
 
 ## Fonts
 
@@ -13,11 +13,11 @@ Both are cut to printable ASCII (U+0020 to U+007E) without hinting by `py -I too
 
 The NVMe installer copies both files, when the boot volume it runs from has them, to `\Fonts\` of the installed disk's ESP, together with the kernel and the RAM disk image (I89, [P7-Install.md](P7-Install.md)), so a modern boot from an installed disk draws with them. `test_install.py` boots such a disk in the modern profile and checks that both faces log "loaded".
 
-The kernel reads `\Fonts\Sans.TTF` and `\Fonts\Mono.TTF` of the boot volume in the modern profile, before `ExitBootServices`, at most 1 MiB each (`klib::look::FONT_MAX`), as it reads `Display.TXT`. `run_kernel.py` puts the repository's fonts there for every boot that sets a profile (`boot_fonts` replaces them). Applications embed the same two files with `include_bytes!`, so they draw with them whatever the boot volume holds.
+The kernel reads `\Fonts\Sans.TTF` and `\Fonts\Mono.TTF` of the boot volume in the modern profile, before `ExitBootServices`, at most 1 MiB each (`desktop::look::FONT_MAX`), as it reads `Display.TXT`. `run_kernel.py` puts the repository's fonts there for every boot that sets a profile (`boot_fonts` replaces them). Applications embed the same two files with `include_bytes!`, so they draw with them whatever the boot volume holds.
 
 ## Text
 
-`klib::look` draws with `fontdue` (D18) at 13 logical pixels, in lines of 16 (`LINE`) with the baseline 12 below the line's top. A logical pixel is `k` by `k` screen pixels, so the window service draws its frames, titles and shell at the screen's resolution: at scale 2 the faces are rasterized at 26 pixels, not doubled. Window contents stay logical pixels of the application, which composition doubles at scale 2 (AD11-Windows).
+`desktop::look` draws with `fontdue` (D18) at 13 logical pixels, in lines of 16 (`LINE`) with the baseline 12 below the line's top. A logical pixel is `k` by `k` screen pixels, so the window service draws its frames, titles and shell at the screen's resolution: at scale 2 the faces are rasterized at 26 pixels, not doubled. Window contents stay logical pixels of the application, which composition doubles at scale 2 (AD11-Windows).
 
 - The proportional face advances by each glyph's width without kerning. A label is cut where the next glyph would pass its width.
 - The monospace face is laid out in cells of 8 logical pixels (`CELL`), each glyph centred in its cell, so every column computation of the text field, the terminal and the editor (pointer to column, selection bands, the cursor) is that of the 8x8 font before.
@@ -50,7 +50,7 @@ The boot volume is trusted like the kernel image on it: whoever can replace the 
 | Pointer | A black-edged white arrow in a square of 16 logical pixels |
 | Panel | 28 logical pixels high in `0x161A22` with a 1-pixel top edge; `Apps`, the task buttons and `Agent` are rounded widgets 20 pixels high; the focused window's task has a 2-pixel accent bar under it; the notice is dim text right-aligned before `Agent` |
 | Launcher and agent area | Boxes above the panel with the widgets' outline; the launcher's title `Applications` is dim, its rows 16 pixels high |
-| Widgets (`klib::ui`) | Background `0x232834`, text `0xE8EAEE`, disabled text `0x7C8494`, fields `0x151920`, selection `0x2C5A9E` (`0x3A4250` without the focus). Corners rounded to 4 pixels with a `Look`. The focus indicator is a 2-pixel accent outline (`0x5B9BFF`), against a 1-pixel `0x3E4553` outline without the focus, so it differs in shape as well as colour |
+| Widgets (`desktop::ui`) | Background `0x232834`, text `0xE8EAEE`, disabled text `0x7C8494`, fields `0x151920`, selection `0x2C5A9E` (`0x3A4250` without the focus). Corners rounded to 4 pixels with a `Look`. The focus indicator is a 2-pixel accent outline (`0x5B9BFF`), against a 1-pixel `0x3E4553` outline without the focus, so it differs in shape as well as colour |
 | Terminal, editor | Windows of 640 by 400 logical pixels; the scrollback, the text area and the fields use the monospace face in rows of 16 |
 
 Rounded corners: `tiny-skia` (D18) fills a circle of the radius into a mask, and the top-left quarter of it gives each corner's coverage; straight runs are plain fills. A canvas without a `Look` (the host tests of the widgets) draws square corners and the 8x8 font. A radius is cut to half the shorter side; in the kernel, after the cache is frozen, such a cut radius was not warmed, so a widget narrower or lower than twice its radius (8 pixels) gets square corners.
@@ -59,7 +59,7 @@ Redraws stay damage-based: a window's damage includes its shadow, the pointer's 
 
 ## Themes (GUI33)
 
-The colours above are the dark theme with the blue accent, the default. `klib::ui::Palette` holds every colour of the widgets and of `klib::win`'s frames, title bars, desk gradient, panel and lit buttons. `ui::palette(theme, accent)` builds it, and `ui::pal()` returns the palette of the calling process's current theme. Every widget and the window service draw through `pal()`. The constants `ui::BG` to `ui::EDGE` and `ui::DARK` remain the dark palette for tests and fixtures.
+The colours above are the dark theme with the blue accent, the default. `desktop::ui::Palette` holds every colour of the widgets and of `desktop::win`'s frames, title bars, desk gradient, panel and lit buttons. `ui::palette(theme, accent)` builds it, and `ui::pal()` returns the palette of the calling process's current theme. Every widget and the window service draw through `pal()`. The constants `ui::BG` to `ui::EDGE` and `ui::DARK` remain the dark palette for tests and fixtures.
 
 | Theme | Store value | Look |
 |---|---|---|

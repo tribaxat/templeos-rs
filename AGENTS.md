@@ -15,7 +15,7 @@ Imports: [holyc](holyc/CLAUDE.md), [klib](klib/CLAUDE.md), [probes](tools/script
 ## Layout
 - Never modify `TempleOS_v5-03.ISO`. `extracted/TempleOS/` is read-only. See [extraction](README.md).
 - Leave the unrelated third-party clone `tools/ree/` untouched.
-- `tls/` and `wasirt/` are never dependencies of `kernel`.
+- `tls/` and `wasirt/` are never dependencies of `kernel`. `desktop/` holds the modern desktop modules and is never a dependency of `holyc` or `klib` (D36).
 - Keep the base OS in one workspace. Build new external apps from the exported SDK. Keep the pinned AD17 compiler volume separate.
 - `kernel` and `select` build only with `-p <crate> --target x86_64-unknown-uefi`; they are not default workspace members.
 - Never edit or redirect onto `klib/src/hc.rs` or `kernel/src/exports.rs`. Use only `sh tools/scripts/gen.sh`.
