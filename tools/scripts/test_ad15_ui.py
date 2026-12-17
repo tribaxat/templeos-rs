@@ -871,7 +871,7 @@ def vault():
     replace = lock + 't' + key('ctrl-l') + '\n' + key('ctrl-l') + '\n\x01y'
     second = lock + 'u' + key('ctrl-l') + '\n'
     # Production 's' needs the fixed panel's protected modal, which this launch lacks.
-    blocked = lock + 's' + sample + '\n' + wait('panel vault Save unavailable') + key('esc')
+    blocked = lock + 's' + wait('panel vault Save unavailable') + key('esc')
     mismatch = lock + 't' + key('ctrl-l') + '\n' + sample + '\n' + wait('panel vault Code does not match') + key('esc')
     check('first', start + blocked + lock + '\n' + sample + '\x01' + shot('native-masked') + '\n' + ready +
           lock + key('esc') + '\x01' + shot('native-locked') + close)
@@ -954,12 +954,12 @@ def capture():
         protected = log.split('proc 1: capture protected', 1)[1].split('proc 1: capture cleared', 1)[0]
         if 'screenshot ' in protected or 'screenshot failed' in log or 'panic' in log:
             raise SystemExit('capture during protected interval or failed save')
-        # Focus returns to the panel when its Save modal closes, before Confirm.
-        cleared, hand_off = log.split('proc 1: capture cleared', 1)
-        panel = re.findall(r'^win focus (\d+)', cleared, re.M)[-1]
-        hand_off = hand_off.split('proc 1: capture protected', 1)[1].split('proc 1: capture confirmed', 1)[0]
-        if re.findall(r'^win focus (\d+)', hand_off, re.M)[-1:] != [panel]:
-            raise SystemExit('focus did not return to the panel before Confirm')
+        # The Save modal takes focus and gives it back to the panel. Kernel lines trail the
+        # relayed ones, so the guest's own check (Confirm only while active) orders them.
+        # Expected tail: panel, display modal, panel, Save modal, panel.
+        focus = re.findall(r'^win focus (\d+)', log.split('proc 1: capture saved', 1)[0], re.M)
+        if len(focus) < 3 or focus[-1] != focus[-3] or focus[-2] == focus[-1]:
+            raise SystemExit('Save modal focus did not return to the panel')
         data = Path(OUT, f'capture-{scale}-files')
         ad15.shutil.rmtree(data, ignore_errors=True)
         subprocess.run(ad7.CHECK + ['check', DISK, *installed, str(data)], check=True, stdout=subprocess.DEVNULL)

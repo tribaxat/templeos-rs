@@ -228,9 +228,12 @@ pub fn type_sample(v: &mut Vault, to: u64, replacement: bool) {
         Stage::Unlock | Stage::Confirm => {
             let mut bytes = [0; 32];
             code(&mut bytes, replacement);
-            for b in bytes {
+            // The replacement code is typed as displayed copies may be: grouped and uppercase.
+            let digits: &[u8; 16] = if replacement { b"0123456789ABCDEF" } else { b"0123456789abcdef" };
+            for (i, b) in bytes.into_iter().enumerate() {
+                if replacement && i % 2 == 0 { v.key(to, 32); }
                 for n in [b >> 4, b & 15] {
-                    v.key(to, u32::from(b"0123456789abcdef"[n as usize]));
+                    v.key(to, u32::from(digits[n as usize]));
                 }
             }
             super::model::wipe(&mut bytes);

@@ -78,16 +78,24 @@ fn product() -> bool {
 // A successful WS_MODAL alone also works on old kernels. Only the fixed
 // loader supplies this exact area. Run.TXT splits spaces, an app_spawn
 // path cannot contain ':', and app_launch must append at least a cwd NUL.
-fn credential_window(parent: u64) -> Result<u64, i64> {
+fn attested() -> bool {
     let b = block();
     let marker = b"capture: modal-v1";
     let len = (b"session".len() + marker.len() + 2) as u32;
-    if !product() || b.argc != 2 || b.args_len != len || b.size != 56 + len
-        || args().nth(1) != Some(marker.as_slice()) {
+    product() && b.argc == 2 && b.args_len == len && b.size == 56 + len
+        && args().nth(1) == Some(marker.as_slice())
+}
+
+fn credential_window(parent: u64) -> Result<u64, i64> {
+    if !attested() {
         return Err(E_RIGHTS);
     }
     window_child(parent, WS_MODAL, [12, 12, 416, 96])
 }
+
+/// Enter dismisses the code only after this long without any event, so a held or
+/// repeated Enter cannot close it unseen.
+const QUIET_MS: u64 = 500;
 
 /// Shows a new unlock code only in the kernel-protected modal (AD11 GUI13) until Enter
 /// (`Ok(true)`), Esc, a close or focus loss (`Ok(false)`). Every return after the modal
@@ -122,12 +130,13 @@ fn show_code(parent: u64, code: &[u8; 32]) -> Result<bool, i64> {
     } else {
         #[cfg(capture_fixture)]
         stdout(b"protected");
+        let mut settled = false;
         loop {
             match window_event(child) {
-                Ok(Some([EV_KEY, 10, 0, _])) => break Ok(true),
+                Ok(Some([EV_KEY, 10, 0, _])) if settled => break Ok(true),
                 Ok(Some([EV_KEY, 27, ..] | [EV_CLOSE, ..] | [EV_FOCUS, 0, ..])) => break Ok(false),
-                Ok(Some(_)) => {}
-                Ok(None) => { wait_any(&[child]); }
+                Ok(Some(_)) => settled = false,
+                Ok(None) => settled = wait_timeout(&[child], QUIET_MS) == 1,
                 Err(e) => break Err(e),
             }
         }
@@ -307,6 +316,8 @@ impl Vault {
                 self.withheld = true;
                 self.stage = Save;
             }
+            // Only the fixed launch can show a code; say so before the key is typed.
+            (Choose, 115) if !attested() => self.finish(b"Save unavailable. Eve cannot protect the code from capture."),
             (Choose, 115) => self.stage = Save,
             (Choose, 117) => self.stage = Unlock,
             (Choose, 102) => self.stage = Forget,
@@ -320,26 +331,32 @@ impl Vault {
                 }
                 model::wipe(&mut buf);
             }
-            (Session | Save | Unlock, 8 | 32..=126) => {
-                let cap = if self.stage == Unlock { 64 } else { model::KEY_MAX };
-                if !entry(&mut self.packet[2..2 + cap], &mut self.len, k) {
-                    self.finish(b"Entry too long. Locked.");
+            (Session | Save | Unlock | Confirm, 8 | 32..=126) => {
+                let k = match self.stage {
+                    Unlock | Confirm if k != 8 => match credentials::code_key(k as u8) {
+                        Some(b) => u32::from(b),
+                        None => return,
+                    },
+                    _ => k,
+                };
+                let fits = match self.stage {
+                    Confirm => entry(&mut self.typed, &mut self.typed_len, k),
+                    Unlock => entry(&mut self.packet[2..66], &mut self.len, k),
+                    _ => entry(&mut self.packet[2..], &mut self.len, k),
+                };
+                if !fits {
+                    self.finish(if self.stage == Confirm { b"Entry too long. Nothing saved." }
+                                else { b"Entry too long. Locked." });
                 }
             }
-            (Confirm, 8 | 32..=126) => {
-                if !entry(&mut self.typed, &mut self.typed_len, k) {
-                    self.finish(b"Entry too long. Nothing saved.");
-                }
-            }
-            (Confirm, 10) => {
+            // A repeated Enter after the display closes is not an attempt.
+            (Confirm, 10) if self.typed_len > 0 => {
                 let mut typed = [0; 32];
-                let ok = credentials::decode(&self.typed[..self.typed_len], &mut typed);
-                // Constant time over the 32 bytes.
-                let diff = typed.iter().zip(&self.code).fold(0, |d, (a, b)| d | (a ^ b));
+                let ok = credentials::matches(&self.typed[..self.typed_len], &self.code, &mut typed);
                 model::wipe(&mut typed);
                 model::wipe(&mut self.typed);
                 self.typed_len = 0;
-                if ok && core::hint::black_box(diff) == 0 {
+                if ok {
                     self.stage = Record;
                 } else {
                     self.finish(b"Code does not match. Nothing saved.");
@@ -394,8 +411,8 @@ impl Vault {
             Session => b"Session API key. Enter to use until locked or closed.",
             Save => b"New API key. Enter to show a new external unlock code.",
             Show => b"Unlock code shown in a protected window.",
-            Confirm => b"Type the 64 digits of the new code to prove you have it.",
-            Unlock => b"Enter the 64 lowercase hex digits of your unlock code.",
+            Confirm => b"Type the new code's 64 hex digits. Spaces and case are ignored.",
+            Unlock => b"Enter your 64-digit unlock code. Spaces and case are ignored.",
             Record => b"Code confirmed. It unlocks only this new slot.",
             Forget => b"y Forget saved slot? Old disk copies may still exist.",
             Result(msg) => msg,
