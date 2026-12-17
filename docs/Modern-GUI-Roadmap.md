@@ -159,7 +159,7 @@ The [interaction guide](Desktop-Experience.md) defines shared behaviour and acce
 
 Follow the [delivery sequence](Desktop-Experience.md#delivery-and-acceptance) for the new work. D27 and D29 retain precedence.
 
-Milestone A needs no decision but 4 and has no dependency outside `klib::win`. GUI1, GUI2, GUI8, GUI9, GUI11 and GUI12 can start at once; at most two run together, since all of them edit `klib/src/win.rs`. Milestone B starts with GUI13, which GUI14, GUI15 and GUI20 wait for. Milestone C starts with the two contract rows, GUI26 and GUI28. Milestone D rows are independent of each other.
+Milestone A needs no decision but 4 and has no dependency outside `klib::win`. GUI1, GUI2, GUI8, GUI9, GUI11 and GUI12 can start at once; at most two run together, since all of them edit `klib::win`. Its desk code is split by area into `klib/src/win/` (`panel.rs`, `shell.rs`, `life.rs`, `input.rs`, `pointer.rs`, `compose.rs`, D36), so rows that touch different areas overlap only in `klib/src/win.rs` and the tests. Milestone B starts with GUI13, which GUI14, GUI15 and GUI20 wait for. Milestone C starts with the two contract rows, GUI26 and GUI28. Milestone D rows are independent of each other.
 
 The user set this order for the terminal and its surroundings on 2026-12-12 (D27): GUI48 first, then GUI30, so that the current directory has depth before the file manager is built, then GUI49, GUI50 and the terminal half of GUI35 (colour escape sequences), ahead of the other open rows of their milestones. GUI51 and GUI52 follow the themes (GUI28, GUI33).
 
