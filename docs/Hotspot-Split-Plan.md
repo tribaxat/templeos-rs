@@ -1,6 +1,6 @@
 # Splitting the two collision hotspots
 
-Status: HS1 merged (#725, format fix #726); HS2 implemented on branch `hs2-proc-split`; HS3 deferred. Baseline `13732e3f` on `origin/main`, 2026-12-17. Decisions are recorded as D36 in section 10 of [RustPort-Plan.md](RustPort-Plan.md).
+Status: HS1 merged (#725, format fix #726); HS2 implemented on branch `hs2-proc-split`; HS3 planned, waiting for the user's review. Baseline `13732e3f` on `origin/main`, 2026-12-17. Decisions are recorded as D36 in section 10 of [RustPort-Plan.md](RustPort-Plan.md).
 
 ## Goal and scope
 
@@ -32,11 +32,19 @@ Not verified:
 Decided on 2026-12-17:
 
 1. Scope: both hotspots, `win.rs` first, as two pull requests in sequence.
-2. The `klib` crate split (HS3) is deferred. It is decided after the ten measurements of item 21 of the [coordination policy](Coordination-Policy.md): if blocked minutes come mostly from file overlap, HS3 is planned; if they come mostly from gate runtime, it is dropped.
+2. The `klib` crate split (HS3) was first deferred until the ten measurements of item 21 of the [coordination policy](Coordination-Policy.md). Later on 2026-12-17 the user chose to do it after HS2 without waiting for them.
 3. This plan is kept as a file in `docs/`.
 
 4. HS1 is one pull request, so open branches rebase across `win.rs` once.
 5. Each split lands in a quiet window: the coordinator dispatches no other work on the file until the split merges, because a branch that edits moved code gets a conflict Git cannot resolve by rename detection.
+6. HS3 moves the desktop modules out of `klib` into a new crate, rather than moving a small core out for `holyc`.
+7. HS3 steps are reviewed by the user before implementation.
+
+Open:
+
+8. The new crate's name?
+   - a. `desktop`. **Recommended:** says what it holds and clashes with no crate, module or HolyC name in the tree.
+   - b. `deskkit`. Avoids any reading as the kernel's `api/desk.rs`, at the cost of a less obvious name.
 
 ## Steps
 
@@ -58,14 +66,33 @@ Decided on 2026-12-17:
 - Acceptance: the three kernel checks pass; `git diff -M -C` shows only moves plus `use`, `mod` and visibility lines.
 - Waits for: HS1 merged. Blocks: nothing.
 
-### HS3: split the `klib` crate (deferred)
+### HS3: move the desktop modules into their own crate
 
-Planned only after decision 2 is settled by the item 21 data.
+Evidence, at `96c32a72`:
+
+- `holyc` uses only `klib::hc`, `hash`, `str`, `qsort`, `pow`, `cstr` and `str_print_join`, so desktop edits rebuild it today for nothing.
+- The desktop set is `win` (with `win/`), `ui`, `look`, `edit`, `term`, `pins`, `keys`, `display`, `settings` and `shell_session`: 19,857 of 72,892 `klib` lines. `display`, `settings` and `shell_session` must come along, because they use `look`, `ui`, `win` and `term`.
+- No other `klib` module uses the set, apart from a test in `klib/src/prefs.rs:184` to `:192` that calls `crate::settings`. No test under `klib/tests/` uses it. The set uses only `klib` modules (`app`, `date`, `font`, `hc`, `hid`, `install`, `journal`, `kbd`, `pci`, `sys`), so there is no cycle.
+- `fontdue` and `tiny-skia` are used only by `look.rs`.
+- The kernel names the set on 36 lines (`klib::display` 14, `win` 8, `look` 5, `pins` 5, `ui` 1). 37 `#[path]` lines in `tools/apps/`, `tools/sdk/tos.rs` and `tls/tests/` include its files. 20 lines of `tools/scripts/*.py` and `tools/sdk/tos.rs` name their paths. Docs name `klib::<module>` 74 times in 13 files and `klib/src/<module>` 16 times.
+- The kernel depends on all of it, so kernel builds and kernel gates do not get shorter. The gain is that `holyc` and the `klib` host tests no longer rebuild for desktop edits, and `gate_overlap.py` can reserve the desktop separately.
+
+Steps, one pull request:
+
+- **HS3a, the crate.** Create `desktop/` as a workspace and default member that depends on `klib`, `fontdue` and `tiny-skia`. `git mv` the ten files and `klib/src/win/` into `desktop/src/` unchanged. `desktop/src/lib.rs` declares them and brings the `klib` modules they use into the crate root (`use klib::{app, date, font, hc, hid, install, journal, kbd, pci, sys};`), so each `crate::font` and so on inside a moved file still resolves and every `#[path]` include keeps working. `fontdue` and `tiny-skia` move from `klib/Cargo.toml` to `desktop/Cargo.toml`, with no version change. This stays inside D18's approved scope. Move the `prefs.rs` test that calls `settings` into `desktop`.
+  - Invariant: the moved files are byte-identical (`git diff -M100%` shows pure renames). The test count of `cargo test -p klib` plus that of `cargo test -p desktop` equals the baseline. No crate other than `desktop` depends on `fontdue` or `tiny-skia`.
+  - Edge cases: a moved file that names a `klib` item through `crate::` needs that module in the root `use`; a `pub(crate)` item in `klib` that the set uses must become `pub`, and the plan counts them before editing; `Cargo.lock` changes only by the new member; the `[profile.dev.package.*]` lines keep working because they name packages.
+- **HS3b, the users.** Kernel: add the `desktop` dependency and change the 36 `klib::<module>` lines to `desktop::<module>`. Update the 37 `#[path]` lines and the 20 script and SDK path lines. Add `desktop/` to `HOST` and to the `cargo test -p` list in `tools/scripts/gate_overlap.py:67` and `:208`, and move its `klib/src/<module>` path entries.
+  - Invariant: every app that included a moved file builds to the same bytes. Check this by building the apps before and after.
+  - Edge cases: a `#[path]` include that sits two or three directories deep; generated SDK kits, which are not edited but regenerated by their command; the AD17 SDK preflight.
+- Acceptance: all gates below pass. `gate_overlap.py --focus desktop/src/win.rs` names `cargo test -p desktop` and not `cargo test -p holyc`. `cargo test -p holyc` does not recompile after an edit to `desktop/src/win.rs`.
+- Waits for: HS2 merged and decision 8. Blocks: nothing.
 
 ## Gates
 
 - HS1: focused `cargo test -p klib`. Final: the commands `py -I tools/scripts/gate_overlap.py --gates` prints, `cargo fmt && cargo clippy --all-targets` and `cargo clippy -p kernel --target x86_64-unknown-uefi`, then `py -I tools/scripts/check_docs.py`.
 - HS2: focused `py -I tools/scripts/test_kernel.py --smoke`. Final: `test_kernel.py`, `test_kernel_ref.py` and `test_kernel_diff.py` from the [kernel checks](../kernel/AGENTS.md), both clippy lines, the `--gates` list and `check_docs.py`.
+- HS3: focused `cargo test -p klib`, `cargo test -p desktop` and `cargo build -p kernel --target x86_64-unknown-uefi`. Final: every command `--gates` prints, which for these paths includes the three kernel checks and the app scenario scripts that build by `#[path]`, the [SDK preflight](Commands.md#focused-checks), both clippy lines and `check_docs.py`.
 - Telling old failures from new: run the focused gate on the baseline commit first and keep its output. A failure present on the baseline is filed, not fixed in the split.
 - Security review: not due. No new `unsafe`, parser or JIT code. The reviewer checks that moved `unsafe` blocks keep their `// SAFETY:` comments.
 
@@ -74,16 +101,18 @@ Planned only after decision 2 is settled by the item 21 data.
 - HS1 and HS2 run one after the other (decision 1). Each needs the whole file it splits, so neither can be shared with another owner.
 - HS2 changes the kernel gates and runs alone in its checkout. Under item 9 of the coordination policy, no pull request touching `kernel/src/proc.rs` or `kernel/src/proc/` merges during its final gate run.
 - While each split is open, work that does not touch its file keeps going.
+- HS3's quiet window is wider: no dispatch may touch the ten moved modules, `tools/apps/`, `tools/sdk/` or the kernel lines that name them until HS3 merges. It changes the kernel gates and runs alone.
 
 ## Documentation
 
 - HS1: `docs/Modern-GUI-Roadmap.md:162`, which limits parallel GUI rows because of `win.rs`, is rewritten to name the submodules each row touches. `README.md:120` stays valid, because the module `win` keeps its path.
 - HS2: the `kernel/src/proc.rs` references in `docs/AD16-Policy.md:11` and `docs/Hard-Work-Decomposition.md:25` are pointed at the submodules that now hold the code they describe.
-- Both: tick the HS step in this file. Decision 2 goes into section 10 of `docs/RustPort-Plan.md` once the user says "go". Run `codegraph sync .` after each merge.
+- HS3: add `desktop` to the contents list and "Modules" in `README.md` and move the ten modules' descriptions from the `klib` line to it. Change the 74 `klib::<module>` and 16 `klib/src/<module>` mentions in 13 docs. Point `docs/Modern-GUI-Roadmap.md:162` at `desktop/src/win/`. Note in D18 that `fontdue` and `tiny-skia` now belong to `desktop`. Update D36 with decisions 6 to 8.
+- All: tick the HS step in this file. Run `codegraph sync .` after each merge.
 
 ## Issues
 
-On "go", file one issue for HS1, and a second for HS2 that depends on it. HS3 gets no issue until its decision is made.
+HS1 is #724. File HS3's issue once decision 8 is made, with HS2's pull request as its dependency.
 
 ## Risks
 
@@ -91,10 +120,13 @@ On "go", file one issue for HS1, and a second for HS2 that depends on it. HS3 ge
 - Moved code loses `git blame` history. Check: `git blame -C -C` on a moved function still names its original commit.
 - A test module stops compiling or is skipped. Check: compare the test count to the baseline.
 - HS2 changes code layout and a timing-sensitive boot changes. Check: `test_kernel_diff.py` against the baseline run.
+- HS3 leaves an app including a moved file by a stale `#[path]`. Check: `grep -rn 'klib/src/(win|ui|look|edit|term|pins|keys|display|settings|shell_session)'` finds nothing, and every app scenario in `--gates` builds.
+- HS3 changes what the guest SDK ships. Check: the SDK preflight and `distribution.py` output list the same files under their new paths.
+- CI's rustfmt is stricter than the local 1.11.0 (#726). Check: `cargo fmt --all --check` on CI before merging.
 
 ## Next actions for the user
 
 - Hold dispatches on `kernel/src/proc.rs` and `kernel/src/proc/` until the HS2 pull request merges.
-- Decide HS3 once item 21 of the coordination policy has its ten measurements.
+- Answer decision 8 (crate name) and confirm the HS3 steps.
 
 Not checked: compile times and per-PR conflict counts from the ledger.
