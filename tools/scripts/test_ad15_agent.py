@@ -819,9 +819,16 @@ def judge_followups(lines, served, built):
             bad.append(f'race results {r}')
         elif (r[1][1], got[1][1]) not in (('success', '0'), ('cancelled', '-200')):
             bad.append(f'race: status and exit disagree {got[1]}')
-        elif r[1][1] == 'success' and not any(l in ('agent nothing to cancel', 'agent work cancelled the user cancelled the exchange')
-                                               for l in p):
-            bad.append('race: the cancel after the completion acted nowhere')
+        elif r[1][1] == 'success':
+            outcomes = ('agent nothing to cancel', 'agent work cancelled the user cancelled the exchange',
+                        'agent work cancelled cancelled after tool completion',
+                        'agent work cancelled authorization ended after result',
+                        'agent work cancelled authorization ended before exchange')
+            tail = p[p.index('agent result 2 success') + 1:]
+            if sum(l in outcomes for l in tail) != 1:
+                bad.append('race: expected exactly one cancellation after completion')
+            if any(l in outcomes[2:4] for l in tail) and any(l.startswith('agent exchange 3 ') for l in tail):
+                bad.append('race: continued after cancellation at result')
         need(bad, p, 'agent | tree started')
         if not got or not (got[0][1] == '-200' and 1 <= int(got[0][2]) <= 5):
             bad.append(f'race: the CPU-bound tree was not cancelled in time: {got[:1]}')
@@ -844,12 +851,14 @@ def judge_followups(lines, served, built):
     if not any(m == 'agent' and n.startswith(('cancelled reply', 'served late reply')) for m, n in served):
         bad.append(f'late: the model server did not serve the late reply: {served}')
     if (p := session('Session', ['incomplete'])) is not None:
-        need(bad, p, 'agent | effects uncertain; inspect workspace before retry')
+        if any(l.startswith('agent | ') for l in p):
+            bad.append('session: expired tool output was published')
         need(bad, p, 'agent work limited the session deadline passed')
         need(bad, p, 'agent actions quit and reopen to renew session')
         if any(l.startswith(('agent exchange 2', 'agent request resume', 'agent request retry')) for l in p):
             bad.append('session: an exchange started after the session deadline')
     if (p := session('Renew', [])) is not None:
+        need(bad, p, 'agent resume 1 run App sleep 7 incomplete: effects uncertain; inspect workspace before retry')
         need(bad, p, 'agent work waiting session renewed', 'agent request resume', 'agent say Session renewed.')
     if (p := session('Decline', ['refused'])) is not None:
         need(bad, p, 'sup session Decline exit -200')
