@@ -1,4 +1,6 @@
 """GUI31: install a desktop/developer distribution, exercise Files and inspect stopped disks."""
+import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -13,6 +15,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import app_export
 import check_install as ci
+import redsea_mkiso
 import run_kernel
 import test_ad7_services as services
 import test_distribution as images
@@ -26,11 +29,16 @@ SAVED = b'//' + SOURCE
 STORE = 'EveTrash/GUI68'
 TOKEN = f'{zlib.crc32(b"A/src/temp.rs"):08x}'
 TRASH = f'{STORE}/T{TOKEN}'
-INDEX = f'{STORE}/R{TOKEN}'
+INDEX = f'{STORE}/R{TOKEN}/Path'
 
 
-def keep_run(label):
-    run = Path(services.latest_run())
+def keep_run(label, record, log):
+    run = images.dist.ROOT / record['run']
+    manifest = json.loads((run / 'run.json').read_text(encoding='utf-8'))
+    assert manifest['id'] == run.name and manifest['dir'] == record['run']
+    serial = run / 'serial.log'
+    assert hashlib.sha256(serial.read_bytes()).hexdigest() == manifest['result']['serial_sha256']
+    assert run_kernel.read_log(str(serial)) == log
     for name in ('run.json', 'source.diff'):
         if (run / name).exists():
             shutil.copyfile(run / name, OUT / f'{label}-{name}')
@@ -147,9 +155,10 @@ def rollback():
         services.build()
 
         def boot(label, mode='', fault=None):
-            log = services.boot('-accel whpx -cpu host -nic none', fault=fault, timeout=180,
+            record = {}
+            log = services.boot('-accel whpx -cpu host -nic none', fault=fault, timeout=180, record=record,
                                 image=services.image(mode), boot_profile=b'modern\n', ready=('modern', 1))
-            keep_run(label)
+            keep_run(label, record, log)
             (OUT / f'{label}.log').write_text(log, encoding='utf-8', newline='\n')
             need(log, 'nvme: 1 of 6 partitions mounted')
             return log
@@ -209,6 +218,33 @@ def rollback():
             print(f'ok {fault}: source, destination, parent links and bytes')
 
 
+def capacity_disk(disk):
+    """On a stopped test copy, leave exactly two slots for a record and payload."""
+    with tempfile.TemporaryDirectory(dir=OUT) as tmp:
+        app_export.extract(disk, tmp)
+        tree = redsea_mkiso.scan(tmp)
+    files = dict(dict(tree)['Modern'])['Files']
+    dict(files)['A'].append(('next', b'keep'))
+    store = dict(dict(files)['EveTrash'])['GUI68']
+    assert {name for name, _ in store} == {'Format', 'R' + TOKEN, 'T' + TOKEN}
+    store.extend((f'R{i:08x}', b'') for i in range(4091 - len(store)))
+    assert redsea_mkiso.dir_blks(store) == 512
+    with disk.open('r+b') as f:
+        (_, start, end), (_, journal, _) = ci.parts_ok(f, disk.stat().st_size // 512)[-2:]
+        assert ci.journal_header(f, journal) == bytes(512)
+        blocks = end - start + 1
+        # The ISO builder rounds up to four blocks. Leave the last partial
+        # group free and retain the original partition's exact sector count.
+        bitmap = (blocks + 4095) // 4096
+        free = blocks - (end + 1) % 4 - 1 - bitmap - redsea_mkiso.tree_blks(tree)
+        assert free > 0
+        raw, _ = redsea_mkiso.build_volume(tree, start, free)
+        assert len(raw) == (blocks - (end + 1) % 4) * 512
+        assert struct.unpack_from('<q', raw, 32)[0] == bitmap
+        f.seek(start * 512)
+        f.write(raw[:16] + struct.pack('<q', blocks) + raw[24:])
+
+
 def scenario(directory):
     OUT.mkdir(parents=True, exist_ok=True)
     names = sorted(p.stem for p in (directory / 'packages').glob('*.XFILE')
@@ -229,9 +265,10 @@ def scenario(directory):
             shot.unlink(missing_ok=True)
 
         def boot(stage, keys):
-            log = run_kernel.run(timeout=180, esp=False, ready=('proc 1: ready session', 1),
+            record = {}
+            log = run_kernel.run(timeout=180, esp=False, ready=('proc 1: ready session', 1), record=record,
                                  keys='\x01' + keys + '\x01\x02quit\n')
-            keep_run(f'{stage}{scale}')
+            keep_run(f'{stage}{scale}', record, log)
             (OUT / f'{stage}{scale}.log').write_text(log, encoding='utf-8', newline='\n')
             need(log, 'select: starting slot A', f'scale {scale},', 'proc 1: launch Files',
                  'files list /A ')
@@ -271,6 +308,24 @@ def scenario(directory):
         need(log, 'files cancel A/empty', 'files d A/empty ->  0', 'files d A/src ->  -11',
              f'files list /{STORE} 0', f'files d A/src/temp.rs -> {TRASH} 0', f'files list /{STORE} 1')
         check_trash(disk, SOURCE, None)
+        if scale == 1:
+            full = OUT / 'capacity.img'
+            shutil.copyfile(disk, full)
+            capacity_disk(full)
+            os.environ['TOS_QEMU_ARGS'] = args.replace(base, full.as_posix())
+            last = f'{zlib.crc32(b"A/main.rs"):08x}'
+            select_old = key('down') if last < TOKEN else ''
+            log = boot('capacity', launch + accept + accept + 't\x01' + select_old + key('ret'))
+            need(log, f'files d A/main.rs -> {STORE}/T{last} 0', 'files error -5',
+                 f'files list /{STORE} 2', f'files o {TRASH} -> A/src/temp.rs 0')
+            with tempfile.TemporaryDirectory(dir=OUT) as tmp:
+                app_export.extract(full, tmp)
+                root = Path(tmp) / 'Modern/Files'
+                assert (root / 'A/src/temp.rs').read_bytes() == SOURCE
+                assert (root / 'A/next').read_bytes() == b'keep'
+                assert (root / STORE / f'T{last}').read_bytes() == SOURCE
+                assert not (root / TRASH).exists() and not (root / 'A/main.rs').exists()
+            os.environ['TOS_QEMU_ARGS'] = args.replace(base, disk.as_posix())
         log = boot('conflict', 'echo occupied > A/src/temp.rs\n\x01' + nested + 't\x01'
                    + key('ret') + '\x01d' + capture(purge) + key('ret'))
         need(log, f'files o {TRASH} -> A/src/temp.rs -11', f'files cancel {TRASH}')
@@ -333,15 +388,25 @@ def scenario(directory):
 
             shutil.copyfile(base, fork)
             os.environ['TOS_QEMU_ARGS'] = args.replace(base, fork.as_posix())
+            with tempfile.TemporaryDirectory(dir=OUT) as tmp:
+                app_export.extract(fork, tmp)
+                names_in_root = [p.name for p in (Path(tmp) / 'Modern/Files').iterdir()]
+                position = sorted(names_in_root + ['A', 'EveTrash']).index('EveTrash')
             log = boot('collision', 'mkdir A\n\x01echo original > A/item\n\x01mkdir EveTrash\n\x01'
-                       + 'echo private > EveTrash/notes\n\x01' + launch + 't\x01' + accept)
-            assert log.count('files error -100') == 2, log[-1600:]
+                       + 'mkdir EveTrash/GUI68\n\x01echo private > EveTrash/GUI68/notes.txt\n\x01'
+                       + launch + 't\x01' + accept + key('backspace') + key('down') * position
+                       + 'rdisplaced\nm/moved\n' + key('ret') + '\x01' + key('ret')
+                       + '\x01p\x01' + key('esc') + '\x01c/A/notes.txt\n' + key('ret'))
+            assert log.count('files error -100') == 4, log[-1600:]
+            need(log, f'files properties {STORE}/notes.txt', f'files c {STORE}/notes.txt -> A/notes.txt 0',
+                 f'shell open Edit {STORE}/notes.txt')
             with tempfile.TemporaryDirectory(dir=OUT) as tmp:
                 app_export.extract(fork, tmp)
                 root = Path(tmp) / 'Modern/Files'
                 assert (root / 'A/item').read_bytes() == b'original\n'
-                assert (root / 'EveTrash/notes').read_bytes() == b'private\n'
-                assert not (root / STORE).exists()
+                assert (root / STORE / 'notes.txt').read_bytes() == b'private\n'
+                assert (root / 'A/notes.txt').read_bytes() == b'private\n'
+                assert not (root / STORE / 'Format').exists()
         print(f'ok {size}: Files, cancel, delete, registered open, save, reboot and retained bytes')
 
 

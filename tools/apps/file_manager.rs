@@ -44,6 +44,12 @@ fn in_trash(path: &[u8]) -> bool {
     path.split(|&c| c == b'/').next() == Some(ROOT)
 }
 
+// Decide mutations from the path alone, even in a window opened before
+// initialization. Only read actions depend on recognizing the marker.
+fn reserved_source(path: &[u8], key: u8) -> bool {
+    in_trash(path) && matches!(key, b'm' | b'r' | b'd')
+}
+
 fn trash_name(path: &[u8]) -> Result<Vec<u8>, i64> {
     app::path(path)?;
     if in_trash(path) {
@@ -92,6 +98,15 @@ fn trash_paths() {
         assert!(!valid_record(forged.as_bytes(), path));
     }
     assert!(in_trash(ROOT) && in_trash(MARKER) && !in_trash(b"EveTrash2"));
+    for path in [ROOT, TRASH, MARKER] {
+        for key in b"mrd" {
+            assert!(reserved_source(path, *key));
+            assert!(!reserved_source(b"EveTrash2", *key));
+        }
+        for key in b"ocp" {
+            assert!(!reserved_source(path, *key));
+        }
+    }
 }
 
 #[cfg(not(test))]
@@ -146,9 +161,22 @@ fn record(name: &[u8], prepare: Option<&[u8]>) -> Result<Vec<u8>, i64> {
             Err(E_NOENT) => {}
             Err(e) => return Err(e),
         }
-        let r = file_change(&index, None, Some(path));
-        if r != 0 && r != E_EXIST {
-            return Err(r);
+        // Only call 59 may grow the shared directory. It serializes the
+        // capacity check with insertion, including the final available slot.
+        match mkdir(&index) {
+            Ok(()) | Err(E_EXIST) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    // Earlier flat records remain readable. Never create one with call 60.
+    let info = stat(&index).map_err(|e| if e == E_NOENT { INVALID_RECORD } else { e })?;
+    if info[0] == 1 {
+        index = join(&index, b"Path");
+        if let Some(path) = prepare {
+            let r = file_change(&index, None, Some(path));
+            if r != 0 && r != E_EXIST {
+                return Err(r);
+            }
         }
     }
     let path =
@@ -369,9 +397,12 @@ impl App {
         }
         let path = join(&self.dir, &name);
         if !trash && in_trash(&path) && key != b'n' {
-            match stat(TRASH) {
-                Ok(_) => return Err(COLLISION),
-                Err(E_NOENT) => {}
+            if reserved_source(&path, key) {
+                return Err(COLLISION);
+            }
+            match store(false) {
+                Ok(true) => return Err(COLLISION),
+                Ok(false) | Err(COLLISION) => {}
                 Err(e) => return Err(e),
             }
         }
