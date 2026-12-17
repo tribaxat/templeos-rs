@@ -494,9 +494,9 @@ py -I tools/scripts/test_ad12_shell.py
 # Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host".
 py -I tools/scripts/test_gui24_session.py
 # AD12 editor (#52, #366, #386, #578, #580, #698, docs/AD12-Editor.md). Two setup boots install
-# target/ad12edit/disk.img. The full run adds nine boots per scale at 1280x800 and 1920x1080 without networking.
-# --drafts adds four per scale (10 total). Prepare an installed copy, refuse fragmented parent growth,
-# autosave and reboot to test recovery, legacy drafts and confirmed orphan removal (180 s per boot).
+# target/ad12edit/disk.img. The full run adds fourteen boots per scale at 1280x800 and 1920x1080 without networking.
+# --drafts adds nine per scale (20 total). Test two journal cuts and reboots, guarded initialization,
+# fragmented refusal, autosave, collision, legacy recovery and confirmed orphan removal (180 s per boot).
 # --recover adds two per scale (6 total), GUI71 recovery (600 s timeout)
 # and the Save As conflict boot (150 s). These cover competing writers, crashes and full-drive refusal.
 # Use --project for only the confined Editor boot

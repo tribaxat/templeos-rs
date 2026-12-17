@@ -273,12 +273,8 @@ fn create_store() -> Result<(), i64> {
     if store_present()? {
         return Ok(());
     }
-    let dir = edit::DRAFT_DIR;
-    match sc(59, dir.as_ptr() as u64, dir.len() as u64, 0, 4) {
-        0 => match file_change(MARKER, None, Some(FORMAT)) {
-            0 => Ok(()),
-            e => Err(e),
-        },
+    match directory_init(MARKER, FORMAT) {
+        0 => Ok(()),
         E_EXIST if store_present()? => Ok(()),
         e => Err(e),
     }
@@ -961,6 +957,11 @@ impl App {
     /// known), otherwise leave it and autosave off.
     fn unreadable(&mut self, p: &[u8], why: &[u8], bytes: Option<Vec<u8>>) {
         self.slot = Slot::Held;
+        // A shared name identifies only a hash bucket. Without a decoded
+        // path even an exact byte comparison cannot authorize removal.
+        if !self.legacy {
+            return self.say(&[b"shared draft unreadable: ", why, b"; autosave off"]);
+        }
         self.say(&[b"draft of ", p, b" unreadable: ", why]);
         let Some(bytes) = bytes else {
             return;

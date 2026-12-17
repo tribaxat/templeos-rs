@@ -748,6 +748,58 @@ fn recover() -> u32 {
     }
 }
 
+const MARKER: &[u8] = b"EditDrafts/Format";
+const FORMAT: &[u8] = b"Eve Edit drafts v1";
+
+fn initialization_controls() -> bool {
+    let raw = |ptr, len: u64| {
+        sc(
+            59,
+            MARKER.as_ptr() as u64,
+            MARKER.len() as u64,
+            ptr,
+            6 | (len << 8),
+        )
+    };
+    let valid = dir_list(b"EditDrafts", &mut [0; 128]) == E_NOENT
+        && raw(0, 0) == E_INVAL
+        && raw(0, 513) == E_INVAL
+        && raw(0, u64::MAX >> 8) == E_INVAL
+        && raw(0, 1) == E_FAULT
+        && directory_init(b"EditDrafts", FORMAT) == E_INVAL
+        && directory_init(b"EditDrafts/..", FORMAT) == E_INVAL
+        && directory_init(b"EditDrafts/a/b/c/d/e/f/g/h", FORMAT) == E_INVAL
+        && directory_init(&[b'a'; 76], FORMAT) == E_INVAL
+        && directory_init(b"Missing/Sub/File", FORMAT) == E_NOENT
+        && directory_init(b"Pad/Format", FORMAT) == E_EXIST
+        && get(b"Pad") == b"full"
+        && dir_list(b"EditDrafts", &mut [0; 128]) == E_NOENT;
+    if !valid {
+        return false;
+    }
+    debug(b"invalid initialization refused");
+    // Substitute an ordinary directory after the absence check.
+    let preserved = project_create(b"Other") == 0
+        && put(b"Other/Keep", b"mine")
+        && rename(b"Other", b"EditDrafts") == 0
+        && directory_init(MARKER, FORMAT) == E_EXIST
+        && read_file(MARKER, FILE_MAX) == Err(E_NOENT)
+        && get(b"EditDrafts/Keep") == b"mine"
+        && rename(b"EditDrafts", b"Other") == 0;
+    if !preserved {
+        return false;
+    }
+    debug(b"substituted directory preserved");
+    directory_init(MARKER, FORMAT) == 0
+        && directory_init(MARKER, b"loser") == E_EXIST
+        && directory_init(b"EditDrafts/Extra", b"x") == E_EXIST
+        && read_file(b"EditDrafts/Extra", FILE_MAX) == Err(E_NOENT)
+        && get(MARKER) == FORMAT
+        && directory_init(b"Other/Sub/Max", &[7; 512]) == 0
+        && get(b"Other/Sub/Max") == [7; 512]
+        && get(b"Other/Keep") == b"mine"
+}
+
 fn draft_cases(mode: &[u8]) -> u32 {
     let draft_path = |p: &[u8], legacy: bool| {
         let h = p.iter().fold(0xcbf29ce484222325u64, |h, b| {
@@ -765,6 +817,57 @@ fn draft_cases(mode: &[u8]) -> u32 {
     let large = b"EditDrafts/EditDraft-01.TXT";
     debug(b"ready drafts");
     match mode {
+        b"cut" => {
+            // First transaction of this boot. The injected cut must stop it.
+            directory_init(MARKER, FORMAT);
+            return 1;
+        }
+        b"absent" => {
+            if !initialization_controls() {
+                return 1;
+            }
+        }
+        b"replay" => {
+            if get(MARKER) != FORMAT
+                || directory_init(MARKER, b"loser") != E_EXIST
+                || get(MARKER) != FORMAT
+                || get(b"Pad") != b"full"
+                || get(b"w/a.txt") != A
+                || file_change(b"w/build.txt", Some(BUILD), Some(b"after")) != 0
+                || get(b"w/build.txt") != b"after"
+            {
+                return 1;
+            }
+        }
+        b"collision" => {
+            // Damage a real draft for a.txt, then edit another path in its slot.
+            let mut damaged = get(&slot);
+            if damaged.is_empty() || draft_path(b"/w/56.txt", false) != slot {
+                return 1;
+            }
+            damaged[0] = b'?';
+            if !put(&slot, &damaged) || !put(b"w/56.txt", b"text") {
+                return 1;
+            }
+            let Some(p) = edit(b"56.txt") else { return 1 };
+            if !signal()
+                || !crash(p)
+                || get(&slot) != damaged
+                || get(b"w/56.txt") != b"Xtext"
+                || !put(&legacy, b"unknown")
+            {
+                return 1;
+            }
+            let Some(p) = edit(b"a.txt") else { return 1 };
+            if !signal()
+                || !crash(p)
+                || read_file(&legacy, FILE_MAX) != Err(E_NOENT)
+                || get(&slot) != damaged
+                || get(b"w/a.txt") != A
+            {
+                return 1;
+            }
+        }
         b"prepare" => {
             if !put(b"Pad", b"full") {
                 return 1;
@@ -885,7 +988,10 @@ fn main() -> u32 {
     ]
     .concat();
     let mode = a.next();
-    if let Some(mode @ (b"fragment" | b"seed" | b"orphans")) = mode {
+    if let Some(
+        mode @ (b"fragment" | b"seed" | b"orphans" | b"cut" | b"absent" | b"replay" | b"collision"),
+    ) = mode
+    {
         return draft_cases(mode);
     }
     // AD7 deliberately marks Zip.TXT compressed. Guarded mkdir refuses

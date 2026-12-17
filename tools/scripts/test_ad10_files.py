@@ -299,7 +299,7 @@ def integrity_cases(base, files, tool, fails):
     # Tail slot 3 is the terminator. A new leaf must not expose slot 4.
     volume[slot(child(folder, 3), 4) + 2] = ord('x')
     check(synthetic_disk('malformed', volume), 'malformed', 'ad10 single append refused',
-          'ad10 bad extent refused')
+          'ad10 bad extent refused', 'ad10 stale initialization refused')
 
     # Five leaves put the terminator in the last slot. Keep occupies the
     # adjacent block, forcing a change of root when Modern is first created.

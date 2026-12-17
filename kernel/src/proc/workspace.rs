@@ -1409,8 +1409,8 @@ fn transfer_tree(
     Ok(Ok(0))
 }
 
-/// Call 59. Low byte selects operation; upper bytes count destination bytes
-/// following the fixed record. No caller-supplied disk address is dereferenced.
+/// Call 59. Low byte selects operation. Upper bytes count the destination,
+/// list capacity or initial file bytes. Disk addresses only come from C.
 pub(super) fn workspace(ptr: u64, len: u64, buf: u64, request: u64) -> Result<i64, i64> {
     unconfined()?;
     let op = request & 255;
@@ -1421,7 +1421,7 @@ pub(super) fn workspace(ptr: u64, len: u64, buf: u64, request: u64) -> Result<i6
     let a = path_in(ptr, len)?;
     if !matches!(
         (op, n),
-        (WS_STAT | WS_DELETE | WS_MKDIR, 0) | (WS_COPY | WS_MOVE, 1..=75)
+        (WS_STAT | WS_DELETE | WS_MKDIR, 0) | (WS_COPY | WS_MOVE, 1..=75) | (WS_INIT, 1..=512)
     ) {
         return Err(E_INVAL);
     }
@@ -1434,22 +1434,41 @@ pub(super) fn workspace(ptr: u64, len: u64, buf: u64, request: u64) -> Result<i6
     if crate::install::live() {
         return Err(E_NOSYS);
     }
-    if op == WS_MKDIR {
-        app::directory(&a[FILES_DIR.len()..])?;
-        // SAFETY: disk owns cx. Prepare the parent before creating its child.
+    if matches!(op, WS_MKDIR | WS_INIT) {
+        let mut initial = [0; 512];
+        let dir = if op == WS_INIT {
+            if !a[FILES_DIR.len()..].contains(&b'/') {
+                return Err(E_INVAL);
+            }
+            copy_in(buf, &mut initial[..n as usize])?;
+            parent(&a)
+        } else {
+            a.as_slice()
+        };
+        app::directory(&dir[FILES_DIR.len()..])?;
+        // SAFETY: disk owns C from the verified parent scan through commit.
+        // The new directory has room for its first leaf. Both allocations
+        // are single blocks, after any relocation reserved by prepare_insert.
         return disk(|cx| unsafe {
             let mut ranges = dsk::WorkspaceRanges::default();
-            let plan = match children(cx, parent(&a), DIR_ENTRIES, &mut ranges)? {
+            let plan = match children(cx, parent(dir), DIR_ENTRIES, &mut ranges)? {
                 Ok(scan) => scan,
                 Err(e) => return Ok(Err(e)),
             };
-            if plan.find(&a[parent(&a).len() + 1..]).is_some() {
+            if plan.find(&dir[parent(dir).len() + 1..]).is_some() {
                 return Ok(Err(E_EXIST));
             }
-            if !verified(cx, ranges)? || !prepare_insert(cx, &a, plan, 1, 1)? {
+            let entries = 1 + usize::from(op == WS_INIT);
+            if op == WS_INIT {
+                ranges.check_allocations(cx)?;
+            }
+            if !verified(cx, ranges)? || !prepare_insert(cx, dir, plan, entries, entries)? {
                 return Ok(Err(E_LIMIT));
             }
-            if !dsk::dir_mk(cx, &a, 0)? {
+            if !dsk::dir_mk(cx, dir, 0)? {
+                return Err(dsk::Throw::File);
+            }
+            if op == WS_INIT && dsk::file_write(cx, &a, &initial[..n as usize], 0, 0)? == 0 {
                 return Err(dsk::Throw::File);
             }
             Ok(Ok(0))

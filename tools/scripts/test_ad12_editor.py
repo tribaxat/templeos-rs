@@ -591,29 +591,50 @@ def draft_cases(base, app, display, size):
     def see(line):
         return '\x05' + line + '\n'
 
-    def run(mode, disk, actions):
+    def run(mode, disk, actions, fault=None):
         os.environ['TOS_QEMU_ARGS'] = (f'{base} -nic none -drive file={disk},format=raw,if=none,id=nv0 '
                                        '-device nvme,serial=tosdesk0,drive=nv0')
-        log = run_kernel.run(timeout=180, keys=actions + see('proc 1: draft cases passed') + mon('quit'),
-                             ready=('drafts', 1), image=image(app, ' ' + mode),
-                             boot_profile=b'modern\n', boot_display=display)
-        with open(os.path.join(OUT, f'{size[0]}-{mode}.log'), 'w', newline='\n') as f:
+        if fault:
+            os.environ['KERNEL_JOURNAL_FAULT'] = fault
+        try:
+            script = None if fault else actions + see('proc 1: draft cases passed') + mon('quit')
+            log = run_kernel.run(timeout=180, keys=script, ready=('drafts', 1),
+                                 image=image(app, ' ' + mode), boot_profile=b'modern\n', boot_display=display)
+        finally:
+            os.environ.pop('KERNEL_JOURNAL_FAULT', None)
+        name = f'{mode}-{fault}' if fault else mode
+        with open(os.path.join(OUT, f'{size[0]}-{name}.log'), 'w', newline='\n') as f:
             f.write(log)
-        if ('proc 1: draft cases passed' not in log or 'drive read-only' in log or 'panic' in log
-                or mode == 'fragment' and 'drive C has no run of' not in log):
-            raise SystemExit(f'{mode} failed at {size}\n{log[-1800:]}')
-        print(f'ok {size} {mode}')
+        expected = f'journal: fault {fault} stops machine' if fault else 'proc 1: draft cases passed'
+        if (expected not in log or 'proc 1: ready drafts' not in log or 'drive read-only' in log
+                or 'panic' in log or mode == 'fragment' and 'drive C has no run of' not in log
+                or mode == 'replay' and not re.search(r'journal: partition 5 .*replayed [1-9]\d* blocks', log)
+                or mode == 'collision' and 'proc 2: draft /w/56.txt' in log):
+            raise SystemExit(f'{name} failed at {size}\n{log[-1800:]}')
+        print(f'ok {size} {name}')
 
     disk = f'target/ad12edit/store-{size[0]}.img'
     tight = 'target/ad12edit/tight-nvme.img'
     shutil.copyfile(DISK, disk)
     run('prepare', disk, '')
+    scratch = f'target/ad12edit/control-{size[0]}.img'
+    for fault, after in [('data', 'absent'), ('commit', 'replay')]:
+        shutil.copyfile(disk, scratch)
+        run('cut', scratch, '', fault)
+        run(after, scratch, '')
     shutil.copyfile(disk, tight)
     fragment(tight)
     go = keys('alt-spc', 'ret')
     start = see('proc 2: open /w/a.txt') + 'X'
     run('fragment', tight, start + see('proc 2: draft not saved: io-error; /w/a.txt unchanged') + go)
     run('seed', disk, start + see('proc 2: draft /w/a.txt') + go)
+    shutil.copyfile(disk, scratch)
+    run('collision', scratch, ''.join([
+        see('proc 2: shared draft unreadable: unknown format; autosave off'),
+        'X', PAUSE, PAUSE, key('ctrl-s'), see('proc 2: saved /w/56.txt 5 bytes'), go,
+        see('proc 3: draft of /w/a.txt unreadable: unknown format'), PAUSE, keys('tab', 'ret'),
+        see('proc 3: discarded draft of /w/a.txt'), go,
+    ]))
     def restore(pid):
         return PAUSE + keys('shift-tab', 'shift-tab', 'ret') + see(f'proc {pid}: restored draft of /w/a.txt') + go
 

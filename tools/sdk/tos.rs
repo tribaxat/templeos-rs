@@ -402,6 +402,21 @@ pub fn files_write(files: &[(&[u8], &[u8])]) -> i64 {
     sc(40, r.as_ptr() as u64, r.len() as u64, 0, 0)
 }
 
+/// Create the absent parent directory and its initial file together (59/6).
+/// The grandparent must exist. An occupied directory name returns E_EXIST.
+pub fn directory_init(path: &[u8], data: &[u8]) -> i64 {
+    if !(1..=512).contains(&data.len()) {
+        return E_INVAL;
+    }
+    sc(
+        59,
+        path.as_ptr() as u64,
+        path.len() as u64,
+        data.as_ptr() as u64,
+        6 | ((data.len() as u64) << 8),
+    )
+}
+
 /// Change one file only if it still has the expected bytes (call 60).
 /// None means absence, Some(&[]) an empty file. Returns 0, E_EXIST on
 /// conflict, or a service error. A deletion requires a present expectation.
