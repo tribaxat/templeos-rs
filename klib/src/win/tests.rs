@@ -1,4 +1,3 @@
-
 use super::*;
 use crate::ui::DARK;
 // Tests draw in the default dark theme (GUI33).
