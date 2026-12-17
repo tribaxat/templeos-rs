@@ -170,14 +170,14 @@ fn project() -> u32 {
     }
 }
 
-/// The top-level drafts of Edit (GUI71): their names.
+/// Drafts in the initialized store. Legacy probes check the root separately.
 fn drafts() -> Vec<Vec<u8>> {
     let mut buf = alloc::vec![0; 64 * 1024];
-    let n = dir_list(b"", &mut buf).max(0) as usize;
+    let n = dir_list(b"EditDrafts", &mut buf).max(0) as usize;
     buf[..n]
         .split(|&c| c == 0)
         .filter(|e| e.starts_with(b"fEditDraft-"))
-        .map(|e| e[1..].to_vec())
+        .map(|e| [b"EditDrafts/", &e[1..]].concat())
         .collect()
 }
 
@@ -748,6 +748,233 @@ fn recover() -> u32 {
     }
 }
 
+const MARKER: &[u8] = b"EditDrafts/Format";
+const FORMAT: &[u8] = b"Eve Edit drafts v1";
+
+fn initialization_controls() -> bool {
+    let raw = |ptr, len: u64| {
+        sc(
+            59,
+            MARKER.as_ptr() as u64,
+            MARKER.len() as u64,
+            ptr,
+            6 | (len << 8),
+        )
+    };
+    let valid = dir_list(b"EditDrafts", &mut [0; 128]) == E_NOENT
+        && raw(0, 0) == E_INVAL
+        && raw(0, 513) == E_INVAL
+        && raw(0, u64::MAX >> 8) == E_INVAL
+        && raw(0, 1) == E_FAULT
+        && directory_init(b"EditDrafts", FORMAT) == E_INVAL
+        && directory_init(b"EditDrafts/..", FORMAT) == E_INVAL
+        && directory_init(b"EditDrafts/a/b/c/d/e/f/g/h", FORMAT) == E_INVAL
+        && directory_init(&[b'a'; 76], FORMAT) == E_INVAL
+        && directory_init(b"Missing/Sub/File", FORMAT) == E_NOENT
+        && directory_init(b"Pad/Format", FORMAT) == E_EXIST
+        && get(b"Pad") == b"full"
+        && dir_list(b"EditDrafts", &mut [0; 128]) == E_NOENT;
+    if !valid {
+        return false;
+    }
+    debug(b"invalid initialization refused");
+    // Substitute an ordinary directory after the absence check.
+    let preserved = project_create(b"Other") == 0
+        && put(b"Other/Keep", b"mine")
+        && rename(b"Other", b"EditDrafts") == 0
+        && directory_init(MARKER, FORMAT) == E_EXIST
+        && read_file(MARKER, FILE_MAX) == Err(E_NOENT)
+        && get(b"EditDrafts/Keep") == b"mine"
+        && rename(b"EditDrafts", b"Other") == 0;
+    if !preserved {
+        return false;
+    }
+    debug(b"substituted directory preserved");
+    directory_init(MARKER, FORMAT) == 0
+        && directory_init(MARKER, b"loser") == E_EXIST
+        && directory_init(b"EditDrafts/Extra", b"x") == E_EXIST
+        && read_file(b"EditDrafts/Extra", FILE_MAX) == Err(E_NOENT)
+        && get(MARKER) == FORMAT
+        && directory_init(b"Other/Sub/Max", &[7; 512]) == 0
+        && get(b"Other/Sub/Max") == [7; 512]
+        && get(b"Other/Keep") == b"mine"
+}
+
+fn draft_cases(mode: &[u8]) -> u32 {
+    let draft_path = |p: &[u8], legacy: bool| {
+        let h = p.iter().fold(0xcbf29ce484222325u64, |h, b| {
+            (h ^ *b as u64).wrapping_mul(0x100000001b3)
+        });
+        if legacy {
+            alloc::format!("EditDraft-{h:016x}.TXT").into_bytes()
+        } else {
+            alloc::format!("EditDrafts/EditDraft-{:02x}.TXT", h & 255).into_bytes()
+        }
+    };
+    let slot = draft_path(b"/w/a.txt", false);
+    let legacy = draft_path(b"/w/a.txt", true);
+    let bad = b"EditDrafts/EditDraft-00.TXT";
+    let large = b"EditDrafts/EditDraft-01.TXT";
+    debug(b"ready drafts");
+    match mode {
+        b"cut" => {
+            // First transaction of this boot. The injected cut must stop it.
+            debug(b"initializing store");
+            directory_init(MARKER, FORMAT);
+            return 1;
+        }
+        b"absent" => {
+            if !initialization_controls() {
+                return 1;
+            }
+        }
+        b"replay" => {
+            if get(MARKER) != FORMAT
+                || directory_init(MARKER, b"loser") != E_EXIST
+                || get(MARKER) != FORMAT
+                || get(b"Pad") != b"full"
+                || get(b"w/a.txt") != A
+                || file_change(b"w/build.txt", Some(BUILD), Some(b"after")) != 0
+                || get(b"w/build.txt") != b"after"
+            {
+                return 1;
+            }
+        }
+        b"collision" => {
+            // Damage a real draft for a.txt, then edit another path in its slot.
+            let mut damaged = get(&slot);
+            if damaged.is_empty() || draft_path(b"/w/56.txt", false) != slot {
+                return 1;
+            }
+            damaged[0] = b'?';
+            if !put(&slot, &damaged) || !put(b"w/56.txt", b"text") {
+                return 1;
+            }
+            let Some(p) = edit(b"56.txt") else { return 1 };
+            if !signal()
+                || !crash(p)
+                || get(&slot) != damaged
+                || get(b"w/56.txt") != b"Xtext"
+                || !put(&legacy, b"unknown")
+            {
+                return 1;
+            }
+            let Some(p) = edit(b"a.txt") else { return 1 };
+            if !signal()
+                || !crash(p)
+                || read_file(&legacy, FILE_MAX) != Err(E_NOENT)
+                || get(&slot) != damaged
+                || get(b"w/a.txt") != A
+            {
+                return 1;
+            }
+        }
+        b"prepare" => {
+            if !put(b"Pad", b"full") {
+                return 1;
+            }
+        }
+        b"fragment" => {
+            let Some(p) = edit(b"a.txt") else { return 1 };
+            if !signal()
+                || !crash(p)
+                || get(b"w/a.txt") != A
+                || get(b"Pad") != b"full"
+                || dir_list(b"EditDrafts", &mut [0; 128]) != E_NOENT
+                // Keep w at four leaves. Replacing a fifth leaf would
+                // itself need a two-block directory relocation.
+                || file_change(b"w/build.txt", Some(BUILD), Some(b"after")) != 0
+                || get(b"w/build.txt") != b"after"
+                || get(b"w/a.txt") != A
+            {
+                return 1;
+            }
+        }
+        b"seed" => {
+            let Some(p) = edit(b"a.txt") else { return 1 };
+            if !signal()
+                || !crash(p)
+                || !get(&slot).ends_with(&[&b"X"[..], A].concat())
+                || get(b"w/a.txt") != A
+                || get(b"EditDrafts/Format") != b"Eve Edit drafts v1"
+            {
+                return 1;
+            }
+        }
+        b"orphans" => {
+            let bytes = get(&slot);
+            if bytes.is_empty() || get(b"w/a.txt") != A {
+                return 1;
+            }
+            let Some(p) = edit(b"a.txt") else { return 1 };
+            if !signal()
+                || !crash(p)
+                || get(&slot) != bytes
+                || !put(&legacy, &bytes)
+                || remove(&slot) != 0
+            {
+                return 1;
+            }
+            debug(b"legacy ready");
+            let Some(p) = edit(b"a.txt") else { return 1 };
+            if !signal()
+                || !crash(p)
+                || get(&legacy) != bytes
+                || remove(b"w/a.txt") != 0
+                || !put(bad, b"not a draft")
+                || !put(large, &alloc::vec![42;70000])
+            {
+                return 1;
+            }
+            debug(b"orphan ready");
+            let Some(p) = edit(b"b.txt") else { return 1 };
+            if !signal() || get(&legacy) != bytes || !put(b"w/a.txt", b"returned") {
+                return 1;
+            }
+            debug(b"saved returned");
+            if !signal() || get(&legacy) != bytes || remove(b"w/a.txt") != 0 {
+                return 1;
+            }
+            debug(b"missing again");
+            if !signal() || !put(&legacy, b"competing") {
+                return 1;
+            }
+            debug(b"orphan replaced");
+            if !signal() || get(&legacy) != b"competing" || !put(&legacy, &bytes) {
+                return 1;
+            }
+            debug(b"orphan reset");
+            if !signal() || read_file(&legacy, FILE_MAX) != Err(E_NOENT) || !put(&slot, &bytes) {
+                return 1;
+            }
+            debug(b"new orphan ready");
+            if !signal() || !put(b"EditDrafts/Format", b"unknown") {
+                return 1;
+            }
+            debug(b"marker replaced");
+            if !signal() || get(&slot) != bytes || !put(b"EditDrafts/Format", b"Eve Edit drafts v1")
+            {
+                return 1;
+            }
+            debug(b"marker restored");
+            if wait(p) != 0
+                || close(p) != 0
+                || read_file(&slot, FILE_MAX) != Err(E_NOENT)
+                || get(bad) != b"not a draft"
+                || get(large) != alloc::vec![42;70000]
+                || get(b"w/b.txt") != B
+            {
+                return 1;
+            }
+        }
+        _ => return 1,
+    }
+    debug(b"draft cases passed");
+    loop {
+        yield_now();
+    }
+}
+
 fn main() -> u32 {
     let mut a = args();
     let (Some(size), Some(crc)) = (a.next(), a.next()) else {
@@ -761,7 +988,17 @@ fn main() -> u32 {
         b"\n",
     ]
     .concat();
-    let installed = matches!(project_create(b"Edit"), 0 | E_EXIST)
+    let mode = a.next();
+    if let Some(
+        mode @ (b"fragment" | b"seed" | b"orphans" | b"cut" | b"absent" | b"replay" | b"collision"),
+    ) = mode
+    {
+        return draft_cases(mode);
+    }
+    // AD7 deliberately marks Zip.TXT compressed. Guarded mkdir refuses
+    // that incompatible root, so normalize this unrelated fixture first.
+    let installed = put(b"Zip.TXT", b"zip")
+        && matches!(project_create(b"Edit"), 0 | E_EXIST)
         && put(b"Edit/App.TXT", &m)
         && matches!(app_install(b"Edit", EDIT), 0 | E_EXIST);
     let files = matches!(project_create(b"w"), 0 | E_EXIST)
@@ -775,7 +1012,8 @@ fn main() -> u32 {
         .all(|(n, d)| put(n, d));
     let clean = matches!(remove(b"w/copy.txt"), 0 | E_NOENT);
     verdict(b"edit.setup", installed && files && clean);
-    match a.next() {
+    match mode {
+        Some(b"prepare") if installed && files => return draft_cases(b"prepare"),
         Some(b"overwrite") => return overwrite(),
         Some(b"find") => return find(),
         Some(b"project") => return project(),

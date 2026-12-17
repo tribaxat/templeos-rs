@@ -493,8 +493,11 @@ py -I tools/scripts/test_ad12_shell.py
 # restarted 8 times and then refused (about 7 minutes).
 # Exit 2 means not run. TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host".
 py -I tools/scripts/test_gui24_session.py
-# AD12 editor (#52, #366, #386, #578, #580, docs/AD12-Editor.md). Install onto target/ad12edit/disk.img and boot five
-# times at 1280x800 and 1920x1080 without networking. Use --recover for GUI71 recovery (600 s timeout)
+# AD12 editor (#52, #366, #386, #578, #580, #698, docs/AD12-Editor.md). Two setup boots install
+# target/ad12edit/disk.img. The full run adds fourteen boots per scale at 1280x800 and 1920x1080 without networking.
+# --drafts adds nine per scale (20 total). Test two journal cuts and reboots, guarded initialization,
+# fragmented refusal, autosave, collision, legacy recovery and confirmed orphan removal (180 s per boot).
+# --recover adds two per scale (6 total), GUI71 recovery (600 s timeout)
 # and the Save As conflict boot (150 s). These cover competing writers, crashes and full-drive refusal.
 # Use --project for only the confined Editor boot
 # with active scan cancellation, query replacement, partial results, draft preservation, stale targets,
@@ -502,7 +505,7 @@ py -I tools/scripts/test_gui24_session.py
 # tab and Save As over an existing file. The others exercise Open, Save As, replacement and dirty prompts,
 # parent input blocking, saved bytes, source locations and stale handles. The second editor starts with
 # "hits.txt:2", is resized and stays open for the final screen hash comparison. The project boot checks
-# a 64 KiB CRLF save byte for byte. Each boot has a 150 s timeout. Exit 2 means not run.
+# a 64 KiB CRLF save byte for byte. Other editor boots have a 150 s timeout. Exit 2 means not run.
 # TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host".
 py -I tools/scripts/test_ad12_editor.py
 # AD12 desktop terminal (#51, #485, docs/AD12-Terminal.md): three modern-profile boots per scale of a KERNEL_NVME=qemu kernel,

@@ -485,6 +485,15 @@ fn main() -> u32 {
             return 1;
         }
         debug(b"ad10 bad extent refused");
+        if directory_init(b"Claim/New/Format", b"x") != E_IO
+            || directory_init(b"Tail/New/Format", b"x") != E_LIMIT
+            || dir_list(b"Claim/New", &mut [0; 64]) != E_NOENT
+            || dir_list(b"Tail/New", &mut [0; 64]) != E_NOENT
+            || drive_free() != Some(before)
+        {
+            return 1;
+        }
+        debug(b"ad10 stale initialization refused");
         if files_write(&[(b"Claim/Saved", b"change")]) == E_IO
             && files_write(&[(b"Tail/New", b"first"), (b"Tail/More", b"second")]) == E_IO
             && read_file(b"Tail/New", FILE_MAX) == Err(E_NOENT)
@@ -546,6 +555,7 @@ fn main() -> u32 {
         if a.get(1) == Some(&b"race".as_slice()) {
             return u32::from(
                 file_change(b"Tight/f0", Some(b"keep"), None) != E_RIGHTS
+                    || directory_init(b"Grow/New/Format", b"x") != E_RIGHTS
                     || file_change(b"Tight/x", None, Some(b"x")) != E_RIGHTS
                     || !put(b"Grow/c", b"C")
                     || !put(b"Grow/race", b"new"),
@@ -563,7 +573,8 @@ fn main() -> u32 {
         );
     }
     if a.first() == Some(&b"live".as_slice()) {
-        if live_replacement()
+        if directory_init(b"Live/Format", b"x") == E_NOSYS
+            && live_replacement()
             && file_change(b"First", Some(b"retry"), Some(b"live")) == 0
             && file_change(b"First", Some(b"retry"), None) == E_EXIST
             && get(b"First").as_deref() == Some(b"live")
@@ -576,6 +587,12 @@ fn main() -> u32 {
         return 0;
     }
     if a.first() == Some(&b"budget".as_slice()) {
+        // The workspace reservation includes every possible bitmap block.
+        if directory_init(b"Grow/New/Format", b"x") != E_LIMIT
+            || dir_list(b"Grow/New", &mut [0; 64]) != E_NOENT
+        {
+            return 1;
+        }
         // DirNew writes the terminator (slot 10) even after reusing a
         // deleted slot. Slot 3 needs another block, slot 8 shares it.
         if files_write(&[(b"Grow/b", &[8; 77 * 512])]) != E_IO

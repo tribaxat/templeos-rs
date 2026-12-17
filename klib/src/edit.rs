@@ -869,8 +869,73 @@ fn decimal(v: usize) -> Vec<u8> {
 
 /// The file service name of the draft of the absolute `path`: a top-level file, which belongs
 /// to no project (GUI30). Two paths can share a name; the draft's own path line tells them apart.
-pub fn draft_name(path: &[u8]) -> Vec<u8> {
+pub fn legacy_draft(path: &[u8]) -> Vec<u8> {
     [&b"EditDraft-"[..], &hex(fnv(path)), b".TXT"].concat()
+}
+
+pub const DRAFT_DIR: &[u8] = b"EditDrafts";
+pub const DRAFT_PREFIX: &[u8] = b"EditDrafts/";
+
+/// Exactly 256 possible leaves, independent of concurrent creators. A
+/// collision is a held slot, never permission to replace another path.
+pub fn draft_name(path: &[u8]) -> Vec<u8> {
+    [DRAFT_PREFIX, b"EditDraft-", &hex(fnv(path))[14..], b".TXT"].concat()
+}
+
+pub fn draft_candidate(name: &[u8]) -> bool {
+    let (leaf, len) = match name.strip_prefix(DRAFT_PREFIX) {
+        Some(leaf) => (leaf, 2),
+        None => (name, 16),
+    };
+    leaf.strip_prefix(b"EditDraft-")
+        .and_then(|s| s.strip_suffix(b".TXT"))
+        .is_some_and(|s| s.len() == len && s.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+}
+
+/// Reuse the inline search entry so a full legacy listing does not need
+/// one guest page per name. Only the two exact filename shapes qualify.
+pub fn draft_entries(prefix: &[u8], listing: &[u8], pending: &mut Vec<Entry>) -> bool {
+    let mut skipped = false;
+    for row in listing.split(|&b| b == 0).filter(|row| !row.is_empty()) {
+        let len = prefix.len() + row.len() - 1;
+        if len > PATH_BYTES {
+            skipped = true;
+            continue;
+        }
+        let mut bytes = [0; PATH_BYTES];
+        bytes[..prefix.len()].copy_from_slice(prefix);
+        bytes[prefix.len()..len].copy_from_slice(&row[1..]);
+        if draft_candidate(&bytes[..len]) {
+            if row[0] == b'f' {
+                pending.push(Entry {
+                    bytes,
+                    len: len as u8,
+                    dir: false,
+                });
+            } else {
+                skipped = true;
+            }
+        }
+    }
+    skipped
+}
+
+/// An orphan must name an ordinary document, not another recovery file.
+/// The service still validates the path and permissions on lookup.
+pub fn orphan_path<'a>(name: &[u8], bytes: &'a [u8], max: usize) -> Option<&'a [u8]> {
+    let d = draft_decode(bytes, max).ok()?;
+    let path = d.path.strip_prefix(b"/")?;
+    if path.starts_with(DRAFT_PREFIX)
+        || path == DRAFT_DIR
+        || draft_candidate(path)
+        || path
+            .split(|&b| b == b'/')
+            .any(|s| s.is_empty() || s.starts_with(b"."))
+        || (name != draft_name(d.path) && name != legacy_draft(d.path))
+    {
+        return None;
+    }
+    Some(d.path)
 }
 
 /// A decoded draft: the file it belongs to, the length and checksum of the saved file it
@@ -1598,13 +1663,74 @@ mod tests {
     }
 
     #[test]
-    fn draft_names_are_top_level_service_names() {
-        let n = draft_name(b"/w/a.txt");
+    fn shared_slot_without_a_decoded_path_has_no_owner() {
+        // The guest collision boot uses this pair. An empty or truncated
+        // occupant yields no path, so neither editor may claim the slot.
+        assert_eq!(draft_name(b"/w/56.txt"), draft_name(b"/w/a.txt"));
+        let d = draft_encode(b"/w/a.txt", Some(b"A"), b"AB");
+        let path = d.windows(8).position(|w| w == b"/w/a.txt").unwrap() + 8;
+        for torn in [&d[..0], &d[..path], &d[..d.len() - 1]] {
+            assert!(draft_decode(torn, 64).is_err(), "{torn:?}");
+        }
+    }
+
+    #[test]
+    fn legacy_draft_names_are_top_level_service_names() {
+        let n = legacy_draft(b"/w/a.txt");
         assert_eq!(n.len(), 30);
         assert!(n.starts_with(b"EditDraft-") && n.ends_with(b".TXT"));
         assert!(!n.contains(&b'/'));
-        assert_ne!(n, draft_name(b"/w/b.txt"));
-        assert_eq!(n, draft_name(b"/w/a.txt"));
+        assert_ne!(n, legacy_draft(b"/w/b.txt"));
+        assert_eq!(n, legacy_draft(b"/w/a.txt"));
+    }
+
+    #[test]
+    fn draft_listing_packs_both_generations_and_skips_folders() {
+        let mut root = Vec::new();
+        for i in 0..4096 {
+            root.extend_from_slice(alloc::format!("fEditDraft-{i:016x}.TXT\0").as_bytes());
+        }
+        let mut pending = Vec::new();
+        assert!(!draft_entries(b"", &root, &mut pending));
+        assert_eq!(pending.len(), 4096);
+        assert_eq!(pending[4095].path(), b"EditDraft-0000000000000fff.TXT");
+        assert!(draft_entries(
+            DRAFT_PREFIX,
+            b"dEditDraft-00.TXT\0fFormat\0fEditDraft-ff.TXT\0",
+            &mut pending
+        ));
+        assert_eq!(pending.len(), 4097);
+        assert_eq!(pending[4096].path(), b"EditDrafts/EditDraft-ff.TXT");
+        assert!(pending.len() * core::mem::size_of::<Entry>() < 512 * 1024);
+    }
+
+    #[test]
+    fn bounded_draft_slots_and_orphan_identity() {
+        let mut names = alloc::collections::BTreeSet::new();
+        for i in 0..=255 {
+            let name = draft_name(&[b'/', i]);
+            assert!(draft_candidate(&name));
+            names.insert(name);
+        }
+        assert_eq!(names.len(), 256);
+        let p = b"/w/a.txt";
+        let bytes = draft_encode(p, None, b"recover");
+        for name in [draft_name(p), legacy_draft(p)] {
+            assert!(draft_candidate(&name));
+            assert_eq!(orphan_path(&name, &bytes, 10), Some(p.as_slice()));
+            assert!(orphan_path(&name, &bytes[..bytes.len() - 1], 10).is_none());
+            assert!(orphan_path(&name, &bytes, 6).is_none());
+        }
+        for path in [
+            b"/w/../a".as_slice(),
+            b"/",
+            b"/EditDrafts/private",
+            b"/w//a",
+        ] {
+            assert!(orphan_path(&draft_name(path), &draft_encode(path, None, b"x"), 10).is_none());
+        }
+        assert!(!draft_candidate(b"EditDrafts/EditDraft-AA.TXT"));
+        assert!(orphan_path(b"EditDrafts/EditDraft-AA.TXT", &bytes, 10).is_none());
     }
 
     #[test]

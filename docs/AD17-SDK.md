@@ -8,6 +8,8 @@ Status: done on 2026-12-11 (issue #322, step T5 of [Hard-Work-Decomposition.md](
 
 The inventory and image digest below describe the **GUI49 image** with the installed application catalogue. See [the pinned manifest](../tools/sdk/Manifest.TXT) for individual file hashes and [the T9 comparison](#host-and-guest-builds-t9) for the historical SDK digest used to verify reproducibility.
 
+GUI71 adds `directory_init(path, data)` to the shared host and guest wrapper and documents [operation 6](AD7-Services.md#files-workspace-operations-gui31) in the guest call reference. Regenerate the manifest and image together with `gate_overlap.py --sdk --manifest` after either source changes.
+
 A GPT disk image built on the host and attached as namespace 2 of QEMU's NVMe controller, beside drive C on namespace 1. Its one partition, at block 2048, holds a RedSea file system formatted in place:
 
 | Path | Bytes | What |

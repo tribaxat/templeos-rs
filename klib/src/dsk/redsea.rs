@@ -152,6 +152,55 @@ pub struct WorkspaceRanges {
 }
 
 impl WorkspaceRanges {
+    /// Reject allocator claims on live entries before any release or write.
+    ///
+    /// # Safety
+    /// C is locked continuously since the first directory scan.
+    pub unsafe fn check_allocations(&self, cx: &Ctx) -> Result<(), Throw> {
+        // SAFETY: red_sea_free initializes C's queue under this lock.
+        unsafe {
+            let (_, _, sectors) = red_sea_free(cx, b'C')?;
+            let dv = let2drv(cx, b'C')?;
+            let end = (*dv).drv_offset.checked_add(sectors).ok_or(Throw::Drv)?;
+            self.free_runs(dv, (*dv).data_area, end, false)?;
+        }
+        Ok(())
+    }
+
+    /// # Safety
+    /// The locked drive has an initialized queue. Copy ranges only for simulation.
+    unsafe fn free_runs(
+        &self,
+        dv: *mut CDrv,
+        data: i64,
+        end: i64,
+        simulate: bool,
+    ) -> Result<Vec<WorkspaceRun>, Throw> {
+        // SAFETY: the drive owns the queue throughout this traversal.
+        unsafe {
+            let mut runs = Vec::new();
+            let head = (&raw mut (*dv).next_free).cast::<CFreeLst>();
+            let mut node = (*dv).next_free;
+            while node != head {
+                let start = (*node).start;
+                let stop = start.checked_add((*node).size).ok_or(Throw::Drv)?;
+                if start > stop
+                    || start != stop && start <= data
+                    || stop > end
+                    || !self.allows_free(start, stop)
+                {
+                    return Err(Throw::Drv);
+                }
+                if simulate && start != stop {
+                    runs.try_reserve(1).map_err(|_| Throw::OutMem)?;
+                    runs.push(start..stop);
+                }
+                node = (*node).next;
+            }
+            Ok(runs)
+        }
+    }
+
     // Claims are disjoint, so the last claim starting before the free
     // run ends also has the greatest end among those candidates.
     fn allows_free(&self, start: i64, end: i64) -> bool {
@@ -214,6 +263,7 @@ impl WorkspaceRanges {
 
 pub struct WorkspaceDir {
     pub entries: Vec<WorkspaceEntry>,
+    stale_successor: bool,
     grow: Option<(i64, Vec<u8>, Vec<i64>)>,
 }
 
@@ -229,6 +279,9 @@ impl WorkspaceDir {
     /// Replacement run, up to two parent blocks (reuse a deleted slot and
     /// mark the old entry deleted), and one link per child.
     pub fn growth(&self) -> Option<usize> {
+        if self.stale_successor {
+            return None;
+        }
         match &self.grow {
             None => Some(0),
             Some((_, buf, children)) => {
@@ -310,7 +363,18 @@ fn workspace_slots(
             // DirNew reaches the terminator even after reusing a deleted slot.
             let full = i + 1 == buf.len() / CDIR;
             let grow = full.then(|| (root, buf.to_vec(), children));
-            return Some(WorkspaceDir { entries, grow });
+            // DirNew can consume this terminator. Refuse insertion before
+            // allocating if that would expose a stale entry (append_slot).
+            let stale_successor = !full
+                && buf[(i + 1) * CDIR + NAME] != 0
+                && !buf[2 * CDIR..i * CDIR]
+                    .chunks_exact(CDIR)
+                    .any(|e| ent_attr(e) & RS_ATTR_DELETED != 0);
+            return Some(WorkspaceDir {
+                entries,
+                grow,
+                stale_successor,
+            });
         }
         let attr = ent_attr(e);
         if attr & RS_ATTR_DELETED != 0 {
@@ -632,6 +696,15 @@ fn workspace_last_slot_is_readable_but_growth_is_bounded() {
         }
         let scan = |buf: &[u8]| workspace_slots(buf, 4096, 20, 1000, None, &[]).unwrap();
         assert_eq!(scan(&buf).growth(), Some(0));
+        buf[last + NAME] = b'x';
+        assert_eq!(scan(&buf).growth(), None);
+        // DirNew reuses a deleted slot first, so the stale successor stays hidden.
+        let kept = buf[2 * CDIR..3 * CDIR].to_vec();
+        let attr = (ent_attr(&kept) | RS_ATTR_DELETED) as u16;
+        buf[2 * CDIR..2 * CDIR + 2].copy_from_slice(&attr.to_le_bytes());
+        assert_eq!(scan(&buf).growth(), Some(0));
+        buf[2 * CDIR..3 * CDIR].copy_from_slice(&kept);
+        buf[last + NAME] = 0;
         buf[last - CDIR..last].copy_from_slice(&ent(RS_ATTR_CONTIGUOUS, b"last", 800, 1, 0));
         let full = scan(&buf);
         assert!(full.find(b"last").is_some());
@@ -1903,25 +1976,7 @@ unsafe fn write_plan(
         // Check all initial ownership before simulating any releases, even
         // when a single run would cover every allocation in any order.
         let simulate = exact || total > largest as usize;
-        let mut runs = Vec::new();
-        let head = (&raw mut (*dv).next_free).cast::<CFreeLst>();
-        let mut node = (*dv).next_free;
-        while node != head {
-            let start = (*node).start;
-            let stop = start.checked_add((*node).size).ok_or(Throw::Drv)?;
-            if start > stop
-                || start != stop && start <= data
-                || stop > end
-                || !ranges.allows_free(start, stop)
-            {
-                return Err(Throw::Drv);
-            }
-            if simulate && start != stop {
-                runs.try_reserve(1).map_err(|_| Throw::OutMem)?;
-                runs.push(start..stop);
-            }
-            node = (*node).next;
-        }
+        let runs = ranges.free_runs(dv, data, end, simulate)?;
         if !simulate {
             let bitmap = plan
                 .steps
@@ -2039,6 +2094,33 @@ fn live_writers_reject_stale_append_before_allocating() {
         assert_eq!(copy_single(&cx, src, dst), Ok(true));
         assert!(file_read_at(&cx, dst, 0, &mut bytes).unwrap().is_some());
         assert_eq!(&bytes, b"next");
+    }
+}
+
+#[test]
+fn free_runs_reject_a_run_overlapping_a_claim() {
+    let mut ranges = WorkspaceRanges::default();
+    assert!(ranges.claim(50..52, 20, 0));
+    // SAFETY: the zeroed drive serves only as the queue head. Both nodes
+    // outlive every traversal and are not moved after insertion.
+    unsafe {
+        let mut dv: CDrv = core::mem::zeroed();
+        let dv = &raw mut dv;
+        let (mut a, mut b): (CFreeLst, CFreeLst) = (core::mem::zeroed(), core::mem::zeroed());
+        (a.start, a.size, b.start, b.size) = (40, 10, 52, 8);
+        let b = &raw mut b;
+        que_init(&raw mut (*dv).next_free);
+        que_ins(&raw mut a, (*dv).last_free);
+        que_ins(b, (*dv).last_free);
+        // Runs touching the claim on either side are free.
+        assert_eq!(
+            ranges.free_runs(dv, 10, 100, true),
+            Ok(alloc::vec![40..50, 52..60])
+        );
+        (*b).start = 51;
+        assert_eq!(ranges.free_runs(dv, 10, 100, false), Err(Throw::Drv));
+        (*b).start = 49;
+        assert_eq!(ranges.free_runs(dv, 10, 100, true), Err(Throw::Drv));
     }
 }
 

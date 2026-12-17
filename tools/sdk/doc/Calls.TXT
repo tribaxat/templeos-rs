@@ -105,6 +105,13 @@ granted the right), 47 process_grant. 41 is not assigned.
                             E_NOENT when no application opens the ending (nothing queued),
                             E_LIMIT when 4 launches wait, E_INVAL for a bad path.
 
+59   directory_init(path, data)  Unconfined only. Operation 6 creates the absent parent
+                            directory and its first file atomically. Pass the full file
+                            path, length, data pointer and (byte_count << 8) | 6.
+                            Data must be 1..512 bytes. The grandparent must exist.
+                            E_EXIST if occupied, E_NOSYS on live RAM, E_INVAL on
+                            older workspace kernels. Never retry as two writes.
+
 Bounds of the agent's tools
 - read and doc: a window of at most 15 KiB, 4096 bytes by default.
 - Every tool's output: 16 KiB; more is cut and counted as dropped.
