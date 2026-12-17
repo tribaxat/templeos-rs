@@ -65,6 +65,8 @@ def gated(path):
 
 
 HOST = ('holyc/', 'klib/', 'desktop/', 'hcbindgen/', 'Cargo.')   # what `cargo test` and the host clippy line cover
+# What tools/scripts/arch_check.py reads (D37): every workspace crate, the lint configuration, the baseline.
+ARCH = HOST + ('kernel/', 'select/', 'tls/', 'wasirt/', 'clippy.toml', 'tools/arch/', 'tools/scripts/arch_check.py')
 # What ends up in the booted kernel or its RAM disk, and what the three kernel gates import or run.
 BOOTED = HOST + ('kernel/', 'patches/') + tuple('tools/scripts/' + s for s in (
     'run_kernel.py', 'verification.py', 'guest_events.py', 'tos_ref.py', 'mkimage.py', 'redsea_', 'gen.sh', 'probes/', 'test_jobs.HC',
@@ -204,6 +206,12 @@ def gates(paths, base=None, focus=False):
     boots = any((p.startswith(BOOTED) or not p.startswith('tools/'))
                 and ('/tests/' not in p or p.startswith('holyc/tests/diff/')) for p in paths)
     selector = ['py -I tools/scripts/gate_overlap.py --test'] if 'tools/scripts/gate_overlap.py' in paths else []
+    # D37: the architecture and lint ratchet covers the workspace crates and their configuration.
+    arch = []
+    if 'tools/scripts/arch_check.py' in paths:
+        arch.append('py -I tools/scripts/arch_check.py --test')
+    if any(p.startswith(ARCH) for p in paths):
+        arch.append('py -I tools/scripts/arch_check.py')
     if focus:
         out = [f'cargo test -p {crate}' for crate in ('holyc', 'klib', 'desktop', 'hcbindgen', 'tls', 'wasirt')
                if any(p.startswith(crate + '/') for p in paths)]
@@ -212,11 +220,12 @@ def gates(paths, base=None, focus=False):
             out.append('py -I tools/scripts/test_kernel.py --smoke')
         elif boots and (any(p.startswith(('kernel/', 'patches/')) for p in paths) or not out and not tests):
             out.append('py -I tools/scripts/test_kernel.py --smoke')
-        return list(dict.fromkeys(selector + out + [f'py -I {p}' for p in tests]))
+        return list(dict.fromkeys(selector + arch + out + [f'py -I {p}' for p in tests]))
     out = selector + (['cargo fmt'] if any(p.endswith('.rs') for p in paths) else [])
     # wasirt is a default member too, and its tests/relay.rs includes build's relay (not booted).
     if any(p.startswith(HOST + ('wasirt/', 'tools/apps/relay.rs')) for p in paths):
         out += ['cargo clippy --all-targets', 'cargo test']
+    out += arch   # seconds once clippy has run; before the long boots
     if boots:
         out += ['cargo clippy -p kernel --target x86_64-unknown-uefi'] + [
             f'py -I tools/scripts/{g}.py' for g in ('test_kernel', 'test_kernel_ref', 'test_kernel_diff')]
@@ -622,10 +631,15 @@ def test():
     sched = 'tools/fixtures/ad6/sched.rs'
     assert gates([sched]) == ['cargo fmt', 'py -I tools/scripts/test_ad6_sched.py']
     assert gates([sched], focus=True) == ['py -I tools/scripts/test_ad6_sched.py']
-    assert gates(['kernel/src/cpu.rs'], focus=True) == ['py -I tools/scripts/test_kernel.py --smoke']
+    assert gates(['kernel/src/cpu.rs'], focus=True) == ['py -I tools/scripts/arch_check.py',
+                                                         'py -I tools/scripts/test_kernel.py --smoke']
     assert gates(['tools/scripts/test_kernel.py'], focus=True) == ['py -I tools/scripts/test_kernel.py --smoke']
     assert gates(['tools/scripts/gate_overlap.py']) == ['py -I tools/scripts/gate_overlap.py --test']
-    assert gates(['desktop/src/win.rs'], focus=True) == ['cargo test -p desktop']
+    arch = 'py -I tools/scripts/arch_check.py'
+    assert arch in gates(['kernel/src/pci.rs'], focus=True) and arch in gates(['kernel/src/pci.rs'])
+    assert gates(['tools/scripts/arch_check.py'], focus=True)[:2] == [arch + ' --test', arch]
+    assert arch in gates(['clippy.toml']) and arch not in gates(['tools/apps/term.rs'])
+    assert gates(['desktop/src/win.rs'], focus=True) == ['py -I tools/scripts/arch_check.py', 'cargo test -p desktop']
     assert gates(['tools/fixtures/ad12/edit_sup.rs']) == ['cargo fmt', 'py -I tools/scripts/test_ad12_editor.py']
     assert len(gates(['tools/fixtures/ad6/common.rs'])) > 15
     assert gates(['tools/fixtures/ad6/unknown.rs']) == gates(['tools/fixtures/ad6/common.rs'])
@@ -656,7 +670,8 @@ def test():
     assert gates(['docs/x.md', 'tools/prototypes/ad5/run.py']) == []
     # An import inside a function counts: test_ahci.py imports test_usb.py in main().
     assert gates(['tools/scripts/test_usb.py']) == ['py -I tools/scripts/test_usb.py', 'py -I tools/scripts/test_ahci.py']
-    assert gates(['kernel/src/cpu.rs']) == ['cargo fmt', 'cargo clippy -p kernel --target x86_64-unknown-uefi'] + kernel
+    assert gates(['kernel/src/cpu.rs']) == ['cargo fmt', 'py -I tools/scripts/arch_check.py',
+                                            'cargo clippy -p kernel --target x86_64-unknown-uefi'] + kernel
     sys_tests = {f'py -I tools/scripts/test_{t}.py' for t in ('gui27_tasks', 'gui36_log', 'gui31_files')}
     assert sys_tests <= set(gates(['klib/src/sys.rs'], focus=True)) & set(gates(['klib/src/sys.rs']))
     assert gates(['holyc/src/lex.rs'])[:3] == ['cargo fmt', 'cargo clippy --all-targets', 'cargo test']
@@ -668,7 +683,8 @@ def test():
     assert both[-6:] == run + [verification]
     assert gates(['tools/scripts/verification.py'])[-4:] == kernel + [verification]
     assert gates(['.gitignore'])[-3:] == kernel
-    assert gates(['holyc/tests/diff.rs']) == ['cargo fmt', 'cargo clippy --all-targets', 'cargo test']
+    assert gates(['holyc/tests/diff.rs']) == ['cargo fmt', 'cargo clippy --all-targets', 'cargo test',
+                                              'py -I tools/scripts/arch_check.py']
     assert gates(['holyc/tests/diff/New.HC'])[-3:] == kernel
     assert gates(['tools/scripts/test_terminal_stall.HC']) == ['py -I tools/scripts/test_terminal_stall.py']
     assert gates(['tools/scripts/run_kernel.py'])[-5:] == run
@@ -688,7 +704,7 @@ def test():
     assert wasi[0] == ad17[0] and {ad17[1], 'py -I tools/scripts/test_ad15_ui.py'} <= set(wasi)
     assert gates(['wasirt/src/lib.rs'])[-6:] == kernel + ad17
     host = ['cargo fmt', 'cargo clippy --all-targets', 'cargo test']
-    assert gates(['wasirt/tests/relay.rs']) == host + ad17
+    assert gates(['wasirt/tests/relay.rs']) == host + ['py -I tools/scripts/arch_check.py'] + ad17
     assert gates(['tools/apps/relay.rs']) == host + ad17 + [
         'py -I tools/scripts/test_ad15_ui.py', 'py -I tools/scripts/test_distribution.py']
     ad7 = gates(['tools/scripts/test_ad7_services.py'])

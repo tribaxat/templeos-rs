@@ -27,6 +27,8 @@ The kind tells how to read a document. A **plan** says what to do. A **contract*
 | [Fleet-Provider-Switch-Plan.md](Fleet-Provider-Switch-Plan.md) | Plan | Proposed command to switch the coordinator fleet between Codex and Claude models through rollover |
 | [Preview-Workflow-Plan.md](Preview-Workflow-Plan.md) | Plan | Proposed steps to reduce repeat repairs and waiting before the Eve preview demonstration |
 | [Hotspot-Split-Plan.md](Hotspot-Split-Plan.md) | Plan | Move-only splits of the window service, `kernel/src/proc.rs` and the `desktop` crate out of `klib`, so parallel owners stop colliding |
+| [Architecture.md](Architecture.md) | Contract | Crate graph, kernel layers, hardware access and Rust safety rules, enforced by `arch_check.py` (D37) |
+| [Architecture-Enforcement-Plan.md](Architecture-Enforcement-Plan.md) | Plan | Ratchet that fails new unsafe, panic, cast, crate-graph, kernel-layer and hardware-access violations (AE1 to AE4) |
 | [reverse-engineering/](reverse-engineering/README.md) | Findings | TempleOS 5.03 taken apart: formats, source tree, kernel, compiler, Adam, hardware |
 
 ## Compatibility profile: phases 1 to 5

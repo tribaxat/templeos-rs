@@ -16,3 +16,6 @@ webpki-roots = "1.0.12"
 [dev-dependencies]
 # The test server uses rustls' buffered ServerConnection, which needs std.
 rustls = { version = "0.23.48", default-features = false, features = ["std"] }
+
+[lints]
+workspace = true

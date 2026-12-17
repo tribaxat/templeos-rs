@@ -8,3 +8,6 @@ edition = "2024"
 [dependencies]
 uefi = { version = "0.41.0", default-features = false }
 klib = { path = "../klib" }
+
+[lints]
+workspace = true

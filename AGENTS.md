@@ -6,6 +6,7 @@ Status: phases 0–7 and 9–11 complete. Phase 12 builds, packaging, recovery a
 ## Read before working
 Use the [index](docs/README.md), [decisions](docs/Decision-Index.md), [layout](docs/Layout.md), relevant design and [commands](docs/Commands.md). Before edits, reviews and scope changes run `py -I tools/scripts/check_docs.py --guides PATH...` at root. Read the listed guides, host notes and rules and follow cross-directory routes even for graph-only work. `check_docs.py --rules` lists only path rules.
 
+- [Architecture and Rust safety rules](docs/Architecture.md) for every Rust change; `tools/scripts/arch_check.py` enforces them.
 - [Compiler](holyc/AGENTS.md), [kernel library](klib/AGENTS.md), [reference probes](tools/scripts/probes/AGENTS.md).
 - [Kernel](kernel/AGENTS.md), [HolyC API](kernel/src/api/AGENTS.md), [bindings](hcbindgen/AGENTS.md), [HolyC patches](patches/AGENTS.md).
 - [Guest apps](tools/apps/AGENTS.md), [host scripts](tools/scripts/AGENTS.md), [documentation](docs/AGENTS.md).
