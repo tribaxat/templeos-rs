@@ -34,9 +34,6 @@ Set DR0 and DR7 with inline assembly just before `start_os`. DR7 = 0x0009_0002 i
 
 ## Rules that still apply
 
-- A build with `KERNEL_TRACE` or `KERNEL_FAULT` rebuilds the shared `target/x86_64-unknown-uefi`; work in an own worktree when other sessions build in this checkout.
-- Write scratch scripts with the Write tool. Heredocs and `-c` one-liners in the Bash tool mangle backslashes.
-- An address HolyC asks the kernel to read is checked and throws `'BadAddr'`; a fault inside Rust on such an address is itself a bug to fix.
 - When the cause was something the findings lack, record it in `docs/reverse-engineering/03-Kernel.md` or the document of the area.
 
 [Claude command](../../../.claude/skills/debug-hung-kernel/SKILL.md)

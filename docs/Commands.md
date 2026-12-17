@@ -789,6 +789,7 @@ Claude Code exposes [project skills](../CLAUDE.md#skills-to-use) as slash comman
 | `/blockers #123` | `$templeos-blockers #123` | Diagnose stalled TempleOS issues, gates or recurring review cycles. |
 | `/next --top 5` | `$templeos-next --top 5` | Rank actionable TempleOS work using dependencies and milestone priorities. |
 | `/investigate SDK layout --md` | `$templeos-investigate SDK layout --md` | Compare options and save an indexed report under docs. |
+| `/plan-work #123 --md` | `$templeos-plan-work #123 --md` | Write an evidence-based implementation plan with decisions for the user, ordered steps and gates, and save it under docs. |
 | `/implement recommendations --ship` | `$templeos-implement recommendations --ship` | Implement agreed work, validate and deliver through merge and cleanup. |
 | `/ship --pr` | `$templeos-ship --pr` | Open or update a PR and stop before merge. |
 | `/review-change #123` | `$templeos-review-change #123` | Review a TempleOS diff, branch, commit or PR for concrete regressions. |
@@ -801,7 +802,7 @@ Claude Code exposes [project skills](../CLAUDE.md#skills-to-use) as slash comman
 ### Scope and defaults
 
 - Progress defaults to the whole project. Fleet includes owners and reviewers. Ask for --audit to check policy drift. Blockers defaults to the milestone. Next returns up to three recommendations. Screenshots shows the latest three archived images unless filtered by area or count.
-- Investigation reports in chat unless --md is requested. Review defaults to the local branch. Roadmap audit accepts a phase and optional --issues for drafts. These workflows never dispatch workers or publish reviews.
+- Investigation and plan-work report in chat unless --md is requested. Plan-work changes no code and publishes nothing. Review defaults to the local branch. Roadmap audit accepts a phase and optional --issues for drafts. These workflows never dispatch workers or publish reviews.
 - Implement accepts an issue, plan or agreed recommendations and stops at a local commit unless --ship is explicit. Agent doctor diagnoses by default. Use --fix for repository repairs and --fix --ship for repairs with full delivery.
 - [Ship](../.agents/skills/templeos-ship/SKILL.md) accepts one mode. Use --commit for a local commit, --pr through publication, --merge for an existing PR or --full for delivery through cleanup. Completion checks alone never authorize publication.
 - [Issues](../.agents/skills/templeos-issues/SKILL.md) accepts an issue number, a plan ID or a description and is a dry run by default. With --apply and authorization it creates or updates the issue, replacing only its own marked block. `py -I .claude/skills/issues/block.py --test` checks the merge tool.

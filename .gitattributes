@@ -1,0 +1,9 @@
+# Source and config are LF. HolyC, logs, text output and docs/evidence keep their bytes as recorded.
+*.rs text eol=lf
+*.py text eol=lf
+*.md text eol=lf
+*.toml text eol=lf
+*.yml text eol=lf
+*.json text eol=lf
+*.sh text eol=lf
+.gitignore text eol=lf
