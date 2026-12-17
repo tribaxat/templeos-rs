@@ -1,6 +1,6 @@
 """Claude Code hooks for this project.
 
-  py -I .claude/hooks/guard.py bash   PreToolUse on Bash, PowerShell, Read, Grep, Write and Edit: refuse
+  py -I .claude/hooks/guard.py bash   PreToolUse on shell, Read, Grep and edit tools: refuse
                                       private .env files, edits of protected paths, destructive Git
                                       (force push, push to main, reset --hard, clean -f, --no-verify),
                                       shell-written text with backslashes, and check a `gh pr merge`.
@@ -129,7 +129,7 @@ SECRETS = {
     "Anthropic API key": re.compile(r"sk-ant-[A-Za-z0-9_-]{20,}"),
     "GitHub token": re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{40,})"),
     "AWS access key": re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
-    "private key": re.compile(r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----"),
+    "private key": re.compile(r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY(?: BLOCK)?-----"),
 }
 SCAN_MAX = 1 << 20   # shortcut: a credential past the first MiB of output is not seen
 

@@ -18,7 +18,7 @@ Recheck gates after any head change per kernel-gates. Never override a coordinat
 
 ## 1. Definition of done
 
-Apply "Definition of done" in [AGENTS.md](../../../AGENTS.md), with gates per [kernel-gates](../templeos-kernel-gates/SKILL.md) and the documentation check below. In coordinated work verify the focused verdict and check the subsequent delta. A finding about HolyC behaviour is first checked on the reference machine ([ref-check](../templeos-ref-check/SKILL.md)); several past findings were the original's own behaviour.
+Apply "Definition of done" in [AGENTS.md](../../../AGENTS.md), with gates per [kernel-gates](../templeos-kernel-gates/SKILL.md) and the documentation check below. In coordinated work verify the focused verdict and check the subsequent delta. Fix findings, and obtain missing safety-review coverage before completion. A finding about HolyC behaviour is first checked on the reference machine ([ref-check](../templeos-ref-check/SKILL.md)); several past findings were the original's own behaviour.
 
 ## 2. Documentation
 

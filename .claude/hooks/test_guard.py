@@ -2,6 +2,7 @@
 import ast
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -13,6 +14,7 @@ FAKE = {
     "AWS access key": "AK" + "IA" + "C3D4" * 4,
     "private key": "-----BEGIN " + "RSA PRIVATE" + " KEY-----",
 }
+PGP = "-----BEGIN " + "PGP PRIVATE" + " KEY BLOCK-----"
 
 
 def run(mode, data):
@@ -70,12 +72,21 @@ def main():
             check(failed, f"scan {kind} exit", code, 0)
             check(failed, f"scan {kind} named", kind in out, True)
             check(failed, f"scan {kind} not echoed", value in out, False)
-    https_server = (GUARD.parents[2] / "tools/scripts/https_server.py").read_text(encoding="utf-8")
+    code, out = run("scan", {"tool_name": "Read", "tool_response": PGP})
+    check(failed, "scan PGP", (code, "private key" in out), (0, True))
+    https_server =(GUARD.parents[2] / "tools/scripts/https_server.py").read_text(encoding="utf-8")
     for label, response in (("empty", ""), ("label only", https_server), ("own source", GUARD.read_text(encoding="utf-8")),
                             ("short", "sk-" + "ant-x"), ("non-string", {"file": {"content": None}})):
         check(failed, f"scan quiet {label}", run("scan", {"tool_name": "Read", "tool_response": response}), (0, ""))
     code, out = run("scan", {"tool_name": "Read", "tool_response": "x" * (1 << 20) + FAKE["AWS access key"]})
     check(failed, "scan cap", (code, out), (0, ""))
+
+    hooks = json.loads(GUARD.with_name("..").joinpath("settings.json").read_text(encoding="utf-8"))["hooks"]
+    for event, mode, tools in (("PreToolUse", "bash", ("Bash", "PowerShell", "Read", "Grep", "Write", "Edit")),
+                               ("PostToolUse", "scan", ("Bash", "PowerShell", "Read", "Grep", "WebFetch"))):
+        wired = [e["matcher"] for e in hooks[event] for h in e["hooks"] if h["command"].endswith("guard.py " + mode)]
+        for name in tools:
+            check(failed, f"{event} wires {mode} for {name}", any(re.fullmatch(m, name) for m in wired), True)
 
     tree = ast.parse(GUARD.read_text(encoding="utf-8"))
     imports = {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
