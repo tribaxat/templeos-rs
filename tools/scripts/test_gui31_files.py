@@ -6,6 +6,7 @@ import shutil
 import struct
 import sys
 import tempfile
+import zlib
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -21,6 +22,19 @@ from test_install import need
 OUT = images.dist.ROOT / 'target/gui31'
 SOURCE = b'fn main() {}\n'
 SAVED = b'//' + SOURCE
+TRASH = f'EveTrash/T{zlib.crc32(b"A/src/temp.rs"):08x}-A_ssrc_stemp.rs'
+
+
+def check_trash(disk, payload, source):
+    with tempfile.TemporaryDirectory(dir=OUT) as tmp:
+        app_export.extract(disk, tmp)
+        root = Path(tmp) / 'Modern/Files'
+        for name, expected in [(TRASH, payload), ('A/src/temp.rs', source)]:
+            path = root / name
+            if expected is None:
+                assert not path.exists(), name
+            else:
+                assert path.read_bytes() == expected, name
 
 
 def check_disk(disk, saved):
@@ -203,11 +217,31 @@ def scenario(directory):
             assert ppm(shot)[:2] == size
         check_disk(disk, False)
         nested = launch + key('down') + key('ret') + '\x01'
-        log = boot('save', nested + key('down') + 'd\x01' + key('shift-tab') + key('ret')
+        accept = 'd\x01' + key('shift-tab') + key('ret') + '\x01'
+        trash = OUT / f'trash{scale}.ppm'
+        purge = OUT / f'purge{scale}.ppm'
+        for shot in (trash, purge):
+            shot.unlink(missing_ok=True)
+        log = boot('trash', nested + key('down') + accept + 't' + capture(trash))
+        need(log, f'files d A/src/temp.rs -> {TRASH} 0', 'files list /EveTrash 1')
+        check_trash(disk, SOURCE, None)
+        log = boot('conflict', 'echo occupied > A/src/temp.rs\n\x01' + nested + 't\x01'
+                   + key('ret') + '\x01d' + capture(purge) + key('ret'))
+        need(log, f'files o {TRASH} -> A/src/temp.rs -11', f'files cancel {TRASH}')
+        check_trash(disk, SOURCE, b'occupied\n')
+        for shot in (trash, purge):
+            assert ppm(shot)[:2] == size
+        log = boot('restore', nested + key('down') + 'rkept.rs\nt\x01' + key('ret'))
+        need(log, f'files o {TRASH} -> A/src/temp.rs 0')
+        check_trash(disk, None, SOURCE)
+        check_disk(disk, False)
+        log = boot('save', nested + key('down') * 2 + accept + 't\x01' + accept
+                   + key('backspace') + '\x01' + key('down')
                    + '\x01' + key('ret') + '\x01//' + key('ctrl-s'))
-        need(log, 'files d A/src/temp.rs ->  0', 'saved /A/src/main.rs 15 bytes')
+        need(log, f'files d {TRASH} ->  0', 'saved /A/src/main.rs 15 bytes')
+        check_trash(disk, None, None)
         check_disk(disk, True)
-        for result in (log, boot('reopen', nested + key('ret'))):
+        for result in (log, boot('reopen', nested + key('down') + key('ret'))):
             need(result, 'shell open Edit A/src/main.rs', 'proc 1: launch Edit A/src/main.rs',
                  'open /A/src/main.rs line 1 col 1', 'title /A/src/main.rs - Edit')
         check_disk(disk, True)

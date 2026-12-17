@@ -1,41 +1,137 @@
 //! GUI31. Installed workspace browser. AD10 commands keep their own image.
-#![no_std]
-#![no_main]
+#![cfg_attr(not(test), no_std, no_main)]
 #![allow(dead_code)]
+#![cfg_attr(test, allow(unused_imports))]
 extern crate alloc;
+#[path = "../../klib/src/app.rs"]
+mod app;
+#[cfg(not(test))]
 #[path = "../../klib/src/display.rs"]
 mod display;
+#[path = "../../klib/src/elf.rs"]
+mod elf;
+#[cfg(not(test))]
 #[path = "../../klib/src/font.rs"]
 mod font;
+#[path = "../../klib/src/gpt.rs"]
+mod gpt;
+#[cfg(not(test))]
 #[path = "../../klib/src/look.rs"]
 mod look;
 #[path = "../../klib/src/sys.rs"]
 mod sys;
+#[cfg(not(test))]
 #[path = "../sdk/tos.rs"]
 mod tos;
+#[cfg(not(test))]
 #[path = "../../klib/src/ui.rs"]
 mod ui;
 use alloc::{format, vec, vec::Vec};
 use sys::{FileInfo, WORKSPACE, WS_COPY, WS_DELETE, WS_MKDIR, WS_MOVE, WS_STAT};
+#[cfg(not(test))]
 use tos::*;
+#[cfg(not(test))]
 use ui::{Canvas, Dialog, DialogKind, Rect, Reply, TextField};
+
+const TRASH: &[u8] = b"EveTrash";
+
+fn in_trash(path: &[u8]) -> bool {
+    path.split(|&c| c == b'/').next() == Some(TRASH)
+}
+
+// The journal moves the payload and its destination record in one operation.
+// The checksum detects damage, not deliberately forged workspace files.
+fn trash_name(path: &[u8]) -> Result<Vec<u8>, i64> {
+    app::path(path)?;
+    if in_trash(path) {
+        return Err(sys::E_INVAL);
+    }
+    let mut name = format!("T{:08x}-", gpt::crc32(&[path])).into_bytes();
+    for &c in path {
+        match c {
+            b'/' => name.extend_from_slice(b"_s"),
+            b'_' => name.extend_from_slice(b"_u"),
+            _ => name.push(c),
+        }
+    }
+    if name.len() > app::NAME_MAX {
+        return Err(sys::E_LIMIT);
+    }
+    Ok(name)
+}
+
+fn original(name: &[u8]) -> Option<Vec<u8>> {
+    app::file(name).ok()?;
+    let mut encoded = name.get(10..)?.iter();
+    let mut path = Vec::new();
+    while let Some(&c) = encoded.next() {
+        path.push(if c == b'_' {
+            match encoded.next()? {
+                b's' => b'/',
+                b'u' => b'_',
+                _ => return None,
+            }
+        } else {
+            c
+        });
+    }
+    (trash_name(&path).ok()?.as_slice() == name).then_some(path)
+}
+
+#[test]
+fn trash_paths() {
+    for path in [b"a/b/a_s c.rs".as_slice(), b"a/b/c/d/e/f/g/h", &[b'x'; 27]] {
+        let name = trash_name(path).unwrap();
+        assert_eq!(original(&name).as_deref(), Some(path));
+        for i in 0..name.len() {
+            let mut bad = name.clone();
+            bad[i] ^= 1;
+            assert!(original(&bad).is_none());
+        }
+    }
+    for path in [
+        b"".as_slice(),
+        b"/root",
+        b"../x",
+        b"a/../x",
+        b"EveTrash/x",
+        b"x.z",
+        b"a/b/c/d/e/f/g/h/i",
+        b"a//b",
+        b"C:/escape",
+    ] {
+        assert!(trash_name(path).is_err());
+    }
+    assert_eq!(trash_name(&[b'x'; 28]), Err(sys::E_LIMIT));
+    assert_eq!(trash_name(&[b'_'; 14]), Err(sys::E_LIMIT));
+    assert!(original(b"T00000000-_").is_none());
+}
 
 const TOOLS: &[(u8, &[u8], i64)] = &[
     (b'u', b"Up", 46),
     (b'o', b"Open", 62),
-    (b'n', b"New folder", 102),
+    (b'n', b"New", 52),
     (b'c', b"Copy", 62),
     (b'm', b"Move", 62),
     (b'r', b"Rename", 78),
-    (b'd', b"Delete", 74),
+    (b'd', b"To trash", 84),
+    (b't', b"Trash", 62),
     (b'p', b"Properties", 98),
     (b'f', b"Refresh", 80),
 ];
 const TOP: i64 = 104;
 const ROW: i64 = 24;
-fn buttons() -> impl Iterator<Item = (u8, &'static [u8], Rect)> {
+#[cfg(not(test))]
+fn buttons(trash: bool) -> impl Iterator<Item = (u8, &'static [u8], Rect)> {
     let mut x = 12;
-    TOOLS.iter().map(move |&(key, label, w)| {
+    const RECOVERY: &[(u8, &[u8], i64)] = &[
+        (b'u', b"Back", 62),
+        (b'o', b"Restore", 86),
+        (b'd', b"Delete forever", 136),
+        (b'f', b"Refresh", 80),
+    ];
+    let tools = if trash { RECOVERY } else { TOOLS };
+    tools.iter().map(move |&(key, label, w)| {
         let r = Rect::new(x, 42, w, 28);
         x += w + 5;
         (key, label, r)
@@ -51,6 +147,7 @@ fn join(dir: &[u8], name: &[u8]) -> Vec<u8> {
 fn text(s: &[u8]) -> &str {
     core::str::from_utf8(s).unwrap_or("?")
 }
+#[cfg(not(test))]
 fn stat(p: &[u8]) -> Result<FileInfo, i64> {
     let mut info = [0; 40];
     let r = sc(
@@ -85,6 +182,7 @@ struct Row {
     name: Vec<u8>,
     info: Option<FileInfo>,
 }
+#[cfg(not(test))]
 struct App {
     win: u64,
     w: usize,
@@ -93,13 +191,20 @@ struct App {
     px: Vec<u32>,
     pressed: bool,
     dir: Vec<u8>,
+    previous: Vec<u8>,
     rows: Vec<Row>,
     sel: usize,
     top: usize,
     status: Vec<u8>,
     input: Option<(u8, TextField)>,
 }
+#[cfg(not(test))]
 impl App {
+    fn progress(&mut self, message: &[u8]) -> Result<(), i64> {
+        self.status = message.to_vec();
+        let r = self.draw();
+        if r < 0 { Err(r) } else { Ok(()) }
+    }
     fn visible(&self) -> usize {
         ((self.h as i64 - TOP - 42) / ROW).max(1) as usize
     }
@@ -119,6 +224,7 @@ impl App {
             data.as_mut_ptr() as u64,
             sys::WS_LIST | ((data.len() as u64) << 8),
         );
+        let n = if n == E_NOENT && dir == TRASH { 0 } else { n };
         if n < 0 {
             return Err(n);
         }
@@ -141,6 +247,11 @@ impl App {
             self.rows.len()
         )
         .into_bytes();
+        if self.dir == TRASH {
+            self.status =
+                b"Enter restores to the path shown    D deletes forever    Backspace returns"
+                    .to_vec();
+        }
         debug(format!("files list /{} {}", text(&self.dir), self.rows.len()).as_bytes());
         Ok(())
     }
@@ -150,6 +261,17 @@ impl App {
             .get(self.sel)
             .map(|r| r.name.clone())
             .unwrap_or_default();
+        let trash = self.dir == TRASH;
+        if trash && key == b'u' {
+            return self.browse(self.previous.clone(), b"");
+        }
+        if trash && !matches!(key, b'f' | b'o' | b'd') {
+            return Err(E_INVAL);
+        }
+        if key == b't' {
+            self.previous = self.dir.clone();
+            return self.browse(TRASH.to_vec(), b"");
+        }
         if key == b'u' {
             let dir = self.dir.clone();
             let mut parts = dir.rsplitn(2, |&c| c == b'/');
@@ -177,7 +299,7 @@ impl App {
             } else {
                 join(&self.dir, s)
             };
-            if dest.is_empty() || dest.len() > 75 {
+            if dest.is_empty() || dest.len() > 75 || in_trash(&dest) {
                 return Err(E_INVAL);
             }
         }
@@ -195,7 +317,19 @@ impl App {
                 return Err(E_EXIST);
             }
             let (size, date) = details(&info);
+            if trash && (info[0] != 0 || original(&name).is_none()) {
+                self.status = b"Invalid trash entry. Inspect /EveTrash in Terminal.".to_vec();
+                return Ok(());
+            }
             match key {
+                b'o' if trash => {
+                    dest = original(&name).ok_or(E_INVAL)?;
+                    self.progress(b"Restoring without replacing existing files...")?;
+                }
+                b'o' if path == TRASH && info[0] == 1 => {
+                    self.previous.clear();
+                    return self.browse(path, b"");
+                }
                 b'o' if info[0] == 1 => return self.browse(path, b""),
                 b'o' => {
                     let r = app_open(&path);
@@ -216,12 +350,13 @@ impl App {
                     ));
                     return Ok(());
                 }
-                b'd' => {
+                b'd' if trash => {
+                    let target = original(&name).ok_or(E_INVAL)?;
                     let d = Dialog::new(
                         DialogKind::Confirm(b"Delete"),
                         format!(
-                            "Permanently delete {}?\nThis cannot be undone.",
-                            text(&name)
+                            "Permanently delete /{}?\nThis cannot be undone.",
+                            text(&target)
                         )
                         .into_bytes(),
                         Vec::new(),
@@ -231,11 +366,56 @@ impl App {
                         self.status = b"Delete cancelled".to_vec();
                         return Ok(());
                     }
+                    self.progress(b"Deleting permanently...")?;
+                }
+                _ if path == TRASH => return Err(E_RIGHTS),
+                b'd' => {
+                    if info[0] != 0 {
+                        self.status = b"Trash supports files only. Folder unchanged.".to_vec();
+                        return Ok(());
+                    }
+                    let leaf = match trash_name(&path) {
+                        Err(E_LIMIT) => {
+                            self.status =
+                                b"Trash path too long. Shorten it first. File unchanged.".to_vec();
+                            return Ok(());
+                        }
+                        other => other?,
+                    };
+                    dest = join(TRASH, &leaf);
+                    if self.modal(Dialog::new(
+                        DialogKind::Confirm(b"Trash"),
+                        format!("Move /{} to Trash?\nUse Trash to restore it.", text(&path))
+                            .into_bytes(),
+                        Vec::new(),
+                    )) != Reply::Accept
+                    {
+                        debug(format!("files cancel {}", text(&path)).as_bytes());
+                        self.status = b"Move cancelled".to_vec();
+                        return Ok(());
+                    }
+                    self.progress(b"Moving to Trash...")?;
+                    if stat(TRASH) == Err(E_NOENT) {
+                        let r = sc(
+                            WORKSPACE,
+                            TRASH.as_ptr() as u64,
+                            TRASH.len() as u64,
+                            0,
+                            WS_MKDIR,
+                        );
+                        if r != 0 && r != E_EXIST {
+                            return Err(r);
+                        }
+                    }
+                    if stat(TRASH)?[0] != 1 {
+                        return Err(E_EXIST);
+                    }
                 }
                 _ => {}
             }
             let op = match key {
-                b'd' => WS_DELETE,
+                b'd' if trash => WS_DELETE,
+                b'd' | b'o' => WS_MOVE,
                 b'c' => WS_COPY,
                 b'm' | b'r' => WS_MOVE,
                 _ => return Err(E_INVAL),
@@ -261,6 +441,11 @@ impl App {
         if result < 0 {
             return Err(result);
         }
+        if trash && key == b'o' {
+            self.browse(TRASH.to_vec(), b"")?;
+            self.status = format!("Restored /{}", text(&dest)).into_bytes();
+            return Ok(());
+        }
         let focus = dest.rsplit(|&c| c == b'/').next().unwrap_or_default();
         self.browse(self.dir.clone(), focus)?;
         self.status = match key {
@@ -268,7 +453,8 @@ impl App {
             b'c' => b"Copied",
             b'm' => b"Moved",
             b'r' => b"Renamed",
-            _ => b"Deleted",
+            b'd' if trash => b"Deleted permanently",
+            _ => b"Moved to Trash. Press T to restore.",
         }
         .to_vec();
         Ok(())
@@ -278,11 +464,18 @@ impl App {
         if let Err(e) = self.run(key, input.as_ref().map(|(_, field)| field.text())) {
             self.status = match e {
                 E_INVAL => b"Invalid name, path or destination inside the source".as_slice(),
-                E_EXIST => b"Name taken, selection changed or folder not empty. Refresh and retry.",
+                E_EXIST if self.dir == TRASH => {
+                    b"Destination occupied or item changed. Check Trash and original path."
+                }
+                E_EXIST => b"Name taken or selection changed. Check Trash and refresh.",
                 E_NOENT => b"Missing item or parent. Refresh and try again.",
                 E_RIGHTS => b"Access denied or project has checkpoints",
                 E_NOSYS => b"Files is read-only in the live session. Use an installed system.",
                 E_LIMIT => b"Check folder entries, transfer size and journal space.",
+                E_IO => {
+                    self.rows.clear();
+                    b"Storage error. Reboot and inspect Trash and original before retry."
+                }
                 _ => b"Storage error. Check drive space and refresh.",
             }
             .to_vec();
@@ -381,24 +574,43 @@ impl App {
             ((w - 40) / 8) as usize,
             p.fg,
         );
-        for (k, label, r) in buttons() {
+        let trash = self.dir == TRASH;
+        for (k, label, r) in buttons(trash) {
             ui::button(
                 &mut c,
                 r,
                 label,
                 false,
-                self.input.is_none() && (!self.rows.is_empty() || matches!(k, b'n' | b'u' | b'f')),
+                self.input.is_none()
+                    && (!self.rows.is_empty() || matches!(k, b'n' | b'u' | b'f' | b't')),
             )
         }
         for (x, s) in [
-            (20, b"Name".as_slice()),
+            (
+                20,
+                if trash {
+                    b"Restore destination".as_slice()
+                } else {
+                    b"Name"
+                },
+            ),
             (w - 310, b"Size"),
             (w - 148, b"Modified"),
         ] {
             c.text(x, 80, s, 14, p.dim);
         }
         if self.rows.is_empty() {
-            c.text(20, TOP + 6, b"Empty folder", 18, p.dim);
+            c.text(
+                20,
+                TOP + 6,
+                if trash {
+                    b"Trash is empty"
+                } else {
+                    b"Empty folder"
+                },
+                18,
+                p.dim,
+            );
         }
         for (i, row) in self.rows.iter_mut().enumerate().skip(self.top).take(count) {
             let y = TOP + ROW * (i - self.top) as i64;
@@ -409,6 +621,12 @@ impl App {
                 row.info = stat(&join(&self.dir, &row.name)).ok();
             }
             let mut label = row.name.clone();
+            if trash {
+                label = match (original(&row.name), row.info) {
+                    (Some(path), Some(info)) if info[0] == 0 => [b"/".as_slice(), &path].concat(),
+                    _ => b"Invalid entry - inspect in Terminal".to_vec(),
+                };
+            }
             if let Some(info) = row.info {
                 if info[0] == 1 {
                     label.push(b'/');
@@ -465,7 +683,7 @@ impl App {
         if !first {
             return;
         }
-        for (k, _, r) in buttons() {
+        for (k, _, r) in buttons(self.dir == TRASH) {
             if r.contains(x, y) {
                 self.action(k);
                 return;
@@ -510,6 +728,7 @@ impl App {
         true
     }
 }
+#[cfg(not(test))]
 fn main() -> u32 {
     ui::load_theme(settings_get);
     let Ok(win) = window_create(760, 400) else {
@@ -529,6 +748,7 @@ fn main() -> u32 {
         ),
         pressed: false,
         dir: Vec::new(),
+        previous: Vec::new(),
         rows: Vec::new(),
         sel: 0,
         top: 0,
