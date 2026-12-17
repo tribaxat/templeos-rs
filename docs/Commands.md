@@ -927,11 +927,34 @@ py -I tools/scripts/fleet_profile.py [--ledger PATH] show|set codex|claude [--no
 # fields, a malformed or oversized file (64 KiB) and an unknown schema version are refused with exit status 2.
 # read takes a thread id or a checkpoint path and prints branch, head, gates and next action; --verify compares
 # head and branch with the worktree and prints each mismatch with exit status 1. It checks only the local head and
-# branch, not the pull request head on GitHub. Thread ids ending in .json and Windows device names (nul, con,
-# com1 and so on) are refused. Input and output are UTF-8. Host tests: test_checkpoint.py.
+# branch, not the pull request head on GitHub. Any printable T3 thread id up to 256 characters is accepted; an id
+# that is not a safe file name (T3 ids hold ':' and '%', and device names such as nul or com1) is stored under a
+# readable prefix and a hash of the id. Input and output are UTF-8. Host tests: test_checkpoint.py.
 py -I tools/scripts/checkpoint.py [--dir DIR] write coordinator|implementer|reviewer THREAD --json FILE|-
 py -I tools/scripts/checkpoint.py [--dir DIR] read THREAD|PATH.json [--verify] [--raw]
 py -I tools/scripts/test_checkpoint.py
+# Rollover and fleet switch of one thread (FA2, #720). plan refuses (exit 1) while a turn runs or without a
+# checkpoint, and otherwise prints the calls in order: t3_thread_configure with the active set's model for ROLE,
+# t3_thread_send with freshContext, mode queue, a clientRequestId stable until the thread runs again, and the
+# checkpoint pointer, then the verify command. verify reads T3's database read-only and exits 0 pass, 1 fail,
+# 2 pending, 3 unknown. It passes only when the sent run completed in a new provider session that starts at that
+# run, received no T3 context handoff and runs the resolved provider and model. Occupancy is reported, not judged:
+# a turn's only sample is taken at the end of its run. A model-only switch, carried context, the wrong model or a
+# failed sent run fails; run plan again for a new send. Reuse a request id only while the send is not recorded.
+py -I tools/scripts/rollover.py plan THREAD ROLE [--ledger PATH] [--database PATH] [--checkpoints DIR]
+py -I tools/scripts/rollover.py verify THREAD ROLE --request-id ID|--since ISO [--ledger PATH] [--database PATH]
+py -I tools/scripts/test_rollover.py
+# Quota, stall and orphan watchdog (FA3 and FA5, #721). Classifies the coordinator, lane holders, checkpoint
+# writers and the coordinator's children that ran in the last day (not archived) as ok, quota, switch,
+# slow-gate, stuck or unknown. Events (quota, resume, thread-quota, switch, stuck, orphan) are recorded in the
+# ledger's fleetWatch record under the dispatch lock and printed on every run until --ack KEY acknowledges them;
+# one whose condition cleared first is dropped, except resume. --dry-run records nothing; a busy lock prints
+# status busy and no events. Stuck means idle past --stall-minutes (default 45) while holding a lane, owing a
+# report (last run not completed) or being the coordinator; a QEMU, Cargo or test process in the worktree makes it
+# slow-gate instead.
+py -I tools/scripts/fleet_watch.py [--dry-run] [--stall-minutes N] [--ledger PATH] [--database PATH] [--checkpoints DIR]
+py -I tools/scripts/fleet_watch.py --ack KEY [KEY ...] [--ledger PATH]
+py -I tools/scripts/test_fleet_watch.py
 # The generated files: klib/src/hc.rs (from Kernel/KernelA.HH) and kernel/src/exports.rs (from kernel/exports.txt)
 sh tools/scripts/gen.sh
 # Which kernel symbols the HolyC code uses and the kernel does not export yet (-v prints the names)
