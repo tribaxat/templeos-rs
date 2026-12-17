@@ -7,6 +7,8 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-17 04:39:00 | [2026-12-17-043900-ad15-capture-2-restored-window.png](2026-12-17-043900-ad15-capture-2-restored-window.png) | 861b9fc0aad4 | `target/ad15ui/capture-2-restored-window.ppm` | #624 Capture restored after the fixed panel cleared and closed its synthetic credential modal |
+| 2026-12-17 04:38:09 | [2026-12-17-043809-ad15-capture-1-restored-window.png](2026-12-17-043809-ad15-capture-1-restored-window.png) | c56841b1c8b6 | `target/ad15ui/capture-1-restored-window.ppm` | #624 Capture restored after the fixed panel cleared and closed its synthetic credential modal |
 | 2026-12-17 03:16:06 | [2026-12-17-031606-files-purge2.png](2026-12-17-031606-files-purge2.png) | 3a8fbbd949b3 | `target/gui31/purge2.ppm` | #577 Files Trash copy deletion and original location with Cancel selected at scale 2 |
 | 2026-12-17 03:15:22 | [2026-12-17-031522-files-trash2.png](2026-12-17-031522-files-trash2.png) | 58fc30c56da9 | `target/gui31/trash2.ppm` | #577 Files Trash restore destination at scale 2 |
 | 2026-12-17 03:14:20 | [2026-12-17-031420-files-confirm2.png](2026-12-17-031420-files-confirm2.png) | 29207f250b83 | `target/gui31/confirm2.ppm` | #577 Files move to Trash confirmation at scale 2 |
