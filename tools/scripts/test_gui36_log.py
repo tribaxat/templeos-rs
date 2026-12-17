@@ -31,7 +31,8 @@ def host_tests():
     deps = [arg for d in sorted({p.parent for p in libs.values()}) for arg in ('-L', f'dependency={d}')]
     tests = OUT / 'logtest.exe'
     subprocess.run(['rustc', '--edition', '2024', '--test', ROOT / 'tools/apps/logview.rs',
-                    '--extern', f'klib={libs["klib"]}', *deps, '-o', tests], check=True)
+                    '--extern', f'klib={libs["klib"]}', '--extern', f'desktop={libs["desktop"]}', *deps,
+                    '-o', tests], check=True)
     # One thread: the palette (GUI33) is one per process, as on the guest.
     subprocess.run([tests, '--test-threads=1'], check=True)
 

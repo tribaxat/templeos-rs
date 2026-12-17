@@ -24,7 +24,7 @@ OUT = os.path.join(ROOT, 'target', 'ad12edit')
 DISK = 'target/ad12edit/disk.img'
 PAUSE = WAIT[0]    # two seconds
 BUILDS = [('EditSup.ELF', 'tools/fixtures/ad12/edit_sup.rs'), ('Edit.ELF', 'tools/apps/edit.rs')]
-FG = b'\xe8\xea\xee'   # klib::ui::FG
+FG = b'\xe8\xea\xee'   # desktop::ui::FG
 
 
 def keys(*names):

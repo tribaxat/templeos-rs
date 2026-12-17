@@ -65,12 +65,12 @@ BUILDS = [('ShellSup.ELF', 'tools/fixtures/ad12/shell_sup.rs'),
 CRASHER = BUILDS[-1][0]
 CASES = [('1280x800 scale 1', None, (1280, 800), 1), ('1920x1080 scale 2', b'1920x1080\n', (1920, 1080), 2)]
 IDLE = 'modern idle: the processor halts until input'
-TASK_X, TASK_W = 76, 104   # the first task button's left edge and the step between buttons (klib::win)
+TASK_X, TASK_W = 76, 104   # the first task button's left edge and the step between buttons (desktop::win)
 AGENT_W = 64
 CLOCK_W = 160
 WORKSPACE_W = 4 * 24
-DESK_TOP, PANEL_BG = b'\x33\x47\x66', b'\x16\x1a\x22'   # klib::win's palette
-LAUNCHER_BG = b'\x23\x28\x34'   # klib::ui::BG
+DESK_TOP, PANEL_BG = b'\x33\x47\x66', b'\x16\x1a\x22'   # desktop::win's palette
+LAUNCHER_BG = b'\x23\x28\x34'   # desktop::ui::BG
 
 
 def win_rs():
@@ -626,7 +626,7 @@ def keys_shot(w):
 
 
 def keys_open(path, size, scale):
-    """Failures of the key list dump: klib::win's centred box with a row per global key, its
+    """Failures of the key list dump: desktop::win's centred box with a row per global key, its
     background at the right of its title and anti-aliased text in it."""
     if not os.path.exists(path):
         return ['no screen dump of the key list opened by Super+K']
@@ -634,7 +634,7 @@ def keys_open(path, size, scale):
     if (w, h) != size:
         return [f'key list dump is {w}x{h}']
     rows = min(GLOBAL_KEYS, (h // scale - PANEL - 22 - 6) // 16)
-    box_w, box_h = 24 + KEY_CELLS * 8, 22 + 6 + 16 * rows   # klib::win::keys_box
+    box_w, box_h = 24 + KEY_CELLS * 8, 22 + 6 + 16 * rows   # desktop::win::keys_box
     left, top = (w // scale - box_w) // 2, (h // scale - PANEL - 4 - box_h) // 2
 
     def at(x, y):   # logical pixels
@@ -653,14 +653,14 @@ def keys_open(path, size, scale):
 
 
 def launcher_open(path, size, scale):
-    """Failures of the launcher dump: the box of klib::win's launcher with its three rows, its
+    """Failures of the launcher dump: the box of desktop::win's launcher with its three rows, its
     background at the right of its title and anti-aliased text in it."""
     if not os.path.exists(path):
         return ['no screen dump of the launcher opened by Super+Space']
     w, h, px = ppm(path)
     if (w, h) != size:
         return [f'launcher dump is {w}x{h}']
-    box_h = 22 + 6 + 16 * 3   # HEADER + 6 + ROW * 3 apps (klib::win::launcher_h)
+    box_h = 22 + 6 + 16 * 3   # HEADER + 6 + ROW * 3 apps (desktop::win::launcher_h)
     top = h // scale - PANEL - 4 - box_h
     def at(x, y):   # logical pixels
         i = (y * scale * w + x * scale) * 3

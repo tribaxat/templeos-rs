@@ -28,7 +28,7 @@ mod tos;
 #[path = "../fixtures/gui36/events.rs"]
 mod tos;
 #[cfg(test)]
-use klib::{look, ui};
+use desktop::{look, ui};
 #[cfg(not(test))]
 #[path = "../../desktop/src/ui.rs"]
 mod ui;
