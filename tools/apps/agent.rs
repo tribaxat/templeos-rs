@@ -296,6 +296,14 @@ fn patch_files(proj: &[u8], args: &[&str], body: &str) -> ToolResult {
 
 const PATCH_RECOVERY: &str = "patch outcome uncertain; remount and inspect before retry";
 
+fn actions(work: &Work, expired: bool) -> &'static str {
+    if work.reason == PATCH_RECOVERY {
+        "remount and inspect before giving new instructions"
+    } else {
+        work.admission(expired).hint()
+    }
+}
+
 fn uncertain_patch() -> (Status, String) {
     (Status::Incomplete, String::from(PATCH_RECOVERY))
 }
@@ -578,13 +586,45 @@ impl Input {
         self.expired
     }
 
+    fn end_output(&mut self) {
+        tos::close(tos::block().handles[0]);
+        self.open = false;
+        self.change = None;
+        self.lines.clear();
+    }
+
+    // Fixed status and storage diagnostics fit one message. A previous
+    // receipt may have used the last slot. Keep expiring both key owners
+    // while waiting and never enter a blocking send on a full queue.
+    fn report(&mut self, model: &mut Model, line: &str) {
+        let out = tos::block().handles[0];
+        let message = format!("agent {line}\n");
+        loop {
+            self.release_expired(model);
+            #[cfg(agent_test_root)]
+            if line.starts_with("state not saved") && matches!(self.change, Some(Change::Expired))
+                && model.is_err() && tos::wait_poll(&[out]) == 1 {
+                tos::debug(b"fixture expired both owners before stalled diagnostic");
+            }
+            let ready = tos::wait_timeout(&[out], 1000);
+            if ready < 0 { return self.end_output(); }
+            if ready != 0 {
+                self.pump();
+                continue;
+            }
+            self.release_expired(model);
+            if tos::send(out, message.as_bytes()) == tos::E_CLOSED { self.end_output(); }
+            return;
+        }
+    }
+
     /// The next line, waiting for it; None once input has ended.
     fn next(&mut self, work: &Work, model: &mut Model) -> Option<String> {
         loop {
             self.pump();
             self.release_expired(model);
             if core::mem::take(&mut self.expiry_notice) {
-                say("native expired");
+                self.report(model, "native expired");
             }
             if self.change.is_some() {
                 return Some(String::new());
@@ -599,7 +639,8 @@ impl Input {
             if remaining == 0 {
                 if model.is_ok() { continue; }
                 // Also covers expiry between the last publication and this wait.
-                say(&format!("actions {}", work.admission(true).hint()));
+                self.report(model, &format!("actions {}", actions(work, true)));
+                if !self.open || self.change.is_some() || !self.lines.is_empty() { continue; }
                 tos::wait_any(&[self.h]);
             } else {
                 tos::wait_timeout(&[self.h], remaining.min(60) * 1000);
@@ -1117,8 +1158,7 @@ impl Rt {
         match self.write_record(None) {
             Ok(()) => true,
             Err(message) => {
-                self.input.release_expired(&mut self.model);
-                say(&message);
+                self.input.report(&mut self.model, &message);
                 false
             }
         }
@@ -1179,22 +1219,25 @@ impl Rt {
         let cancelled = !revoked && terminal.is_some() && self.work.status == WorkStatus::Active
             && self.input.take_cancel();
         if revoked || cancelled {
-            if cancelled {
-                #[cfg(agent_test_root)]
-                if matches!(self.project.as_str(), "CancelRefuse" | "CancelIo") { self.input.session_end = now(); }
-                self.end_turn("cancelled after tool completion");
-                #[cfg(agent_test_root)]
-                if matches!(self.project.as_str(), "CancelRefuse" | "CancelIo") && self.model.is_err() {
-                    tos::debug(b"fixture cancel expired before publication");
-                }
-            } else if let Some((msgs, records)) = provisional {
+            if let Some((msgs, records)) = provisional {
                 self.work.msgs.truncate(msgs);
                 self.work.records.truncate(records);
                 // checkpoint may have counted the discarded Started record.
                 if stale { self.work.invalidate(self.drift.clone()); }
                 self.end_turn("authorization ended");
             } else if let Some(started) = terminal {
-                self.revoke_result(started);
+                #[cfg(agent_test_root)]
+                if cancelled && matches!(self.project.as_str(), "CancelRefuse" | "CancelIo") {
+                    self.input.session_end = now();
+                }
+                // A plain cancel preserves authorized output only if the
+                // final stop decision still has a live session.
+                if cancelled { self.end_turn("cancelled after tool completion"); }
+                if revoked || self.input.expired { self.revoke_result(started); }
+                #[cfg(agent_test_root)]
+                if cancelled && self.input.expired && self.model.is_err() {
+                    tos::debug(b"fixture cancel expired before publication");
+                }
             }
             candidate = self.work.clone();
             encoded = candidate.save();
@@ -1207,10 +1250,16 @@ impl Rt {
                 // staging. The Started record must still load on restart.
                 #[cfg(agent_test_root)]
                 let set = if matches!(self.project.as_str(), "RefuseResult" | "CancelRefuse") && terminal.is_some()
+                    || self.project == "LateRefuse" && self.work.status == WorkStatus::Cancelled
                     || self.project == "StopRefuse" && self.work.status == WorkStatus::Limited {
                     &[file, file][..]
                 } else { &set[..] };
                 let r = if save_fails(&name) { tos::E_LIMIT } else { tos::files_write(&set) };
+                #[cfg(agent_test_root)]
+                if self.project == "LateRefuse" && r < 0 && self.model.is_ok()
+                    && matches!(self.input.change, Some(Change::Activate(..))) {
+                    self.input.session_end = now();
+                }
                 #[cfg(agent_test_root)]
                 let r = if r == 1 && (matches!(self.project.as_str(), "UncertainStore" | "CancelIo") && terminal.is_some()
                     || self.project == "StopIo" && self.work.status == WorkStatus::Limited) { tos::E_IO } else { r };
@@ -1296,12 +1345,8 @@ impl Rt {
 
     fn publish(&mut self) {
         let expired = self.input.release_expired(&mut self.model);
-        if self.work.reason == PATCH_RECOVERY {
-            say("actions remount and inspect before giving new instructions");
-        } else {
-            say(&format!("actions {}", self.work.admission(expired).hint()));
-        }
-        say(&format!("work {} {}", self.work.status.label(), self.work.reason));
+        self.input.report(&mut self.model, &format!("actions {}", actions(&self.work, expired)));
+        self.input.report(&mut self.model, &format!("work {} {}", self.work.status.label(), self.work.reason));
     }
 
     /// The first of a `cancel` and the deadline, checked once, or for as long as the test hook
@@ -1576,7 +1621,7 @@ impl Rt {
         let stored = !self.uncertain_store && match self.write_record(Some(ran.child_started)) {
             Ok(()) => true,
             Err(message) => {
-                diagnostic = format!("agent {message}\n");
+                diagnostic = message;
                 false
             }
         };
@@ -1647,7 +1692,12 @@ impl Rt {
                 let chunk = if i == 1 && matches!(self.project.as_str(), "SendFail" | "FrameFail") {
                     &[0; tos::CHUNK + 1][..]
                 } else { chunk };
-                if tos::send(out, chunk) < 0 {
+                let sent = tos::send(out, chunk);
+                if sent == tos::E_CLOSED {
+                    self.input.end_output();
+                    return true;
+                }
+                if sent < 0 {
                     #[cfg(agent_test_root)]
                     tos::debug(b"fixture rejected continuation");
                     partial = i != 0;
@@ -1659,6 +1709,16 @@ impl Rt {
         // before waiting to frame the receipt, and keep sampling controls
         // if the queue filled on the last payload message.
         let mut can_save = stored && !recovery_pending;
+        #[cfg(agent_test_root)]
+        if matches!(self.project.as_str(), "LateRefuse" | "CloseOutput") {
+            say("fixture pause control");
+            // The peer acknowledges that it has consumed the barrier.
+            tos::wait_timeout(&[self.input.h], 5000);
+            self.input.pump();
+            if self.project == "LateRefuse" {
+                for _ in 0..15 { say("fixture filler"); }
+            }
+        }
         #[cfg(agent_test_root)]
         if self.project == "PatchWait" {
             say("fixture pause receiver");
@@ -1679,24 +1739,29 @@ impl Rt {
             } else {
                 tos::wait_timeout(&[out], 1000)
             };
-            if ready < 0 { break; }
+            if ready < 0 {
+                self.input.end_output();
+                return true;
+            }
             if ready != 0 { continue; }
             self.settle_output(&mut can_save, &mut diagnostic);
             // Framing, fixed status and bounded store error fit one slot.
-            receipt.push_str(&diagnostic);
+            if !diagnostic.is_empty() { receipt.push_str(&format!("agent {diagnostic}\n")); }
             let message = receipt.as_bytes();
             #[cfg(agent_test_root)]
             let message = if self.project == "FrameFail" { &[0; tos::CHUNK + 1][..] } else { message };
-            if tos::send(out, message) < 0 && partial {
+            let sent = tos::send(out, message);
+            if sent == tos::E_CLOSED {
+                self.input.end_output();
+                return true;
+            }
+            if sent < 0 && partial {
                 #[cfg(agent_test_root)]
                 tos::debug(b"fixture rejected framed receipt");
                 // Rejection consumed no slot. End the partial line before
                 // any later control. If even that fails, abandon the stream.
                 if tos::send(out, b"\n") < 0 {
-                    tos::close(out);
-                    self.input.open = false;
-                    self.input.change = None;
-                    self.input.lines.clear();
+                    self.input.end_output();
                     return true;
                 }
             }
@@ -1707,9 +1772,14 @@ impl Rt {
             self.input.session_end = now();
         }
         let mut late = String::new();
+        #[cfg(agent_test_root)]
+        if self.project == "LateRefuse" && tos::wait_poll(&[out]) == 1 {
+            tos::debug(b"fixture receipt filled final slot");
+            tos::wait_timeout(&[self.input.h], 5000);
+        }
         self.settle_output(&mut can_save, &mut late);
-        if !late.is_empty() { tos::stdout(late.as_bytes()); }
-        self.work.status != WorkStatus::Active
+        if !late.is_empty() { self.input.report(&mut self.model, &late); }
+        !self.input.open || self.work.status != WorkStatus::Active
     }
 
     fn settle_output(&mut self, can_save: &mut bool, diagnostic: &mut String) {
@@ -1733,7 +1803,7 @@ impl Rt {
         }
         if let Err(message) = self.write_record(None) {
             *can_save = false;
-            *diagnostic = format!("agent {message}\n");
+            *diagnostic = message;
             if !self.uncertain_store {
                 self.set(WorkStatus::Incomplete, "stop not saved; inspect recorded effects before retrying");
             }
@@ -2168,7 +2238,7 @@ fn runtime(project: &[u8]) -> u32 {
     });
     let slot = cfg.as_ref().ok().and_then(ModelCfg::slot);
     #[cfg(agent_test_root)]
-    let slot = if project == "CutExpiry" { Some(Slot::OpenAi) } else { slot };
+    let slot = if matches!(project, "CutExpiry" | "LateRefuse") { Some(Slot::OpenAi) } else { slot };
     let input = Input { h: tos::block().handles[1], open: true, slot,
         session_end: now().saturating_add(session_secs), ..Input::default() };
     let mut rt = Rt {
@@ -2208,11 +2278,12 @@ fn runtime(project: &[u8]) -> u32 {
                 let (changed, drift) = agent::drift(rt.work.snap, || rt.workspace(), profiles);
                 // Older records may have replaced this recovery stop with
                 // Limited. A new session renews time, never patch evidence.
-                if rt.work.records.last().is_some_and(|r| r.tool == Tool::Patch
-                    && r.status == Status::Incomplete && r.detail == PATCH_RECOVERY) {
+                if let Some(c) = &changed {
+                    say(&format!("resume {c} changed since the record was stored; inspect before trying again"));
+                }
+                if rt.work.records.last().is_some_and(|r| r.tool == Tool::Patch && r.status == Status::Incomplete) {
                     rt.work.invalidate(PATCH_RECOVERY.into());
                 } else if let Some(c) = changed {
-                    say(&format!("resume {c} changed since the record was stored; inspect before trying again"));
                     rt.work.invalidate(format!("{c} changed since the record was stored"));
                 } else if rt.work.status == WorkStatus::Limited {
                     match rt.work.admission(false) {

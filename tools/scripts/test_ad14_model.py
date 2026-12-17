@@ -559,6 +559,7 @@ def judge_responses(a15, log, lines, srv, reboot):
                 'NextCancel', 'BeforeOutput', 'MidOutput', 'OpenOutput', 'StopOutput',
                 'CutExpiry', 'CutCancel', 'StopRefuse', 'StopIo', 'LastSlot', 'LastSlot',
                 'PatchFence', 'PatchWait', 'CancelRefuse', 'CancelIo', 'SendFail', 'FrameFail',
+                'LateRefuse', 'CloseOutput',
                 'ClosedInstall', 'Installed', 'Recovery',
                 'Live', 'Recover', 'DropResult', 'CutRetry', 'Resumed']
     for name, result in [('OutputLock', 'agent work cancelled'), ('OutputExpiry', 'agent work limited'),
@@ -639,7 +640,8 @@ def judge_responses(a15, log, lines, srv, reboot):
                  f'agent work {reopened}', f'sup effects checked {name}')
         if any('private-result-marker' in l or l.startswith('agent exchange 2 ') for l in part):
             bad.append(f'{name}: payload or continuation after failed stop save')
-    for marker, count in [('fixture pending activation expired', 1),
+    for marker, count in [('fixture pending activation expired', 2),
+                          ('fixture receipt filled final slot', 1),
                           ('fixture cancel expired before publication', 2),
                           ('fixture rejected continuation', 2), ('fixture rejected framed receipt', 1)]:
         if log.count(marker) != count:
@@ -652,7 +654,7 @@ def judge_responses(a15, log, lines, srv, reboot):
         a15.need(bad, part, 'agent result 1 incomplete', 'agent native expired',
                  f'agent resume {name}: 1 invocations, 1 exchanges, 0 interrupted',
                  f'sup effects checked {name}')
-        if (part.count(f'agent work incomplete {reason}') != 3
+        if (part.count(f'agent work incomplete {reason}') != 4
                 or not any(l.startswith('agent resume 1 patch ') and l.endswith(reason) for l in part)
                 or any(l.startswith(('agent request resume', 'agent exchange 2 ', 'agent work waiting session renewed'))
                        or l.startswith('agent actions ') and 'resume' in l for l in part)):
@@ -665,6 +667,29 @@ def judge_responses(a15, log, lines, srv, reboot):
                  f'agent resume {name}: 1 invocations, 1 exchanges, {interrupted} interrupted')
         if name == 'CancelIo' and not any(l.startswith('agent resume 1 patch ') and ' success:' in l for l in part):
             bad.append('ambiguous terminal write lost committed patch receipt')
+    for name in ('CancelRefuse', 'PatchFence', 'PatchWait'):
+        part = parts.get(name, [])
+        # Check the panel's last action too, including idle expiry refreshes.
+        start = next((i for i, l in enumerate(part) if l.startswith(
+            'agent resume CancelRefuse:' if name == 'CancelRefuse' else 'agent result 1 incomplete')), len(part))
+        offers = [l for l in part[start:] if l.startswith('agent actions ')]
+        if (len(offers) < 3 or any('remount and inspect' not in l for l in offers)
+                or any(l.startswith(('agent request ', 'agent exchange 2 ')) for l in part[start:])):
+            bad.append(f'{name}: patch recovery lost during idle, resume or retry')
+    a15.need(bad, parts.get('ReceiptCancel', []), 'sup ReceiptCancel stored diff true')
+    a15.need(bad, parts.get('CancelIo', []), 'sup CancelIo stored diff false')
+    late = parts.get('LateRefuse', [])
+    a15.need(bad, late, 'agent result 1 success', 'agent state not saved: error',
+             'agent work incomplete stop not saved', 'agent native refused: session expired',
+             'agent resume 1 list success:', 'sup effects checked LateRefuse')
+    if 'fixture expired both owners before stalled diagnostic' not in log:
+        bad.append('late refusal retained credentials while reporting')
+    closed = parts.get('CloseOutput', [])
+    a15.need(bad, closed, 'sup output closure ended Agent', 'sup session CloseOutput exit 0',
+             'agent resume CloseOutput: 1 invocations, 1 exchanges', 'agent resume 1 list success:',
+             'sup effects checked CloseOutput')
+    if any(l.startswith('agent exchange 2 ') for l in late + closed):
+        bad.append('unexpected continuation after late refusal or closed stream')
     for name in ('SendFail', 'FrameFail'):
         part = parts.get(name, [])
         a15.need(bad, part, 'sup partial result framed', 'agent actions quit and reopen to renew session',

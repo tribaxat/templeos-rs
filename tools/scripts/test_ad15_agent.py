@@ -924,7 +924,8 @@ def judge_followups(lines, served, built):
     if (p := session('Cut2', ['success', 'conflict'], first=2)) is not None:
         need(bad, p, 'agent resume Cut: 1 invocations, 1 exchanges, 1 interrupted',
              f'agent resume {changed} since the record was stored; inspect before trying again',
-             f'agent work incomplete {changed} since the record was stored',
+             'agent work incomplete patch outcome uncertain; remount and inspect before retry',
+             'agent actions remount and inspect before giving new instructions',
              'agent | effects unknown: 1', 'agent | reconcile 1 patch x.txt ', f'agent | since the resumed record: {changed}',
              'agent work waiting')
     need(bad, lines, f'sup cut files Cut/x.txt="two{chr(92)}n" Cut/keep.txt="UNRELATED-KEEP{chr(92)}n"')
