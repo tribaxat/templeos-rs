@@ -103,10 +103,11 @@ A guest client may find the service's address with call 44 `dns_resolve` (AD13, 
 
 The oracle also wants the redacted request line, the fixture credential nowhere in the serial log, drive C mounted, the lease, the kernel's counts equal at the start and the end with no file, handle, channel or queued byte left, every process ended, the NIC stopped, and the server's log in order: the seven served or dropped responses, the cancelled one, the handshake the wronghost case left, and the silent one. The unavailable-service cases (refused, silent, nokey) end with the same checks as the others: every process ended, counts equal, no fault. Since every mode refuses a wrong key with 400, the good case also shows that the key read from drive C reached the server unchanged. 
 
-A fourth boot, on its own disk `target/ad14direct/disk.img`, checks the installed AD15 agent against the service by name (#622). The supervisor `tools/fixtures/ad14/direct_sup.rs` installs the agent, built with the test root. It drives nine sessions whose `Agent.CFG` holds a `model dns 443 <host> fixture-model` line ([AD15-Agent.md](AD15-Agent.md)), and the test build's `Hosts.TST` answers for the name. The model server's `agent` mode plays a scripted model, a second instance does the same on another port, and a third presents a leaf for `tls.test` from another CA (`rogue`). A plain listener never answers the handshake (`deaf`). Each served request's note records its `max_tokens`. `--direct` runs only this boot.
+A fourth boot, on its own disk `target/ad14direct/disk.img`, checks the installed AD15 agent against the service by name (#622). The supervisor `tools/fixtures/ad14/direct_sup.rs` installs the agent, built with the test root. It drives ten named sessions and reopens CloseAfter once. Each session selects a model by DNS in [Agent.CFG](AD15-Agent.md). The test build's `Hosts.TST` answers for the name. The model server's `agent` mode plays a scripted model, a second instance does the same on another port, and a third presents a leaf for `tls.test` from another CA (`rogue`). A plain listener never answers the handshake (`deaf`). Each served request's note records its `max_tokens`. `--direct` includes this boot.
 
 | Session | Set-up | The oracle wants |
 |---|---|---|
+| CloseAfter | Use a 4,096-byte model name. Close stdout after the successful `list` receipt, keeping stdin open. | The notice is bounded. The server receives the intact name once. Closing stdout prevents a second exchange. Reopening shows one successful `list` invocation, one exchange and zero interrupted invocations. |
 | Good | `tls.test` at the good port; after the tool runs, `Hosts.TST` moves the name to the second server | A text reply that calls `list`, the tool's success and a second reply, which only the second server serves; the agent waits |
 | Wrong | `wrong.test` at the good port | `model address ... failed before the request: Transport("certificate NotValidForName...`, then `incomplete`; the server got no request |
 | Stale | `tls.test` at the deaf port, the rogue port, then the good port | `handshake deadline` for the first address after 15 s, `certificate UnknownIssuer` for the second, then the reply through the third; the rogue server only saw failed handshakes |
@@ -117,7 +118,7 @@ A fourth boot, on its own disk `target/ad14direct/disk.img`, checks the installe
 | Cancel | A stream of one line every 0.25 s; `cancel` 3 s after the exchange starts, then `retry` | `work cancelled`; the server logs the stream cancelled early, and the retry's request holds no assistant message and none of the cancelled text |
 | Timeout | The silent port; `limits 8 1800` | `model error Transport("deadline")`; the silent port was reached |
 
-Every session must exit 0, no session but Good may run a tool, and the common AD15 checks apply: no credential in the log, equal counts and every process ended.
+Only Good and CloseAfter run a tool. Every session must exit 0 and pass the common AD15 checks. The log must contain no credential, resource counts must return to their starting values and every process must end.
 
 The installed live key-file runner is disabled. Use the native panel with a separate billing approval for live checks.
 
