@@ -81,7 +81,9 @@ fn original(name: &[u8]) -> Option<Vec<u8>> {
 #[test]
 fn trash_paths() {
     for path in [b"a/b/a_s c.rs".as_slice(), b"a/b/c/d/e/f/g/h", &[b'x'; 27]] {
-        let name = trash_name(path).unwrap();
+        let Ok(name) = trash_name(path) else {
+            panic!("valid path refused")
+        };
         assert_eq!(original(&name).as_deref(), Some(path));
         for i in 0..name.len() {
             let mut bad = name.clone();
@@ -105,6 +107,14 @@ fn trash_paths() {
     assert_eq!(trash_name(&[b'x'; 28]), Err(sys::E_LIMIT));
     assert_eq!(trash_name(&[b'_'; 14]), Err(sys::E_LIMIT));
     assert!(original(b"T00000000-_").is_none());
+    for (path, encoded) in [
+        ("../x", ".._sx"),
+        ("EveTrash/x", "EveTrash_sx"),
+        ("/x", "_sx"),
+    ] {
+        let forged = format!("T{:08x}-{encoded}", gpt::crc32(&[path.as_bytes()]));
+        assert!(original(forged.as_bytes()).is_none());
+    }
 }
 
 const TOOLS: &[(u8, &[u8], i64)] = &[
@@ -191,7 +201,8 @@ struct App {
     px: Vec<u32>,
     pressed: bool,
     dir: Vec<u8>,
-    previous: Vec<u8>,
+    previous: Option<Vec<u8>>,
+    uncertain: bool,
     rows: Vec<Row>,
     sel: usize,
     top: usize,
@@ -224,7 +235,11 @@ impl App {
             data.as_mut_ptr() as u64,
             sys::WS_LIST | ((data.len() as u64) << 8),
         );
-        let n = if n == E_NOENT && dir == TRASH { 0 } else { n };
+        let n = if n == E_NOENT && dir == TRASH && self.previous.is_some() {
+            0
+        } else {
+            n
+        };
         if n < 0 {
             return Err(n);
         }
@@ -247,7 +262,7 @@ impl App {
             self.rows.len()
         )
         .into_bytes();
-        if self.dir == TRASH {
+        if self.previous.is_some() {
             self.status =
                 b"Enter restores to the path shown    D deletes forever    Backspace returns"
                     .to_vec();
@@ -261,16 +276,25 @@ impl App {
             .get(self.sel)
             .map(|r| r.name.clone())
             .unwrap_or_default();
-        let trash = self.dir == TRASH;
+        let trash = self.previous.is_some();
         if trash && key == b'u' {
-            return self.browse(self.previous.clone(), b"");
+            let previous = self.previous.take().ok_or(E_INVAL)?;
+            if let Err(e) = self.browse(previous.clone(), b"") {
+                self.previous = Some(previous);
+                return Err(e);
+            }
+            return Ok(());
         }
         if trash && !matches!(key, b'f' | b'o' | b'd') {
             return Err(E_INVAL);
         }
         if key == b't' {
-            self.previous = self.dir.clone();
-            return self.browse(TRASH.to_vec(), b"");
+            self.previous = Some(self.dir.clone());
+            if let Err(e) = self.browse(TRASH.to_vec(), b"") {
+                self.previous = None;
+                return Err(e);
+            }
+            return Ok(());
         }
         if key == b'u' {
             let dir = self.dir.clone();
@@ -299,7 +323,7 @@ impl App {
             } else {
                 join(&self.dir, s)
             };
-            if dest.is_empty() || dest.len() > 75 || in_trash(&dest) {
+            if dest.is_empty() || dest.len() > 75 {
                 return Err(E_INVAL);
             }
         }
@@ -325,10 +349,6 @@ impl App {
                 b'o' if trash => {
                     dest = original(&name).ok_or(E_INVAL)?;
                     self.progress(b"Restoring without replacing existing files...")?;
-                }
-                b'o' if path == TRASH && info[0] == 1 => {
-                    self.previous.clear();
-                    return self.browse(path, b"");
                 }
                 b'o' if info[0] == 1 => return self.browse(path, b""),
                 b'o' => {
@@ -368,7 +388,11 @@ impl App {
                     }
                     self.progress(b"Deleting permanently...")?;
                 }
-                _ if path == TRASH => return Err(E_RIGHTS),
+                b'd' if in_trash(&path) => {
+                    self.status =
+                        b"Use T for Trash. Move unrelated files outside /EveTrash first.".to_vec();
+                    return Ok(());
+                }
                 b'd' => {
                     if info[0] != 0 {
                         self.status = b"Trash supports files only. Folder unchanged.".to_vec();
@@ -460,11 +484,14 @@ impl App {
         Ok(())
     }
     fn action(&mut self, key: u8) {
+        if self.uncertain {
+            return;
+        }
         let input = self.input.take();
         if let Err(e) = self.run(key, input.as_ref().map(|(_, field)| field.text())) {
             self.status = match e {
                 E_INVAL => b"Invalid name, path or destination inside the source".as_slice(),
-                E_EXIST if self.dir == TRASH => {
+                E_EXIST if self.previous.is_some() => {
                     b"Destination occupied or item changed. Check Trash and original path."
                 }
                 E_EXIST => b"Name taken or selection changed. Check Trash and refresh.",
@@ -473,6 +500,7 @@ impl App {
                 E_NOSYS => b"Files is read-only in the live session. Use an installed system.",
                 E_LIMIT => b"Check folder entries, transfer size and journal space.",
                 E_IO => {
+                    self.uncertain = true;
                     self.rows.clear();
                     b"Storage error. Reboot and inspect Trash and original before retry."
                 }
@@ -574,14 +602,15 @@ impl App {
             ((w - 40) / 8) as usize,
             p.fg,
         );
-        let trash = self.dir == TRASH;
+        let trash = self.previous.is_some();
         for (k, label, r) in buttons(trash) {
             ui::button(
                 &mut c,
                 r,
                 label,
                 false,
-                self.input.is_none()
+                !self.uncertain
+                    && self.input.is_none()
                     && (!self.rows.is_empty() || matches!(k, b'n' | b'u' | b'f' | b't')),
             )
         }
@@ -589,7 +618,7 @@ impl App {
             (
                 20,
                 if trash {
-                    b"Restore destination".as_slice()
+                    b"Restore to".as_slice()
                 } else {
                     b"Name"
                 },
@@ -603,7 +632,9 @@ impl App {
             c.text(
                 20,
                 TOP + 6,
-                if trash {
+                if self.uncertain {
+                    b"Storage state unknown"
+                } else if trash {
                     b"Trash is empty"
                 } else {
                     b"Empty folder"
@@ -683,7 +714,7 @@ impl App {
         if !first {
             return;
         }
-        for (k, _, r) in buttons(self.dir == TRASH) {
+        for (k, _, r) in buttons(self.previous.is_some()) {
             if r.contains(x, y) {
                 self.action(k);
                 return;
@@ -748,7 +779,8 @@ fn main() -> u32 {
         ),
         pressed: false,
         dir: Vec::new(),
-        previous: Vec::new(),
+        previous: None,
+        uncertain: false,
         rows: Vec::new(),
         sel: 0,
         top: 0,

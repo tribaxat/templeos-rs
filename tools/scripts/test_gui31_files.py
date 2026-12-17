@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import zlib
@@ -141,10 +142,38 @@ def rollback():
             return log
 
         shutil.copyfile(OUT / 'files2.img', disk)
+        need(boot('prepare-trash', 'prepare-trash'), 'gui68 ready', 'proc 1 exit 0')
+        check_trash(disk, None, SOURCE)
+        baseline = Path(tmp) / 'baseline.img'
+        shutil.copyfile(disk, baseline)
+        # Exhaust the RedSea allocation bitmap on this stopped disposable copy only.
+        with disk.open('r+b') as f:
+            (_, start, end), (_, journal, _) = ci.parts_ok(f, disk.stat().st_size // 512)[-2:]
+            offset, blocks, _, bitmap = struct.unpack_from('<qqqq', ci.read_blocks(f, start, 1), 8)
+            assert (offset, blocks) == (start, end - start + 1) and 0 < bitmap < blocks
+            assert ci.journal_header(f, journal) == bytes(512)
+            f.seek((start + 1) * 512)
+            f.write(bytes([255]) * (bitmap * 512))
+        need(boot('trash-full', TRASH), 'drive C has no run of', 'gui68 commit refused', 'proc 1 exit 0')
+        check_trash(disk, None, SOURCE)
+        for fault in ('io', 'data', 'commit'):
+            shutil.copyfile(baseline, disk)
+            log = boot(f'trash-{fault}', TRASH, fault)
+            need(log, 'gui68 guarded move')
+            if fault == 'io':
+                need(log, 'gui68 commit refused', 'drive read-only for this boot', 'proc 1 exit 0')
+            else:
+                need(log, f'journal: fault {fault} stops the machine')
+            replay = boot(f'trash-replay-{fault}', 'replay')
+            need(replay, 'gui31 mounted', 'proc 1 exit 0')
+            committed = fault == 'commit'
+            check_trash(disk, SOURCE if committed else None, None if committed else SOURCE)
+            print(f'ok trash {fault}: exactly one copy after restart')
+
+        shutil.copyfile(OUT / 'files2.img', disk)
         need(boot('setup', 'setup'), 'gui31 missing parents and short listing passed',
              'gui31 wide copy and limit passed', 'proc 1 exit 0')
         old = check_tree(disk, False)
-        baseline = Path(tmp) / 'baseline.img'
         shutil.copyfile(disk, baseline)
         for fault in (None, 'io', 'data', 'commit'):
             shutil.copyfile(baseline, disk)
@@ -222,8 +251,9 @@ def scenario(directory):
         purge = OUT / f'purge{scale}.ppm'
         for shot in (trash, purge):
             shot.unlink(missing_ok=True)
-        log = boot('trash', nested + key('down') + accept + 't' + capture(trash))
-        need(log, f'files d A/src/temp.rs -> {TRASH} 0', 'files list /EveTrash 1')
+        log = boot('trash', launch + key('down') + 'dt\x01' + key('backspace') + '\x01'
+                   + key('down') + key('ret') + '\x01' + key('down') + accept + 't' + capture(trash))
+        need(log, 'files list /EveTrash 0', f'files d A/src/temp.rs -> {TRASH} 0', 'files list /EveTrash 1')
         check_trash(disk, SOURCE, None)
         log = boot('conflict', 'echo occupied > A/src/temp.rs\n\x01' + nested + 't\x01'
                    + key('ret') + '\x01d' + capture(purge) + key('ret'))
@@ -251,6 +281,10 @@ def scenario(directory):
 if __name__ == '__main__':
     OUT.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=images.dist.ROOT / 'target') as tmp:
+        host = OUT / 'gui68.exe'
+        subprocess.run(['rustc', '--edition=2024', '--test', images.dist.ROOT / 'tools/apps/file_manager.rs',
+                        '-o', host], check=True)
+        subprocess.run([host, 'trash_paths'], check=True)
         if len(sys.argv) == 1:
             directory = Path(tmp)
             tree = Path(os.environ.get('TOS_TREE') or images.dist.ROOT / 'extracted/TempleOS')

@@ -98,6 +98,24 @@ fn setup() -> bool {
 
 fn main() -> u32 {
     match args().next() {
+        Some(b"prepare-trash") => {
+            // The installed scenario left the storage directory empty after purge.
+            if transfer(b"B/temp.rs", b"A/src/temp.rs", WS_COPY) != 0 {
+                return 6;
+            }
+            debug(b"gui68 ready");
+            return 0;
+        }
+        Some(dest) if dest.starts_with(b"EveTrash/") => {
+            debug(b"gui68 guarded move");
+            return match transfer(b"A/src/temp.rs", dest, WS_MOVE) {
+                E_IO => {
+                    debug(b"gui68 commit refused");
+                    0
+                }
+                _ => 7,
+            };
+        }
         Some(b"setup") => {
             if !setup() {
                 return 4;
