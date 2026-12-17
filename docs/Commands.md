@@ -845,10 +845,11 @@ without checking. Verify the revision directly before merging in that case.
 
 Under the dispatch lock, import `verification` from the trusted main checkout's `tools/scripts` in the coordinator's ledger update. After assigning the primary lane for final validation, call `second = verification.spare(ledger, primary, request)` with the primary lane name and its fresh request ID. Save once with `ledger_io.save_ledger`. A returned name reserves that lane for the same owner. `None` means use one lane. A stale grant raises an error. Reconcile the ledger before retrying. Before freeing the primary, call the same function with `release=True` in that update. Never infer a grant from idle processes.
 
-An owner frees its own primary and attached secondary lanes at the focused checkpoint, at PR-ready and when blocked, after its VMs stop. A coordinator that already holds the dispatch lock calls `verification.release(ledger, owner_thread, reason)` and `verification.reap(ledger, verification.t3_threads(database), verification.host_processes)` on its locked snapshot instead. The released lane keeps the old grant, with its own `previousOwner` chain, as `previousOwner` and records a `reason`.
+An owner frees its own primary and attached secondary lanes at the focused checkpoint, at PR-ready and when blocked, after its VMs stop. `release` trusts its caller: only the owner, or the coordinator acting for it, passes the owner's thread ID. It refuses while a tool process (listed below) may use the owner's worktree or a lane's `runDir`, and when the process list cannot be read. A coordinator that already holds the dispatch lock calls `verification.release(ledger, owner_thread, reason, processes=verification.host_processes)` and `verification.reap(ledger, verification.t3_threads(database), verification.host_processes)` on its locked snapshot instead. The released lane keeps the old grant, with its own `previousOwner` chain, as `previousOwner` and records a `reason`.
 
 ```sh
-# Each command takes the dispatch lock itself, writes the ledger by atomic replace and prints JSON.
+# Each command probes T3 and the processes first, then takes the dispatch lock itself. It writes the ledger
+# by atomic replace only when it frees a lane, and prints JSON.
 # BUSY: the lock is held and nothing was written; retry on the next tick.
 py -I tools/scripts/verification.py release OWNER_THREAD [--reason TEXT] [--ledger PATH]
 # Free the lanes of every owner whose T3 thread stopped. Prints the freed lanes and why the others were kept.
@@ -857,11 +858,12 @@ py -I tools/scripts/verification.py reap [--ledger PATH] [--database PATH]
 
 `reap` frees all lanes of an owner only when every condition holds:
 
+- Every lane of the owner was granted at least 30 minutes ago (`GRACE`). A fresh grant to a stopped owner comes before its resumed run, so it is kept. A missing or unreadable `grantedAtUtc` keeps the lanes. A lane whose grant changed between the probe and the lock is kept.
 - The owner's T3 thread has no running run or turn, and its last run ended `completed` or `failed`. A usage limit ends a run either way. T3's state database is read read-only. A missing thread, an unknown status or an unreadable schema counts as unknown and keeps the lanes. Cancelled and interrupted runs keep them too.
-- No QEMU, Cargo, rustc, or `test_*`, `run_kernel` or `tos_ref` Python process names the owner's worktree or a lane's `runDir`. Windows shows no process working directory, so a tool process that names no other worktree keeps every owner's lanes. If the process list cannot be read, nothing is freed.
+- No tool process names the owner's worktree or a lane's `runDir`. Tools are QEMU, `cargo`, `cargo-clippy`, `clippy-driver`, `rustc`, `link`, `lld`, `lld-link`, `rust-lld`, and Python running `test_*`, `run_kernel` or `tos_ref`. `sh`, `bash`, `cmd`, `powershell` and `pwsh` count when their command line names those paths. Windows shows no process working directory. A tool process that names no other worktree, for example one with only relative paths, therefore keeps every owner's lanes. If the process list cannot be read, nothing is freed.
 - No exclusive TCG hold is open in `exclusiveVmQueue` or `tcgHoldHistory`, and the lane is not itself an exclusive hold.
 
-A granted secondary of the owner's lane that names another thread is a stale grant and keeps both lanes. An owner that resumes after a reap requests a new grant.
+A secondary paired with a granted lane of another thread, in either direction, is a stale grant and keeps both lanes. An owner that resumes after a reap requests a new grant.
 
 Pass `TOS_KERNEL_JOBS=2` and `TOS_SUITE_JOBS=2` for a double grant, otherwise set both to 1. Keep `CARGO_BUILD_JOBS=4`. Run the selected commands separately. The full kernel gate serializes six fault builds, then schedules machine, jobs and debugger boots with isolated arguments and run directories. Cargo and shared artifact preparation stay serialized. NVMe selector builds stay single lane. Smoke and typing diagnostics stay serial. After failure let admitted boots finish and inspect the failed case's own record.
 

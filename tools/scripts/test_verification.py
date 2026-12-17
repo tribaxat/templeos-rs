@@ -6,6 +6,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from datetime import datetime, timezone
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -77,9 +78,12 @@ WT = 'C:\\Users\\me\\.t3\\worktrees\\TempleOS\\'
 STOPPED = dict(state='stopped', outcome='completed')
 
 
+NOW = datetime(2026, 12, 17, 18, tzinfo=timezone.utc)
+
+
 def granted(issue, thread, **extra):
     return dict(state='granted', issue=issue, threadId=thread, requestId=f'r{issue}',
-                previousOwner=dict(state='free', reason='older'), **extra)
+                grantedAtUtc='2026-12-17T06:23:37Z', previousOwner=dict(state='free', reason='older'), **extra)
 
 
 class Reap(unittest.TestCase):
@@ -95,7 +99,7 @@ class Reap(unittest.TestCase):
         self.procs = []
 
     def reap(self):
-        return v.reap(self.ledger, self.threads.get, lambda: self.procs, clock='T')
+        return v.reap(self.ledger, self.threads.get, lambda: self.procs, clock=NOW)
 
     def test_stopped_owners_are_freed_with_history(self):
         self.procs = [dict(pid=1, name='qemu-system-x86_64.exe', commandLine=f'-drive file={WT}t3-ccc/target/runs/x'),
@@ -105,7 +109,7 @@ class Reap(unittest.TestCase):
         self.assertCountEqual(report['freed'], ['lane1', 'lane3', 'lane4'])
         for name in ('lane1', 'lane3', 'lane4'):
             lane = self.lanes[name]
-            self.assertEqual((lane['state'], lane['threadId'], lane['releasedAtUtc']), ('free', None, 'T'))
+            self.assertEqual((lane['state'], lane['threadId'], lane['releasedAtUtc']), ('free', None, NOW.isoformat()))
             self.assertIn('reaped', lane['reason'])
             self.assertEqual(lane['previousOwner']['state'], 'granted')
             self.assertEqual(lane['previousOwner']['previousOwner']['reason'], 'older')
@@ -117,7 +121,10 @@ class Reap(unittest.TestCase):
     def test_live_process_keeps_the_owner(self):
         for proc in [dict(pid=9, name='qemu-system-x86_64.exe', commandLine=f'-serial file:{WT}T3-AAA/target/runs/1/s'),
                      dict(pid=9, name='cargo.exe', commandLine='cargo test -p klib'),
-                     dict(pid=9, name='py.exe', commandLine=f'-I {WT}t3-aaa/tools/scripts/test_kernel.py')]:
+                     dict(pid=9, name='py.exe', commandLine=f'-I {WT}t3-aaa/tools/scripts/test_kernel.py'),
+                     dict(pid=9, name='cargo-clippy.exe', commandLine='clippy -p kernel'),
+                     dict(pid=9, name='lld-link.exe', commandLine='/out:kernel.efi'),
+                     dict(pid=9, name='bash.exe', commandLine=f'-c "cd {WT}t3-aaa && sh tools/scripts/gen.sh"')]:
             self.lanes['lane1'] = granted(698, 'a')
             self.lanes['lane3'] = granted(624, 'b', runDir='D:/elsewhere/run3')
             self.procs = [proc]
@@ -131,6 +138,36 @@ class Reap(unittest.TestCase):
         self.procs = [dict(pid=9, name='rustc.exe', commandLine=f'--out-dir D:/elsewhere/run3/x {WT}t3-ccc/src')]
         self.reap()
         self.assertEqual((self.lanes['lane1']['state'], self.lanes['lane3']['state']), ('free', 'granted'))
+        # A shell counts only when it names the owner's paths.
+        self.procs = [dict(pid=9, name='pwsh.exe', commandLine='-NoProfile'), dict(pid=8, name='cmd.exe')]
+        self.assertCountEqual(self.reap()['freed'], ['lane3', 'lane4'])
+
+    def test_fresh_unknown_and_changed_grants_are_kept(self):
+        # The coordinator regranted a stopped owner; its resumed run does not exist yet.
+        self.lanes['lane1']['grantedAtUtc'] = (NOW - v.GRACE / 2).isoformat()
+        for bad in ('yesterday', None):
+            self.lanes['lane3']['grantedAtUtc'] = bad
+            report = self.reap()
+            self.assertEqual(report['freed'], {})
+            self.assertEqual(report['kept'], {'a': f'granted less than {v.GRACE} ago', 'b': 'grant time unknown'})
+        del self.lanes['lane4']['grantedAtUtc']
+        self.lanes['lane1']['grantedAtUtc'] = (NOW - v.GRACE).isoformat()
+        self.lanes['lane3']['grantedAtUtc'] = '2026-12-17T06:00:00+00:00'
+        self.assertEqual(self.reap()['kept'], {'b': 'grant time unknown'})
+        self.lanes['lane1'] = granted(698, 'a')
+        self.lanes['lane4'] = granted(624, 'b', secondaryOf='lane3')
+        expected = {n: v._identity(lane) for n, lane in self.lanes.items()}
+        self.lanes['lane3']['requestId'] = 'regrant'
+        report = v.reap(self.ledger, self.threads.get, lambda: [], clock=NOW, expected=expected)
+        self.assertEqual((list(report['freed']), report['kept']), (['lane1'], {'b': 'grant changed since the probe'}))
+
+    def test_secondary_paired_with_another_threads_primary_is_stale(self):
+        self.lanes['lane4'] = granted(698, 'b', secondaryOf='lane1')
+        report = self.reap()
+        self.assertEqual(report['freed'], {})
+        self.assertEqual(report['kept'], {'a': 'stale secondary grant lane4', 'b': 'stale secondary grant lane4'})
+        with self.assertRaisesRegex(ValueError, 'stale'):
+            v.release(self.ledger, 'b', processes=list)
 
     def test_running_idle_and_unknown_owners_are_kept(self):
         for state in [dict(state='active', outcome='running'), dict(state='idle', outcome='interrupted'),
@@ -163,16 +200,23 @@ class Reap(unittest.TestCase):
         self.assertEqual(json.dumps(self.ledger), before)
 
     def test_owner_release(self):
-        self.assertCountEqual(v.release(self.ledger, 'b', 'PR ready', clock='T'), ['lane3', 'lane4'])
+        qemu = dict(pid=9, name='qemu-system-x86_64.exe', commandLine=f'{WT}t3-bbb/target/runs/1/disk')
+        for procs in (lambda: None, lambda: [qemu]):
+            with self.assertRaises(ValueError):
+                v.release(self.ledger, 'b', processes=procs)
+            self.assertEqual(self.lanes['lane3']['state'], 'granted')
+        released = v.release(self.ledger, 'b', 'PR ready', processes=lambda: [dict(qemu, commandLine=WT + 't3-aaa')],
+                             clock=NOW)
+        self.assertCountEqual(released, ['lane3', 'lane4'])
         self.assertEqual(self.lanes['lane4']['reason'], 'PR ready')
         self.assertEqual(self.lanes['lane1']['state'], 'granted')
-        self.assertEqual(v.release(self.ledger, 'b'), [])
+        self.assertEqual(v.release(self.ledger, 'b', processes=lambda: None), [])
         for bad in (None, ''):
             with self.assertRaises(ValueError):
-                v.release(self.ledger, bad)
+                v.release(self.ledger, bad, processes=list)
         self.ledger['exclusiveVmQueue'] = [dict(threadId='a', state='granted')]
         with self.assertRaises(ValueError):
-            v.release(self.ledger, 'a')
+            v.release(self.ledger, 'a', processes=list)
         self.assertEqual(self.lanes['lane1']['state'], 'granted')
 
 
@@ -227,13 +271,26 @@ class Command(unittest.TestCase):
             lock = os.path.join(root, 'dispatch.lock')
             with open(lock, 'w') as f:
                 f.write('{"owner": "coordinator"}')
+            fakes = dict(threads=lambda t: dict(state='stopped', outcome='failed', worktree=WT + 'o'), processes=list)
             with self.assertRaisesRegex(SystemExit, 'BUSY'):
-                v.main(['release', 'o', '--ledger', ledger])
+                v.main(['release', 'o', '--ledger', ledger], **fakes)
             with open(ledger, encoding='utf-8') as f:
                 self.assertEqual(json.load(f), data)
             os.remove(lock)
+            # Nothing to free (grant inside the grace period): the ledger is not rewritten.
+            stat = os.stat(ledger)
+            with mock.patch('builtins.print'), mock.patch.object(v, 'GRACE', v.timedelta(days=36500)):
+                v.main(['reap', '--ledger', ledger], **fakes)
+            self.assertEqual(os.stat(ledger).st_mtime_ns, stat.st_mtime_ns)
+            self.assertEqual(sorted(os.listdir(root)), ['ledger.json'])
             with mock.patch('builtins.print'):
-                v.main(['release', 'o', '--ledger', ledger, '--reason', 'blocked'])
+                v.main(['reap', '--ledger', ledger], **fakes)
+            with open(ledger, encoding='utf-8') as f:
+                self.assertEqual({lane['state'] for lane in json.load(f)['vmLanes'].values()}, {'free'})
+            with open(ledger, 'w', encoding='utf-8', newline='\n') as f:
+                json.dump(data, f)
+            with mock.patch('builtins.print'):
+                v.main(['release', 'o', '--ledger', ledger, '--reason', 'blocked'], **fakes)
             with open(ledger, encoding='utf-8') as f:
                 lanes = json.load(f)['vmLanes']
             self.assertEqual({lane['state'] for lane in lanes.values()}, {'free'})
