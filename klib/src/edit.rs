@@ -869,8 +869,41 @@ fn decimal(v: usize) -> Vec<u8> {
 
 /// The file service name of the draft of the absolute `path`: a top-level file, which belongs
 /// to no project (GUI30). Two paths can share a name; the draft's own path line tells them apart.
-pub fn draft_name(path: &[u8]) -> Vec<u8> {
+pub fn legacy_draft(path: &[u8]) -> Vec<u8> {
     [&b"EditDraft-"[..], &hex(fnv(path)), b".TXT"].concat()
+}
+
+pub const DRAFT_DIR: &[u8] = b"EditDrafts";
+pub const DRAFT_PREFIX: &[u8] = b"EditDrafts/";
+
+/// Exactly 256 possible leaves, independent of concurrent creators. A
+/// collision is a held slot, never permission to replace another path.
+pub fn draft_name(path: &[u8]) -> Vec<u8> {
+    [DRAFT_PREFIX, b"EditDraft-", &hex(fnv(path))[14..], b".TXT"].concat()
+}
+
+pub fn draft_candidate(name: &[u8]) -> bool {
+    let (leaf, len) = match name.strip_prefix(DRAFT_PREFIX) {
+        Some(leaf) => (leaf, 2),
+        None => (name, 16),
+    };
+    leaf.strip_prefix(b"EditDraft-")
+        .and_then(|s| s.strip_suffix(b".TXT"))
+        .is_some_and(|s| s.len() == len && s.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+}
+
+/// An orphan must name an ordinary document, not another recovery file.
+/// The service still validates the path and permissions on lookup.
+pub fn orphan_path<'a>(name: &[u8], bytes: &'a [u8], max: usize) -> Option<&'a [u8]> {
+    let d = draft_decode(bytes, max).ok()?;
+    let path = d.path.strip_prefix(b"/")?;
+    if path.starts_with(DRAFT_PREFIX) || path == DRAFT_DIR || draft_candidate(path)
+        || path.split(|&b| b == b'/').any(|s| s.is_empty() || s.starts_with(b"."))
+        || (name != draft_name(d.path) && name != legacy_draft(d.path))
+    {
+        return None;
+    }
+    Some(d.path)
 }
 
 /// A decoded draft: the file it belongs to, the length and checksum of the saved file it
@@ -1598,13 +1631,37 @@ mod tests {
     }
 
     #[test]
-    fn draft_names_are_top_level_service_names() {
-        let n = draft_name(b"/w/a.txt");
+    fn legacy_draft_names_are_top_level_service_names() {
+        let n = legacy_draft(b"/w/a.txt");
         assert_eq!(n.len(), 30);
         assert!(n.starts_with(b"EditDraft-") && n.ends_with(b".TXT"));
         assert!(!n.contains(&b'/'));
-        assert_ne!(n, draft_name(b"/w/b.txt"));
-        assert_eq!(n, draft_name(b"/w/a.txt"));
+        assert_ne!(n, legacy_draft(b"/w/b.txt"));
+        assert_eq!(n, legacy_draft(b"/w/a.txt"));
+    }
+
+    #[test]
+    fn bounded_draft_slots_and_orphan_identity() {
+        let mut names = alloc::collections::BTreeSet::new();
+        for i in 0..=255 {
+            let name = draft_name(&[b'/', i]);
+            assert!(draft_candidate(&name));
+            names.insert(name);
+        }
+        assert_eq!(names.len(), 256);
+        let p = b"/w/a.txt";
+        let bytes = draft_encode(p, None, b"recover");
+        for name in [draft_name(p), legacy_draft(p)] {
+            assert!(draft_candidate(&name));
+            assert_eq!(orphan_path(&name, &bytes, 10), Some(p.as_slice()));
+            assert!(orphan_path(&name, &bytes[..bytes.len()-1], 10).is_none());
+            assert!(orphan_path(&name, &bytes, 6).is_none());
+        }
+        for path in [b"/w/../a".as_slice(), b"/", b"/EditDrafts/private", b"/w//a"] {
+            assert!(orphan_path(&draft_name(path), &draft_encode(path, None, b"x"), 10).is_none());
+        }
+        assert!(!draft_candidate(b"EditDrafts/EditDraft-AA.TXT"));
+        assert!(orphan_path(b"EditDrafts/EditDraft-AA.TXT", &bytes, 10).is_none());
     }
 
     #[test]
