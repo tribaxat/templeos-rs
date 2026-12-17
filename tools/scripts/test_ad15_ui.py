@@ -927,7 +927,8 @@ def capture():
     fixed = image('fixed')
     os.environ['TOS_QEMU_ARGS'] = base + ad15.DRIVE
     sample = bytes((49 + i * 73) % 256 for i in range(32))
-    probes = [sample, sample.hex().encode()]
+    # The code, its digits and the synthetic API key the Save hand-off seals.
+    probes = [sample, sample.hex().encode(), bytes(65 + i * 7 % 26 for i in range(29))]
     for scale, size in [(1, (1280, 800)), (2, (1920, 1080))]:
         refs = []
 
@@ -942,7 +943,9 @@ def capture():
 
         keys = (pair('ordinary') + '\n' + wait('capture protected') + '\x01'
                 + key('alt-print') + '\x01' + key('print') + '\x01'
-                + '\n' + wait('capture cleared') + pair('restored') + '\n')
+                + '\n' + wait('capture cleared') + pair('restored') + '\n'
+                # The panel's own Save: only the modal's real Enter ends the display.
+                + wait('capture protected') + '\x01\n' + wait('capture unlocked'))
         log = run_kernel.run(timeout=120, keys=keys, ready=('capture', 1), image=fixed,
                              shot=str(Path(OUT, f'capture-{scale}-closed.ppm')),
                              finish_after='proc 1: capture complete', boot_profile=b'modern',
@@ -951,6 +954,12 @@ def capture():
         protected = log.split('proc 1: capture protected', 1)[1].split('proc 1: capture cleared', 1)[0]
         if 'screenshot ' in protected or 'screenshot failed' in log or 'panic' in log:
             raise SystemExit('capture during protected interval or failed save')
+        # Focus returns to the panel when its Save modal closes, before Confirm.
+        cleared, hand_off = log.split('proc 1: capture cleared', 1)
+        panel = re.findall(r'^win focus (\d+)', cleared, re.M)[-1]
+        hand_off = hand_off.split('proc 1: capture protected', 1)[1].split('proc 1: capture confirmed', 1)[0]
+        if re.findall(r'^win focus (\d+)', hand_off, re.M)[-1:] != [panel]:
+            raise SystemExit('focus did not return to the panel before Confirm')
         data = Path(OUT, f'capture-{scale}-files')
         ad15.shutil.rmtree(data, ignore_errors=True)
         subprocess.run(ad7.CHECK + ['check', DISK, *installed, str(data)], check=True, stdout=subprocess.DEVNULL)

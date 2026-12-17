@@ -29,6 +29,45 @@ pub fn capture() -> u32 {
     // show_code returns only after clearing and closing the modal.
     stdout(b"cleared");
     if !wait_enter(parent) { return 10; }
+    save(parent)
+}
+
+/// The production Save hand-off on the fixed panel. Show blocks on the modal
+/// until a real Enter; focus must return before Confirm. Then only an armed
+/// `y` writes, a wrong code fails and the confirmed code unlocks. Handle 0
+/// stands in for the Agent, so activation reports the session unavailable.
+#[cfg(capture_fixture)]
+fn save(parent: u64) -> u32 {
+    use super::tos::*;
+    let mut app = super::App::new(parent);
+    app.size = (480, 180);
+    app.agent = Some(super::Agent { installing: None, proc: 0, to: 0, from: None, lines: Default::default() });
+    let stage = |app: &super::App| app.vault.as_ref().map(|v| v.stage);
+    let typed = |app: &mut super::App, key: u8, replacement: bool| {
+        app.key(u32::from(key), 0);
+        if let Some(v) = &mut app.vault { type_sample(v, 0, replacement); }
+        app.key(10, 0);
+    };
+    app.vault = Some(Vault::new(Stage::Choose, super::Slot::Anthropic));
+    typed(&mut app, b's', false);
+    if stage(&app) != Some(Stage::Confirm) || !app.active { return 11; }
+    stdout(b"confirmed");
+    if let Some(v) = &mut app.vault { type_sample(v, 0, false); }
+    app.key(10, 0);
+    if stage(&app) != Some(Stage::Record) || app.armed { return 12; }
+    app.key(u32::from(b'y'), 0);
+    if stage(&app) != Some(Stage::Record) { return 13; }
+    app.arm();
+    app.key(u32::from(b'y'), 0);
+    if stage(&app) != Some(Stage::Result(b"Saved. Session unavailable.")) { return 14; }
+    stdout(b"saved");
+    for (replacement, expected) in [(true, b"Cannot unlock. Check code and saved slot.".as_slice()),
+                                    (false, b"Session unavailable.")] {
+        app.vault = Some(Vault::new(Stage::Choose, super::Slot::Anthropic));
+        typed(&mut app, b'u', replacement);
+        if stage(&app) != Some(Stage::Result(expected)) { return 15; }
+    }
+    stdout(b"unlocked");
     0
 }
 

@@ -481,6 +481,44 @@ fn number(s: &[u8]) -> Option<u64> {
 }
 
 impl App {
+    fn new(h: u64) -> App {
+        App {
+            vault: None,
+            h,
+            term: Term::new(4, TOP, W as i64 - 8, H as i64 - TOP - 32),
+            history: Term::new(4, TOP, W as i64 - 8, H as i64 - TOP - 32),
+            raw: false,
+            actions: Vec::new(),
+            open_error: None,
+            field: TextField::new(field_rect(H), 240),
+            agent: None,
+            project: Vec::new(),
+            view: Default::default(),
+            plan_next: false,
+            building: false,
+            confirm: false,
+            armed: false,
+            asked: false,
+            detached: Vec::new(),
+            settlements: Vec::new(),
+            notice_drawn: false,
+            launch_tool: None,
+            launch: None,
+            install_tool: None,
+            sequence: 0,
+            input: Lines::default(),
+            stdin_open: true,
+            quitting: false,
+            active: true,
+            buttons: 0,
+            size: (W, H),
+            look: Look::new(
+                include_bytes!("../fonts/Sans.TTF"),
+                include_bytes!("../fonts/Mono.TTF"),
+            ),
+        }
+    }
+
     fn visible(&mut self) -> &mut Term {
         if self.raw { &mut self.term } else { &mut self.history }
     }
@@ -1182,41 +1220,7 @@ fn main() -> u32 {
         return 1;
     };
     ui::load_theme(settings_get);
-    let mut app = App {
-        vault: None,
-        h,
-        term: Term::new(4, TOP, W as i64 - 8, H as i64 - TOP - 32),
-        history: Term::new(4, TOP, W as i64 - 8, H as i64 - TOP - 32),
-        raw: false,
-        actions: Vec::new(),
-        open_error: None,
-        field: TextField::new(field_rect(H), 240),
-        agent: None,
-        project: Vec::new(),
-        view: Default::default(),
-        plan_next: false,
-        building: false,
-        confirm: false,
-        armed: false,
-        asked: false,
-        detached: Vec::new(),
-        settlements: Vec::new(),
-        notice_drawn: false,
-        launch_tool: None,
-        launch: None,
-        install_tool: None,
-        sequence: 0,
-        input: Lines::default(),
-        stdin_open: true,
-        quitting: false,
-        active: true,
-        buttons: 0,
-        size: (W, H),
-        look: Look::new(
-            include_bytes!("../fonts/Sans.TTF"),
-            include_bytes!("../fonts/Mono.TTF"),
-        ),
-    };
+    let mut app = App::new(h);
     app.set(0, b"no project: type its name and Enter");
     #[cfg(vault_fixture)]
     if !fixture::ordering(&mut app) { return 4; }
