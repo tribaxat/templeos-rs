@@ -669,7 +669,8 @@ fn capture_checks() -> u32 {
     close(root);
     if spawn(2, 0, &mut h) != 0 { return 20; }
     let mut buf = [0; CHUNK];
-    for expected in [b"protected".as_slice(), b"cleared"] {
+    // Then the panel's own Save hand-off shows the code once more.
+    for expected in [b"protected".as_slice(), b"cleared", b"protected", b"confirmed", b"saved", b"unlocked"] {
         if recv(h[2], &mut buf) != expected.len() as i64 || &buf[..expected.len()] != expected { return 21; }
         debug(&[b"capture ", expected].concat());
         debug(b"screen");

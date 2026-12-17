@@ -7,6 +7,7 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-17 21:36:03 | [2026-12-17-213603-ad15-native-confirmed.png](2026-12-17-213603-ad15-native-confirmed.png) | 41eef2844a3d | `target/ad15ui/native-confirmed.ppm` | #624 what it shows: optional Save after possession confirmation, before y replaces the slot; no code or key on screen |
 | 2026-12-17 08:09:58 | [2026-12-17-080958-ad12-editor-1920x1080-draft.png](2026-12-17-080958-ad12-editor-1920x1080-draft.png) | ab9dba692363 | `target/ad12edit/1920x1080-draft.ppm` | #698 Save As after draft recovery |
 | 2026-12-17 08:09:02 | [2026-12-17-080902-ad12-editor-1920x1080-recover-published.png](2026-12-17-080902-ad12-editor-1920x1080-recover-published.png) | 44161562e141 | `target/ad12edit/1920x1080-recover-published.ppm` | #698 Recovery, refusal and competing writer controls after atomic initialization |
 | 2026-12-17 08:08:47 | [2026-12-17-080847-ad12-editor-1920x1080-recover-verified.png](2026-12-17-080847-ad12-editor-1920x1080-recover-verified.png) | e3ee966e57a2 | `target/ad12edit/1920x1080-recover-verified.ppm` | #698 Recovery, refusal and competing writer controls after atomic initialization |

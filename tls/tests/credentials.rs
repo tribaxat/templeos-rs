@@ -1,4 +1,32 @@
-use tls::credentials::{MAX, Slot::*, decode, open, seal};
+use tls::credentials::{MAX, Slot::*, code_key, decode, matches, open, seal};
+
+#[test]
+fn possession_confirmation() {
+    let code = [0xab; 32];
+    let mut scratch = [0; 32];
+    let text = "ab".repeat(32);
+    assert!(matches(text.as_bytes(), &code, &mut scratch));
+    let mut other = code;
+    other[31] ^= 1;
+    assert!(!matches(text.as_bytes(), &other, &mut scratch));
+    for invalid in [
+        String::new(),
+        "ab".repeat(31),
+        "ab".repeat(33),
+        "AB".repeat(32),
+        text.clone() + " ",
+    ] {
+        assert!(!matches(invalid.as_bytes(), &code, &mut scratch));
+    }
+    // The grouped, uppercase form typed key by key.
+    let typed: Vec<u8> = "ABAB abab "
+        .repeat(8)
+        .bytes()
+        .filter_map(code_key)
+        .collect();
+    assert_eq!(typed, text.as_bytes());
+    assert_eq!(code_key(b'G'), Some(b'G'));
+}
 
 #[test]
 fn external_code_only() {

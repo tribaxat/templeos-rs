@@ -26,6 +26,23 @@ pub fn decode(text: &[u8], out: &mut [u8; 32]) -> bool {
     true
 }
 
+/// A key typed into a code field: spaces are dropped and A to F become lowercase, so the
+/// grouped display can be copied either way. `decode` stays strict.
+pub fn code_key(k: u8) -> Option<u8> {
+    match k {
+        b' ' => None,
+        b'A'..=b'F' => Some(k | 0x20),
+        _ => Some(k),
+    }
+}
+
+/// `text` decodes to `code`, compared in constant time over all 32 bytes. Caller wipes scratch.
+pub fn matches(text: &[u8], code: &[u8; 32], scratch: &mut [u8; 32]) -> bool {
+    let ok = decode(text, scratch);
+    let diff = scratch.iter().zip(code).fold(0, |d, (a, b)| d | (a ^ b));
+    ok & (core::hint::black_box(diff) == 0)
+}
+
 /// Caller wipes scratch on every exit, including authentication or entropy failure.
 pub fn seal(slot: Slot, code: &[u8; 32], key: &[u8], scratch: &mut [u8; MAX]) -> Option<usize> {
     seal_with(slot, code, key, scratch, crate::random)

@@ -863,13 +863,16 @@ def vault():
     sample = key('ctrl-j')
     ready = wait('panel agent agent native session ready') + key('esc')
     close = key('ctrl-q')
-    save = lock + 't' + sample + '\n\x01' + shot('native-withheld') + 'y'
+    # 't' saves with the withheld fixture code; the code is then typed back.
+    save = lock + 't' + sample + '\n' + sample + '\n\x01' + shot('native-confirmed') + 'y'
     unlock = lock + 'u' + sample + '\n'
     absent = wait('panel vault Cannot unlock') + key('esc')
     forget = lock + 'f\x01y'
-    replace = lock + 't' + key('ctrl-l') + '\n\x01y'
+    replace = lock + 't' + key('ctrl-l') + '\n' + key('ctrl-l') + '\n\x01y'
     second = lock + 'u' + key('ctrl-l') + '\n'
+    # Production 's' needs the fixed panel's protected modal, which this launch lacks.
     blocked = lock + 's' + wait('panel vault Save unavailable') + key('esc')
+    mismatch = lock + 't' + key('ctrl-l') + '\n' + sample + '\n' + wait('panel vault Code does not match') + key('esc')
     check('first', start + blocked + lock + '\n' + sample + '\x01' + shot('native-masked') + '\n' + ready +
           lock + key('esc') + '\x01' + shot('native-locked') + close)
     check('vault', start + unlock + absent + save + ready + close)
@@ -878,7 +881,7 @@ def vault():
     check('vault', start + replace, 'data')
     check('vault', start + second + absent + unlock + ready + replace, 'commit')
     check('vault', start + unlock + absent + second + ready + forget + wait('panel vault Saved slot forgotten') + close)
-    check('vault', start + second + absent + close)
+    check('vault', start + mismatch + second + absent + close)
     enter = key('ctrl-k') + wait('panel agent agent native locked OpenAI') + '\n' + sample + '\n'
     check('expiry', start + enter + ready + wait('panel agent agent native expired') +
           enter + wait('panel agent agent native refused: session expired') + close)
@@ -924,7 +927,8 @@ def capture():
     fixed = image('fixed')
     os.environ['TOS_QEMU_ARGS'] = base + ad15.DRIVE
     sample = bytes((49 + i * 73) % 256 for i in range(32))
-    probes = [sample, sample.hex().encode()]
+    # The code, its digits and the synthetic API key the Save hand-off seals.
+    probes = [sample, sample.hex().encode(), bytes(65 + i * 7 % 26 for i in range(29))]
     for scale, size in [(1, (1280, 800)), (2, (1920, 1080))]:
         refs = []
 
@@ -939,7 +943,9 @@ def capture():
 
         keys = (pair('ordinary') + '\n' + wait('capture protected') + '\x01'
                 + key('alt-print') + '\x01' + key('print') + '\x01'
-                + '\n' + wait('capture cleared') + pair('restored') + '\n')
+                + '\n' + wait('capture cleared') + pair('restored') + '\n'
+                # The panel's own Save: only the modal's real Enter ends the display.
+                + wait('capture protected') + '\x01\n' + wait('capture unlocked'))
         log = run_kernel.run(timeout=120, keys=keys, ready=('capture', 1), image=fixed,
                              shot=str(Path(OUT, f'capture-{scale}-closed.ppm')),
                              finish_after='proc 1: capture complete', boot_profile=b'modern',
@@ -948,6 +954,12 @@ def capture():
         protected = log.split('proc 1: capture protected', 1)[1].split('proc 1: capture cleared', 1)[0]
         if 'screenshot ' in protected or 'screenshot failed' in log or 'panic' in log:
             raise SystemExit('capture during protected interval or failed save')
+        # The Save modal takes focus and gives it back to the panel. Kernel lines trail the
+        # relayed ones, so the guest's own check (Confirm only while active) orders them.
+        # Log sanity only. Expected tail: panel, display modal, panel, Save modal, panel.
+        focus = re.findall(r'^win focus (\d+)', log.split('proc 1: capture saved', 1)[0], re.M)
+        if len(focus) < 3 or focus[-1] != focus[-3] or focus[-2] == focus[-1]:
+            raise SystemExit('Save modal focus did not return to the panel')
         data = Path(OUT, f'capture-{scale}-files')
         ad15.shutil.rmtree(data, ignore_errors=True)
         subprocess.run(ad7.CHECK + ['check', DISK, *installed, str(data)], check=True, stdout=subprocess.DEVNULL)
