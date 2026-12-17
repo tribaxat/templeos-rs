@@ -91,6 +91,7 @@ The plans and reference notes are versioned here with the code they describe. Se
 - `tools/scripts/bridge_profile.py` shows and switches the AD14 bridge (Claude or Codex) that serves the modern agent, and writes its guest files to an installed disk; see `docs/AD14-Bridge.md`.
 - `tools/scripts/fleet_profile.py` shows, switches and resolves the Codex or Claude model set of the coordinator fleet; see `docs/Fleet-Provider-Switch-Plan.md`.
 - `tools/scripts/checkpoint.py` writes and reads the per-thread coordination checkpoints a rollover hands to a fresh session, and checks a checkpoint's head and branch against its worktree; see `docs/Commands.md`.
+- `tools/scripts/rollover.py` prints the calls of a fresh-context rollover or fleet switch of one thread and verifies in T3's database that a fresh session started. `tools/scripts/fleet_watch.py` reports quota stops, stalled threads and orphaned children of the coordinator once each; see `docs/Commands.md`.
 - `tools/scripts/preview_status.py` reads the coordinator milestone, recorded AD20 runs, open issues and PRs for the Eve QEMU preview.
 - `.github/workflows/ci.yml`: the host-only checks (format, clippy, `cargo test`, three Python tests) on GitHub for pull requests; the kernel gates stay local. `.github/workflows/docs.yml` runs `tools/scripts/check_docs.py` on every pull request.
 - `tools/scripts/diff_ref.py`: runs the programs of `holyc/tests/diff/` on the reference machine and saves their output.

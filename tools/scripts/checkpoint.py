@@ -5,6 +5,7 @@ coordinator ledger after each commit, gate result, review result and pull reques
 A rollover gives the fresh session the checkpoint path, so the outgoing session writes nothing.
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -18,6 +19,7 @@ from pathlib import Path
 DIR = Path.home() / '.codex/t3-coordination/templeos-rs/checkpoints'
 SCHEMA = 1
 MAX_BYTES = 64 * 1024
+MAX_THREAD = 256
 ROLES = ('coordinator', 'implementer', 'reviewer')
 THREAD = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}')
 # Windows device names stay reserved with any extension (nul.json opens the null device).
@@ -35,14 +37,25 @@ class CheckpointError(Exception):
 
 
 def valid_thread(thread):
-    return (isinstance(thread, str) and THREAD.fullmatch(thread) is not None
-            and not thread.lower().endswith('.json') and thread.split('.')[0].lower() not in RESERVED)
+    # T3 ids hold ':' and '%' (mcp:launch:..., thread:delegated-task:command%3A...); stem() makes them file names.
+    return (isinstance(thread, str) and 0 < len(thread) <= MAX_THREAD and thread.isprintable()
+            and thread == thread.strip())
+
+
+def stem(thread):
+    """The file name stem: the id itself when it is a safe file name, else a readable prefix and a hash."""
+    if (THREAD.fullmatch(thread) and not thread.lower().endswith('.json')
+            and thread.split('.')[0].lower() not in RESERVED):
+        return thread
+    # No '.' survives, so Windows never sees a reserved base name such as aux.1.
+    safe = re.sub(r'[^A-Za-z0-9_-]+', '_', thread).strip('_-')[:64] or 'thread'
+    return f"{safe}-{hashlib.sha256(thread.encode('utf-8')).hexdigest()[:16]}"
 
 
 def path_for(directory, thread):
     if not valid_thread(thread):
         raise CheckpointError(f'invalid thread id {thread!r}')
-    return directory / f'{thread}.json'
+    return directory / f'{stem(thread)}.json'
 
 
 def check_fields(record, spec, where):
@@ -98,10 +111,10 @@ def write(directory, role, thread, fields):
         raise CheckpointError(f'checkpoint is {len(data)} bytes; the limit is {MAX_BYTES}')
     target = path_for(directory, thread)
     directory.mkdir(parents=True, exist_ok=True)
-    # '~' never occurs in a thread id, so this matches only this thread's leftovers from a killed writer.
-    for stale in directory.glob(f'.{thread}~*.tmp'):
+    # '~' never occurs in a stem, so this matches only this thread's leftovers from a killed writer.
+    for stale in directory.glob(f'.{target.stem}~*.tmp'):
         stale.unlink(missing_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=directory, prefix=f'.{thread}~', suffix='.tmp')
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=f'.{target.stem}~', suffix='.tmp')
     try:
         with os.fdopen(fd, 'wb') as out:
             out.write(data)
@@ -134,8 +147,8 @@ def load(path):
     except (UnicodeDecodeError, ValueError) as err:
         raise CheckpointError(f'{path} is not valid JSON: {err}')
     validate(record)
-    if record['thread'] != path.stem:
-        raise CheckpointError(f"{path} holds thread {record['thread']!r}, not {path.stem!r}")
+    if stem(record['thread']) != path.stem:
+        raise CheckpointError(f"{path} holds thread {record['thread']!r}, which belongs in {stem(record['thread'])}.json")
     return record
 
 

@@ -121,13 +121,33 @@ class Checkpoints(unittest.TestCase):
         for fields in bad:
             with self.assertRaises(cp.CheckpointError, msg=repr(fields)[:80]):
                 cp.write(self.dir, 'implementer', 'owner-1', fields)
-        for thread in ('../ledger', '', '.hidden', 'a/b', 'x' * 129):
+        for thread in ('', ' owner', 'a\nb', 'x' * (cp.MAX_THREAD + 1)):
             with self.assertRaises(cp.CheckpointError, msg=thread):
                 cp.write(self.dir, 'implementer', thread, self.fields)
         self.assertFalse(self.dir.exists() and any(self.dir.iterdir()))
         code, _, err = self.run_main('write', 'implementer', 'owner-1', '--json', '-', stdin='{')
         self.assertEqual(code, 2)
         self.assertIn('input is not valid UTF-8 JSON', err)
+
+    def test_t3_and_path_like_ids_stay_in_the_directory(self):
+        ids = ['mcp:launch:75026e60a7ead1c9', 'thread:delegated-task:command%3Amcp%3A8be5%3Adelegate-task%3Ax-1',
+               '../ledger', 'a/b', '.hidden', 'con', 'x' * 129]
+        stems = set()
+        for thread in ids:
+            target = cp.write(self.dir, 'implementer', thread, self.fields)
+            self.assertEqual(target.parent, self.dir)
+            self.assertRegex(target.name, r'^[A-Za-z0-9][A-Za-z0-9._-]*\.json$')
+            self.assertEqual(cp.load(target)['thread'], thread)
+            stems.add(target.stem)
+        self.assertEqual(len(stems), len(ids))
+        self.assertEqual(sorted(p.name for p in self.dir.iterdir()), sorted(f'{s}.json' for s in stems))
+        code, out, _ = self.run_main('read', ids[1])
+        self.assertEqual(code, 0)
+        self.assertIn(ids[1], out)
+        moved = self.dir / 'owner-1.json'
+        cp.path_for(self.dir, ids[0]).replace(moved)
+        with self.assertRaises(cp.CheckpointError):
+            cp.load(moved)
 
     def test_non_ascii_round_trip_through_pipes(self):
         script = Path(cp.__file__)
@@ -216,9 +236,11 @@ class Checkpoints(unittest.TestCase):
 
     def test_json_suffix_and_reserved_thread_ids(self):
         for thread in ('foo.json', 'FOO.JSON', 'nul', 'CON', 'aux.1', 'com1', 'Lpt9', 'prn'):
-            with self.assertRaises(cp.CheckpointError, msg=thread):
-                cp.write(self.dir, 'implementer', thread, self.fields)
-        cp.write(self.dir, 'implementer', 'console', self.fields)
+            target = cp.write(self.dir, 'implementer', thread, self.fields)
+            self.assertNotIn('.', target.stem, thread)
+            self.assertNotIn(target.stem.lower(), cp.RESERVED)
+            self.assertEqual(cp.load(target)['thread'], thread)
+        self.assertEqual(cp.write(self.dir, 'implementer', 'console', self.fields).name, 'console.json')
 
     def test_thread_differs_from_file_name(self):
         cp.write(self.dir, 'implementer', 'owner-1', self.fields)
