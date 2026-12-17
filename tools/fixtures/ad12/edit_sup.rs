@@ -170,14 +170,14 @@ fn project() -> u32 {
     }
 }
 
-/// The top-level drafts of Edit (GUI71): their names.
+/// Drafts in the initialized store. Legacy probes check the root separately.
 fn drafts() -> Vec<Vec<u8>> {
     let mut buf = alloc::vec![0; 64 * 1024];
-    let n = dir_list(b"", &mut buf).max(0) as usize;
+    let n = dir_list(b"EditDrafts", &mut buf).max(0) as usize;
     buf[..n]
         .split(|&c| c == 0)
         .filter(|e| e.starts_with(b"fEditDraft-"))
-        .map(|e| e[1..].to_vec())
+        .map(|e| [b"EditDrafts/", &e[1..]].concat())
         .collect()
 }
 
@@ -748,6 +748,117 @@ fn recover() -> u32 {
     }
 }
 
+fn draft_cases(mode: &[u8]) -> u32 {
+    let draft_path = |p: &[u8], legacy: bool| {
+        let h = p.iter().fold(0xcbf29ce484222325u64, |h, b| {
+            (h ^ *b as u64).wrapping_mul(0x100000001b3)
+        });
+        if legacy {
+            alloc::format!("EditDraft-{h:016x}.TXT").into_bytes()
+        } else {
+            alloc::format!("EditDrafts/EditDraft-{:02x}.TXT", h & 255).into_bytes()
+        }
+    };
+    let slot = draft_path(b"/w/a.txt", false);
+    let legacy = draft_path(b"/w/a.txt", true);
+    let bad = b"EditDrafts/EditDraft-00.TXT";
+    let large = b"EditDrafts/EditDraft-01.TXT";
+    debug(b"ready drafts");
+    match mode {
+        b"prepare" => {
+            if !put(b"Pad", b"full") || !put(b"w/control", b"before") {
+                return 1;
+            }
+        }
+        b"fragment" => {
+            let Some(p) = edit(b"a.txt") else { return 1 };
+            if !signal()
+                || !crash(p)
+                || get(b"w/a.txt") != A
+                || get(b"Pad") != b"full"
+                || dir_list(b"EditDrafts", &mut [0; 128]) != E_NOENT
+                || file_change(b"w/control", Some(b"before"), Some(b"after")) != 0
+                || get(b"w/control") != b"after"
+            {
+                return 1;
+            }
+        }
+        b"seed" => {
+            let Some(p) = edit(b"a.txt") else { return 1 };
+            if !signal()
+                || !crash(p)
+                || !get(&slot).ends_with(&[&b"X"[..], A].concat())
+                || get(b"w/a.txt") != A
+                || get(b"EditDrafts/Format") != b"Eve Edit drafts v1"
+            {
+                return 1;
+            }
+        }
+        b"orphans" => {
+            let bytes = get(&slot);
+            if bytes.is_empty() || get(b"w/a.txt") != A {
+                return 1;
+            }
+            let Some(p) = edit(b"a.txt") else { return 1 };
+            if !signal()
+                || !crash(p)
+                || get(&slot) != bytes
+                || !put(&legacy, &bytes)
+                || remove(&slot) != 0
+            {
+                return 1;
+            }
+            debug(b"legacy ready");
+            let Some(p) = edit(b"a.txt") else { return 1 };
+            if !signal()
+                || !crash(p)
+                || get(&legacy) != bytes
+                || remove(b"w/a.txt") != 0
+                || !put(bad, b"not a draft")
+                || !put(large, &alloc::vec![42;70000])
+            {
+                return 1;
+            }
+            debug(b"orphan ready");
+            let Some(p) = edit(b"b.txt") else { return 1 };
+            if !signal() || get(&legacy) != bytes || !put(b"w/a.txt", b"returned") {
+                return 1;
+            }
+            debug(b"saved returned");
+            if !signal() || get(&legacy) != bytes || remove(b"w/a.txt") != 0 {
+                return 1;
+            }
+            debug(b"missing again");
+            if !signal() || !put(&legacy, b"competing") {
+                return 1;
+            }
+            debug(b"orphan replaced");
+            if !signal() || get(&legacy) != b"competing" || !put(&legacy, &bytes) {
+                return 1;
+            }
+            debug(b"orphan reset");
+            if !signal() || read_file(&legacy, FILE_MAX) != Err(E_NOENT) || !put(&slot, &bytes) {
+                return 1;
+            }
+            debug(b"new orphan ready");
+            if wait(p) != 0
+                || close(p) != 0
+                || read_file(&slot, FILE_MAX) != Err(E_NOENT)
+                || get(bad) != b"not a draft"
+                || get(large) != alloc::vec![42;70000]
+                || get(b"w/b.txt") != B
+            {
+                return 1;
+            }
+        }
+        _ => return 1,
+    }
+    debug(b"draft cases passed");
+    loop {
+        yield_now();
+    }
+}
+
 fn main() -> u32 {
     let mut a = args();
     let (Some(size), Some(crc)) = (a.next(), a.next()) else {
@@ -761,7 +872,14 @@ fn main() -> u32 {
         b"\n",
     ]
     .concat();
-    let installed = matches!(project_create(b"Edit"), 0 | E_EXIST)
+    let mode = a.next();
+    if let Some(mode @ (b"fragment" | b"seed" | b"orphans")) = mode {
+        return draft_cases(mode);
+    }
+    // AD7 deliberately marks Zip.TXT compressed. Guarded mkdir refuses
+    // that incompatible root, so normalize this unrelated fixture first.
+    let installed = put(b"Zip.TXT", b"zip")
+        && matches!(project_create(b"Edit"), 0 | E_EXIST)
         && put(b"Edit/App.TXT", &m)
         && matches!(app_install(b"Edit", EDIT), 0 | E_EXIST);
     let files = matches!(project_create(b"w"), 0 | E_EXIST)
@@ -775,7 +893,8 @@ fn main() -> u32 {
         .all(|(n, d)| put(n, d));
     let clean = matches!(remove(b"w/copy.txt"), 0 | E_NOENT);
     verdict(b"edit.setup", installed && files && clean);
-    match a.next() {
+    match mode {
+        Some(b"prepare") if installed && files => return draft_cases(b"prepare"),
         Some(b"overwrite") => return overwrite(),
         Some(b"find") => return find(),
         Some(b"project") => return project(),

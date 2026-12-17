@@ -4,6 +4,7 @@ See docs/AD12-Editor.md for the input sequence, disk checks and screenshot oracl
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import zlib
@@ -11,6 +12,7 @@ import zlib
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
 import mkimage  # noqa: E402
+import check_install  # noqa: E402
 import run_kernel  # noqa: E402
 import test_ad6_memory as ad6  # noqa: E402
 import test_ad7_services as ad7  # noqa: E402
@@ -553,6 +555,87 @@ def recover(img, display, size):
     return fails
 
 
+def fragment(path):
+    """Keep over 1 MiB free, all isolated singles, under a full Files parent."""
+    with open(path, 'r+b') as f:
+        (_, start, end), (_, journal, _) = check_install.parts_ok(f, os.path.getsize(path) // 512)[-2:]
+        offset, blocks, root, bitmap = struct.unpack_from('<qqqq', check_install.read_blocks(f, start, 1), 8)
+        if (offset, blocks) != (start, end - start + 1) or check_install.journal_header(f, journal) != bytes(512):
+            raise ValueError('unexpected geometry or pending journal')
+
+        def directory(clus, leaf):
+            data = check_install.read_blocks(f, clus, 1)
+            size, = struct.unpack_from('<q', data, 48)
+            data = check_install.read_blocks(f, clus, size // 512)
+            for i in range(128, size, 64):
+                if data[i+2:i+40].split(bytes(1))[0] == leaf and not data[i+1] & 1:
+                    return struct.unpack_from('<q', data, i+40)[0]
+            raise ValueError('missing fixture directory')
+
+        files = directory(directory(root, b'Modern'), b'Files')
+        data = check_install.read_blocks(f, files, 1)
+        if struct.unpack_from('<q', data, 48)[0] != 512 or not data[386] or data[450]:
+            raise ValueError('expected a one-block Files with five leaves')
+        bits = check_install.read_blocks(f, start + 1, bitmap)
+        at = (blocks - bitmap) // 8 - 1025
+        if at < 1 or any(bits[at:at + 1024]):
+            raise ValueError('expected an unused tail')
+        mask = bytearray([255]) * len(bits)
+        mask[at:at + 1024] = bytes([0x55]) * 1024
+        f.seek((start + 1) * 512)
+        f.write(mask)
+
+
+def draft_cases(base, app, display, size):
+    def see(line):
+        return '\x05' + line + '\n'
+
+    def run(mode, disk, actions):
+        os.environ['TOS_QEMU_ARGS'] = (f'{base} -nic none -drive file={disk},format=raw,if=none,id=nv0 '
+                                       '-device nvme,serial=tosdesk0,drive=nv0')
+        log = run_kernel.run(timeout=180, keys=actions + see('proc 1: draft cases passed') + mon('quit'),
+                             ready=('drafts', 1), image=image(app, ' ' + mode),
+                             boot_profile=b'modern\n', boot_display=display)
+        with open(os.path.join(OUT, f'{size[0]}-{mode}.log'), 'w', newline='\n') as f:
+            f.write(log)
+        if ('proc 1: draft cases passed' not in log or 'drive read-only' in log or 'panic' in log
+                or mode == 'fragment' and 'drive C has no run of' not in log):
+            raise SystemExit(f'{mode} failed at {size}\n{log[-1800:]}')
+        print(f'ok {size} {mode}')
+
+    disk = f'target/ad12edit/store-{size[0]}.img'
+    tight = 'target/ad12edit/tight-nvme.img'
+    shutil.copyfile(DISK, disk)
+    run('prepare', disk, '')
+    shutil.copyfile(disk, tight)
+    fragment(tight)
+    go = keys('alt-spc', 'ret')
+    start = see('proc 2: open /w/a.txt') + 'X'
+    run('fragment', tight, start + see('proc 2: draft not saved: io-error; /w/a.txt unchanged') + go)
+    run('seed', disk, start + see('proc 2: draft /w/a.txt') + go)
+    def restore(pid):
+        return PAUSE + keys('shift-tab', 'shift-tab', 'ret') + see(f'proc {pid}: restored draft of /w/a.txt') + go
+
+    show = key('ctrl-shift-d') + see('proc 4: Orphan drafts: 1   Unverified entries skipped')
+    ask = key('ret') + see('proc 4: confirm orphan removal') + PAUSE
+    accept = keys('tab', 'ret')
+    removed = see('proc 4: Removed orphan draft for /w/a.txt')
+    shot = os.path.join(OUT, f'{size[0]}-orphans.ppm').replace(os.sep, '/')
+    confirm = shot.replace('orphans.ppm', 'orphan-confirm.ppm')
+    run('orphans', disk, ''.join([
+        see('proc 2: draft found /w/a.txt'), restore(2),
+        see('proc 3: draft found /w/a.txt'), restore(3),
+        see('proc 4: open /w/b.txt'), show, PAUSE, mon('screendump ' + shot),
+        ask, mon('screendump ' + confirm), key('ret'), see('proc 4: Draft kept'),
+        ask, go, see('proc 1: saved returned'), accept, see('proc 4: Saved path present or unverified; draft kept'),
+        go, see('proc 1: missing again'), show, ask, go, see('proc 1: orphan replaced'), accept, see('proc 4: Draft changed; nothing removed'),
+        go, see('proc 1: orphan reset'), show, ask, accept, removed, go, see('proc 1: new orphan ready'),
+        show, ask, accept, removed, key('esc'),
+    ]))
+    if any(ppm(p)[:2] != size for p in (shot, confirm)):
+        raise SystemExit('wrong orphan capture size')
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
@@ -571,6 +654,13 @@ def main():
     os.environ['TOS_QEMU_ARGS'] = (f'{base} -nic none -drive file={DISK},format=raw,if=none,id=nv0 '
                                    '-device nvme,serial=tosdesk0,drive=nv0')
     failed = False
+    if sys.argv[1:] in ([], ['--recover'], ['--drafts']):
+        for _, display, size, _ in CASES:
+            draft_cases(base, app, display, size)
+        if sys.argv[1:] == ['--drafts']:
+            return
+        os.environ['TOS_QEMU_ARGS'] = (f'{base} -nic none -drive file={DISK},format=raw,if=none,id=nv0 '
+                                      '-device nvme,serial=tosdesk0,drive=nv0')
     for name, display, size, k in CASES:
         if sys.argv[1:] == ['--project']:
             project(tree, display, size)

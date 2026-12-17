@@ -101,6 +101,194 @@ struct Project {
     list: ui::List,
 }
 
+struct Orphan {
+    name: Vec<u8>,
+    path: Vec<u8>,
+    bytes: Vec<u8>,
+}
+
+struct Orphans {
+    pending: Vec<Vec<u8>>,
+    rows: Vec<Orphan>,
+    list: ui::List,
+    skipped: bool,
+}
+
+impl Orphans {
+    fn start() -> Result<Self, i64> {
+        let mut pending = Vec::new();
+        let mut skipped = false;
+        let root = listing(b"")?;
+        let store = match store_present() {
+            Ok(true) => listing(edit::DRAFT_DIR)?,
+            Ok(false) => Vec::new(),
+            Err(_) => {
+                skipped = true;
+                Vec::new()
+            }
+        };
+        for (prefix, entries) in [(&b""[..], root), (edit::DRAFT_PREFIX, store)] {
+            for e in entries.split(|&b| b == 0).filter(|s| !s.is_empty()) {
+                let name = [prefix, &e[1..]].concat();
+                if edit::draft_candidate(&name) {
+                    if e[0] == b'f' {
+                        pending.push(name);
+                    } else {
+                        skipped = true;
+                    }
+                }
+            }
+        }
+        pending.sort_unstable_by(|a, b| b.cmp(a));
+        Ok(Self {
+            pending,
+            rows: Vec::new(),
+            list: ui::List::new(Rect::new(0, 0, 0, 0), Vec::new()),
+            skipped,
+        })
+    }
+
+    // Keep exact snapshots for one page. Poll the window between reads.
+    fn scanning(&self) -> bool {
+        !self.pending.is_empty() && self.rows.len() < 16
+    }
+
+    fn advance(&mut self, current: &[u8]) {
+        let Some(name) = self.pending.pop() else {
+            return;
+        };
+        let Ok(mut bytes) = read_file(&name, TEXT_MAX + edit::DRAFT_HEAD) else {
+            self.skipped = true;
+            return;
+        };
+        let Some(path) = edit::orphan_path(&name, &bytes, TEXT_MAX) else {
+            self.skipped = true;
+            return;
+        };
+        if path == current {
+            return;
+        }
+        match document_status(path) {
+            E_NOENT => {
+                let path = path.to_vec();
+                bytes.shrink_to_fit();
+                self.rows.push(Orphan { name, path, bytes });
+            }
+            0 => {}
+            _ => self.skipped = true,
+        }
+    }
+
+    fn finish(&mut self) -> Vec<u8> {
+        self.list.set_items(
+            self.rows
+                .iter()
+                .map(|o| {
+                    let kind: &[u8] = if o.name.starts_with(edit::DRAFT_PREFIX) {
+                        b"Draft   "
+                    } else {
+                        b"Legacy  "
+                    };
+                    [kind, &o.path].concat()
+                })
+                .collect(),
+        );
+        let note = if self.skipped {
+            "   Unverified entries skipped"
+        } else {
+            ""
+        };
+        let next = if self.pending.is_empty() {
+            ""
+        } else {
+            "   N next page"
+        };
+        alloc::format!("Orphan drafts: {}{note}{next}", self.rows.len()).into_bytes()
+    }
+}
+
+const MARKER: &[u8] = b"EditDrafts/Format";
+const FORMAT: &[u8] = b"Eve Edit drafts v1";
+
+/// Call 59 stat checks the full path, including folders and missing parents.
+/// Only E_NOENT is evidence for offering or confirming removal.
+fn document_status(path: &[u8]) -> i64 {
+    let p = service(path);
+    let mut record = [0u8; 40];
+    sc(
+        59,
+        p.as_ptr() as u64,
+        p.len() as u64,
+        record.as_mut_ptr() as u64,
+        0,
+    )
+}
+
+fn listing(dir: &[u8]) -> Result<Vec<u8>, i64> {
+    let mut buf = vec![0; LIST_MAX];
+    let n = dir_list(dir, &mut buf);
+    if n < 0 {
+        return Err(n);
+    }
+    buf.truncate(n as usize);
+    Ok(buf)
+}
+
+/// A file-only lookup also returns E_NOENT for a folder. Require a
+/// complete listing before treating an unoccupied leaf as absent.
+fn occupant(name: &[u8], max: usize) -> Result<Option<Vec<u8>>, i64> {
+    match read_file(name, max) {
+        Err(E_NOENT) => {}
+        other => return other.map(Some),
+    }
+    let (dir, leaf) = name
+        .iter()
+        .rposition(|&c| c == b'/')
+        .map_or((&b""[..], name), |i| (&name[..i], &name[i + 1..]));
+    let entries = listing(dir)?;
+    for e in entries.split(|&b| b == 0) {
+        if e.get(1..) == Some(leaf) {
+            return match e[0] {
+                b'd' => Err(E_EXIST),
+                b'f' => read_file(name, max).map(Some),
+                _ => Err(E_IO),
+            };
+        }
+    }
+    Ok(None)
+}
+
+fn store_present() -> Result<bool, i64> {
+    match listing(edit::DRAFT_DIR) {
+        Ok(_) => match read_file(MARKER, FORMAT.len()) {
+            Ok(bytes) if bytes == FORMAT => Ok(true),
+            _ => Err(E_IO),
+        },
+        Err(E_NOENT) => match occupant(edit::DRAFT_DIR, 0)? {
+            None => Ok(false),
+            Some(_) => Err(E_EXIST),
+        },
+        Err(e) => Err(e),
+    }
+}
+
+/// Only the exclusive creator can initialize a store. Never adopt an
+/// unmarked directory after a crash or a name collision.
+fn create_store() -> Result<(), i64> {
+    if store_present()? {
+        return Ok(());
+    }
+    let dir = edit::DRAFT_DIR;
+    match sc(59, dir.as_ptr() as u64, dir.len() as u64, 0, 4) {
+        0 => match file_change(MARKER, None, Some(FORMAT)) {
+            0 => Ok(()),
+            e => Err(e),
+        },
+        E_EXIST if store_present()? => Ok(()),
+        e => Err(e),
+    }
+}
+
 impl Project {
     fn list_dir(scan: &mut edit::Scan, path: &[u8]) {
         let mut buf = vec![0; LIST_MAX];
@@ -182,6 +370,8 @@ struct App {
     status: Vec<u8>,
     bar: Option<Bar>,
     project: Option<Project>,
+    orphans: Option<Orphans>,
+    legacy: bool,
     /// Whether the left button is held, so that only its press moves the focus.
     pressed: bool,
     slot: Slot,
@@ -291,6 +481,9 @@ impl App {
     /// The text area above the status line, and the find bar between them while it is open.
     fn layout(&mut self) {
         let (w, h) = (self.size.0 as i64, self.size.1 as i64);
+        if let Some(o) = &mut self.orphans {
+            o.list.r = Rect::new(4, 32, w - 8, (h - 58).max(0));
+        }
         let bar = if self.bar.is_some() { BAR_H } else { 0 };
         self.area.r = Rect::new(4, 24, w - 8, h - 48 - bar);
         if let Some(p) = &mut self.project {
@@ -331,6 +524,13 @@ impl App {
 
     /// The pointer: the find bar's fields and the text, and a press focuses the one under it.
     fn pointer(&mut self, x: i64, y: i64, buttons: u32) {
+        if let Some(o) = &mut self.orphans {
+            if buttons & 1 != 0 && !self.pressed {
+                o.list.click(x, y);
+            }
+            self.pressed = buttons & 1 != 0;
+            return;
+        }
         if self.project.is_some() {
             return;
         }
@@ -601,6 +801,7 @@ impl App {
             return self.error(&[b"cannot open ", &path, b": ", class(E_LIMIT)]);
         }
         self.original = data;
+        self.legacy = false;
         self.area.goto(line as usize, col as usize);
         self.path = path.clone();
         (self.slot, self.tried, self.confirm, self.draft_err) = (Slot::Free, 0, false, false);
@@ -627,36 +828,19 @@ impl App {
 
     /// The service name of the current file's draft.
     fn draft_name(&self) -> Vec<u8> {
-        edit::draft_name(&self.path)
+        if self.legacy {
+            edit::legacy_draft(&self.path)
+        } else {
+            edit::draft_name(&self.path)
+        }
     }
 
-    /// A file-only open cannot distinguish a missing name from a directory.
-    /// Confirm absence with a complete root listing. If a file appeared
-    /// between calls, read it once and propagate any further lookup failure.
+    /// A missing marker is never evidence that an existing slot is free.
     fn read_draft(&self) -> Result<Option<Vec<u8>>, i64> {
-        let name = self.draft_name();
-        let read = || read_file(&name, TEXT_MAX + edit::DRAFT_HEAD);
-        match read() {
-            Ok(b) => Ok(Some(b)),
-            Err(E_NOENT) => {
-                let mut buf = vec![0; LIST_MAX];
-                let n = dir_list(b"", &mut buf);
-                if n < 0 {
-                    return Err(n);
-                }
-                for entry in buf[..n as usize].split(|&b| b == 0) {
-                    if entry.get(1..) == Some(name.as_slice()) {
-                        return match entry[0] {
-                            b'd' => Err(E_EXIST),
-                            b'f' => read().map(Some),
-                            _ => Err(E_IO),
-                        };
-                    }
-                }
-                Ok(None)
-            }
-            Err(e) => Err(e),
+        if !self.legacy && !store_present()? {
+            return Ok(None);
         }
+        occupant(&self.draft_name(), TEXT_MAX + edit::DRAFT_HEAD)
     }
 
     /// After a file is opened: offer a draft an earlier session left for it. Restore loads
@@ -664,7 +848,15 @@ impl App {
     /// and leaves it alone while this file stays open. The saved file is never written here.
     fn recover(&mut self) {
         let p = self.path.clone();
-        let bytes = match self.read_draft() {
+        self.legacy = true;
+        let draft = match self.read_draft() {
+            Ok(None) => {
+                self.legacy = false;
+                self.read_draft()
+            }
+            other => other,
+        };
+        let bytes = match draft {
             Ok(None) => return,
             Ok(Some(b)) => b,
             Err(E_RIGHTS) => {
@@ -869,7 +1061,7 @@ impl App {
     fn autosave(&mut self) {
         self.due_since = None;
         self.tried = edit::fnv(self.area.text());
-        let (p, name) = (self.path.clone(), self.draft_name());
+        let p = self.path.clone();
         // No trusted base after a conflicting restore. A second interruption must
         // still ask for Replace, even if the external file has not changed again.
         let base = if self.confirm {
@@ -880,10 +1072,23 @@ impl App {
         let bytes = edit::draft_encode(&p, base, self.area.text());
         let expected = match &self.slot {
             Slot::Free if !room_for(bytes.len()) => return self.draft_failed(E_LIMIT),
-            Slot::Free => None,
-            Slot::Ours(old) => Some(old.as_slice()),
+            Slot::Free => {
+                match create_store() {
+                    Ok(()) => self.legacy = false,
+                    Err(E_NOSYS) => self.legacy = true,
+                    Err(e) => return self.draft_failed(e),
+                }
+                None
+            }
+            Slot::Ours(old) => {
+                if !self.legacy && store_present() != Ok(true) {
+                    return self.draft_failed(E_IO);
+                }
+                Some(old.as_slice())
+            }
             Slot::Off | Slot::Held | Slot::Blocked(_) => return,
         };
+        let name = self.draft_name();
         let mut result = file_change(&name, expected, Some(&bytes));
         if result == E_EXIST && expected.is_some() {
             match self.read_draft() {
@@ -945,6 +1150,9 @@ impl App {
             return Cleanup::Done;
         };
         let p = self.path.clone();
+        if !self.legacy && store_present() != Ok(true) {
+            return Cleanup::Failed;
+        }
         let r = file_change(&self.draft_name(), Some(old), None);
         if r == E_EXIST {
             match self.read_draft() {
@@ -1045,6 +1253,7 @@ impl App {
                 let cleanup = self.drop_draft();
                 if p != self.path {
                     (self.slot, self.tried) = (Slot::Free, 0);
+                    self.legacy = false;
                 }
                 self.path = p.clone();
                 self.draft_err = false;
@@ -1238,6 +1447,47 @@ impl App {
         self.project = Some(p);
     }
 
+    fn orphan_key(&mut self, code: u32) {
+        if code == ESC {
+            self.orphans = None;
+            return self.say(&[b"Draft list closed"]);
+        }
+        let Some(o) = &mut self.orphans else { return };
+        if o.scanning() {
+            return;
+        }
+        if code | 32 == u32::from(b'n') && !o.pending.is_empty() {
+            o.rows.clear();
+            o.list.set_items(Vec::new());
+            return self.say(&[b"Checking drafts..."]);
+        }
+        let Some(i) = o.list.key(code) else { return };
+        let prompt = [
+            &b"Remove the unsaved draft for "[..],
+            &o.rows[i].path,
+            b"? This cannot be undone.",
+        ]
+        .concat();
+        let dialog = Dialog::new(DialogKind::Confirm(b"Remove"), prompt, Vec::new());
+        debug(b"confirm orphan removal");
+        if self.try_modal(b"Remove orphan draft", dialog, true) != Some(Reply::Accept) {
+            return self.say(&[b"Draft kept"]);
+        }
+        let Some(o) = self.orphans.take() else { return };
+        let row = &o.rows[i];
+        if row.name.starts_with(edit::DRAFT_PREFIX) && store_present() != Ok(true) {
+            return self.say(&[b"Draft store unavailable; draft kept"]);
+        }
+        if document_status(&row.path) != E_NOENT {
+            return self.say(&[b"Saved path present or unverified; draft kept"]);
+        }
+        match file_change(&row.name, Some(&row.bytes), None) {
+            0 => self.say(&[b"Removed orphan draft for ", &row.path]),
+            E_EXIST => self.say(&[b"Draft changed; nothing removed"]),
+            _ => self.say(&[b"Cannot remove draft; check again"]),
+        }
+    }
+
     fn key(&mut self, code: u32, mods: u32) {
         if mods & (MOD_ALT | MOD_SUPER) != 0 {
             return;
@@ -1245,6 +1495,25 @@ impl App {
         let ctrl = mods & MOD_CTRL != 0;
         let shift = mods & MOD_SHIFT != 0;
         let letter = |c: u8| ctrl && code | 0x20 == u32::from(c);
+        if shift && letter(b'd') {
+            return match Orphans::start() {
+                Ok(mut o) => {
+                    self.project = None;
+                    let status = if o.scanning() {
+                        b"Checking drafts...".to_vec()
+                    } else {
+                        o.finish()
+                    };
+                    self.orphans = Some(o);
+                    self.layout();
+                    self.say(&[&status]);
+                }
+                Err(e) => self.say(&[b"Cannot list drafts: ", class(e)]),
+            };
+        }
+        if self.orphans.is_some() {
+            return self.orphan_key(code);
+        }
         if letter(b'p') || (shift && letter(b'f')) {
             return self.project_start(letter(b'p'));
         }
@@ -1324,7 +1593,16 @@ impl App {
         };
         let mut c = c.styled(&mut self.look, 1);
         let cols = (w / 8).saturating_sub(1);
-        if let Some(p) = &self.project {
+        if let Some(o) = &self.orphans {
+            c.text(
+                4,
+                5,
+                b"Orphan drafts    Up/Down select    Enter review    Esc close",
+                cols,
+                ui::pal().fg,
+            );
+            o.list.draw(&mut c, self.active);
+        } else if let Some(p) = &self.project {
             let label: &[u8] = if p.quick {
                 b"Quick open   "
             } else {
@@ -1348,7 +1626,7 @@ impl App {
             }
             let (l, col) = self.area.position();
             let title = if self.path.is_empty() {
-                b"Ctrl+O  Open a file".to_vec()
+                b"Ctrl+O  Open a file    Ctrl+Shift+D  Orphan drafts".to_vec()
             } else {
                 let mark: &[u8] = if unsaved { b" *" } else { b"" };
                 [
@@ -1358,6 +1636,7 @@ impl App {
                     &num(l as i64),
                     b":",
                     &num(col as i64),
+                    b"    Ctrl+Shift+D  Orphan drafts",
                 ]
                 .concat()
             };
@@ -1393,6 +1672,8 @@ fn main() -> u32 {
         status: Vec::new(),
         bar: None,
         project: None,
+        orphans: None,
+        legacy: false,
         pressed: false,
         slot: Slot::Free,
         tried: 0,
@@ -1425,6 +1706,15 @@ fn main() -> u32 {
             match window_event(h) {
                 Ok(Some(ev)) => break ev,
                 Ok(None) => {
+                    if let Some(o) = app.orphans.as_mut().filter(|o| o.scanning()) {
+                        o.advance(&app.path);
+                        if !o.scanning() {
+                            let status = o.finish();
+                            app.say(&[&status]);
+                            continue 'events;
+                        }
+                        continue;
+                    }
                     if let Some(p) = app.project.as_mut().filter(|p| p.scan.active()) {
                         p.advance();
                         if !p.scan.active() {
@@ -1460,7 +1750,9 @@ fn main() -> u32 {
                     i64::from(ev[2] as i32),
                     ev[3] as i32,
                 );
-                if app.project.is_none() && app.area.r.contains(x, y) {
+                if let Some(o) = &mut app.orphans {
+                    o.list.wheel(dz);
+                } else if app.project.is_none() && app.area.r.contains(x, y) {
                     app.area.wheel(dz);
                 }
             }

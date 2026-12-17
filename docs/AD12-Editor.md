@@ -58,7 +58,9 @@ In .rs files the editor colours common Rust keywords, numbers, strings, characte
 
 Edit keeps unsaved text in a draft beside the saved file. A draft never replaces the saved file. Only an explicit Save writes the file, also after Restore. A draft write names only the draft, so a failed one cannot truncate the file.
 
-The draft of `/w/a.txt` is the top-level service file `EditDraft-<h>.TXT`, where `<h>` is the 64-bit FNV-1a hash of the path in 16 hex digits. GUI30 places top-level files outside every project, so a draft belongs to no workspace. A confined editor cannot reach the top level and runs without autosave. The draft holds the version line `edit-draft 1`, the line `path <path>`, the line `base -` or `base <length> <hash>` of the saved bytes it started from, the line `text <length> <hash>` and then the text. Edit accepts a draft only when every header line parses, the path is absolute and at most 76 bytes, the text is at most 64 KiB and has exactly the stated length and hash. Anything else is unreadable: unknown format, bad header, oversize, torn or corrupt.
+Installed Edit uses the file-service directory `EditDrafts`. Only the creator initializes `Format` with the exact bytes `Eve Edit drafts v1`. Edit never adopts a directory with a missing or different marker. If creation is interrupted before initialization, inspect the directory and move it aside before retrying. A guard failure on an installed disk never falls back to a root file. Try Eve uses the legacy location when guarded directory creation reports `E_NOSYS`. Confined editors cannot access the service root and run without autosave.
+
+Each installed draft uses `EditDrafts/EditDraft-hh.TXT`, where `hh` is the low byte of the absolute path's FNV-1a hash in lowercase hexadecimal. The 256 possible names bound concurrent creation without a count-then-create race. A colliding path keeps the occupied slot and disables autosave for the newcomer. Legacy `EditDraft-<16 lowercase hex digits>.TXT` files at the root are checked first and recovered in place. Edit never moves one during recovery. The version 1 encoding remains four lines (`edit-draft 1`, `path`, `base`, `text`) followed by the text. The header records the absolute path, the base length and hash or `-`, and the text length and hash. Paths are at most 76 bytes and text at most 64 KiB.
 
 | Event | Effect |
 |---|---|
@@ -79,7 +81,7 @@ The draft of `/w/a.txt` is the top-level service file `EditDraft-<h>.TXT`, where
 
 Restore checks the offered draft bytes again after the prompt. If they changed or became unreadable, Edit asks the user to reopen. A new autosave expects absence. Replacement and cleanup expect the exact encoded draft last accepted or written, including its header. A competing draft stays untouched and turns autosave off. A successful document save and its subsequent draft cleanup are separate conditional changes. If cleanup fails, the save still stands and the status reports the failure.
 
-When a file lookup reports a missing draft, Edit checks the top-level listing before treating the name as free. A folder at that name stays untouched. A failed lookup or an oversized occupant leaves the outcome unverified. Neither counts as successful cleanup. A guarded create checks absence again under the disk lock.
+When a draft lookup reports absence, Edit checks the complete parent listing. A folder at the name stays untouched. A failed lookup or oversized occupant remains unverified. Neither counts as successful cleanup. The conditional create checks absence again under the disk lock.
 
 Edit remembers a conflict detected before Close or Open even after typing replaces the status. Save and Discard both report the kept draft before leaving. If Edit cannot create, draw or close the cleanup notice, the old document stays open with the message in its status line. A user can acknowledge or dismiss a working notice. Choosing Cancel at the initial recovery prompt keeps the draft by choice and does not trigger a competing-writer notice.
 
@@ -89,9 +91,15 @@ On opening or resizing the notice, Edit waits for a successful surface copy and 
 
 If an idle check cannot read the draft, Edit retains the last verified bytes. The next edit still compares those bytes under the disk lock, so a recovered service can accept an unchanged draft or protect a competing one. Verifying the same bytes or successfully writing the draft clears the retry warning and leaves any newer status alone.
 
-The condition protects content, not ownership. Two editors can accept the same draft. Removing identical bytes may leave the other editor without a recovery copy until its next idle check. A later independent write can still replace a completed save. Drafts of files that are never reopened stay at the top level until removed, for example in Files.
+The condition protects content. Two editors can accept the same draft. Removing identical bytes may leave the other editor without a recovery copy until its next idle check. A later independent write can still replace a completed save.
 
-Each new draft adds a top-level entry. The low-space guard leaves room for ordinary saves. Under the disk lock [call 60](AD7-Services.md#conditional-file-changes) checks the file allocation, directory growth and journal space before staging. A capacity refusal leaves the previous bytes and directory intact and C writable. The AD10 file tests cover fragmented free space, growth and subsequent writes. [#698](https://github.com/AMisljenovic/templeos-rs/issues/698) tracks a draft directory and orphan cleanup.
+Guarded directory creation (call 59, operation 4) checks the contiguous run needed for the parent move and the new child under the disk lock. [Call 60](AD7-Services.md#conditional-file-changes) checks individual draft writes and deletion. A capacity refusal leaves saved and draft bytes intact and C writable.
+
+### Orphan drafts
+
+Press Ctrl+Shift+D in Edit to list recoverable drafts for missing documents. The list leaves the open document alone. Use Up and Down or click a row, Enter to review removal, N for the next 16 entries and Esc to close. Cancel has initial focus. The list reads one candidate at a time and retains exact bytes for one page. Invalid names, unsupported versions, damaged text, mismatched document paths and unavailable entries do not qualify for deletion.
+
+After confirmation Edit verifies the store again and checks the saved path again. A reappearing file, folder or inconclusive check prevents removal. Call 60 compares the exact listed draft bytes under lock before deleting. The saved-path lookup precedes that call. It cannot prevent a different application from recreating the document after the lookup. No orphan is deleted automatically.
 
 ## Source locations
 

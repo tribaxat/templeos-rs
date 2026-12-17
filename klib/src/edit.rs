@@ -897,8 +897,12 @@ pub fn draft_candidate(name: &[u8]) -> bool {
 pub fn orphan_path<'a>(name: &[u8], bytes: &'a [u8], max: usize) -> Option<&'a [u8]> {
     let d = draft_decode(bytes, max).ok()?;
     let path = d.path.strip_prefix(b"/")?;
-    if path.starts_with(DRAFT_PREFIX) || path == DRAFT_DIR || draft_candidate(path)
-        || path.split(|&b| b == b'/').any(|s| s.is_empty() || s.starts_with(b"."))
+    if path.starts_with(DRAFT_PREFIX)
+        || path == DRAFT_DIR
+        || draft_candidate(path)
+        || path
+            .split(|&b| b == b'/')
+            .any(|s| s.is_empty() || s.starts_with(b"."))
         || (name != draft_name(d.path) && name != legacy_draft(d.path))
     {
         return None;
@@ -1654,10 +1658,15 @@ mod tests {
         for name in [draft_name(p), legacy_draft(p)] {
             assert!(draft_candidate(&name));
             assert_eq!(orphan_path(&name, &bytes, 10), Some(p.as_slice()));
-            assert!(orphan_path(&name, &bytes[..bytes.len()-1], 10).is_none());
+            assert!(orphan_path(&name, &bytes[..bytes.len() - 1], 10).is_none());
             assert!(orphan_path(&name, &bytes, 6).is_none());
         }
-        for path in [b"/w/../a".as_slice(), b"/", b"/EditDrafts/private", b"/w//a"] {
+        for path in [
+            b"/w/../a".as_slice(),
+            b"/",
+            b"/EditDrafts/private",
+            b"/w//a",
+        ] {
             assert!(orphan_path(&draft_name(path), &draft_encode(path, None, b"x"), 10).is_none());
         }
         assert!(!draft_candidate(b"EditDrafts/EditDraft-AA.TXT"));
