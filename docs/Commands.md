@@ -901,6 +901,17 @@ py -I tools/scripts/preview_status.py [--ledger PATH]
 # over at their next safe boundary instead of their next natural rollover. resolve prints the provider, model
 # and options for delegate_task and t3_thread_configure.
 py -I tools/scripts/fleet_profile.py [--ledger PATH] show|set codex|claude [--now]|resolve ROLE [--set NAME]|--self-test
+# Per-thread checkpoints (FA1, #710) in checkpoints/<thread>.json next to the ledger; --dir picks another directory.
+# write replaces the file atomically from a JSON object (- reads stdin) with the fields issue, worktree, branch,
+# head, pr, prHead, gates (command, inputsHead, result, log), lane, cargo, review and next (required); unknown
+# fields, a malformed or oversized file (64 KiB) and an unknown schema version are refused with exit status 2.
+# read takes a thread id or a checkpoint path and prints branch, head, gates and next action; --verify compares
+# head and branch with the worktree and prints each mismatch with exit status 1. It checks only the local head and
+# branch, not the pull request head on GitHub. Thread ids ending in .json and Windows device names (nul, con,
+# com1 and so on) are refused. Input and output are UTF-8. Host tests: test_checkpoint.py.
+py -I tools/scripts/checkpoint.py [--dir DIR] write coordinator|implementer|reviewer THREAD --json FILE|-
+py -I tools/scripts/checkpoint.py [--dir DIR] read THREAD|PATH.json [--verify] [--raw]
+py -I tools/scripts/test_checkpoint.py
 # The generated files: klib/src/hc.rs (from Kernel/KernelA.HH) and kernel/src/exports.rs (from kernel/exports.txt)
 sh tools/scripts/gen.sh
 # Which kernel symbols the HolyC code uses and the kernel does not export yet (-v prints the names)
