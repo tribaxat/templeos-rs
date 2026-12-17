@@ -7,6 +7,42 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-17 03:16:06 | [2026-12-17-031606-files-purge2.png](2026-12-17-031606-files-purge2.png) | 3a8fbbd949b3 | `target/gui31/purge2.ppm` | #577 Files Trash copy deletion and original location with Cancel selected at scale 2 |
+| 2026-12-17 03:15:22 | [2026-12-17-031522-files-trash2.png](2026-12-17-031522-files-trash2.png) | 58fc30c56da9 | `target/gui31/trash2.ppm` | #577 Files Trash restore destination at scale 2 |
+| 2026-12-17 03:14:20 | [2026-12-17-031420-files-confirm2.png](2026-12-17-031420-files-confirm2.png) | 29207f250b83 | `target/gui31/confirm2.ppm` | #577 Files move to Trash confirmation at scale 2 |
+| 2026-12-17 03:14:13 | [2026-12-17-031413-files-browse2.png](2026-12-17-031413-files-browse2.png) | 6d39f6b55d45 | `target/gui31/browse2.ppm` | #577 Files nested file list at scale 2 |
+| 2026-12-17 03:06:33 | [2026-12-17-030633-files-purge1.png](2026-12-17-030633-files-purge1.png) | 40ef99874014 | `target/gui31/purge1.ppm` | #577 Files Trash copy deletion and original location with Cancel selected at scale 1 |
+| 2026-12-17 03:04:57 | [2026-12-17-030457-files-trash1.png](2026-12-17-030457-files-trash1.png) | 72a22d5f5910 | `target/gui31/trash1.ppm` | #577 Files Trash restore destination at scale 1 |
+| 2026-12-17 03:03:55 | [2026-12-17-030355-files-confirm1.png](2026-12-17-030355-files-confirm1.png) | cc49d0a82025 | `target/gui31/confirm1.ppm` | #577 Files move to Trash confirmation at scale 1 |
+| 2026-12-17 03:03:48 | [2026-12-17-030348-files-browse1.png](2026-12-17-030348-files-browse1.png) | 0ac2d53a13d6 | `target/gui31/browse1.ppm` | #577 Files nested file list at scale 1 |
+| 2026-12-17 02:37:53 | [2026-12-17-023753-files-purge2.png](2026-12-17-023753-files-purge2.png) | 47744e72277f | `target/gui31/purge2.ppm` | #577 Files Trash copy deletion and original location with Cancel selected at scale 2 |
+| 2026-12-17 02:37:08 | [2026-12-17-023708-files-trash2.png](2026-12-17-023708-files-trash2.png) | 22b4644c56e3 | `target/gui31/trash2.ppm` | #577 Files bounded Trash restore destination at scale 2 |
+| 2026-12-17 02:36:07 | [2026-12-17-023607-files-confirm2.png](2026-12-17-023607-files-confirm2.png) | e0ea85891166 | `target/gui31/confirm2.ppm` | #577 Files move to trash confirmation at scale 2 |
+| 2026-12-17 02:36:00 | [2026-12-17-023600-files-browse2.png](2026-12-17-023600-files-browse2.png) | 11313e6bafe4 | `target/gui31/browse2.ppm` | #577 Files nested file list at scale 2 |
+| 2026-12-17 02:28:21 | [2026-12-17-022821-files-purge1.png](2026-12-17-022821-files-purge1.png) | 6715346e4e1f | `target/gui31/purge1.ppm` | #577 Files Trash copy deletion and original location with Cancel selected at scale 1 |
+| 2026-12-17 02:26:44 | [2026-12-17-022644-files-trash1.png](2026-12-17-022644-files-trash1.png) | 8e462e3cd1da | `target/gui31/trash1.ppm` | #577 Files bounded Trash restore destination at scale 1 |
+| 2026-12-17 02:25:42 | [2026-12-17-022542-files-confirm1.png](2026-12-17-022542-files-confirm1.png) | a89ea240dcd6 | `target/gui31/confirm1.ppm` | #577 Files move to trash confirmation at scale 1 |
+| 2026-12-17 02:25:35 | [2026-12-17-022535-files-browse1.png](2026-12-17-022535-files-browse1.png) | b94aff78a06a | `target/gui31/browse1.ppm` | #577 Files nested file list at scale 1 |
+| 2026-12-17 01:59:51 | [2026-12-17-015951-files-purge2.png](2026-12-17-015951-files-purge2.png) | b0b6ca829457 | `target/gui31/purge2.ppm` | #577 Files Trash copy deletion and original location with Cancel selected at scale 2 |
+| 2026-12-17 01:59:07 | [2026-12-17-015907-files-trash2.png](2026-12-17-015907-files-trash2.png) | 4d281b58580c | `target/gui31/trash2.ppm` | #577 Files managed Trash restore destination at scale 2 |
+| 2026-12-17 01:58:06 | [2026-12-17-015806-files-confirm2.png](2026-12-17-015806-files-confirm2.png) | 211f2f931b9b | `target/gui31/confirm2.ppm` | #577 Files move to trash confirmation at scale 2 |
+| 2026-12-17 01:57:59 | [2026-12-17-015759-files-browse2.png](2026-12-17-015759-files-browse2.png) | 90e7fc1e94aa | `target/gui31/browse2.ppm` | #577 Files nested file list at scale 2 |
+| 2026-12-17 01:50:49 | [2026-12-17-015049-files-purge1.png](2026-12-17-015049-files-purge1.png) | d67d40b115c6 | `target/gui31/purge1.ppm` | #577 Files Trash copy deletion and original location with Cancel selected at scale 1 |
+| 2026-12-17 01:50:05 | [2026-12-17-015005-files-trash1.png](2026-12-17-015005-files-trash1.png) | d5dd9f3055df | `target/gui31/trash1.ppm` | #577 Files managed Trash restore destination at scale 1 |
+| 2026-12-17 01:49:03 | [2026-12-17-014903-files-confirm1.png](2026-12-17-014903-files-confirm1.png) | 2d9d54c0cde6 | `target/gui31/confirm1.ppm` | #577 Files move to trash confirmation at scale 1 |
+| 2026-12-17 01:48:56 | [2026-12-17-014856-files-browse1.png](2026-12-17-014856-files-browse1.png) | 5985e067f6a0 | `target/gui31/browse1.ppm` | #577 Files nested file list at scale 1 |
+| 2026-12-17 01:22:52 | [2026-12-17-012252-files-purge2.png](2026-12-17-012252-files-purge2.png) | 92a64c6076a5 | `target/gui31/purge2.ppm` | #577 Files permanent delete confirmation with Cancel selected at scale 2 |
+| 2026-12-17 01:22:08 | [2026-12-17-012208-files-trash2.png](2026-12-17-012208-files-trash2.png) | fede6358c03f | `target/gui31/trash2.ppm` | #577 Files trash restore destination at scale 2 |
+| 2026-12-17 01:21:21 | [2026-12-17-012121-files-confirm2.png](2026-12-17-012121-files-confirm2.png) | 8413387552a7 | `target/gui31/confirm2.ppm` | #577 Files move to trash confirmation at scale 2 |
+| 2026-12-17 01:21:14 | [2026-12-17-012114-files-browse2.png](2026-12-17-012114-files-browse2.png) | 31d613fee352 | `target/gui31/browse2.ppm` | #577 Files nested file list at scale 2 |
+| 2026-12-17 01:18:06 | [2026-12-17-011806-files-purge1.png](2026-12-17-011806-files-purge1.png) | f1ed3f81f696 | `target/gui31/purge1.ppm` | #577 Files permanent delete confirmation with Cancel selected at scale 1 |
+| 2026-12-17 01:17:20 | [2026-12-17-011720-files-trash1.png](2026-12-17-011720-files-trash1.png) | 040f7dac8681 | `target/gui31/trash1.ppm` | #577 Files trash restore destination at scale 1 |
+| 2026-12-17 01:16:34 | [2026-12-17-011634-files-confirm1.png](2026-12-17-011634-files-confirm1.png) | 2263fc1cbb8e | `target/gui31/confirm1.ppm` | #577 Files move to trash confirmation at scale 1 |
+| 2026-12-17 01:16:27 | [2026-12-17-011627-files-browse1.png](2026-12-17-011627-files-browse1.png) | fa8c72c98d73 | `target/gui31/browse1.ppm` | #577 Files nested file list at scale 1 |
+| 2026-12-17 01:12:57 | [2026-12-17-011257-files-purge1.png](2026-12-17-011257-files-purge1.png) | ca6b367950ff | `target/gui31/purge1.ppm` | #577 Files permanent delete confirmation with Cancel selected at scale 1 |
+| 2026-12-17 01:12:11 | [2026-12-17-011211-files-trash1.png](2026-12-17-011211-files-trash1.png) | 703b063c898a | `target/gui31/trash1.ppm` | #577 Files trash restore destination at scale 1 |
+| 2026-12-17 01:11:28 | [2026-12-17-011128-files-confirm1.png](2026-12-17-011128-files-confirm1.png) | 3ee8c9833746 | `target/gui31/confirm1.ppm` | #577 Files move to trash confirmation at scale 1 |
+| 2026-12-17 01:11:22 | [2026-12-17-011122-files-browse1.png](2026-12-17-011122-files-browse1.png) | 106e956eff78 | `target/gui31/browse1.ppm` | #577 Files nested file list at scale 1 |
 | 2026-12-16 23:12:17 | [2026-12-16-231217-ad12-editor-1920x1080-recover-direct-open.png](2026-12-16-231217-ad12-editor-1920x1080-recover-direct-open.png) | bc5c48016329 | `target/ad12edit/1920x1080-recover-direct-open.ppm` | #580 Cleanup warning captured before fresh Enter (direct-open) |
 | 2026-12-16 23:12:06 | [2026-12-16-231206-ad12-editor-1920x1080-recover-direct-close.png](2026-12-16-231206-ad12-editor-1920x1080-recover-direct-close.png) | b6cc0db34d8b | `target/ad12edit/1920x1080-recover-direct-close.ppm` | #580 Cleanup warning captured before fresh Enter (direct-close) |
 | 2026-12-16 23:05:21 | [2026-12-16-230521-ad12-editor-1280x800-recover-direct-open.png](2026-12-16-230521-ad12-editor-1280x800-recover-direct-open.png) | f486ef0cb92a | `target/ad12edit/1280x800-recover-direct-open.ppm` | #580 Cleanup warning captured before fresh Enter (direct-open) |

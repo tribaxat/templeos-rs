@@ -82,6 +82,18 @@ The scan reads up to 512 blocks per directory (4096 slots including metadata and
 
 Before staging, Files reserves a single journal transaction covering the rounded payload, directory writes, growth, child links, source removals and the drive bitmap. A transfer that cannot reserve this space returns `E_LIMIT`. No early commit can split the operation. A restart before the durable commit header preserves the original tree. After that point journal replay completes the change.
 
+### Trash and recovery (GUI68)
+
+Files uses the existing unconfined call 59 for listing, metadata, directory creation and guarded moves and removal. Only the caller that exclusively creates `EveTrash` initializes `EveTrash/GUI68` and creates its `Format` file with the exact bytes `Eve Files Trash v1` through create-if-absent call 60. A pre-existing project without this marker is a collision. A cut before initialization completes leaves the source intact. Inspect and move the conflicting directory aside before retrying. Files protects the store from ordinary browsing, moves and renames and reserves the project as a destination. Nested storage keeps AD8 direct-file checkpoint operations separate.
+
+Each original path maps to eight lowercase hexadecimal digits for its CRC-32. Call 59 creates an `R` directory with that suffix. Only this guarded creation and the guarded payload move can add entries to an initialized shared directory. Each insertion checks growth under the disk lock, including when two Files windows compete for the last slot. At the 512-block limit an insertion that requires growth returns `E_LIMIT` without hiding existing items. A new item needs room for both entries.
+
+Call 60 creates only the immutable `Path` file inside the record directory, containing the exact AD7 workspace path up to 75 bytes and eight components. A cut after directory creation leaves a reusable empty directory. Earlier flat records remain readable. An existing record must match byte for byte. A checksum collision or missing or damaged record cannot authorize replacement. The checksum detects accidental damage. Other unconfined writers can forge records or modify the store outside Files.
+
+A guarded move publishes the regular file under the matching `T` name. A record alone is never listed as an item. A zero-byte payload is an item. A cut before publication leaves the original and a reusable record. After commit, replay completes the move. Restore requires an existing parent and a free destination. Restore and confirmed purge leave the record for reuse, avoiding races with another window publishing to the same name. Each distinct path consumes one record and each present payload another slot, subject to the GUI31 scan and storage limits above. No automatic cleanup or retry occurs.
+
+Files revalidates the selected record and payload before acting. It rejects paths inside the store and invalid service paths. The GUI31 metadata comparison and its identical-replacement limitation apply to the payload. The service does not lock a separate record across calls. After an I/O error, reboot for journal replay and inspect both locations before retrying. Empty-folder removal uses the existing guarded delete with a separate confirmation.
+
 ## Diagnostics
 
 A diagnostic record, version 1, little-endian (`klib::app::diag`):
