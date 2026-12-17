@@ -5,7 +5,7 @@
 //!
 //! `Agent <project>` runs the agent on the workspace `C:/Modern/Files/<project>/`. It reads
 //! the model and build-service profiles from the file service's top-level `Agent.CFG` and the
-//! credential from `Model.KEY` (AD14), both outside every workspace, and keeps its record in
+//! native credential from a private panel message, and keeps its record in
 //! the top-level `<project>.WRK`. The model line is `model <address|dns> <port> <host> <model>`;
 //! `dns` resolves the host with guest DNS for each exchange (#622, e.g. `model dns 443
 //! api.anthropic.com <model>`). A model line whose host is `claude-bridge.internal` uses the
@@ -48,10 +48,10 @@ use core::cell::RefCell;
 use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use model::{Credential, Message, Request, Role, anthropic, bridge, openai};
 use tls::rustls;
+use tls::credentials::Slot;
 
 #[cfg(any(agent_test_root, session_test_ca))]
 const TEST_ROOT: &[u8] = include_bytes!("../../tls/tests/certs/ca.der");
-const KEY_FILE: &[u8] = b"Model.KEY";
 const CONFIG: &[u8] = b"Agent.CFG";
 /// The installed names of the agent's own image, of the build adapter (AD14) and of the local
 /// build (AD17).
@@ -98,22 +98,9 @@ fn get(name: &[u8]) -> Result<Option<Vec<u8>>, i64> {
     }
 }
 
-/// Replaces a file; the journal makes the new bytes durable when the close succeeds.
-fn put(name: &[u8], data: &[u8]) -> i64 {
-    let h = match tos::open(name, tos::OPEN_WRITE) {
-        Ok(h) => h,
-        Err(e) => return e,
-    };
-    let w = tos::write(h, data);
-    let c = tos::close(h);
-    if w < 0 {
-        w
-    } else if w != data.len() as i64 {
-        tos::E_IO
-    } else {
-        c
-    }
-}
+// A .WRK replacement fits one AD7 transaction. No open write handle can
+// publish an empty file after a refused append.
+const _: () = assert!(agent::STATE_MAX <= tos::FILES_BYTES);
 
 // ---- The confined file tools ----
 
@@ -219,7 +206,10 @@ fn patch(proj: &[u8], args: &[&str]) -> ToolResult {
     let mut m = [0; tos::CHUNK];
     loop {
         match tos::stdin(&mut m) {
-            n if n < 0 => break,
+            // EOF (including a parent dying during feed) never authorizes a
+            // partial patch. The final packet cannot occur in a UTF-8 body.
+            1 if m[0] == 0xff => break,
+            n if n < 0 => return Err((Status::Cancelled, String::from("patch not admitted"))),
             n => body.extend_from_slice(&m[..n as usize]),
         }
         if body.len() > agent::BODY_MAX {
@@ -236,8 +226,18 @@ fn patch(proj: &[u8], args: &[&str]) -> ToolResult {
         agent::PatchError::Conflict(w) => (Status::Conflict, w.into()),
         agent::PatchError::Invalid(w) => (Status::Failed, w.into()),
     })?;
-    match put(&name, &new) {
+    // Keep the 4 MiB single-file contract. Never close an empty write
+    // buffer after a rejected append: exiting the patch child abandons it.
+    let h = tos::open(&name, tos::OPEN_WRITE).map_err(denied)?;
+    if tos::write(h, &new) != new.len() as i64 {
+        return Err((Status::Failed, String::from("patch append refused; nothing committed")));
+    }
+    let result = tos::close(h);
+    #[cfg(agent_test_root)]
+    let result = if proj == b"SingleIo" && result == 0 { tos::E_IO } else { result };
+    match result {
         0 => {}
+        tos::E_IO => return Err(uncertain_patch()),
         tos::E_RIGHTS => return Err(denied(tos::E_RIGHTS)),
         e => return Err((Status::Failed, format!("write failed ({e}); the file is unchanged"))),
     }
@@ -280,14 +280,32 @@ fn patch_files(proj: &[u8], args: &[&str], body: &str) -> ToolResult {
         return Err((Status::Limited, format!("the files' new contents pass 1 MiB together{none}")));
     }
     let set: Vec<(&[u8], &[u8])> = writes.iter().map(|(n, d)| (&n[..], &d[..])).collect();
-    match tos::files_write(&set) {
+    let result = tos::files_write(&set);
+    #[cfg(agent_test_root)]
+    let result = if proj == b"BatchIo" && result == set.len() as i64 { tos::E_IO } else { result };
+    match result {
         n if n == set.len() as i64 => {}
+        tos::E_IO => return Err(uncertain_patch()),
         tos::E_RIGHTS => return Err(denied(tos::E_RIGHTS)),
         e => return Err((Status::Failed, format!("write failed ({e}){none}"))),
     }
     let shown: Vec<(&str, Option<&[u8]>, &str)> =
         secs.iter().enumerate().map(|(i, sec)| (args[2 * i], olds[i].as_deref(), *sec)).collect();
     Ok((summary, agent::diffs(&shown)))
+}
+
+const PATCH_RECOVERY: &str = "patch outcome uncertain; remount and inspect before retry";
+
+fn actions(work: &Work, expired: bool) -> &'static str {
+    if work.reason == PATCH_RECOVERY {
+        "remount and inspect before giving new instructions"
+    } else {
+        work.admission(expired).hint()
+    }
+}
+
+fn uncertain_patch() -> (Status, String) {
+    (Status::Incomplete, String::from(PATCH_RECOVERY))
 }
 
 /// The tests' stall hook, compiled into test builds only (`agent_test_root`): a line
@@ -346,6 +364,8 @@ fn tool_main(mut a: impl Iterator<Item = &'static [u8]>) -> u32 {
     if r.is_ok() && proj.is_some_and(|p| stall_flag(p, "after", &line)) {
         spin();
     }
+    #[cfg(agent_test_root)]
+    if matches!(proj, Some(b"Unknown" | b"PatchFence" | b"PatchWait")) && r.is_ok() { return 1; }
     let (head, body, code) = match r {
         Ok((s, b)) => (format!("ok {s}"), b, 0),
         Err((st, d)) => (format!("{} {d}", st.label()), String::new(), 1),
@@ -429,8 +449,35 @@ fn observe_source(app: &str, project: &str) -> (Status, String, Ran) {
 
 // ---- The user's input ----
 
+enum Change {
+    Lock,
+    Refused,
+    Expired,
+    Activate(Slot, Credential),
+}
+
+impl Change {
+    fn decode(message: &[u8]) -> Self {
+        let [0xff, id @ (1 | 2), bytes @ ..] = message else { return Self::Lock };
+        if bytes.len() > model::KEY_MAX || !bytes.iter().all(u8::is_ascii_graphic) {
+            return Self::Lock;
+        }
+        let slot = if *id == 1 { Slot::Anthropic } else { Slot::OpenAi };
+        Credential::new(bytes).map_or(Self::Lock, |key| Self::Activate(slot, key))
+    }
+}
+
 /// Standard input as lines, read without blocking while work runs.
+#[derive(Default)]
 struct Input {
+    // A pending replacement is a sticky revocation of the executing turn. Only
+    // the outer idle loop can consume it, after TLS and children have stopped.
+    change: Option<Change>,
+    slot: Option<Slot>,
+    installing: bool,
+    session_end: u64,
+    expired: bool,
+    expiry_notice: bool,
     h: u64,
     open: bool,
     held: Vec<u8>,
@@ -446,7 +493,29 @@ impl Input {
             let n = tos::recv(self.h, &mut m);
             if n < 0 {
                 self.open = false;
+                // EOF revokes new work, but does not undo a supervisor receipt
+                // already delivered for the one outstanding submission.
+                self.lines.retain(|l| self.installing && l.starts_with("install "));
+                self.change = None;
                 break;
+            }
+            // Channel sends preserve message boundaries. Never append this
+            // message (even malformed or oversized) to the command buffer.
+            if n == 1 && m[0] == 0xfe {
+                self.installing = true;
+                continue;
+            }
+            if n > 0 && m[0] == 0xff {
+                self.change = Some(match Change::decode(&m[..n as usize]) {
+                    Change::Activate(..) if self.expired() => Change::Expired,
+                    Change::Activate(slot, _) if Some(slot) != self.slot => Change::Refused,
+                    change => change,
+                });
+                model::wipe(&mut m);
+                self.lines.retain(|l| l == "quit" || (self.installing && l.starts_with("install ")));
+                self.held.clear();
+                self.discard = false;
+                continue;
             }
             self.held.extend_from_slice(&m[..n as usize]);
             while let Some(i) = self.held.iter().position(|&c| c == b'\n') {
@@ -464,31 +533,115 @@ impl Input {
         }
     }
 
-    /// Takes the first waiting line that `f` accepts.
-    fn take(&mut self, f: impl Fn(&str) -> bool) -> Option<String> {
+    fn expired(&mut self) -> bool {
+        self.expired |= now() >= self.session_end;
+        if self.expired && matches!(self.change, Some(Change::Activate(..))) {
+            self.change = Some(Change::Expired);
+            #[cfg(agent_test_root)]
+            tos::debug(b"fixture pending activation expired");
+        }
+        self.expired
+    }
+
+    fn revoked(&mut self) -> bool {
         self.pump();
-        let i = self.lines.iter().position(|l| f(l))?;
-        self.lines.remove(i)
+        self.expired() || !self.open || self.change.is_some() || self.lines.iter().any(|l| l == "quit")
     }
 
     fn cancel(&mut self) -> bool {
-        self.take(|l| l == "cancel").is_some()
+        self.revoked() || self.take_cancel()
+    }
+
+    fn take_cancel(&mut self) -> bool {
+        let Some(i) = self.lines.iter().position(|l| l == "cancel") else { return false };
+        self.lines.remove(i);
+        true
+    }
+
+    // Agent is the sole writer of its launch stdout. Once writable, only
+    // this thread can fill the slot. Peer close and global byte exhaustion
+    // fail the send immediately. Always sample controls and time after wait.
+    fn result_ready(&mut self, out: u64, active: bool) -> bool {
+        loop {
+            let ready = tos::wait_timeout(&[self.h, out], 1000);
+            if ready < 0 || self.revoked() || active && self.lines.iter().any(|l| l == "cancel") {
+                return false;
+            }
+            if ready == 1 { return true; }
+        }
+    }
+
+    #[cfg(agent_test_root)]
+    fn queue_cancel(&self) {
+        say("fixture awaiting cancellation");
+        tos::wait_timeout(&[self.h], 5000);
+    }
+
+    // Dropping the credential must never wait for space to report expiry.
+    fn release_expired(&mut self, model: &mut Model) -> bool {
+        if self.expired() && model.is_ok() {
+            *model = Err(String::from("session expired; reopen the project"));
+            self.expiry_notice = true;
+        }
+        self.expired
+    }
+
+    fn end_output(&mut self) {
+        tos::close(tos::block().handles[0]);
+        self.open = false;
+        self.change = None;
+        self.lines.clear();
+    }
+
+    // Fixed status and storage diagnostics fit one message. A previous
+    // receipt may have used the last slot. Keep expiring both key owners
+    // while waiting and never enter a blocking send on a full queue.
+    fn report(&mut self, model: &mut Model, line: &str) -> bool {
+        let out = tos::block().handles[0];
+        let message = format!("agent {line}\n");
+        loop {
+            self.release_expired(model);
+            #[cfg(agent_test_root)]
+            if line.starts_with("state not saved") && matches!(self.change, Some(Change::Expired))
+                && model.is_err() && tos::wait_poll(&[out]) == 1 {
+                tos::debug(b"fixture expired both owners before stalled diagnostic");
+            }
+            let ready = tos::wait_timeout(&[out], 1000);
+            if ready < 0 { self.end_output(); return false; }
+            if ready != 0 {
+                self.pump();
+                continue;
+            }
+            self.release_expired(model);
+            let sent = tos::send(out, message.as_bytes());
+            if sent == tos::E_CLOSED { self.end_output(); }
+            return sent == 0;
+        }
     }
 
     /// The next line, waiting for it; None once input has ended.
-    fn next(&mut self, work: &Work, session_end: u64) -> Option<String> {
+    fn next(&mut self, work: &Work, model: &mut Model) -> Option<String> {
         loop {
             self.pump();
+            self.release_expired(model);
+            if core::mem::take(&mut self.expiry_notice) {
+                self.report(model, "native expired");
+            }
+            if self.change.is_some() {
+                return Some(String::new());
+            }
             if let Some(l) = self.lines.pop_front() {
                 return Some(l);
             }
             if !self.open {
                 return None;
             }
-            let remaining = session_end.saturating_sub(now());
+            let remaining = self.session_end.saturating_sub(now());
             if remaining == 0 {
+                if model.is_ok() { continue; }
                 // Also covers expiry between the last publication and this wait.
-                say(&format!("actions {}", work.admission(true).hint()));
+                self.report(model, &format!("actions {}", actions(work, true)));
+                if !self.open || self.change.is_some() || !self.lines.is_empty() { continue; }
                 tos::wait_any(&[self.h]);
             } else {
                 tos::wait_timeout(&[self.h], remaining.min(60) * 1000);
@@ -528,8 +681,8 @@ impl Tcp<'_> {
 
 impl tls::Transport for Tcp<'_> {
     fn send(&mut self, data: &[u8]) -> Result<(), tls::Error> {
-        self.check()?;
         for c in data.chunks(tos::CHUNK) {
+            self.check()?;
             if tos::send(self.h[0], c) < 0 {
                 return Err(tls::Error::Io);
             }
@@ -564,6 +717,7 @@ impl Drop for Tcp<'_> {
     }
 }
 
+#[derive(Clone)]
 struct ModelCfg {
     /// None for `dns`: the host's addresses are resolved for every exchange.
     ip: Option<[u8; 4]>,
@@ -576,6 +730,17 @@ struct ModelCfg {
     no_thinking: bool,
     responses: bool,
     text_only: bool,
+}
+
+impl ModelCfg {
+    fn slot(&self) -> Option<Slot> {
+        if cfg!(any(agent_test_root, session_test_ca)) { return None; }
+        match (self.host.as_str(), self.port, self.ip) {
+            (anthropic::HOST, 443, None) => Some(Slot::Anthropic),
+            (openai::HOST, 443, None) => Some(Slot::OpenAi),
+            _ => None,
+        }
+    }
 }
 
 /// `max_tokens` of a request; an `Agent.CFG` line `tokens <n>` can only lower it (#622's
@@ -713,7 +878,7 @@ fn exchange(
     input: &mut Input,
     secs: u64,
 ) -> Result<(String, Option<String>), model::Error> {
-    let idle = Input { h: input.h, open: false, held: Vec::new(), lines: VecDeque::new(), discard: false };
+    let idle = Input::default();
     let cell = RefCell::new(core::mem::replace(input, idle));
     let r = converse(cfg, tls_cfg, key, work, &cell, secs);
     *input = cell.into_inner();
@@ -764,11 +929,17 @@ fn converse(
     } else {
         anthropic::request_with(&req, &cfg.host, key, cfg.no_thinking)?
     };
-    let deadline = now().saturating_add(secs);
+    let deadline = now().saturating_add(secs).min(input.borrow().session_end);
+    if input.borrow_mut().revoked() {
+        model::wipe(&mut bytes);
+        return Err(model::Error::Cancelled);
+    }
     let sent = verified(cfg, tls_cfg, deadline, input)
         .and_then(|mut c| c.write(&bytes).map(|()| c).map_err(|e| fail(e, false)));
     model::wipe(&mut bytes);
     let mut c = sent?;
+    #[cfg(agent_test_root)]
+    if work.project == "StreamExpiry" { input.borrow_mut().session_end = now(); }
     let mut resp = if cfg.responses { anthropic::Response::responses() } else { anthropic::Response::new() };
     let mut text = String::new();
     loop {
@@ -799,7 +970,7 @@ fn converse(
                     if cancelled {
                         say("transport consumed cancel during shutdown");
                     }
-                    if cancelled || (cfg.responses && input.borrow_mut().cancel()) {
+                    if cancelled || input.borrow_mut().cancel() {
                         return Err(model::Error::Cancelled);
                     }
                     if cfg.responses {
@@ -819,9 +990,9 @@ fn converse(
                                 return Err(model::Error::Protocol("workspace arguments"));
                             }
                         }
-                        if key.redact(&text) != text {
-                            return Err(model::Error::Protocol("credential in reply"));
-                        }
+                    }
+                    if key.redact(&text) != text {
+                        return Err(model::Error::Protocol("credential in reply"));
                     }
                     return model::finished(&reason).map(|()| (text, resp.call().map(|c| c.id.clone())));
                 }
@@ -848,16 +1019,22 @@ struct Ran {
     alive: Option<[u64; 4]>,
 }
 
+type Model = Result<(ModelCfg, Credential, Arc<rustls::ClientConfig>), String>;
+
 struct Rt {
+    // An ambiguous publication can only be resolved by remounting. Never
+    // issue a second transaction over the evidence in the same session.
+    uncertain_store: bool,
+    // Prior lengths until the reply or its Started record is admitted to disk.
+    provisional: Option<(usize, usize)>,
     session: bool,
     project: String,
     work: Work,
     input: Input,
-    model: Result<(ModelCfg, Credential, Arc<rustls::ClientConfig>), String>,
+    model: Model,
     build: Option<Vec<String>>,
     /// Whether the SDK volume is present: builds are then local (`build`), not remote.
     local: bool,
-    session_end: u64,
     launched: Vec<[u64; 4]>,
     /// Seconds of one model exchange, `EXCHANGE_SECS` unless `Agent.CFG` shortens it.
     exchange_secs: u64,
@@ -978,26 +1155,186 @@ impl Rt {
 
     /// Stores the work record; whether it was stored. A failure is shown, never hidden.
     fn save(&mut self) -> bool {
-        self.store(false)
+        if self.uncertain_store { return false; }
+        match self.write_record(None) {
+            Ok(()) => true,
+            Err(message) => {
+                self.input.report(&mut self.model, &message);
+                false
+            }
+        }
     }
 
-    fn store(&mut self, child_started: bool) -> bool {
+    /// Only dispatch supplies a terminal result. The Started record has
+    /// already consumed the provisional reply by then.
+    fn write_record(&mut self, terminal: Option<bool>) -> Result<(), String> {
         let name = self.state_name();
+        #[cfg(agent_test_root)]
+        if self.project == "EditLock" && self.provisional.is_some() {
+            tos::files_write(&[(b"EditLock/concurrent.txt", b"outside edit")]);
+        }
         let ws = self.workspace();
-        if self.work.checkpoint(ws, self.profiles, child_started) {
+        let stale = self.work.checkpoint(ws, self.profiles, terminal == Some(true));
+        if stale {
             self.drift = "since the last save: workspace or profiles changed; verify again".into();
         }
-        match self.work.save() {
-            Some(bytes) => {
-                let r = if save_fails(&name) { tos::E_IO } else { put(&name, &bytes) };
-                if r != 0 {
-                    say(&format!("state not saved: error {r}"));
-                }
-                r == 0
+        // Work::save may evict earlier payloads. Keep those changes private
+        // until the candidate passes the fence AND the transaction succeeds.
+        #[cfg(agent_test_root)]
+        if self.project == "KeepOutput" && self.work.exchanges == 2 && self.provisional.is_some() {
+            // Fill the provisional snapshot just beyond the limit. It must
+            // evict the older read in the candidate but not on disk.
+            if let Some(bytes) = self.work.clone().save() {
+                self.work.msgs.push(Msg::User("z".repeat(agent::STATE_MAX.saturating_sub(bytes.len()))));
             }
-            None => {
-                say("state not saved: the record is over its bound");
-                false
+        }
+        let mut candidate = self.work.clone();
+        let mut encoded = candidate.save();
+        #[cfg(agent_test_root)]
+        if self.project == "KeepOutput" && candidate.records.first().is_some_and(|r| r.omitted) {
+            self.input.change = Some(Change::Lock);
+        }
+        #[cfg(agent_test_root)]
+        if (matches!(self.project.as_str(), "StoreLock" | "EditLock") && self.provisional.is_some())
+            || (matches!(self.project.as_str(), "ResultLock" | "ConflictLock" | "FailedLock") && terminal.is_some()) {
+            self.input.change = Some(Change::Lock);
+        }
+        #[cfg(agent_test_root)]
+        if matches!(self.project.as_str(), "ResultExpiry" | "PatchFence") && terminal.is_some() {
+            self.input.session_end = now();
+        }
+        #[cfg(agent_test_root)]
+        if terminal.is_some() && matches!(self.project.as_str(),
+            "ReceiptCancel" | "ConflictCancel" | "FailedCancel" | "CancelRefuse" | "CancelIo" | "EncodeExpiry") {
+            self.input.queue_cancel();
+        }
+        let refuse = save_fails(&name);
+        let provisional = self.provisional.take();
+        let fenced = provisional.is_some() || terminal.is_some();
+        // A plain cancel stops continuation without invalidating a completed
+        // child's receipt. Leave duplicate cancels for the command loop.
+        if terminal.is_some() && self.work.status == WorkStatus::Active
+            && !self.input.revoked() && self.input.take_cancel() {
+            #[cfg(agent_test_root)]
+            if matches!(self.project.as_str(), "CancelRefuse" | "CancelIo") { self.input.session_end = now(); }
+            self.end_turn("cancelled after tool completion");
+            #[cfg(agent_test_root)]
+            if self.input.expired && self.model.is_err() {
+                tos::debug(b"fixture cancel expired before publication");
+            }
+            candidate = self.work.clone();
+            encoded = candidate.save();
+            #[cfg(agent_test_root)]
+            if self.project == "EncodeExpiry" && encoded.as_ref().is_some_and(|bytes|
+                bytes.windows(b"--- proof.txt".len()).any(|w| w == b"--- proof.txt")) {
+                tos::debug(b"fixture cancelled diff encoded before expiry");
+                self.input.session_end = now();
+            }
+        }
+        // Every candidate with new payload, including a re-encoded cancel,
+        // passes the same final check. Only a stripped record is rebuilt here.
+        let revoked = fenced && self.input.revoked();
+        let expired = self.input.release_expired(&mut self.model);
+        if fenced && (revoked || expired) {
+            if let Some((msgs, records)) = provisional {
+                self.work.msgs.truncate(msgs);
+                self.work.records.truncate(records);
+                // checkpoint may have counted the discarded Started record.
+                if stale { self.work.invalidate(self.drift.clone()); }
+                self.end_turn("authorization ended");
+            } else if let Some(started) = terminal {
+                self.revoke_result(started);
+            }
+            candidate = self.work.clone();
+            encoded = candidate.save();
+        }
+        match encoded {
+            Some(bytes) => {
+                let file = (name.as_slice(), bytes.as_slice());
+                let set = [file];
+                // Duplicate targets force an actual call 40 refusal before
+                // staging. The Started record must still load on restart.
+                #[cfg(agent_test_root)]
+                let set = if matches!(self.project.as_str(), "RefuseResult" | "CancelRefuse") && terminal.is_some()
+                    || self.project == "LateRefuse" && self.work.status == WorkStatus::Cancelled
+                    || self.project == "StopRefuse" && self.work.status == WorkStatus::Limited {
+                    &[file, file][..]
+                } else { &set[..] };
+                let r = if refuse { tos::E_LIMIT } else { tos::files_write(&set) };
+                #[cfg(agent_test_root)]
+                if self.project == "LateRefuse" && r < 0 && self.model.is_ok()
+                    && matches!(self.input.change, Some(Change::Activate(..))) {
+                    self.input.session_end = now();
+                }
+                #[cfg(agent_test_root)]
+                let r = if r == 1 && (matches!(self.project.as_str(), "UncertainStore" | "CancelIo") && terminal.is_some()
+                    || self.project == "StopIo" && self.work.status == WorkStatus::Limited) { tos::E_IO } else { r };
+                match r {
+                    1 => { self.work = candidate; Ok(()) }
+                    tos::E_IO => {
+                        self.uncertain_store = true;
+                        self.recovery();
+                        Err(String::from("work record commit uncertain; reboot and inspect before retry"))
+                    }
+                    _ => Err(format!("state not saved: error {r}")),
+                }
+            }
+            None => Err(String::from("state not saved: the record is over its bound")),
+        }
+    }
+
+    fn revoke_result(&mut self, started: bool) {
+        let Some(r) = self.work.records.last_mut() else { return };
+        r.payload.clear();
+        r.kept = 0;
+        r.dropped = 0;
+        r.omitted = false;
+        if r.tool == Tool::Install {
+            // The supervisor owns the transaction. Keep the settled receipt
+            // and any stronger recovery instruction.
+            if r.status == Status::Unavailable { return; }
+        } else if started && r.tool == Tool::Patch {
+            // Complete patch headers are trusted receipts, including conflicts
+            // and definite refusal. Missing or ambiguous headers are Incomplete.
+            if r.status == Status::Incomplete {
+                self.work.invalidate(PATCH_RECOVERY.into());
+                return;
+            }
+        } else if started && r.tool.writes() {
+            if r.status != Status::Success {
+                r.status = Status::Incomplete;
+                r.detail = String::from("effects uncertain; inspect workspace before retry");
+                self.work.invalidate("effects uncertain; inspect workspace before retry".into());
+                if !self.input.expired { return; }
+            } else {
+                r.detail = String::from("completed before revocation; inspect workspace");
+            }
+        } else {
+            r.status = Status::Cancelled;
+            r.detail = String::from("authorization ended; inspect workspace");
+        }
+        self.end_turn("authorization ended; inspect recorded effects");
+    }
+
+    fn recovery_pending(&self) -> bool {
+        self.work.reason.starts_with("install recovery pending") || self.work.reason == PATCH_RECOVERY
+    }
+
+    fn recovery(&mut self) {
+        if !self.recovery_pending() {
+            self.set(WorkStatus::Incomplete, "work record commit uncertain; reboot and inspect before retry");
+        }
+    }
+
+    fn end_turn(&mut self, reason: &str) {
+        let expired = self.input.release_expired(&mut self.model);
+        if self.uncertain_store {
+            self.recovery();
+        } else if !self.recovery_pending() {
+            if expired {
+                self.set(WorkStatus::Limited, "the session deadline passed; inspect recorded effects");
+            } else {
+                self.set(WorkStatus::Cancelled, reason);
             }
         }
     }
@@ -1012,10 +1349,10 @@ impl Rt {
             self.work.exchanges, agent::EXCHANGES_MAX, self.work.records.len(), agent::INVOCATIONS_MAX));
     }
 
-    fn publish(&self) {
-        let admission = self.work.admission(now() >= self.session_end);
-        say(&format!("actions {}", admission.hint()));
-        say(&format!("work {} {}", self.work.status.label(), self.work.reason));
+    fn publish(&mut self) {
+        let expired = self.input.release_expired(&mut self.model);
+        self.input.report(&mut self.model, &format!("actions {}", actions(&self.work, expired)));
+        self.input.report(&mut self.model, &format!("work {} {}", self.work.status.label(), self.work.reason));
     }
 
     /// The first of a `cancel` and the deadline, checked once, or for as long as the test hook
@@ -1051,6 +1388,10 @@ impl Rt {
         }
         let req = request(args, cwd.as_bytes());
         let mut launch_flags = flags | tos::LAUNCH_CONFINE | tos::SPAWN_STDERR;
+        if self.input.revoked() || now() >= self.deadline {
+            ran.stopped = Some(Status::Cancelled);
+            return ran;
+        }
         if self.session && tool == Tool::Launch {
             if self.input.cancel() || !self.input.open {
                 ran.stopped = Some(Status::Cancelled);
@@ -1071,9 +1412,25 @@ impl Rt {
             return ran;
         }
         ran.child_started = true;
+        #[cfg(agent_test_root)]
+        if self.project == "Lab" && tool == Tool::Run && self.work.records.len() == 1 {
+            say("fixture Lab child admitted");
+        }
         let soft = tool == Tool::Build;
         if let Some(f) = feed {
-            tos::write_all(h[1], f);
+            let complete = f.chunks(tos::CHUNK).all(|chunk|
+                !self.input.cancel() && now() < self.deadline && tos::send(h[1], chunk) == 0);
+            #[cfg(agent_test_root)]
+            if self.project == "FeedLock" { self.input.change = Some(Change::Lock); }
+            if !complete || self.input.cancel() || now() >= self.deadline || tos::send(h[1], &[0xff]) != 0 {
+                tos::cancel(h[0]);
+                tos::close(h[1]);
+                ran.exit = Some(tos::wait(h[0]));
+                for i in [0, 2, 3] { tos::close(h[i]); }
+                ran.child_started = false;
+                ran.stopped = Some(if now() >= self.deadline { Status::Deadline } else { Status::Cancelled });
+                return ran;
+            }
         }
         if !soft {
             tos::close(h[1]);
@@ -1108,7 +1465,7 @@ impl Rt {
             // with its exit status instead of as running.
             if until_ready && !ended && bytes.contains(&b'\n') && ran.stopped.is_none() {
                 let t = *ready.get_or_insert(now().saturating_add(1));
-                if now() >= t {
+                if now() >= t && !self.input.revoked() {
                     ran.alive = Some(h);
                     break;
                 }
@@ -1217,10 +1574,11 @@ impl Rt {
         // The started mark is durable before any effect, so a restart knows it ran; without
         // it nothing runs.
         let marked = self.save();
+        if self.work.records.last().is_none_or(|r| r.id != id) { return true; }
         self.progress();
         say(&format!("tool {id} {line} location {location} deadline {}s", call.tool.deadline()));
         let t0 = now();
-        self.deadline = t0.saturating_add(call.tool.deadline());
+        self.deadline = t0.saturating_add(call.tool.deadline()).min(self.input.session_end);
         // A `cancel` that came after the exchange, or the deadline, stops it before it starts.
         let (status, detail, ran) = if !marked {
             (Status::Unavailable, String::from("the work record could not be stored; nothing ran"), Ran::default())
@@ -1229,6 +1587,10 @@ impl Rt {
         } else {
             self.run(&call)
         };
+        #[cfg(agent_test_root)]
+        if self.project == "Receipt" {
+            self.input.change = Some(Change::Lock);
+        }
         let r = self.work.records.last_mut().unwrap_or_else(|| unreachable!());
         r.status = status;
         r.detail = detail;
@@ -1237,25 +1599,46 @@ impl Rt {
         r.dropped = ran.dropped;
         r.payload = ran.out;
         r.secs = now().saturating_sub(t0);
-        let shown = r.render();
         // A patch or build that was stopped may have written; a stopped run keeps the revision,
         // so a run that hangs twice still meets the repeated-failure stop (verify counts both).
         if ran.child_started && Work::changed(r) && matches!(call.tool, Tool::Patch | Tool::Build) {
             self.work.rev += 1;
         }
-        let mut stop = self.work.stop_after();
+        self.work.stop_after();
         // A pending install can take the drive offline. Preserve its reboot
         // instruction even when store reports that the result could not be saved.
-        let recovery_pending = stop && call.tool == Tool::Install && status == Status::Unavailable;
+        if call.tool == Tool::Patch && status == Status::Incomplete {
+            self.work.invalidate(PATCH_RECOVERY.into());
+            if ran.stopped == Some(Status::Cancelled) {
+                self.work.status = WorkStatus::Cancelled;
+            }
+        } else if call.tool == Tool::Patch && ran.stopped.is_some() {
+            self.end_turn(if status == Status::Success {
+                "patch committed before stop; inspect before retry"
+            } else {
+                "patch stopped; inspect the recorded outcome"
+            });
+        }
         if !marked {
             self.set(WorkStatus::Incomplete, "cannot save invocation; nothing ran");
-            stop = true;
         }
         // A restart sees either Started or the result AND its stop state.
-        if !self.store(ran.child_started) && !recovery_pending {
-            self.set(WorkStatus::Incomplete, "result not saved; inspect workspace before retrying");
-            stop = true;
+        let mut diagnostic = String::new();
+        let stored = !self.uncertain_store && match self.write_record(Some(ran.child_started)) {
+            Ok(()) => true,
+            Err(message) => {
+                diagnostic = message;
+                false
+            }
+        };
+        let recovery_pending = self.recovery_pending();
+        if !stored && !recovery_pending {
+            if self.uncertain_store { self.recovery(); }
+            else { self.set(WorkStatus::Incomplete, "result not saved; inspect workspace before retrying"); }
         }
+        // A terminal fence can replace the proposed result and stop state.
+        // Never overwrite that decision after sending the receipt.
+        let stop = self.work.status != WorkStatus::Active;
         if self.work.retry_required {
             // Drop even a queued retry or partial command. Closing still works.
             self.input.pump();
@@ -1263,11 +1646,180 @@ impl Rt {
             self.input.discard |= !self.input.held.is_empty();
             self.input.held.clear();
         }
-        for l in shown.lines() {
-            say(&format!("| {l}"));
+        let Some(r) = self.work.records.last() else { return true };
+        let status = r.status;
+        let out = tos::block().handles[0];
+        let mut partial = false;
+        #[cfg(agent_test_root)]
+        let mut stalled = false;
+        #[cfg(agent_test_root)]
+        let mut full = false;
+        // stdout splits long lines into blocking sends. Recheck each message
+        // and terminate any partial line before the separate status receipt.
+        'output: for l in r.render().lines() {
+            let line = format!("agent | {l}\n");
+            #[cfg(agent_test_root)]
+            if !stalled && (self.project == "BeforeOutput"
+                || line.len() > tos::CHUNK && matches!(self.project.as_str(),
+                    "MidOutput" | "OpenOutput" | "StopOutput" | "CutCancel" | "StopIo" | "StopRefuse")) {
+                // The supervisor pauses on this line. Leave one slot for
+                // the first chunk when testing a blocked continuation.
+                say("fixture pause receiver");
+                for _ in 0..if self.project == "BeforeOutput" { 16 } else { 15 } {
+                    say("fixture filler");
+                }
+                stalled = true;
+            }
+            for (i, chunk) in line.as_bytes().chunks(tos::CHUNK).enumerate() {
+                #[cfg(agent_test_root)]
+                if self.project == "CutExpiry" && i == 1 {
+                    // Signal only after the first chunk. Wait for the peer
+                    // to queue activation without reading another byte.
+                    say("fixture pause receiver");
+                    for _ in 0..16 { say("fixture filler"); }
+                    tos::wait_timeout(&[self.input.h], 5000);
+                    self.input.pump();
+                    stalled = true;
+                }
+                #[cfg(agent_test_root)]
+                if stalled && (self.project == "BeforeOutput" || i == 1) && tos::wait_poll(&[out]) == 1 {
+                    full = true;
+                    if matches!(self.project.as_str(), "BeforeOutput" | "MidOutput" | "CutExpiry" | "StopIo" | "StopRefuse") {
+                        self.input.session_end = now().saturating_add(1);
+                    }
+                }
+                if !self.input.result_ready(out, !stop) {
+                    partial = i != 0;
+                    break 'output;
+                }
+                // An oversized test message exercises real send rejection
+                // without exhausting the shared channel byte budget.
+                #[cfg(agent_test_root)]
+                let chunk = if i == 1 && matches!(self.project.as_str(), "SendFail" | "FrameFail") {
+                    &[0; tos::CHUNK + 1][..]
+                } else { chunk };
+                let sent = tos::send(out, chunk);
+                if sent == tos::E_CLOSED {
+                    self.input.end_output();
+                    return true;
+                }
+                if sent < 0 {
+                    #[cfg(agent_test_root)]
+                    tos::debug(b"fixture rejected continuation");
+                    partial = i != 0;
+                    break 'output;
+                }
+            }
         }
-        say(&format!("result {id} {}", status.label()));
-        stop
+        // A full queue may outlive this process. Commit an observed stop
+        // before waiting to frame the receipt, and keep sampling controls
+        // if the queue filled on the last payload message.
+        let mut can_save = stored && !recovery_pending;
+        #[cfg(agent_test_root)]
+        if matches!(self.project.as_str(), "LateRefuse" | "CloseOutput") {
+            say("fixture pause control");
+            // The peer acknowledges that it has consumed the barrier.
+            tos::wait_timeout(&[self.input.h], 5000);
+            self.input.pump();
+            if self.project == "LateRefuse" {
+                for _ in 0..15 { say("fixture filler"); }
+            }
+        }
+        #[cfg(agent_test_root)]
+        if self.project == "PatchWait" {
+            say("fixture pause receiver");
+            for _ in 0..16 { say("fixture filler"); }
+            if tos::wait_poll(&[out]) == 1 {
+                self.input.session_end = now().saturating_add(1);
+            }
+        }
+        let mut receipt = String::new();
+        if partial { receipt.push('\n'); }
+        #[cfg(agent_test_root)]
+        if full { receipt.push_str("agent fixture result queue full\n"); }
+        receipt.push_str(&format!("agent result {id} {}\n", status.label()));
+        loop {
+            self.settle_output(&mut can_save, &mut diagnostic);
+            let ready = if self.input.open {
+                tos::wait_timeout(&[out, self.input.h], 1000)
+            } else {
+                tos::wait_timeout(&[out], 1000)
+            };
+            if ready < 0 {
+                self.input.end_output();
+                return true;
+            }
+            if ready != 0 { continue; }
+            self.settle_output(&mut can_save, &mut diagnostic);
+            // Framing, fixed status and bounded store error fit one slot.
+            if !diagnostic.is_empty() { receipt.push_str(&format!("agent {diagnostic}\n")); }
+            let message = receipt.as_bytes();
+            #[cfg(agent_test_root)]
+            let message = if self.project == "FrameFail" { &[0; tos::CHUNK + 1][..] } else { message };
+            let sent = tos::send(out, message);
+            if sent == tos::E_CLOSED {
+                self.input.end_output();
+                return true;
+            }
+            if sent < 0 && partial {
+                #[cfg(agent_test_root)]
+                tos::debug(b"fixture rejected framed receipt");
+                // Rejection consumed no slot. End the partial line before
+                // any later control. If even that fails, abandon the stream.
+                if tos::send(out, b"\n") < 0 {
+                    self.input.end_output();
+                    return true;
+                }
+            }
+            break;
+        }
+        #[cfg(agent_test_root)]
+        if matches!(self.project.as_str(), "AfterResult" | "OpenOutput" | "SendFail" | "FrameFail") {
+            self.input.session_end = now();
+        }
+        let mut late = String::new();
+        #[cfg(agent_test_root)]
+        if self.project == "CloseAfter" {
+            // The receiver closes stdout after reading the receipt, then
+            // acknowledges on still-open stdin before the next announcement.
+            tos::wait_timeout(&[self.input.h], 5000);
+        }
+        #[cfg(agent_test_root)]
+        if self.project == "LateRefuse" && tos::wait_poll(&[out]) == 1 {
+            tos::debug(b"fixture receipt filled final slot");
+            tos::wait_timeout(&[self.input.h], 5000);
+        }
+        self.settle_output(&mut can_save, &mut late);
+        if !late.is_empty() { self.input.report(&mut self.model, &late); }
+        !self.input.open || self.work.status != WorkStatus::Active
+    }
+
+    fn settle_output(&mut self, can_save: &mut bool, diagnostic: &mut String) {
+        let revoked = self.input.revoked();
+        self.input.release_expired(&mut self.model);
+        #[cfg(agent_test_root)]
+        if self.project == "PatchWait" && self.input.expired && self.model.is_err() && tos::wait_poll(&[tos::block().handles[0]]) == 1 {
+            tos::debug(b"fixture expired at patch receipt wait");
+        }
+        if !*can_save { return; }
+        let active = self.work.status == WorkStatus::Active;
+        if !(active && (revoked || self.input.take_cancel())
+            || self.input.expired && self.work.status != WorkStatus::Limited) {
+            return;
+        }
+        self.end_turn("authorization ended after result");
+        #[cfg(agent_test_root)]
+        if matches!(self.project.as_str(), "CutExpiry" | "CutCancel")
+            && tos::wait_poll(&[tos::block().handles[0]]) == 1 {
+            tos::debug(format!("fixture {} full before stop model_ready={}", self.project, self.model.is_ok()).as_bytes());
+        }
+        if let Err(message) = self.write_record(None) {
+            *can_save = false;
+            *diagnostic = message;
+            if !self.uncertain_store {
+                self.set(WorkStatus::Incomplete, "stop not saved; inspect recorded effects before retrying");
+            }
+        }
     }
 
     /// The tool's terminal status, its one-line detail and what its process did.
@@ -1284,6 +1836,14 @@ impl Rt {
                 let (head, rest) = ran.out.split_once('\n').unwrap_or((ran.out.as_str(), ""));
                 let (word, detail) = head.split_once(' ').unwrap_or((head, ""));
                 let (status, detail) = match (ran.stopped, word) {
+                    _ if call.tool == Tool::Patch && ran.child_started => {
+                        match (ran.out.contains('\n'), word, Status::parse(word)) {
+                            (true, "ok", _) => (Status::Success, detail.to_string()),
+                            (true, _, Some(s)) if !matches!(s, Status::Started | Status::Success) =>
+                                (s, detail.to_string()),
+                            _ => uncertain_patch(),
+                        }
+                    }
                     (Some(s), _) if ran.exit.is_none() => (s, ran.out.clone()),
                     (Some(s), _) => (s, format!("stopped: {}", s.label())),
                     (None, "ok") => (Status::Success, detail.to_string()),
@@ -1411,8 +1971,11 @@ impl Rt {
     /// Only the panel can answer a pending install or authorize a workspace launch.
     fn permission(&mut self, op: &str, suffix: &str) -> (Status, String, Ran) {
         // An answer queued before this request answers nothing.
-        self.input.pump();
+        if self.input.revoked() {
+            return (Status::Cancelled, String::from("authorization ended"), Ran::default());
+        }
         let mut prefix = format!("{op} ");
+        self.input.installing = false;
         self.input.lines.retain(|l| !l.starts_with(&prefix));
         let deadline = self.deadline;
         if self.session {
@@ -1424,7 +1987,19 @@ impl Rt {
             say(&format!("{op}? {}{suffix}", self.project));
         }
         loop {
-            if let Some(l) = self.input.take(|l| l.starts_with(&prefix)) {
+            // Approval already handed to Session is a transaction, not a
+            // revocable question. Drain its receipt even when lock raced it.
+            let revoked = self.input.revoked();
+            self.input.release_expired(&mut self.model);
+            let settling = op == "install" && self.session && self.input.installing;
+            let reply = if settling || (!revoked && now() < deadline) {
+                self.input.lines.iter().position(|l| l.starts_with(&prefix))
+                    .and_then(|i| self.input.lines.remove(i))
+            } else {
+                None
+            };
+            if let Some(l) = reply {
+                self.input.installing = false;
                 let mut answer = &l[prefix.len()..];
                 if op == "launch" {
                     let Some((seq, status)) = answer.split_once(' ') else { continue };
@@ -1442,7 +2017,15 @@ impl Rt {
                     e => (Status::Failed, format!("{op} failed: {e}"), Ran::default()),
                 };
             }
-            if self.input.cancel() {
+            if settling {
+                if !self.input.open {
+                    return (Status::Unavailable, String::from("install recovery pending; reboot and verify the active version"), Ran::default());
+                }
+                tos::wait_timeout(&[self.input.h], 100);
+                continue;
+            }
+            if revoked || self.input.lines.iter().any(|l| l == "cancel") {
+                self.input.lines.retain(|l| l != "cancel");
                 return (Status::Cancelled, String::from("cancelled while waiting"), Ran::default());
             }
             if now() >= deadline {
@@ -1458,7 +2041,12 @@ impl Rt {
     /// Exchanges and tools until the model waits for the user, claims completion, or a bound,
     /// a failure or a cancel stops the work.
     fn turns(&mut self, line: &str) {
-        let admission = self.work.admission(now() >= self.session_end);
+        let expired = self.input.release_expired(&mut self.model);
+        if self.work.reason == PATCH_RECOVERY && matches!(line, "resume" | "retry") {
+            self.publish();
+            return;
+        }
+        let admission = self.work.admission(expired);
         if !admission.accepts(line) {
             say(admission.hint());
             self.publish();
@@ -1477,7 +2065,9 @@ impl Rt {
         self.work.retry_required = false;
         self.work.msgs.push(Msg::User(instruction.into()));
         self.set(WorkStatus::Active, "running");
-        if !self.save() && consume {
+        let saved = self.save();
+        if self.uncertain_store { self.publish(); return; }
+        if !saved && consume {
             self.work.msgs.pop();
             self.work.retry_required = true;
             self.set(WorkStatus::Waiting, "request refused; retry not saved");
@@ -1487,9 +2077,17 @@ impl Rt {
         if matches!(line, "retry" | "resume") {
             say(&format!("request {line}"));
         }
+        #[cfg(agent_test_root)]
+        if self.project == "LastSlot" && self.work.exchanges == 0 {
+            self.work.exchanges = agent::EXCHANGES_MAX - 2;
+        }
         loop {
-            if now() >= self.session_end {
-                self.set(WorkStatus::Limited, "the session deadline passed");
+            #[cfg(agent_test_root)]
+            if self.project == "NextCancel" && self.work.exchanges == 1 {
+                self.input.queue_cancel();
+            }
+            if self.input.cancel() {
+                self.end_turn("authorization ended before exchange");
                 break;
             }
             if self.work.exchanges >= agent::EXCHANGES_MAX {
@@ -1497,21 +2095,46 @@ impl Rt {
                 self.set(WorkStatus::Limited, "the exchange bound is used up; type new twice to start a new task on this workspace");
                 break;
             }
-            let (cfg, key, tls_cfg) = match &self.model {
-                Ok(m) => m,
+            let cfg = match &self.model {
+                Ok((cfg, _, _)) => cfg,
                 Err(e) => {
                     let e = format!("model unavailable: {e}");
                     self.set(WorkStatus::Incomplete, &e);
                     break;
                 }
             };
-            self.work.exchanges += 1;
-            self.progress();
-            say(&format!(
+            // Keep the endpoint visible even for a long configured model.
+            // Only the display label is shortened. Reject oversized endpoints.
+            let label = if cfg.name.len() > 128 { "[long name]" } else { &cfg.name };
+            let announcement = format!(
                 "exchange {} inference remote model {} at {}:{}",
-                self.work.exchanges, cfg.name, cfg.host, cfg.port
-            ));
+                self.work.exchanges + 1, label, cfg.host, cfg.port
+            );
+            if announcement.len() + b"agent \n".len() > tos::CHUNK
+                || !self.input.report(&mut self.model, &announcement) {
+                if !self.input.open {
+                    self.end_turn("authorization ended before exchange");
+                } else {
+                    self.set(WorkStatus::Incomplete, "cannot announce endpoint; no request sent");
+                }
+                break;
+            }
+            #[cfg(agent_test_root)]
+            if self.project == "LastSlot" && line != "resume" && self.work.exchanges == agent::EXCHANGES_MAX - 1 {
+                self.input.queue_cancel();
+            }
+            if self.input.cancel() {
+                self.end_turn("authorization ended before exchange");
+                break;
+            }
+            let Ok((cfg, key, tls_cfg)) = &self.model else { break };
+            self.work.exchanges += 1;
             let reply = exchange(cfg, tls_cfg, key, &self.work, &mut self.input, self.exchange_secs);
+            if self.input.revoked() {
+                self.end_turn("authorization ended");
+                break;
+            }
+            self.progress();
             // In the shutdown fixture the diagnostic redactor would erase the
             // entire error name. Never change the credential used on the wire.
             #[cfg(agent_test_root)]
@@ -1523,7 +2146,7 @@ impl Rt {
             let (text, native) = match reply {
                 Ok(t) => t,
                 Err(model::Error::Cancelled) => {
-                    self.set(WorkStatus::Cancelled, "the user cancelled the exchange");
+                    self.end_turn("the user cancelled the exchange");
                     break;
                 }
                 Err(e) => {
@@ -1540,11 +2163,31 @@ impl Rt {
                 self.drift = drift;
                 break;
             }
-            self.work.msgs.push(Msg::Assistant(text.clone()));
-            for l in text.lines() {
-                say(&format!("say {l}"));
+            if self.input.revoked() {
+                self.end_turn("authorization ended");
+                break;
             }
-            match agent::parse_reply(&text) {
+            let parsed = agent::parse_reply(&text);
+            for l in text.lines() {
+                if self.input.revoked() { break; }
+                say(&format!("say {l}"));
+                #[cfg(agent_test_root)]
+                match self.project.as_str() {
+                    "OutputLock" => self.input.change = Some(Change::Lock),
+                    "OutputExpiry" => self.input.session_end = now(),
+                    _ => {}
+                }
+            }
+            // stdout can block. Stage the reply until the final decision and
+            // recheck after the last send, including the single-line case.
+            let proof = self.work.verify();
+            if self.input.revoked() {
+                self.end_turn("authorization ended");
+                break;
+            }
+            self.provisional = Some((self.work.msgs.len(), self.work.records.len()));
+            self.work.msgs.push(Msg::Assistant(text));
+            match parsed {
                 Err(e) => {
                     let m = format!("@error the reply broke the tool protocol: {e:?}; nothing ran");
                     say(&m);
@@ -1559,7 +2202,7 @@ impl Rt {
                         // dispatch already committed the result.
                         continue;
                     } else if r.done.is_some() {
-                        match self.work.verify() {
+                        match proof {
                             Ok(()) => self.set(WorkStatus::Done, "complete; the records prove it"),
                             Err(why) => self.set(WorkStatus::Unverified, &format!("the model claims completion, but {why}")),
                         }
@@ -1571,6 +2214,11 @@ impl Rt {
                 }
             }
             self.save();
+            if self.uncertain_store { self.publish(); return; }
+            if self.input.revoked() {
+                self.end_turn("authorization ended");
+                break;
+            }
         }
         self.save();
         self.publish();
@@ -1602,21 +2250,33 @@ fn runtime(project: &[u8]) -> u32 {
     }
     let (cfg, build, [exchange_secs, session_secs], profiles) = config();
     // A model line naming the bridge's host uses AD14's Claude Code bridge: its token and root.
-    let model = cfg.and_then(|c| {
+    let model = cfg.clone().and_then(|c| {
         let via_bridge = c.host == bridge::NAME;
-        let key = credential(if via_bridge { bridge::KEY_FILE } else { KEY_FILE })?;
+        let key = if via_bridge {
+            credential(bridge::KEY_FILE)?
+        } else if cfg!(any(agent_test_root, session_test_ca)) {
+            credential(b"Model.KEY")?
+        } else {
+            return Err(String::from("locked: Ctrl+K in AgentPanel. Revoke legacy Model.KEY, remove it and enter a new key"));
+        };
         Ok((c, key, tls_config(via_bridge)?))
     });
-    let input = Input { h: tos::block().handles[1], open: true, held: Vec::new(), lines: VecDeque::new(), discard: false };
+    let slot = cfg.as_ref().ok().and_then(ModelCfg::slot);
+    #[cfg(agent_test_root)]
+    let slot = if matches!(project, "CutExpiry" | "LateRefuse") { Some(Slot::OpenAi) } else { slot };
+    let input = Input { h: tos::block().handles[1], open: true, slot,
+        session_end: now().saturating_add(session_secs), ..Input::default() };
     let mut rt = Rt {
-        session: cfg!(session_agent) && tos::env().any(|v| v == b"TOS_SESSION=1"),
+        uncertain_store: false,
+        provisional: None,
+        session: (cfg!(session_agent) && tos::env().any(|v| v == b"TOS_SESSION=1"))
+            || (cfg!(agent_test_root) && matches!(project, "Installed" | "Recovery" | "ClosedInstall")),
         project: project.into(),
         work: Work::new(project),
         input,
         model,
         build,
         local: tos::open(b"Manifest.TXT", tos::OPEN_SDK).map(tos::close).is_ok(),
-        session_end: now().saturating_add(session_secs),
         launched: Vec::new(),
         exchange_secs,
         profiles,
@@ -1641,8 +2301,14 @@ fn runtime(project: &[u8]) -> u32 {
                 // an interrupted tool, another process or the user): the record proves nothing
                 // about them until they are inspected, and nothing is run again.
                 let (changed, drift) = agent::drift(rt.work.snap, || rt.workspace(), profiles);
-                if let Some(c) = changed {
+                // Older records may have replaced this recovery stop with
+                // Limited. A new session renews time, never patch evidence.
+                if let Some(c) = &changed {
                     say(&format!("resume {c} changed since the record was stored; inspect before trying again"));
+                }
+                if rt.work.records.last().is_some_and(|r| r.tool == Tool::Patch && r.status == Status::Incomplete) {
+                    rt.work.invalidate(PATCH_RECOVERY.into());
+                } else if let Some(c) = changed {
                     rt.work.invalidate(format!("{c} changed since the record was stored"));
                 } else if rt.work.status == WorkStatus::Limited {
                     match rt.work.admission(false) {
@@ -1681,10 +2347,46 @@ fn runtime(project: &[u8]) -> u32 {
     }
     // `new` replaces the record only when the user's next non-empty line is `new` again (#499).
     let mut new_asked = false;
-    while let Some(l) = rt.input.next(&rt.work, rt.session_end) {
+    while let Some(l) = rt.input.next(&rt.work, &mut rt.model) {
+        if let Some(change) = rt.input.change.take() {
+            new_asked = false;
+            if let Ok(c) = &cfg && c.host != bridge::NAME {
+                rt.model = Err(String::from("native credential locked"));
+                if matches!(change, Change::Expired) {
+                    say("native refused: session expired");
+                } else if matches!(change, Change::Refused) {
+                    say("native refused: check provider, DNS, HTTPS and clock");
+                } else if let Change::Activate(slot, key) = change {
+                    if c.slot() == Some(slot) && !rt.input.expired() {
+                        rt.model = tls_config(false).map(|tls| (c.clone(), key, tls));
+                    } else {
+                        drop(key);
+                    }
+                    if rt.input.release_expired(&mut rt.model) {
+                        say("native refused: session expired");
+                        continue;
+                    }
+                    say(if rt.model.is_ok() { "native session ready" } else { "native refused: check provider, DNS, HTTPS and clock" });
+                } else {
+                    say(match c.slot() {
+                        Some(Slot::Anthropic) => "native locked Anthropic",
+                        Some(Slot::OpenAi) => "native locked OpenAI",
+                        None => "native locked: unsupported endpoint",
+                    });
+                }
+            } else {
+                drop(change);
+                say("native unavailable: check Agent.CFG");
+            }
+            continue;
+        }
         let confirmed = new_asked;
         new_asked &= l.is_empty();
         match l.as_str() {
+            _ if rt.uncertain_store && !matches!(l.as_str(), "quit" | "stop") => {
+                rt.recovery();
+                rt.publish();
+            }
             "" => {}
             "quit" => break,
             "cancel" => say("nothing to cancel"),
@@ -1717,9 +2419,9 @@ fn runtime(project: &[u8]) -> u32 {
                     say(&format!("work new {project}"));
                     rt.progress();
                 } else {
-                    // The disk keeps the old record, so memory does too; a restart would bring it back.
                     rt.work = old;
-                    say("new refused: the new record was not stored; the old record stays");
+                    if rt.uncertain_store { rt.recovery(); }
+                    else { say("new refused: the new record was not stored; the old record stays"); }
                 }
                 rt.publish();
             }

@@ -31,6 +31,9 @@ mod font;
 #[path = "../../klib/src/look.rs"]
 mod look;
 #[allow(dead_code)]
+#[path = "../../klib/src/model.rs"]
+mod model;
+#[allow(dead_code)]
 #[path = "../../klib/src/term.rs"]
 mod term;
 #[path = "../sdk/tos.rs"]
@@ -45,6 +48,11 @@ use look::Look;
 use term::Term;
 use tos::*;
 use ui::{Canvas, Edit, Rect, TextField};
+use tls::credentials::{self, Slot};
+
+#[cfg(vault_fixture)]
+#[path = "../fixtures/ad15/vault.rs"]
+mod fixture;
 
 const W: usize = 560;
 const H: usize = 360;
@@ -65,6 +73,22 @@ fn clean(b: &[u8]) -> Vec<u8> {
 fn product() -> bool {
     // Only process_spawn of the fixed image gets this argument without a cwd.
     cfg!(session_panel) && cwd().is_none() && args().next() == Some(b"session".as_slice())
+}
+
+// A successful WS_MODAL alone also works on old kernels. Only the fixed
+// loader supplies this exact area. Run.TXT splits spaces, an app_spawn
+// path cannot contain ':', and app_launch must append at least a cwd NUL.
+// Production Save stays disabled pending independent display verification.
+#[cfg(capture_fixture)]
+fn credential_window(parent: u64) -> Result<u64, i64> {
+    let b = block();
+    let marker = b"capture: modal-v1";
+    let len = (b"session".len() + marker.len() + 2) as u32;
+    if !product() || b.argc != 2 || b.args_len != len || b.size != 56 + len
+        || args().nth(1) != Some(marker.as_slice()) {
+        return Err(E_RIGHTS);
+    }
+    window_child(parent, WS_MODAL, [12, 12, 416, 96])
 }
 
 fn report(parts: &[&[u8]]) {
@@ -117,13 +141,174 @@ impl Lines {
 }
 
 struct Agent {
+    // Owned by this launch, never inherited by a replacement Agent.
+    installing: Option<u64>,
     proc: u64,
     to: u64,
     from: Option<u64>,
     lines: Lines,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Stage {
+    Locking, Choose, Session, Save, Record, Unlock, Forget, Activating(bool), Result(&'static [u8]),
+}
+
+// No TextField, clipboard, history, formatting of secrets or command strings.
+// The only outgoing secret is one bounded channel message to our own child.
+struct Vault {
+    stage: Stage,
+    slot: Slot,
+    packet: [u8; model::KEY_MAX + 2],
+    len: usize,
+    code: [u8; 32],
+}
+
+impl Drop for Vault {
+    fn drop(&mut self) {
+        model::wipe(&mut self.packet);
+        model::wipe(&mut self.code);
+    }
+}
+
+impl Vault {
+    fn blur(&mut self) {
+        if matches!(self.stage, Stage::Session | Stage::Save | Stage::Record | Stage::Unlock | Stage::Forget) {
+            self.finish(b"Entry cancelled on focus loss.");
+        }
+    }
+
+    fn commit(&mut self, to: u64, data: &[u8]) {
+        // E_IO includes a durable journal header followed by a failed home
+        // write. Only replay can settle that case. Never retry automatically.
+        match files_write(&[(self.file(), data)]) {
+            1 if data.is_empty() => self.finish(b"Saved slot forgotten."),
+            1 => self.activate(to),
+            E_IO if data.is_empty() => self.finish(b"Forget uncertain. Keep codes. Reboot and verify the slot."),
+            E_IO => self.finish(b"Save uncertain. Keep both codes. Reboot and verify the slot."),
+            _ if data.is_empty() => self.finish(b"Forget refused. Keep your code."),
+            _ => self.finish(b"Save refused. Keep your previous code."),
+        }
+    }
+
+    fn finish(&mut self, message: &'static [u8]) {
+        model::wipe(&mut self.packet);
+        model::wipe(&mut self.code);
+        self.len = 0;
+        self.stage = Stage::Result(message);
+    }
+
+    fn file(&self) -> &'static [u8] {
+        match self.slot {
+            Slot::Anthropic => b"Anthropic.EVEKEY",
+            Slot::OpenAi => b"OpenAI.EVEKEY",
+        }
+    }
+
+    fn activate(&mut self, to: u64) {
+        self.packet[0] = 0xff;
+        self.packet[1] = self.slot as u8;
+        let sent = send(to, &self.packet[..2 + self.len]) == 0;
+        let saved = self.stage == Stage::Record;
+        self.finish(if saved { b"Saved. Session unavailable." } else { b"Session unavailable." });
+        if sent { self.stage = Stage::Activating(saved); }
+    }
+
+    fn key(&mut self, to: u64, k: u32) {
+        use Stage::*;
+        match (self.stage, k) {
+            (Choose, 10) => self.stage = Session,
+            // Storage fixtures use an externally known dummy code.
+            (Choose, 116) if cfg!(vault_fixture) => self.stage = Save,
+            (Choose, 115) => self.finish(b"Save unavailable. Eve cannot protect the code from capture."),
+            (Choose, 117) => self.stage = Unlock,
+            (Choose, 102) => self.stage = Forget,
+            (Forget, 121) => self.commit(to, &[]),
+            (Record, 121) => {
+                let mut buf = [0; credentials::MAX];
+                if let Some(n) = credentials::seal(self.slot, &self.code, &self.packet[2..2+self.len], &mut buf) {
+                    self.commit(to, &buf[..n]);
+                } else {
+                    self.finish(b"Encryption failed. Nothing saved.");
+                }
+                model::wipe(&mut buf);
+            }
+            (Session | Save | Unlock, 8) if self.len > 0 => {
+                self.len -= 1;
+                model::wipe(&mut self.packet[2+self.len..3+self.len]);
+            }
+            (Session | Save | Unlock, 32..=126) => {
+                if self.len == if self.stage == Unlock { 64 } else { model::KEY_MAX } {
+                    return self.finish(b"Entry too long. Locked.");
+                }
+                self.packet[2+self.len] = k as u8;
+                self.len += 1;
+            }
+            (Unlock, 10) => {
+                let mut record = read_file(self.file(), credentials::MAX).unwrap_or_default();
+                if credentials::decode(&self.packet[2..2+self.len], &mut self.code)
+                    && let Some(key) = credentials::open(self.slot, &self.code, &mut record)
+                    && model::Credential::new(key).is_ok() {
+                    self.len = key.len();
+                    self.packet[2..2+self.len].copy_from_slice(key);
+                    self.activate(to);
+                } else {
+                    self.finish(b"Cannot unlock. Check code and saved slot.");
+                }
+                model::wipe(&mut record);
+            }
+            (Session | Save, 10) => {
+                let key = &self.packet[2..2+self.len];
+                if key.contains(&b' ') || model::Credential::new(key).is_err() {
+                    self.finish(b"Invalid API key. Locked.");
+                } else if self.stage == Session {
+                    self.activate(to);
+                } else if tls::random(&mut self.code).is_ok() {
+                    #[cfg(vault_fixture)]
+                    fixture::code(&mut self.code, self.len > 29);
+                    self.stage = Record;
+                } else {
+                    self.finish(b"No secure entropy. Nothing saved.");
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn draw(&self, c: &mut Canvas<'_>) {
+        use Stage::*;
+        let title: &[u8] = match self.stage {
+            Locking | Result(_) => b"Native API credentials",
+            _ if self.slot == Slot::OpenAi => b"OpenAI  /  api.openai.com  /  account 1",
+            _ => b"Anthropic  /  api.anthropic.com  /  account 1",
+        };
+        c.text(8, 8, title, 64, ui::pal().focus);
+        let prompt: &[u8] = match self.stage {
+            Locking => b"Waiting for Agent to lock...",
+            Activating(_) => b"Waiting for Agent...",
+            Choose if cfg!(vault_fixture) => b"Locked. Enter session only   t Fixture save   u Unlock",
+            Choose => b"Locked. Enter session only   u Unlock   Save unavailable",
+            Session => b"Session API key. Enter to use until locked or closed.",
+            Save => b"New API key. Enter to generate an external unlock code.",
+            Unlock => b"Enter the 64 lowercase hex digits of your unlock code.",
+            Record => b"Fixture only. Code withheld from the desktop.",
+            Forget => b"y Forget saved slot? Old disk copies may still exist.",
+            Result(msg) => msg,
+        };
+        c.text(8, 36, prompt, 64, ui::pal().fg);
+        if self.stage == Record {
+            c.text(8, 108, b"y I have the code. Replace the saved slot.", 64, ui::pal().focus);
+        } else if self.stage == Choose {
+            c.text(8, 62, b"f Forget saved key   Esc Stay signed out", 64, ui::pal().fg);
+        } else {
+            c.text(8, 62, &[b'*'; 48][..self.len.min(48)], 48, ui::pal().fg);
+        }
+        c.text(8, 136, b"Esc Close credentials", 64, ui::pal().dim);
+    }
+}
+
 struct App {
+    vault: Option<Vault>,
     h: u64,
     term: Term,
     history: Term,
@@ -144,6 +329,11 @@ struct App {
     armed: bool,
     /// The user confirmed; the supervisor's answer is awaited.
     asked: bool,
+    // Sequence numbers never repeat on this panel's Session channel. Detached
+    // receipts go to the panel notice, never another workspace's transcript.
+    detached: Vec<(u64, Vec<u8>)>,
+    settlements: Vec<Vec<u8>>,
+    notice_drawn: bool,
     launch_tool: Option<(u64, Vec<u8>)>,
     launch: Option<Vec<u8>>,
     install_tool: Option<u64>,
@@ -278,7 +468,7 @@ impl App {
         self.reset_view();
         self.set(0, b"opening workspace");
         control(b"open", project);
-        self.agent = Some(Agent { proc: h[0], to: h[1], from: Some(h[2]), lines: Lines::default() });
+        self.agent = Some(Agent { installing: None, proc: h[0], to: h[1], from: Some(h[2]), lines: Lines::default() });
         self.note(&[b"start ", project].concat());
     }
 
@@ -296,6 +486,9 @@ impl App {
         }
         if product() && line.trim_ascii().starts_with(b"launch ") {
             return self.note(b"Launch replies come only from the session");
+        }
+        if product() && matches!(line.trim_ascii(), b"quit" | b"cancel") {
+            control(b"cancel", &self.project);
         }
         if line.trim_ascii().starts_with(b"install ") {
             return self.note(b"refused: an install is answered only by its confirmation");
@@ -343,6 +536,13 @@ impl App {
             self.asked = true;
             self.note(&[b"confirmed ", &p[..]].concat());
             if product() {
+                let Some(a) = &mut self.agent else { return };
+                if send(a.to, &[0xfe]) != 0 {
+                    self.asked = false;
+                    control(b"cancel", &p);
+                    return self.note(b"Install not submitted. Agent unavailable.");
+                }
+                a.installing = Some(self.sequence);
                 control(b"install", &[&p[..], format!(" {}", self.sequence).as_bytes()].concat());
             } else {
                 report(&[b"install? ", &p]);
@@ -356,6 +556,37 @@ impl App {
 
     fn key(&mut self, code: u32, mods: u32) {
         let ctrl = mods & (MOD_CTRL | MOD_ALT) == MOD_CTRL;
+        if ctrl && code | 32 == 0x71 {
+            self.vault = None;
+        } else if let Some(v) = &mut self.vault {
+            #[cfg(vault_fixture)]
+            if ctrl && matches!(code | 32, 0x6a | 0x6c) && let Some(a) = &self.agent {
+                return fixture::type_sample(v, a.to, code | 32 == 0x6c);
+            }
+            if code == 27 && !matches!(v.stage, Stage::Locking | Stage::Activating(_)) {
+                self.vault = None;
+            } else if self.active && mods & !MOD_SHIFT == 0 && let Some(a) = &self.agent {
+                if matches!(v.stage, Stage::Record | Stage::Forget) && !self.armed { return; }
+                v.key(a.to, code);
+                #[cfg(vault_fixture)]
+                if let Stage::Result(msg) = v.stage { report(&[b"panel vault ", msg]); }
+                if matches!(v.stage, Stage::Record | Stage::Forget) { self.armed = false; }
+            }
+            return;
+        } else if ctrl && code | 32 == 0x6b && !self.quitting && let Some(a) = &self.agent {
+            control(b"cancel", &self.project);
+            let ok = send(a.to, &[0xff]) == 0;
+            self.vault = Some(Vault {
+                stage: if ok { Stage::Locking } else { Stage::Result(b"Agent unavailable.") },
+                slot: Slot::Anthropic, packet: [0; model::KEY_MAX + 2], len: 0, code: [0; 32],
+            });
+            self.confirm = false;
+            self.asked = false;
+            self.launch = None;
+            self.install_tool = None;
+            self.launch_tool = None;
+            return;
+        }
         match (code | 0x20, ctrl) {
             #[cfg(session_trace)]
             (0x69, true) => {
@@ -398,6 +629,11 @@ impl App {
             }
             return;
         }
+        if code == 27 && mods == 0 && self.notice_drawn {
+            self.settlements.remove(0);
+            self.notice_drawn = false;
+            return;
+        }
         match code {
             K_UP | K_DOWN => self.visible().scroll(1, code == K_UP),
             _ => {
@@ -416,7 +652,13 @@ impl App {
         while let Ok(Some(ev)) = window_event(self.h) {
             match ev[0] {
                 EV_POINTER => self.buttons = ev[3],
-                EV_FOCUS => self.active = ev[1] == 1,
+                EV_FOCUS => {
+                    self.active = ev[1] == 1;
+                    if !self.active && let Some(v) = &mut self.vault {
+                        v.blur();
+                        repaint = true;
+                    }
+                }
                 EV_RESIZE => self.resize(ev[1] as usize, ev[2] as usize),
                 EV_CLOSE => self.key(u32::from(b'q'), MOD_CTRL), // as Ctrl+Q
                 EV_SETTINGS => {
@@ -433,6 +675,41 @@ impl App {
 
     /// One line of the agent's standard output.
     fn line(&mut self, raw: &[u8]) {
+        // Drain old output so a blocked writer can observe revocation. Nothing
+        // from that turn may enter the view, logs or confirmation state.
+        if self.vault.as_ref().is_some_and(|v| v.stage == Stage::Locking) {
+            if !(raw.starts_with(b"agent native locked") || raw.starts_with(b"agent native unavailable")) { return; }
+            self.actions.clear();
+            self.plan_next = false;
+            self.building = false;
+            for i in 1..=4 { self.set(i, b""); }
+            self.set(0, if raw.starts_with(b"agent native locked") { b"Native locked" } else { b"Native unavailable" });
+        }
+        if raw == b"agent native expired" {
+            self.set(0, b"Session expired. Reopen the project.");
+            if let Some(v) = &mut self.vault {
+                match v.stage {
+                    Stage::Result(b"Session ready.") =>
+                        v.finish(b"Session expired. Reopen the project."),
+                    Stage::Result(b"Saved encrypted. Session ready.") =>
+                        v.finish(b"Saved encrypted. Session expired."),
+                    Stage::Result(_) | Stage::Activating(_) => {}
+                    _ => v.finish(b"Session expired. Reopen the project."),
+                }
+            }
+        }
+        if let Some(v) = &mut self.vault && raw.starts_with(b"agent native ") && raw != b"agent native expired" {
+            match (v.stage, raw) {
+                (Stage::Locking, b"agent native locked Anthropic") => { v.slot = Slot::Anthropic; v.stage = Stage::Choose; }
+                (Stage::Locking, b"agent native locked OpenAI") => { v.slot = Slot::OpenAi; v.stage = Stage::Choose; }
+                (Stage::Locking, _) => v.finish(b"Check native provider, DNS and port 443 in Agent.CFG."),
+                (Stage::Activating(true), b"agent native session ready") => v.finish(b"Saved encrypted. Session ready."),
+                (Stage::Activating(false), b"agent native session ready") => v.finish(b"Session ready."),
+                (Stage::Activating(true), _) => v.finish(b"Saved encrypted. Session refused."),
+                (Stage::Activating(false), _) => v.finish(b"Session refused. Check provider and clock."),
+                _ => {}
+            }
+        }
         report(&[b"panel agent ", &clean(raw)]);
         let Some(l) = raw.strip_prefix(b"agent ") else {
             return self.term.push(&[raw, b"\n"].concat(), true);
@@ -501,12 +778,20 @@ impl App {
         } else if let Some(request) = field(b"install? ") {
             let mut parts = request.split(|&c| c == b' ');
             let Some(p) = parts.next() else { return };
-            if p == &self.project[..] && !self.asked && !self.confirm && !self.quitting
+            if self.vault.is_none() && self.agent.as_ref().is_some_and(|a| a.installing.is_none()) && p == &self.project[..]
+                && !self.asked && !self.confirm && !self.quitting
                 && (product() || request == p) {
                 if product() {
                     let (Some(id), Some(until)) = (parts.next().and_then(number), parts.next().and_then(number)) else { return };
                     if parts.next().is_some() || self.install_tool.take() != Some(id) { return; }
-                    self.sequence = self.sequence.saturating_add(1);
+                    // Reserve space for every in-flight outcome, even if the
+                    // originating Agent closes before Session replies.
+                    if self.settlements.len() + self.detached.len() >= 8 {
+                        self.send(b"install refused");
+                        return self.note(b"Acknowledge previous installs with Esc before retrying.");
+                    }
+                    let Some(seq) = self.sequence.checked_add(1) else { return };
+                    self.sequence = seq;
                     control(b"arm", &[p, format!(" {} {until}", self.sequence).as_bytes()].concat());
                 }
                 self.confirm = true;
@@ -516,7 +801,7 @@ impl App {
             }
         } else if product() && let Some(q) = field(b"launch? ") {
             let mut fields = q.split(|&c| c == b' ');
-            if !self.quitting && !self.confirm && !self.asked
+            if self.vault.is_none() && !self.quitting && !self.confirm && !self.asked
                 && let Some((id, app)) = self.launch_tool.take()
                 && fields.next() == Some(self.project.as_slice())
                 && fields.next() == Some(app.as_slice())
@@ -563,6 +848,39 @@ impl App {
         hs
     }
 
+    fn detach(&mut self) {
+        if let Some(id) = self.agent.take().and_then(|a| a.installing) {
+            self.detached.push((id, self.project.clone()));
+        }
+    }
+
+    fn install_reply(&mut self, reply: &[u8]) -> bool {
+        let Some(space) = reply.iter().position(|&b| b == b' ') else { return false };
+        let Some(id) = number(&reply[..space]) else { return false };
+        let status = &reply[space + 1..];
+        let notice = |project: &[u8]| {
+            let outcome: &[u8] = match status {
+                b"0" => b" install committed",
+                b"recovery" => b" reboot and verify install",
+                _ => b" install refused",
+            };
+            [project, outcome, b"  Esc"].concat()
+        };
+        if let Some(i) = self.detached.iter().position(|(seq, _)| *seq == id) {
+            self.settlements.push(notice(&self.detached.remove(i).1));
+            return true;
+        }
+        let Some(a) = &mut self.agent else { return false };
+        if a.installing != Some(id) { return false; }
+        a.installing = None;
+        self.asked = false;
+        // Enqueue does not acknowledge receipt. Keep only a fixed outcome
+        // and the original project outside all Agent transcripts.
+        self.settlements.push(notice(&self.project));
+        send(a.to, &[b"install ", status, b"\n"].concat());
+        true
+    }
+
     /// Reads what the agent and the supervisor wrote, without blocking; whether anything did.
     fn pump(&mut self) -> bool {
         let mut changed = false;
@@ -579,10 +897,7 @@ impl App {
             self.input.push(&buf[..n as usize], |l| got.push(l.to_vec()));
             for l in got {
                 if product() && let Some(reply) = l.strip_prefix(b"install ") {
-                    let prefix = format!("{} ", self.sequence);
-                    if let Some(status) = reply.strip_prefix(prefix.as_bytes()) && core::mem::take(&mut self.asked) {
-                        self.send(&[b"install ", status].concat());
-                    }
+                    changed |= self.install_reply(reply);
                 } else if l.starts_with(b"install ") && core::mem::take(&mut self.asked) {
                     self.send(&l);
                 } else if let Some(reply) = l.strip_prefix(b"launch ") {
@@ -627,7 +942,14 @@ impl App {
             let code = wait(a.proc);
             close(a.proc);
             close(a.to);
-            self.agent = None;
+            self.detach();
+            if let Some(v) = &mut self.vault {
+                match v.stage {
+                    Stage::Result(_) => {}
+                    Stage::Activating(true) => v.finish(b"Saved encrypted. Agent closed."),
+                    _ => v.finish(b"Agent closed."),
+                }
+            }
             self.install_tool = None;
             control(b"end", &self.project);
             let error = self.open_error.take();
@@ -657,6 +979,7 @@ impl App {
     }
 
     fn resize(&mut self, w: usize, h: usize) {
+        self.notice_drawn = false;
         self.size = (w, h);
         self.term.set_height(h as i64 - TOP - 32);
         self.history.set_height(h as i64 - TOP - 32);
@@ -664,10 +987,22 @@ impl App {
     }
 
     fn draw(&mut self) {
+        self.notice_drawn = false;
         let (w, h) = (self.size.0.min(W), self.size.1);
         let mut px = alloc::vec![ui::pal().bg; w * h];
         let Some(c) = Canvas::new(&mut px, w) else { return };
         let mut c = c.styled(&mut self.look, 1);
+        if let Some(v) = &self.vault {
+            v.draw(&mut c);
+            if let Some(notice) = self.settlements.first() {
+                c.text(8, 164, notice, w.saturating_sub(16) / 8, ui::pal().focus);
+            }
+            let r = window_draw(self.h, 0, 0, w as u32, &px);
+            px.fill(0);
+            core::hint::black_box(&px);
+            if r < 0 { exit(1); }
+            return;
+        }
         for (i, (label, v)) in LABELS.iter().zip(&self.view).enumerate() {
             let y = 4 + i as i64 * ui::ROW;
             let col = if i == 0 && self.confirm { ui::pal().focus } else { ui::pal().fg };
@@ -677,31 +1012,53 @@ impl App {
         if self.confirm {
             c.outline(Rect::new(2, 2, W as i64 - 4, ui::ROW + 2), 2, ui::pal().focus);
         }
-        let controls = [b"Ctrl+R raw  detail N [page] ", self.actions.as_slice()].concat();
-        let hint: &[u8] = if self.agent.is_none() {
+        let controls = [b"Ctrl+K keys/lock  Ctrl+R raw  ", self.actions.as_slice()].concat();
+        let hint: &[u8] = if let Some(notice) = self.settlements.first() {
+            notice
+        } else if self.agent.is_none() {
             b"NAME to open   new NAME   previous APP   restore APP   Ctrl+Q close"
         } else if self.raw {
             b"RAW   Ctrl+H history   Up/Down scroll   quit returns to projects"
         } else {
             &controls
         };
-        c.text(4, TOP - ui::ROW - 2, hint, (W - 8) / 8, ui::pal().focus);
+        // The bottom controls can cover the row even when the frame fits.
+        let width = c.width(hint);
+        let drawn = c.text(4, TOP - ui::ROW - 2, hint, w.saturating_sub(8) / 8, ui::pal().focus);
         if self.raw { self.term.draw(&mut c, false); } else { self.history.draw(&mut c, false); }
         self.field.draw(&mut c, self.active && !self.confirm);
         ui::button(&mut c, cancel_rect(h), b"Cancel", false, self.agent.is_some());
         let r = window_draw(self.h, 0, 0, w as u32, &px);
+        self.notice_drawn = r >= 0 && !self.settlements.is_empty()
+            && drawn == width && field_rect(h).parts().1 >= TOP;
         if r < 0 {
             report(&[format!("panel draw failed {r}").as_bytes()]);
+        } else if cfg!(confirmation_fixture) && self.confirm && !self.armed {
+            // The question logged by line() precedes this frame's submission.
+            report(&[b"panel confirmation drawn"]);
         }
     }
 }
 
 fn main() -> u32 {
+    #[cfg(capture_fixture)]
+    if cfg!(session_panel) { return fixture::capture(); }
+    #[cfg(vault_fixture)]
+    if !fixture::focus_checks() { return 3; }
+    #[cfg(vault_fixture)]
+    if args().nth(1) == Some(b"probe".as_slice()) {
+        return fixture::probe();
+    }
+    #[cfg(vault_fixture)]
+    if let Some(mode @ (b"unread" | b"consume")) = args().nth(1) {
+        return fixture::receiver(mode == b"consume");
+    }
     let Ok(h) = window_create(W as u64, H as u64) else {
         return 1;
     };
     ui::load_theme(settings_get);
     let mut app = App {
+        vault: None,
         h,
         term: Term::new(4, TOP, W as i64 - 8, H as i64 - TOP - 32),
         history: Term::new(4, TOP, W as i64 - 8, H as i64 - TOP - 32),
@@ -717,6 +1074,9 @@ fn main() -> u32 {
         confirm: false,
         armed: false,
         asked: false,
+        detached: Vec::new(),
+        settlements: Vec::new(),
+        notice_drawn: false,
         launch_tool: None,
         launch: None,
         install_tool: None,
@@ -733,6 +1093,8 @@ fn main() -> u32 {
         ),
     };
     app.set(0, b"no project: type its name and Enter");
+    #[cfg(vault_fixture)]
+    if !fixture::ordering(&mut app) { return 4; }
     if product() {
         app.note(b"new NAME creates a workspace. Type NAME to reopen it.");
         app.note(b"export APP writes APP.XFILE. previous APP rolls back app and source.");
@@ -746,6 +1108,7 @@ fn main() -> u32 {
                 Ok(Some(ev)) => {
                     match ev[0] {
                         EV_KEY => app.key(ev[1], ev[2]),
+                        EV_POINTER | EV_WHEEL if app.vault.is_some() => {}
                         EV_POINTER => {
                             let (x, y) = (i64::from(ev[1] as i32), i64::from(ev[2] as i32));
                             app.visible().pointer(x, y, ev[3]);
@@ -762,7 +1125,12 @@ fn main() -> u32 {
                             }
                         }
                         EV_WHEEL => app.visible().wheel(ev[3] as i32),
-                        EV_FOCUS => app.active = ev[1] == 1,
+                        EV_FOCUS => {
+                            app.active = ev[1] == 1;
+                            if !app.active && let Some(v) = &mut app.vault {
+                                v.blur();
+                            }
+                        }
                         EV_RESIZE => app.resize(ev[1] as usize, ev[2] as usize),
                         EV_CLOSE => app.key(u32::from(b'q'), MOD_CTRL), // as Ctrl+Q
                         EV_SETTINGS => {
@@ -781,7 +1149,7 @@ fn main() -> u32 {
             app.draw();
             dirty = false;
         }
-        if app.confirm && !app.armed {
+        if (app.confirm || app.vault.as_ref().is_some_and(|v| matches!(v.stage, Stage::Record | Stage::Forget))) && !app.armed {
             app.arm();
         }
         wait_any(&app.waits()); // until an event, a line or the agent's end (GUI11)

@@ -8,6 +8,10 @@ Implemented and run in QEMU: the `tls` crate over an abstract byte transport and
 
 ## Components (D17)
 
+D34 permits the guest panel to use the same resolved `chacha20poly1305 = 0.11.0` with default features disabled. The [slot helper](../tls/src/credentials.rs) uses XChaCha20-Poly1305 with a fresh 24-byte nonce per write and a separate random 32-byte external code as the key. Both draws use `tls::random`. Entropy failure aborts the operation. No password, verifier or automatic unlock is supported.
+
+The authenticated header contains the six ASCII bytes `EveAPI`, a zero, version 1, account 1, a colon, the provider byte, a two-byte little-endian length and the nonce. Exactly 1–512 ciphertext bytes and a 16-byte tag follow. Unknown versions, trailing bytes, mismatched slots and authentication failures yield no key. The panel replaces one file with AD7 call 40, avoiding a close on an empty buffer after a refused append. Forget uses the same journal transaction with zero bytes. Before commit the old record survives. After commit replay restores the replacement. Every unlock reopens and authenticates the record.
+
 The `tls` workspace crate (`tls/`) links three approved crates into guest applications; the kernel never links them.
 
 - `rustls` 0.23.48, `no_std` with `alloc` (default features off): the TLS 1.2 and 1.3 client and the webpki certificate verifier (`rustls-webpki` 0.103.17).

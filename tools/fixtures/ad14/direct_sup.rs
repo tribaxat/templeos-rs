@@ -29,6 +29,9 @@ enum Act {
     Send(&'static str),
     /// Sends the text after this many seconds of the clock.
     Later(u64, &'static str),
+    Lock,
+    Settle(&'static [u8]),
+    CloseAfterReceipt,
     /// Replaces the test build's `Hosts.TST`, as a DNS answer that changes.
     Hosts(String),
 }
@@ -77,10 +80,75 @@ fn drive(project: &str, steps: &[(&str, Act)]) {
         return;
     };
     let (mut next, mut held, mut m) = (0, Vec::new(), [0; CHUNK]);
+    let mut measured = None;
     loop {
         let n = recv(h[2], &mut m);
         if n < 0 {
             break;
+        }
+        if matches!(project, "SendFail" | "FrameFail") && held.len() == CHUNK
+            && m[..n as usize].starts_with(b"\n") {
+            debug(b"sup partial result framed");
+        }
+        // Count complete IPC messages before debug truncates long lines.
+        match &m[..n as usize] {
+            msg if project == "CloseOutput" && msg == b"agent fixture pause control\n"
+                || project == "CloseAfter" && msg == b"agent result 1 success\n" => {
+                if project == "CloseAfter" { debug(b"sup read successful receipt before close"); }
+                close(h[2]);
+                send(h[1], b"\n");
+                // Keep stdin open. A lost output channel alone must end Agent.
+                if wait_timeout(&[h[0]], 5000) == 0 {
+                    debug(b"sup output closure ended Agent");
+                } else { cancel(h[0]); }
+                break;
+            }
+            b"agent fixture pause control\n" if project == "LateRefuse" => {
+                send(h[1], b"\n");
+                pause(1);
+                send(h[1], b"\xff\x02fixture-replacement");
+                pause(2);
+            }
+            b"agent fixture pause receiver\n" => {
+                measured = Some(0usize);
+                if project == "CutExpiry" {
+                    // Hold a replacement while the original result is stalled.
+                    send(h[1], b"\xff\x02fixture-replacement");
+                }
+                pause(2);
+                if matches!(project, "CutCancel" | "CutExpiry") {
+                    // Never drain stdout. Observe the stop on disk while
+                    // the child is still alive, then interrupt and reopen.
+                    let expected = if project == "CutCancel" {
+                        send(h[1], b"cancel\n");
+                        "cancelled"
+                    } else { "limited" };
+                    let path = format!("{project}.WRK");
+                    let until = clock_time().unwrap_or(0).saturating_add(5);
+                    while clock_time().is_some_and(|t| t < until) {
+                        if let Ok(data) = read_file(path.as_bytes(), 1 << 20)
+                            && data.split(|&b| b == b'\n').nth(2) == Some(format!("status {expected}").as_bytes())
+                            && wait_poll(&[h[0]]) == 1 {
+                            debug(format!("sup stalled durable {expected}").as_bytes());
+                            break;
+                        }
+                        yield_now();
+                    }
+                    cancel(h[0]);
+                    break;
+                }
+                if project == "StopOutput" {
+                    send(h[1], b"cancel\n");
+                    pause(1);
+                }
+            }
+            b"agent fixture filler\n" | b"\n" => {}
+            msg if msg.strip_prefix(b"\n").unwrap_or(msg).starts_with(b"agent fixture result queue full\n") => {
+                if let Some(bytes) = measured.take() {
+                    debug(format!("sup stalled output bytes {bytes}").as_bytes());
+                }
+            }
+            _ => if let Some(bytes) = &mut measured { *bytes += n as usize; },
         }
         held.extend_from_slice(&m[..n as usize]);
         while let Some(i) = held.iter().position(|&b| b == b'\n') {
@@ -90,6 +158,21 @@ fn drive(project: &str, steps: &[(&str, Act)]) {
             if l.strip_prefix(b"agent ").is_some_and(|r| r.starts_with(on.as_bytes())) {
                 next += 1;
                 match act {
+                    Act::CloseAfterReceipt => {
+                        send(h[1], &[0xfe]);
+                        send(h[1], b"install 0\n");
+                        close(h[1]);
+                    }
+                    Act::Settle(receipt) => {
+                        send(h[1], &[0xfe]);
+                        send(h[1], &[0xff]);
+                        pause(1);
+                        send(h[1], receipt);
+                    }
+                    Act::Lock => {
+                        pause(3);
+                        send(h[1], &[0xff]);
+                    }
                     Act::Send(t) => _ = send(h[1], format!("{t}\n").as_bytes()),
                     Act::Later(s, t) => {
                         pause(*s);
@@ -139,6 +222,12 @@ fn main() -> u32 {
     match rest {
         [b"fixture", good, good2, rogue, silent, deaf] => {
             let [good, good2, rogue, silent, deaf] = [good, good2, rogue, silent, deaf].map(|p| txt(p));
+            hosts(&format!("tls.test 10.0.2.2:{good}"));
+            if !put(b"Agent.CFG", format!("model dns 443 tls.test {}\n", "m".repeat(CHUNK)).as_bytes()) {
+                return 13;
+            }
+            task("CloseAfter", "Long model.");
+            drive("CloseAfter", &[("work ", Act::Send("quit"))]);
             cfg("tls.test", "");
             hosts(&format!("tls.test 10.0.2.2:{good}"));
             session(
@@ -197,6 +286,76 @@ fn main() -> u32 {
                 ("work cancelled", Act::Send("retry")),
                 ("work ", Act::Send("quit")),
             ]);
+            // A complete tool call buffered before the final HTTP chunk is still
+            // provisional. Revocation must prevent dispatch and a fresh retry.
+            session("Revoke", &[
+                ("work waiting no task yet", Act::Send("Revoke")),
+                ("exchange 1 inference", Act::Lock),
+                ("native locked", Act::Send("retry")),
+                ("work incomplete model unavailable", Act::Send("quit")),
+            ]);
+            for name in ["OutputLock", "OutputExpiry", "StoreLock", "StreamExpiry", "FeedLock", "Receipt", "Unknown",
+                         "EditLock", "ResultLock", "ResultExpiry", "ReceiptCancel", "SingleIo", "BatchIo",
+                         "ConflictLock", "FailedLock", "ConflictCancel", "FailedCancel", "AfterResult",
+                         "RefuseResult", "UncertainStore", "KeepOutput", "NextCancel", "BeforeOutput", "MidOutput",
+                         "OpenOutput", "StopOutput", "CutExpiry", "CutCancel", "StopRefuse", "StopIo", "LastSlot",
+                         "PatchFence", "PatchWait", "CancelRefuse", "CancelIo", "SendFail", "FrameFail",
+                         "LateRefuse", "CloseOutput", "CloseAfter", "EncodeExpiry"] {
+                let output = matches!(name, "BeforeOutput" | "MidOutput" | "OpenOutput" | "StopOutput"
+                    | "CutExpiry" | "CutCancel" | "StopRefuse" | "StopIo" | "SendFail" | "FrameFail");
+                let queued = matches!(name, "ReceiptCancel" | "ConflictCancel" | "FailedCancel" | "NextCancel"
+                    | "LastSlot" | "CancelRefuse" | "CancelIo" | "EncodeExpiry");
+                let patch_recovery = matches!(name, "PatchFence" | "PatchWait");
+                if matches!(name, "ResultLock" | "ResultExpiry" | "KeepOutput") || output {
+                    let prefix = if output { "p".repeat(CHUNK) } else { String::new() };
+                    if project_create(name.as_bytes()) != 0 ||
+                        !put(format!("{name}/proof.txt").as_bytes(), format!("{prefix}private-result-marker").as_bytes()) { return 8; }
+                    drive(name, &[("work waiting no task yet", Act::Send(name)), ("work ", Act::Send("quit"))]);
+                } else if queued {
+                    session(name, &[("work waiting no task yet", Act::Send(name)),
+                                    ("fixture awaiting cancellation", Act::Send("cancel")),
+                                    ("work ", Act::Send("quit"))]);
+                } else {
+                    task(name, name);
+                }
+                let Ok(work) = read_file(format!("{name}.WRK").as_bytes(), 1 << 20) else { return 6 };
+                if matches!(name, "CancelIo" | "ReceiptCancel" | "EncodeExpiry") {
+                    let has_diff = work.windows(b"--- proof.txt\n+++ proof.txt".len())
+                        .any(|w| w == b"--- proof.txt\n+++ proof.txt");
+                    if has_diff != (name == "ReceiptCancel") { return 12; }
+                    debug(format!("sup {name} stored diff {has_diff}").as_bytes());
+                }
+                let present = read_file(format!("{name}/proof.txt").as_bytes(), CHUNK + 128).is_ok();
+                if present != (output || patch_recovery || matches!(name, "Receipt" | "Unknown" | "ResultLock" | "ResultExpiry" | "ReceiptCancel" | "SingleIo" | "BatchIo" | "RefuseResult" | "UncertainStore" | "KeepOutput" | "CancelRefuse" | "CancelIo" | "EncodeExpiry"))
+                    || work.windows(b"private-result-marker".len()).any(|w| w == b"private-result-marker") != (output || name == "KeepOutput")
+                    || work.windows(10).any(|w| w == b"stale-done") { return 7; }
+                if name == "EditLock" {
+                    if read_file(b"EditLock/concurrent.txt", 128).as_deref() != Ok(b"outside edit") { return 9; }
+                    drive(name, &[("work ", Act::Send("quit"))]);
+                }
+                if name == "BatchIo" && read_file(b"BatchIo/also.txt", 128).is_err() { return 10; }
+                if patch_recovery || name == "CancelRefuse" {
+                    if patch_recovery && !work.windows(b"status incomplete\n".len()).any(|b| b == b"status incomplete\n") { return 11; }
+                    drive(name, &[("work ", Act::Send("resume")), ("work ", Act::Send("retry")),
+                                  ("work ", Act::Send("quit"))]);
+                } else if name == "LastSlot" {
+                    drive(name, &[("work ", Act::Send("resume")), ("work ", Act::Send("quit"))]);
+                } else if output || queued || matches!(name, "RefuseResult" | "UncertainStore" | "AfterResult" | "ResultExpiry" | "KeepOutput" | "LateRefuse" | "CloseOutput" | "CloseAfter") {
+                    drive(name, &[("work ", Act::Send("quit"))]);
+                }
+                debug(format!("sup effects checked {name}").as_bytes());
+            }
+            session("ClosedInstall", &[
+                ("work waiting no task yet", Act::Send("ClosedInstall")),
+                ("install? ", Act::CloseAfterReceipt),
+            ]);
+            for (name, receipt) in [("Installed", b"install 0\n".as_slice()), ("Recovery", b"install recovery\n")] {
+                session(name, &[
+                    ("work waiting no task yet", Act::Send(name)),
+                    ("install? ", Act::Settle(receipt)),
+                    ("native locked", Act::Send("quit")),
+                ]);
+            }
             put(b"Agent.CFG", b"model dns 443 tls.test openai-fixture text-only\ntokens 256\n");
             task("Live", "Answer in one short sentence: what is TempleOS?");
             put(b"Agent.CFG", b"model dns 443 tls.test openai-fixture\ntokens 256\n");

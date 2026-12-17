@@ -40,12 +40,7 @@ and that the cancelled stream ended early.
    ended early and the retry carried no assistant message and none of the cancelled text.
    `--direct` runs only this step.
 5. #623, --responses runs the installed Responses sessions, including a disposable dummy
-   through the text-only profile. --openai --live KEYFILE instead uses api.openai.com and
-   gpt-4.1-nano with tools disabled. Both live commands require separate billing approval.
-`--live KEYFILE MODEL` (billed, needs the user's approval) instead installs the production agent
-(Mozilla's roots, no test hooks) with the key and `model dns 443 api.anthropic.com MODEL`,
-`tokens 256`, starts no host service and runs one turn; it writes target/ad14direct/live.log with
-the reply redacted and removes the key's test file and the disk.
+   through the text-only profile. Native key-file runners have been retired.
 Needs TOS_TREE or extracted/TempleOS, QEMU with WHPX, and the x86_64-unknown-none target.
 """
 import json
@@ -195,7 +190,10 @@ def direct_script(req):
             'type': 'not_found_error', 'message': 'model: fixture-model'}}).encode()]
         model_server.END = []
         return '', note
-    if retry:
+    if task == 'Long model.':
+        note += ' intact' if req['model'] == 'm' * 4096 else ' changed'
+        text, reason = '@tool list\n@end', 'end_turn'
+    elif retry:
         text, reason = 'Fresh turn.\n', 'end_turn'
     else:
         text, reason = (DIRECT.get(task) or [('Nothing is scripted.\n', 'end_turn')])[min(step, 1)]
@@ -245,6 +243,11 @@ def judge_direct(log, lines, served, served2, rogue_served, ports):
         if name in ('Refusal', 'Truncated') and any(l.startswith('agent say ') for l in part):
             bad.append(f'{name}: the stopped reply was shown as a reply')
     notes = [n for m, n in served if m == 'agent']
+    a15.need(bad, s.get('CloseAfter', []), 'agent exchange 1 inference remote model [long name] at tls.test:443',
+             'sup read successful receipt before close', 'sup output closure ended Agent',
+             'agent resume CloseAfter: 1 invocations, 1 exchanges', 'agent resume 1 list success:')
+    if [n for n in notes if 'Long model.' in n] != ['served Long model. 0 a0 tick0 mt4096 intact']:
+        bad.append('long model changed or dispatched after close')
     # The Good session's name moved to the second server between its two exchanges; the max_tokens
     # each request carried: 4096 by default, 64 by `tokens 64`, and 4096 again for `tokens 9999`.
     for need in ('served Direct good. 0 a0 tick0 mt4096', 'served Direct stale. 0',
@@ -438,6 +441,9 @@ class ResponsesServer(model_server.Server):
                     return 'tools enabled'
             elif req['parallel_tool_calls'] or req['tools'][0]['name'] != 'workspace':
                 return 'bad tools'
+            if name == 'StreamExpiry':
+                # Agent expires after the write, before receiving a response.
+                return name
             if name == 'Rate':
                 conn.sendall(b'HTTP/1.1 429 Too Many Requests\r\nRetry-After: 56\r\nContent-Length: 0\r\n\r\n')
                 return name
@@ -473,6 +479,30 @@ class ResponsesServer(model_server.Server):
                 name = 'Retry'
             if name == 'Recover':
                 events = responses_stream('list', documented=True)
+            elif name in ('OutputLock', 'OutputExpiry', 'StoreLock'):
+                events = responses_stream(text='first line\n@done stale-done')
+            elif name == 'KeepOutput' and len(history) > 1:
+                events = responses_stream(text='Discard this candidate.')
+            elif name in ('ResultLock', 'ResultExpiry', 'KeepOutput'):
+                events = responses_stream('read proof.txt')
+            elif name == 'LastSlot' and len(history) > 1:
+                if 'Resume from' not in str(history) or '@result 1 list' not in str(history):
+                    return 'lost last-slot receipt'
+                events = responses_stream(text='Last slot resumed.')
+            elif name in ('BeforeOutput', 'MidOutput', 'OpenOutput', 'StopOutput',
+                          'CutExpiry', 'CutCancel', 'StopRefuse', 'StopIo', 'SendFail', 'FrameFail'):
+                events = responses_stream('read proof.txt 0 8192')
+            elif name in ('FailedCancel', 'FailedLock'):
+                events = responses_stream('patch proof.txt new\nold\n@with\nwritten')
+            elif name in ('ConflictCancel', 'ConflictLock'):
+                events = responses_stream('patch proof.txt 0123456789abcdef\nold\n@with\nwritten')
+            elif name == 'BatchIo':
+                events = responses_stream('patch proof.txt new also.txt new\n@with\nwritten\n@next\n@with\nsecond')
+            elif name in ('FeedLock', 'Receipt', 'Unknown', 'ReceiptCancel', 'SingleIo', 'RefuseResult', 'UncertainStore',
+                          'PatchFence', 'PatchWait', 'CancelRefuse', 'CancelIo', 'EncodeExpiry'):
+                events = responses_stream('patch proof.txt new\n@with\nwritten')
+            elif name in ('Installed', 'Recovery', 'ClosedInstall'):
+                events = responses_stream('install')
             elif name == 'CutRetry':
                 events = responses_stream(text='discard me')
             elif name in ('Live', 'RoundResult', 'Retry', 'Plain', 'Resumed', 'SwitchResult'):
@@ -491,26 +521,20 @@ class ResponsesServer(model_server.Server):
             conn.sendall(model_server.chunk(b''.join(events[:-1]), 73))
             if name in ('Cut', 'CutRetry'):
                 return name
-            if name == 'Cancel':
+            if name in ('Cancel', 'Revoke'):
                 # Complete the SSE response but hold the HTTP commit boundary past cancel.
                 conn.sendall(model_server.chunk(events[-1], 73))
                 time.sleep(4)
             try:
-                last = b'' if name == 'Cancel' else model_server.chunk(events[-1], 73)
+                last = b'' if name in ('Cancel', 'Revoke') else model_server.chunk(events[-1], 73)
                 conn.sendall(last + b'0\r\n\r\n')
             except OSError:
-                if name != 'Cancel':
+                if name not in ('Cancel', 'Revoke'):
                     raise
             return name
 
 
-def responses(base):
-    import tempfile
-    with tempfile.TemporaryDirectory() as tmp:
-        path = os.path.join(tmp, 'dummy')
-        with open(path, 'w', newline='\n') as f:
-            f.write('fixture-' + os.urandom(16).hex())
-        return live(base, path, 'gpt-4.1-nano', openai=True, fixture=True)
+
 
 
 def judge_responses(a15, log, lines, srv, reboot):
@@ -535,7 +559,184 @@ def judge_responses(a15, log, lines, srv, reboot):
         bad.append('wrong cross-provider invocation or exit count')
     expected = ['SwitchMessages', 'SwitchDrop', 'Switch', 'SwitchResult',
                 'Round', 'RoundResult', 'Replay', 'ReplayResult', 'Broken', 'Rate', 'Late', 'Cut', 'Plain',
-                'Framing', 'Shutdown', 'Cancel', 'Retry', 'Live', 'Recover', 'DropResult', 'CutRetry', 'Resumed']
+                'Framing', 'Shutdown', 'Cancel', 'Retry', 'Revoke', 'OutputLock', 'OutputExpiry',
+                'StoreLock', 'StreamExpiry', 'FeedLock', 'Receipt', 'Unknown', 'EditLock',
+                'ResultLock', 'ResultExpiry', 'ReceiptCancel', 'SingleIo', 'BatchIo',
+                'ConflictLock', 'FailedLock', 'ConflictCancel', 'FailedCancel', 'AfterResult',
+                'RefuseResult', 'UncertainStore', 'KeepOutput', 'KeepOutput',
+                'NextCancel', 'BeforeOutput', 'MidOutput', 'OpenOutput', 'StopOutput',
+                'CutExpiry', 'CutCancel', 'StopRefuse', 'StopIo', 'LastSlot', 'LastSlot',
+                'PatchFence', 'PatchWait', 'CancelRefuse', 'CancelIo', 'SendFail', 'FrameFail',
+                'LateRefuse', 'CloseOutput', 'CloseAfter', 'EncodeExpiry',
+                'ClosedInstall', 'Installed', 'Recovery',
+                'Live', 'Recover', 'DropResult', 'CutRetry', 'Resumed']
+    for name, result in [('OutputLock', 'agent work cancelled'), ('OutputExpiry', 'agent work limited'),
+                         ('StoreLock', 'agent work cancelled'), ('StreamExpiry', 'agent work limited'),
+                         ('FeedLock', 'agent result 1 cancelled'), ('Receipt', 'agent result 1 success'),
+                         ('Unknown', 'agent result 1 incomplete'), ('EditLock', 'agent resume EditLock: 0 invocations'),
+                         ('ResultLock', 'agent result 1 cancelled'), ('ResultExpiry', 'agent result 1 cancelled'),
+                         ('ReceiptCancel', 'agent result 1 success'), ('SingleIo', 'agent result 1 incomplete'),
+                         ('ConflictCancel', 'agent result 1 conflict'), ('ConflictLock', 'agent result 1 conflict'),
+                         ('FailedCancel', 'agent result 1 failed'), ('FailedLock', 'agent result 1 failed'),
+                         ('AfterResult', 'agent result 1 success'), ('RefuseResult', 'agent resume 1 patch proof.txt'),
+                         ('NextCancel', 'agent result 1 success'), ('BeforeOutput', 'agent result 1 success'),
+                         ('MidOutput', 'agent result 1 success'), ('StopOutput', 'agent result 1 success'),
+                         ('UncertainStore', 'agent work incomplete work record commit uncertain'),
+                         ('BatchIo', 'agent result 1 incomplete')]:
+        part = parts.get(name, [])
+        a15.need(bad, part, result, f'sup effects checked {name}')
+        if any('private-result-marker' in l or l.startswith('agent exchange 2 ') for l in part):
+            bad.append(f'{name}: stale payload or unexpected automatic retry')
+        if name in ('Unknown', 'SingleIo', 'BatchIo'):
+            a15.need(bad, part, 'agent work incomplete patch outcome uncertain')
+        if name in ('ReceiptCancel', 'ConflictCancel', 'FailedCancel', 'NextCancel'):
+            a15.need(bad, part, 'agent fixture awaiting cancellation', 'agent work cancelled')
+            if any('nothing to cancel' in l for l in part):
+                bad.append(f'{name}: queued cancellation missed')
+        if name == 'NextCancel':
+            a15.need(bad, part, 'agent resume NextCancel: 1 invocations, 1 exchanges')
+        if name in ('ReceiptCancel', 'ConflictCancel', 'FailedCancel'):
+            reason = 'agent work cancelled cancelled after tool completion'
+            status = result.split()[-1]
+            if part.count(reason) != 2 or not any(
+                    l.startswith('agent resume 1 patch proof.txt ') and f' {status}:' in l for l in part):
+                bad.append(f'{name}: terminal cancellation or durable receipt missing')
+        if name in ('ConflictCancel', 'FailedCancel', 'ConflictLock', 'FailedLock'):
+            a15.need(bad, part, 'agent work cancelled')
+            if any('effects uncertain' in l for l in part):
+                bad.append(f'{name}: definite rejection lost')
+        if name in ('AfterResult', 'ResultExpiry', 'BeforeOutput', 'MidOutput'):
+            a15.need(bad, part, 'agent work limited the session deadline passed', 'agent work waiting session renewed')
+        if name == 'BeforeOutput' and any(l.startswith('agent | ') for l in part):
+            bad.append('result output started after expiry')
+        if name in ('MidOutput', 'StopOutput'):
+            a15.need(bad, part, 'agent | @result 1 read proof.txt', 'agent | pppppppp')
+            if any(l.startswith('agent | @end') for l in part):
+                bad.append('result output continued after expiry')
+        if name == 'RefuseResult':
+            a15.need(bad, part, 'agent resume RefuseResult: 1 invocations, 1 exchanges, 1 interrupted')
+        if name == 'UncertainStore':
+            a15.need(bad, part, 'agent resume UncertainStore: 1 invocations, 1 exchanges, 0 interrupted')
+        if any((name != 'StoreLock' and 'stale-done' in l) or l.startswith('agent work done') for l in part):
+            bad.append(f'{name}: stale completion published')
+    complete = len(b'agent | ' + b'p' * 4096 + b'private-result-marker\nagent | @end\n')
+    for name, size in [('BeforeOutput', 0), ('MidOutput', 4096), ('StopOutput', 4096), ('OpenOutput', complete)]:
+        part = parts.get(name, [])
+        if [l for l in part if l.startswith('sup stalled output bytes ')] != [f'sup stalled output bytes {size}']:
+            bad.append(f'{name}: wrong byte count or queue never filled')
+        a15.need(bad, part, 'agent resume 1 read proof.txt 0 8192 success:', f'sup effects checked {name}')
+    a15.need(bad, parts.get('StopOutput', []), 'agent work cancelled authorization ended after result')
+    a15.need(bad, parts.get('OpenOutput', []), 'agent | @end', 'agent result 1 success')
+    for name, state, ready, resumed_state in [
+            ('CutExpiry', 'limited', 'false', 'waiting session renewed'),
+            ('CutCancel', 'cancelled', 'true', 'cancelled authorization ended after result')]:
+        part = parts.get(name, [])
+        a15.need(bad, part, f'sup stalled durable {state}', f'sup session {name} exit -200',
+                 f'agent resume {name}: 1 invocations, 1 exchanges, 0 interrupted',
+                 'agent resume 1 read proof.txt 0 8192 success:', f'agent work {resumed_state}',
+                 f'sup effects checked {name}')
+        if f'fixture {name} full before stop model_ready={ready}' not in log:
+            bad.append(f'{name}: missing full queue or wrong credential lifetime')
+        if any(l.startswith(('agent result ', 'agent exchange 2 ', 'agent work incomplete')) for l in part):
+            bad.append(f'{name}: unexpected delivery, continuation or interrupted stop')
+    for name, reason, reopened in [
+            ('StopRefuse', 'stop not saved', 'incomplete interrupted before the work ended'),
+            ('StopIo', 'work record commit uncertain', 'waiting session renewed')]:
+        part = parts.get(name, [])
+        a15.need(bad, part, 'sup stalled output bytes 4096', 'agent result 1 success',
+                 f'agent work incomplete {reason}', 'agent resume 1 read proof.txt 0 8192 success:',
+                 f'agent work {reopened}', f'sup effects checked {name}')
+        if any('private-result-marker' in l or l.startswith('agent exchange 2 ') for l in part):
+            bad.append(f'{name}: payload or continuation after failed stop save')
+    for marker, count in [('fixture pending activation expired', 2),
+                          ('fixture receipt filled final slot', 1),
+                          ('fixture cancel expired before publication', 2),
+                          ('fixture rejected continuation', 2), ('fixture rejected framed receipt', 1)]:
+        if log.count(marker) != count:
+            bad.append(f'wrong count for {marker}')
+    if 'fixture expired at patch receipt wait' not in log:
+        bad.append('patch receipt did not stall across expiry')
+    for name in ('PatchFence', 'PatchWait'):
+        part = parts.get(name, [])
+        reason = 'patch outcome uncertain; remount and inspect before retry'
+        a15.need(bad, part, 'agent result 1 incomplete', 'agent native expired',
+                 f'agent resume {name}: 1 invocations, 1 exchanges, 0 interrupted',
+                 f'sup effects checked {name}')
+        if (part.count(f'agent work incomplete {reason}') != 4
+                or not any(l.startswith('agent resume 1 patch ') and l.endswith(reason) for l in part)
+                or any(l.startswith(('agent request resume', 'agent exchange 2 ', 'agent work waiting session renewed'))
+                       or l.startswith('agent actions ') and 'resume' in l for l in part)):
+            bad.append(f'{name}: patch recovery lost or routine resume offered')
+    for name, reason, interrupted in [('CancelRefuse', 'result not saved', 1),
+                                      ('CancelIo', 'work record commit uncertain', 0)]:
+        part = parts.get(name, [])
+        a15.need(bad, part, 'agent fixture awaiting cancellation', 'agent result 1 success',
+                 f'agent work incomplete {reason}', f'sup effects checked {name}',
+                 f'agent resume {name}: 1 invocations, 1 exchanges, {interrupted} interrupted')
+        if name == 'CancelIo' and not any(l.startswith('agent resume 1 patch ') and ' success:' in l for l in part):
+            bad.append('ambiguous terminal write lost committed patch receipt')
+    for name in ('CancelRefuse', 'PatchFence', 'PatchWait'):
+        part = parts.get(name, [])
+        # Check the panel's last action too, including idle expiry refreshes.
+        start = next((i for i, l in enumerate(part) if l.startswith(
+            'agent resume CancelRefuse:' if name == 'CancelRefuse' else 'agent result 1 incomplete')), len(part))
+        offers = [l for l in part[start:] if l.startswith('agent actions ')]
+        if (len(offers) < 3 or any('remount and inspect' not in l for l in offers)
+                or any(l.startswith(('agent request ', 'agent exchange 2 ')) for l in part[start:])):
+            bad.append(f'{name}: patch recovery lost during idle, resume or retry')
+    a15.need(bad, parts.get('ReceiptCancel', []), 'sup ReceiptCancel stored diff true')
+    a15.need(bad, parts.get('CancelIo', []), 'sup CancelIo stored diff false')
+    encoded = parts.get('EncodeExpiry', [])
+    a15.need(bad, encoded, 'agent fixture awaiting cancellation', 'agent result 1 success',
+             'sup EncodeExpiry stored diff false', 'agent work limited the session deadline passed',
+             'agent resume EncodeExpiry: 1 invocations, 1 exchanges, 0 interrupted',
+             'agent work waiting session renewed', 'sup effects checked EncodeExpiry')
+    if ('fixture cancelled diff encoded before expiry' not in log
+            or not any(l.startswith('agent resume 1 patch ') and ' success:' in l for l in encoded)
+            or any(l.startswith(('agent | ', 'agent exchange 2 ')) for l in encoded)):
+        bad.append('expiry after cancellation encoding lost receipt or published stale output')
+    late = parts.get('LateRefuse', [])
+    a15.need(bad, late, 'agent result 1 success', 'agent state not saved: error',
+             'agent work incomplete stop not saved', 'agent native refused: session expired',
+             'agent resume 1 list success:', 'sup effects checked LateRefuse')
+    if 'fixture expired both owners before stalled diagnostic' not in log:
+        bad.append('late refusal retained credentials while reporting')
+    for name in ('CloseOutput', 'CloseAfter'):
+        closed = parts.get(name, [])
+        a15.need(bad, closed, 'sup output closure ended Agent', f'sup session {name} exit 0',
+                 f'agent resume {name}: 1 invocations, 1 exchanges', 'agent resume 1 list success:',
+                 f'sup effects checked {name}')
+    a15.need(bad, parts.get('CloseAfter', []), 'sup read successful receipt before close',
+             'agent work cancelled authorization ended before exchange')
+    if any(l.startswith('agent exchange 2 ') for l in late + parts.get('CloseOutput', []) + parts.get('CloseAfter', [])):
+        bad.append('unexpected continuation after late refusal or closed stream')
+    for name in ('SendFail', 'FrameFail'):
+        part = parts.get(name, [])
+        a15.need(bad, part, 'sup partial result framed', 'agent actions quit and reopen to renew session',
+                 'agent work limited the session deadline passed', 'agent work waiting session renewed',
+                 'agent resume 1 read proof.txt 0 8192 success:', f'sup effects checked {name}')
+        if part.count('agent result 1 success') != int(name == 'SendFail'):
+            bad.append(f'{name}: unexpected control framing')
+    last = parts.get('LastSlot', [])
+    a15.need(bad, last, 'agent work cancelled authorization ended before exchange',
+             'agent resume LastSlot: 1 invocations, 63 exchanges', 'agent resume 1 list success:',
+             'agent request resume', 'agent say Last slot resumed.', 'sup effects checked LastSlot')
+    if sum(l.startswith('agent exchange 64 ') for l in last) != 2:
+        bad.append('last slot was not announced again after cancellation')
+    a15.need(bad, parts.get('KeepOutput', []), 'agent resume KeepOutput: 1 invocations, 2 exchanges',
+             'agent work cancelled', 'sup effects checked KeepOutput')
+    a15.need(bad, parts.get('ClosedInstall', []), 'agent result 1 success', 'sup session ClosedInstall exit 0')
+    for name, result in [('Installed', 'success'), ('Recovery', 'unavailable')]:
+        part = parts.get(name, [])
+        ordered = [next((i for i, l in enumerate(part) if l.startswith(p)), -1)
+                   for p in (f'agent result 1 {result}', 'agent native locked', f'sup session {name} exit 0')]
+        if not 0 <= ordered[0] < ordered[1] < ordered[2]:
+            bad.append(f'{name}: lock preceded settlement')
+    revoked = parts.get('Revoke', [])
+    a15.need(bad, revoked, 'agent work cancelled', 'agent native locked',
+             'agent work incomplete model unavailable', 'sup session Revoke exit 0')
+    if any(l.startswith(('agent tool ', 'agent say ', 'agent exchange 2 ')) for l in revoked):
+        bad.append('revoked response was published, dispatched or retried')
     if [note for mode, note in srv.log] != expected:
         bad.append('unexpected Responses exchanges')
     for name in ('Round', 'Replay', 'Broken', 'Rate', 'Late', 'Cut', 'Plain', 'Framing', 'Shutdown', 'Cancel', 'Live'):
@@ -592,23 +793,15 @@ def scrub(key, before=None):
     return holding(key, [runs, DIRECT_OUT])
 
 
-def live(base, key_file, model, *, openai=False, fixture=False):
-    """One approved turn, or the isolated Responses fixture with a disposable dummy."""
+def responses(base):
+    """Run only with a generated, disposable fixture credential."""
     import contextlib
     import io
-    with open(key_file, encoding='ascii') as f:
-        key = f.read().strip()
-    if not re.fullmatch(r'[A-Za-z0-9_.-]{8,512}', key) or not re.fullmatch(r'[A-Za-z0-9_.-]+', model):
-        return ['invalid credential or model format']
-    host = 'api.openai.com' if openai else 'api.anthropic.com'
-    config = (f'model dns 443 {host} {model} text-only\ntokens 256\n' if openai else
-              f'model dns 443 {host} {model}\ntokens 256\nthinking off\n')
-    args = 'openai' if openai else f'live {model}'
-    if fixture:
-        srv = ResponsesServer(script=key)
-        args = f'responses {srv.ports["agent"]}'
-        config = 'model dns 443 tls.test openai-fixture\ntokens 256\n'
-    a15, agent = direct_build('agent_test_root' if fixture else None)
+    key = 'fixture-' + os.urandom(16).hex()
+    srv = ResponsesServer(script=key)
+    args = f'responses {srv.ports["agent"]}'
+    config = 'model dns 443 tls.test openai-fixture\ntokens 256\n'
+    a15, agent = direct_build('agent_test_root')
     runs = os.path.join(ROOT, run_kernel.RUNS)
     os.makedirs(runs, exist_ok=True)
     before = set(os.listdir(runs))
@@ -616,7 +809,7 @@ def live(base, key_file, model, *, openai=False, fixture=False):
         with contextlib.redirect_stdout(io.StringIO()):
             a15.install(base, config, key=key)
             log = direct_boot(a15, f'{agent} {args}', base)
-            reboot = direct_boot(a15, f'{agent} resume', base) if fixture else ''
+            reboot = direct_boot(a15, f'{agent} resume', base)
     finally:
         left = scrub(key, before)
     if left:
@@ -624,30 +817,11 @@ def live(base, key_file, model, *, openai=False, fixture=False):
     lines = a15.text(log)
     if key in log or key in reboot:
         return ['the credential appears in the serial log']
-    if fixture:
-        print('Responses:', srv.log)
-        for line in lines + a15.text(reboot):
-            if line.startswith(('sup ', 'agent work', 'agent tool', 'agent result', 'agent say')):
-                print(' ', line)
-        return judge_responses(a15, log, lines, srv, reboot)
-    said = [l[len('agent say '):] for l in lines if l.startswith('agent say ')]
-    shown = [re.sub(r'^agent say .*', lambda m: f'agent say [redacted reply line, {len(m.group(0)) - 10} chars]', l)
-             for l in lines]
-    bad = []
-    a15.need(bad, lines, f'agent exchange 1 inference remote model {model} at {host}:443',
-             'agent work waiting', 'sup session Live exit 0')
-    if any('model error Stopped(' in l for l in lines):
-        bad.append('the reply did not finish its turn (a check failure, not a transport fault)')
-    if not said or any(l.startswith('agent tool ') for l in lines):
-        bad.append('no reply, or a tool ran')
-    if any(l.startswith('agent exchange 2 ') for l in lines):
-        bad.append('more than one billed exchange')
-    with open(os.path.join(DIRECT_OUT, 'live.log'), 'w', newline='\n') as f:
-        f.write(''.join(l + '\n' for l in shown if key not in l))
-    for l in shown:
-        if l.startswith(('sup ', 'agent ', 'net: ')):
-            print(' ', l)
-    return bad
+    print('Responses:', srv.log)
+    for line in lines + a15.text(reboot):
+        if line.startswith(('sup ', 'agent work', 'agent tool', 'agent result', 'agent say')):
+            print(' ', line)
+    return judge_responses(a15, log, lines, srv, reboot)
 
 
 def main():
@@ -657,22 +831,8 @@ def main():
             print('FAIL', b)
         print('test_ad14_model responses:', 'FAIL' if bad else 'ok')
         return 1 if bad else 0
-    if '--live' in sys.argv:
-        # py -I tools/scripts/test_ad14_model.py --live KEYFILE MODEL: billed; needs approval.
-        i = sys.argv.index('--live')
-        openai = '--openai' in sys.argv
-        bad = live('-accel whpx -cpu host', sys.argv[i + 1],
-                   'gpt-4.1-nano' if openai else sys.argv[i + 2], openai=openai)
-        for b in bad:
-            print('FAIL', b)
-        print('test_ad14_model live:', 'FAIL' if bad else 'ok')
-        return 1 if bad else 0
-    if '--scrub' in sys.argv:
-        # py -I tools/scripts/test_ad14_model.py --scrub KEY: deletes every copy of KEY under
-        # target/runs and target/ad14direct (the fixture key's copies, or a live run's leftovers).
-        left = scrub(sys.argv[sys.argv.index('--scrub') + 1])
-        print('left:', left)
-        return 1 if left else 0
+    if '--live' in sys.argv or '--scrub' in sys.argv:
+        raise SystemExit('Native key files are disabled. Use Ctrl+K in AgentPanel.')
     if '--direct' in sys.argv:
         bad = direct(os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host'))
         for b in bad:

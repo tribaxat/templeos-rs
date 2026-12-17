@@ -4,7 +4,8 @@ Usage: py -I tools/scripts/test_ad15_ui.py
        py -I tools/scripts/test_ad15_ui.py --widgets  (standalone GUI14, no agent or SDK volume)
        py -I tools/scripts/test_ad15_ui.py --menus    (GUI14 menus in GUI13 children)
        py -I tools/scripts/test_ad15_ui.py --reading  (GUI14 on installed drive C)
-       py -I tools/scripts/test_ad15_ui.py --real-model <key file> [model name]
+       py -I tools/scripts/test_ad15_ui.py --vault
+       py -I tools/scripts/test_ad15_ui.py --capture
        py -I tools/scripts/test_ad15_ui.py --bridge [model name] [--step 1-4]
 
 1. Starts the host fixtures: the build service (build_server.py) and the model server
@@ -43,13 +44,8 @@ Usage: py -I tools/scripts/test_ad15_ui.py
 The oracle is the serial log, a screen dump at the second confirmation and the model server's
 log; see judge(). Exit 1 on failure, 2 when the CPU lacks what the modern profile needs.
 
---real-model runs one boot against api.anthropic.com instead, for the user's one real-model
-check by hand: it stores the credential read from <key file> (outside the repository), builds
-the agent with Mozilla's roots, asks in the panel for the workspace's files and prints the
-panel's lines and keeps a screen dump target/ad15ui/panel-real.ppm; it checks only that the exchange reached the service, a work status came back
-and the credential is not in the serial log. It removes every Test.HC that held the credential
-afterwards; target/ad15ui/disk.img keeps it until deleted.
---bridge does the same through an AD14 bridge on the user's subscription instead of an API key
+--vault checks masked native entry and encrypted storage with synthetic inputs.
+--bridge runs through an AD14 bridge on the user’s subscription
 (docs/AD14-Bridge.md). The model defaults to the one of bridge_profile.py's active profile
 (claude-sonnet-5-5 unless `use codex` chose gpt-6.2-sol). For gpt-6.2-sol it starts the Codex
 bridge of codex_bridge.py's default directory (made once with `init` and signed in) with
@@ -67,7 +63,7 @@ import glob
 import hashlib
 import os
 import re
-import socket
+
 import subprocess
 import sys
 
@@ -84,7 +80,7 @@ import test_ad14_bridge  # noqa: E402
 import test_ad15_agent as ad15  # noqa: E402
 import test_ad17_wasi as ad17w  # noqa: E402
 import test_ad6_memory as ad6  # noqa: E402
-from test_display import BORDER, PANEL, TITLE, placed, ppm  # noqa: E402
+from test_display import BORDER, PANEL, TITLE, fnv, placed, ppm  # noqa: E402
 
 ROOT = ad15.ROOT
 SCALE = 2 if __name__ == '__main__' and sys.argv[1:] == ['--scale', '2'] else 1
@@ -213,9 +209,10 @@ def keys_first(dump):
         'Torn\n', wait('panel agent ended with 4'), '\x01', shot('panel-torn'),
         'Demo\n', wait('panel agent agent work waiting no task yet'),
         PROMPT + '\n', wait('panel view Running 3 build App 1'), shot('panel-build-running'),
-        wait('panel confirm? Demo'),
+        wait('panel confirm? Demo'), wait('panel confirmation drawn'), '\x05win screen hash \n',
         key('ctrl-c'), wait('panel agent agent work cancelled'), '\x01', shot('panel-cancelled'),
-        'resume\n', wait('panel confirm? Demo'), '\x01', mon('screendump ' + dump.replace(os.sep, '/')), '\x01',
+        'resume\n', wait('panel confirm? Demo'), wait('panel confirmation drawn'), '\x05win screen hash \n',
+        mon('screendump ' + dump.replace(os.sep, '/')), '\x01',
         'y', wait('panel view Status done'), '\x01', shot('panel-done'), key('ctrl-q'),
     ])
 
@@ -477,9 +474,14 @@ def widgets():
     return 0
 
 
-def build(agent_root='agent_test_root'):
+def build(agent_root='agent_test_root', *, vault=False, confirmation=False):
     sizes = ad15.build_apps(agent_root)
     look = ad6.look_args()   # the panel includes klib/src/look.rs
+    look = [*look, *ad15.tls_args()]
+    if vault:
+        look += ['--cfg', 'vault_fixture']
+    if confirmation:
+        look += ['--cfg', 'confirmation_fixture']
     for src, elf, opt in (('tools/apps/agentpanel.rs', 'Panel.ELF', ['-C', 'opt-level=1', *look]),
                           ('tools/fixtures/ad15/ui_sup.rs', 'UiSup.ELF', [])):
         compile_app(src, elf, opt)
@@ -506,12 +508,14 @@ def image(phase, sizes, key_hex):
     return path
 
 
-def boot(phase, sizes, key_hex, keys, timeout=600):
+def boot(phase, sizes, key_hex, keys, timeout=600, *, fault=None):
     env = {'KERNEL_NVME': 'qemu', 'KERNEL_NET': 'qemu', 'KERNEL_NET_CASE': 'https'}
     for k in ('KERNEL_AHCI', 'KERNEL_NVME_FAULT', 'KERNEL_INSTALL_FAULT', 'KERNEL_JOURNAL_FAULT', 'KERNEL_USB',
               'KERNEL_AD5'):
         os.environ.pop(k, None)
     os.environ.update(env)
+    if fault:
+        os.environ['KERNEL_JOURNAL_FAULT'] = fault
     drive = ad15.DRIVE
     if phase in ('local', 'real'):
         drive = drive.replace('drive=nv0', 'id=nvme0,drive=nv0') + (
@@ -583,9 +587,9 @@ def judge_first(log, served, dump):
         'panel view Build Remote - fixture-builder (https://tls.test:',
         'panel view Result 3 success',
         'panel view Running 4 install location supervisor deadline 120s',
-        'panel view Status install Demo? y installs, n refuses', 'panel confirm? Demo',
+        'panel view Status install Demo? y installs, n refuses', 'panel confirm? Demo', 'panel confirmation drawn',
         'panel cancel', 'panel agent agent result 4 cancelled', 'panel view Status cancelled the user cancelled a tool',
-        'panel agent agent tool 5 install', 'panel confirm? Demo', 'panel confirmed Demo',
+        'panel agent agent tool 5 install', 'panel confirm? Demo', 'panel confirmation drawn', 'panel confirmed Demo',
         'sup install check exit 0', 'panel agent agent result 5 success',
         'panel agent agent result 6 success',
         # The application's output is data too.
@@ -624,6 +628,10 @@ def judge_first(log, served, dump):
         x, y = (CONTENT[0] + 10) * SCALE, (CONTENT[1] + 2) * SCALE
         if px[(y * w + x) * 3:(y * w + x) * 3 + 3] != FOCUS:
             bad.append('the screen does not show the confirmation outline')
+        # Both requests have the same outline. Only the resumed frame may satisfy the dump.
+        resumed = log.partition('proc 1: panel agent agent tool 5 install')[2].partition('proc 1: panel confirmed Demo')[0]
+        if re.findall(r'^win screen hash ([0-9a-f]{16})\r?$', resumed, re.M) != [f'{fnv(px):016x}']:
+            bad.append('screen dump does not match the resumed confirmation frame')
     return bad
 
 
@@ -733,30 +741,19 @@ def last_serial():
     return run_kernel.read_log(max(logs, key=os.path.getmtime)) if logs else ''
 
 
-def real(model, key_file=None, bridge=False, step=None):
-    """The user's real-model check: with `key_file`, api.anthropic.com with that API key; with
-    `bridge`, the AD14 bridge that codex_bridge.pick chooses for `model`, started here on the
-    user's subscription. With `step`, the ladder's
-    task of LADDER on the phase `real` drive with the SDK image, the local build and installs."""
+def real(model, step=None):
+    """Run a separately approved subscription bridge check."""
     base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
     svc = build_server.Service()
     build_line = (f'build {build_server.SERVICE} 10.0.2.2 {svc.ports["good"]} tls.test {svc.key_hex} {svc.tool} '
                   f'{build_server.TARGET}\n')
-    if bridge:
-        kind, bridge_dir, cli = codex_bridge.pick(model)
-        secret, ca = test_ad14_bridge.guest_files(bridge_dir)
-        # Below the agent's 120 s exchange bound (klib/src/agent.rs), so the guest sees the bridge's reason.
-        bridge = kind(bridge_dir, port=0, cli=cli, deadline=110).start()
-        at = f'{claude_bridge.NAME}:{bridge.port}'
-        cfg = f'model 10.0.2.2 {bridge.port} {claude_bridge.NAME} {model}\n'
-        creds, files = [], [('Bridge.KEY', secret), ('Bridge.CA', ca)]
-    else:
-        secret = open(key_file, encoding='ascii').read().strip()
-        if not secret or any(c in secret for c in '"\\%') or not secret.isprintable():
-            raise SystemExit('the key file must hold one printable line without quotes, backslashes or %')
-        at = 'api.anthropic.com:443'
-        cfg = f'model {socket.gethostbyname("api.anthropic.com")} 443 api.anthropic.com {model}\n'
-        creds, files = [secret], []
+    kind, bridge_dir, cli = codex_bridge.pick(model)
+    secret, ca = test_ad14_bridge.guest_files(bridge_dir)
+    # Below the agent's 120 s exchange bound (klib/src/agent.rs), so the guest sees the bridge's reason.
+    bridge = kind(bridge_dir, port=0, cli=cli, deadline=110).start()
+    at = f'{claude_bridge.NAME}:{bridge.port}'
+    cfg = f'model 10.0.2.2 {bridge.port} {claude_bridge.NAME} {model}\n'
+    creds, files = [], [('Bridge.KEY', secret), ('Bridge.CA', ca)]
     try:
         try:
             ad15.install(base, cfg + build_line, *creds, files=files)
@@ -806,8 +803,188 @@ def real(model, key_file=None, bridge=False, step=None):
     return 1 if bad else 0
 
 
+def settlement():
+    """Queue a cancellation before admission, then substitute committed and uncertain results."""
+    ad15.DISK = DISK.replace('disk.img', 'settlement.img')
+    ad15.DRIVE = ad15.DRIVE.replace(DISK, ad15.DISK)
+    compile_app('tools/apps/session.rs', 'Fence.ELF', ['--cfg', 'vault_settlement'])
+    tree = os.environ.get('TOS_TREE') or os.path.join(ROOT, 'extracted', 'TempleOS')
+    over = os.path.join(OUT, 'fence')
+    modern = os.path.join(over, 'Modern')
+    os.makedirs(modern, exist_ok=True)
+    ad15.shutil.copyfile(os.path.join(OUT, 'Fence.ELF'), os.path.join(modern, 'Fence.ELF'))
+    with open(os.path.join(modern, 'Run.TXT'), 'w', newline='\n') as f:
+        f.write('/Modern/Fence.ELF supervisor\n/Modern/Fence.ELF child\n')
+    image_path = os.path.join(OUT, 'Fence.img')
+    with open(image_path, 'wb') as f:
+        f.write(ad15.mkimage.build_image([tree, os.path.join(ROOT, 'patches'), over]))
+    base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
+    ad15.install(base, 'model dns 443 api.anthropic.com fixture\n', key='')
+    os.environ['TOS_QEMU_ARGS'] = base + ad15.DRIVE
+    os.environ['KERNEL_NVME'] = 'qemu'
+    log = run_kernel.run(timeout=120, keys=None, image=image_path, boot_profile=b'modern')
+    if 'settlement queued cancel, committed and recovery passed' not in log:
+        raise SystemExit('Session settlement failed')
+    print('Session settlement passed')
+    return 0
+
+
+def vault():
+    """Production Agent, synthetic input panel. No network request, key file or captured code."""
+    import mmap
+    from pathlib import Path
+    base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
+    sizes = build(None, vault=True)
+    ad15.install(base, 'model dns 443 api.anthropic.com fixture\n', key='')
+    runs = Path(ROOT, run_kernel.RUNS)
+    before = set(runs.iterdir())
+    samples = [bytes(65 + i * 7 % 26 for i in range(29)), bytes((49 + i * 73) % 256 for i in range(32))]
+    samples.append(bytes((97 + i * 73) % 256 for i in range(32)))
+    samples.extend(s.hex().encode() for s in samples[1:3])
+
+    def check(phase, keys, fault=None):
+        log = boot(phase, sizes, '00' * 32, keys, timeout=180, fault=fault)
+        if fault and f'journal: fault {fault} ' not in log:
+            raise SystemExit('missing journal fault')
+        if phase == 'vault' and ('sup confined probe passed' not in log or 'sup wrong slot refused' not in log):
+            raise SystemExit('missing negative controls')
+        if not fault and 'sup AgentPanel exit 0' not in log:
+            raise SystemExit('panel failed')
+        for root in [Path(OUT), *(set(runs.iterdir()) - before)]:
+            for path in root.rglob('*'):
+                if path.is_file() and path.stat().st_size:
+                    with path.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                        if any(data.find(s) >= 0 for s in samples):
+                            raise SystemExit(f'secret in {path.name}')
+        print('vault', phase, fault or 'normal', 'disk, journal and artifacts clean', flush=True)
+
+    start = AGENT_BUTTON + 'Demo\n' + wait('panel agent agent model unavailable: locked')
+    lock = key('ctrl-k') + wait('panel agent agent native locked Anthropic')
+    sample = key('ctrl-j')
+    ready = wait('panel agent agent native session ready') + key('esc')
+    close = key('ctrl-q')
+    save = lock + 't' + sample + '\n\x01' + shot('native-withheld') + 'y'
+    unlock = lock + 'u' + sample + '\n'
+    absent = wait('panel vault Cannot unlock') + key('esc')
+    forget = lock + 'f\x01y'
+    replace = lock + 't' + key('ctrl-l') + '\n\x01y'
+    second = lock + 'u' + key('ctrl-l') + '\n'
+    blocked = lock + 's' + wait('panel vault Save unavailable') + key('esc')
+    check('first', start + blocked + lock + '\n' + sample + '\x01' + shot('native-masked') + '\n' + ready +
+          lock + key('esc') + '\x01' + shot('native-locked') + close)
+    check('vault', start + unlock + absent + save + ready + close)
+    check('vault', start + forget + wait('panel vault Forget uncertain') + close, 'io')
+    check('vault', start + replace + wait('panel vault Save uncertain') + close, 'io')
+    check('vault', start + replace, 'data')
+    check('vault', start + second + absent + unlock + ready + replace, 'commit')
+    check('vault', start + unlock + absent + second + ready + forget + wait('panel vault Saved slot forgotten') + close)
+    check('vault', start + second + absent + close)
+    enter = key('ctrl-k') + wait('panel agent agent native locked OpenAI') + '\n' + sample + '\n'
+    check('expiry', start + enter + ready + wait('panel agent agent native expired') +
+          enter + wait('panel agent agent native refused: session expired') + close)
+    return 0
+
+
+def capture():
+    """Exercise the fixed modal and ordinary lookalikes on an installed disk."""
+    import mmap
+    from pathlib import Path
+    import test_ad7_services as ad7
+
+    base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host') + ' -nic none'
+    ad7.OUT, ad7.DISK = OUT, DISK
+    installed = ad7.install(base)
+    ad15.build_apps(None)
+    cfg = ['--cfg', 'capture_fixture', '-C', 'opt-level=1']
+    compile_app('tools/fixtures/ad15/ui_sup.rs', 'Capture.ELF', cfg)
+    compile_app('tools/apps/agentpanel.rs', 'CapturePanel.ELF',
+                [*cfg, '--cfg', 'vault_fixture', '--cfg', 'session_panel', *ad6.look_args(), *ad15.tls_args()])
+    tree = os.environ.get('TOS_TREE') or os.path.join(ROOT, 'extracted', 'TempleOS')
+    overlay = Path(OUT, 'capture-overlay')
+    modern = overlay / 'Modern'
+    modern.mkdir(parents=True, exist_ok=True)
+    ad15.shutil.copyfile(Path(OUT, 'Capture.ELF'), modern / 'Session.ELF')
+    panel = Path(OUT, 'CapturePanel.ELF').read_bytes()
+    (modern / 'AgentPanel.ELF').write_bytes(panel)
+    run = modern / 'Run.TXT'
+    run.write_text(f'/Modern/Session.ELF {len(panel)} {ad15.zlib.crc32(panel):08x}\n'
+                   '/Modern/AgentPanel.ELF session\n/Modern/AgentPanel.ELF session capture: modal-v1\n',
+                   encoding='ascii', newline='\n')
+
+    def image(name):
+        path = Path(OUT, name + '.IMG')
+        path.write_bytes(ad15.mkimage.build_image([tree, os.path.join(ROOT, 'patches'), str(overlay)]))
+        return str(path)
+
+    log = ad7.boot(base, timeout=100, image=image('untrusted'), boot_profile=b'modern')
+    Path(OUT, 'untrusted.log').write_text(log, encoding='utf-8', newline='\n')
+    if log.count('capture attestation refused') != 3 or 'capture impostors refused' not in log:
+        raise SystemExit('missing startup provenance rejection')
+    run.unlink()
+    fixed = image('fixed')
+    os.environ['TOS_QEMU_ARGS'] = base + ad15.DRIVE
+    sample = bytes((49 + i * 73) % 256 for i in range(32))
+    probes = [sample, sample.hex().encode()]
+    for scale, size in [(1, (1280, 800)), (2, (1920, 1080))]:
+        refs = []
+
+        def pair(phase):
+            keys = '\x01'
+            for kind, chord in [('window', 'alt-print'), ('screen', 'print')]:
+                path = Path(OUT, f'capture-{scale}-{phase}-{kind}.ppm')
+                path.unlink(missing_ok=True)
+                refs.append(path)
+                keys += mon(f'screendump {path.as_posix()}') + key(chord) + '\x05screenshot saved \n\x01'
+            return keys
+
+        keys = (pair('ordinary') + '\n' + wait('capture protected') + '\x01'
+                + key('alt-print') + '\x01' + key('print') + '\x01'
+                + '\n' + wait('capture cleared') + pair('restored') + '\n')
+        log = run_kernel.run(timeout=120, keys=keys, ready=('capture', 1), image=fixed,
+                             shot=str(Path(OUT, f'capture-{scale}-closed.ppm')),
+                             finish_after='proc 1: capture complete', boot_profile=b'modern',
+                             boot_display=b'1920x1080\n' if scale == 2 else None)
+        Path(OUT, f'capture-{scale}.log').write_text(log, encoding='utf-8', newline='\n')
+        protected = log.split('proc 1: capture protected', 1)[1].split('proc 1: capture cleared', 1)[0]
+        if 'screenshot ' in protected or 'screenshot failed' in log or 'panic' in log:
+            raise SystemExit('capture during protected interval or failed save')
+        data = Path(OUT, f'capture-{scale}-files')
+        ad15.shutil.rmtree(data, ignore_errors=True)
+        subprocess.run(ad7.CHECK + ['check', DISK, *installed, str(data)], check=True, stdout=subprocess.DEVNULL)
+        files = data / 'Modern' / 'Files'
+        names = [f'Shot{i:04}.PPM' for i in range(1, 4 * scale + 1)]
+        if (sorted(p.name for p in files.glob('Shot*.PPM')) != names
+                or re.findall(r'^screenshot saved (\S+)', log, re.M) != names[-4:]):
+            raise SystemExit('unexpected capture inventory')
+        probes.append(b''.join(bytes((0x17, 0xcf, b)) * scale for b in sample))
+        with open(DISK, 'rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as disk:
+            if any(disk.find(p) >= 0 for p in probes):
+                raise SystemExit('unlock sentinel on installed disk')
+        w, h = size
+        for i, (ref, name) in enumerate(zip(refs, names[-4:])):
+            before = log.split(f'screenshot saved {name}', 1)[0]
+            focus = re.findall(r'^win focus (\d+)', before, re.M)[-1]
+            geometry = re.findall(rf'^win {focus} at (-?\d+),(-?\d+) size (\d+)x(\d+)', before, re.M)
+            x, y, cw, ch = map(int, geometry[-1])
+            left, top, right, bottom = (x*scale, y*scale, (x+cw+6)*scale, (y+ch+27)*scale)
+            if i % 2:
+                left, top, right, bottom = 0, 0, w, h
+            rw, rh, pixels = ppm(ref)
+            expected = b''.join(pixels[3*(r*w+left):3*(r*w+right)] for r in range(top, bottom))
+            if (rw, rh) != size or ppm(files / name) != (right-left, bottom-top, expected):
+                raise SystemExit(f'{name} differs from {ref.name}')
+        print(f'capture scale {scale}: four exact PPM comparisons, protected attempts and disk clean', flush=True)
+    return 0
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
+    if sys.argv[1:] == ['--capture']:
+        return capture()
+    if sys.argv[1:] == ['--vault']:
+        return vault()
+    if sys.argv[1:] == ['--settlement']:
+        return settlement()
     if sys.argv[1:] == ['--widgets']:
         return widgets()
     if sys.argv[1:] == ['--menus']:
@@ -815,7 +992,7 @@ def main():
     if sys.argv[1:] == ['--reading']:
         return reading()
     if sys.argv[1:2] == ['--real-model']:
-        return real(sys.argv[3] if len(sys.argv) > 3 else 'claude-opus-5-5', key_file=sys.argv[2])
+        raise SystemExit('Native key files are disabled. Use Ctrl+K in AgentPanel.')
     if sys.argv[1:2] == ['--bridge']:
         a = sys.argv[2:]
         step = None
@@ -828,7 +1005,7 @@ def main():
             if not os.path.isfile(os.path.join(ROOT, SDK)):
                 raise SystemExit(f'--step needs {SDK}')
             del a[i:i + 2]
-        return real(a[0] if a else bridge_profile.model(), bridge=True, step=step)
+        return real(a[0] if a else bridge_profile.model(), step=step)
     base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
     svc = build_server.Service()
     srv = model_server.Server(script=script)
@@ -836,7 +1013,7 @@ def main():
            f'build {build_server.SERVICE} 10.0.2.2 {svc.ports["good"]} tls.test {svc.key_hex} {svc.tool} '
            f'{build_server.TARGET}\n')
     ad15.install(base, cfg)
-    sizes = build()
+    sizes = build(confirmation=True)
     print('  images:', sizes)
     dump = os.path.join(OUT, 'confirm.ppm')
     if os.path.exists(dump):

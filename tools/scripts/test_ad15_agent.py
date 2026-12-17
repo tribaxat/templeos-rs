@@ -398,6 +398,9 @@ def install(base, cfg, key=model_server.KEY, files=(), apps=(), *, install_profi
                     f'FileWrite("C:/Modern/Apps/{n}/App.TXT","{esc(m)}",{len(m)})>0;\n' for n, i, m in apps)
     test = os.path.join(OUT, 'Test.HC')
     want_prep = ('key=1', 'cfg=1', *(f'{n}=1' for n, _ in files), *(f'{n}=1' for n, _, _ in apps))
+    if key == '\n':
+        prep = prep.split('\n', 1)[1]
+        want_prep = want_prep[1:]
     for text, want in (('"r=%d\\n",NVMeInstall();\n', ('install: done', 'r=1')), (prep, want_prep)):
         with open(test, 'w', newline='\n') as f:
             f.write(text)
@@ -409,21 +412,25 @@ def install(base, cfg, key=model_server.KEY, files=(), apps=(), *, install_profi
                 raise SystemExit(f'install: missing {line!r}')
 
 
-def build_apps(agent_root='agent_test_root'):
-    """With `agent_root` None the agent trusts Mozilla's roots instead of the test root."""
-    env = dict(os.environ, CARGO_TARGET_DIR=GUEST_TARGET, CARGO_PROFILE_RELEASE_OPT_LEVEL='z')
-    subprocess.run([run_kernel.cargo(), 'build', '-p', 'tls', '--release', '--target', 'x86_64-unknown-none'],
-                   cwd=ROOT, check=True, env=env)
+def tls_args():
     guest = os.path.join(GUEST_TARGET, 'x86_64-unknown-none', 'release')
     deps = [os.path.join(d, 'build', pkg, h, 'out') for d in (guest, os.path.join(GUEST_TARGET, 'release'))
             if os.path.isdir(os.path.join(d, 'build'))
             for pkg in os.listdir(os.path.join(d, 'build'))
             for h in os.listdir(os.path.join(d, 'build', pkg))]
+    return ['--extern', 'tls=' + os.path.join(guest, 'libtls.rlib'),
+            *[a for d in deps for a in ('-L', 'dependency=' + d)]]
+
+
+def build_apps(agent_root='agent_test_root'):
+    """With `agent_root` None the agent trusts Mozilla's roots instead of the test root."""
+    env = dict(os.environ, CARGO_TARGET_DIR=GUEST_TARGET, CARGO_PROFILE_RELEASE_OPT_LEVEL='z')
+    subprocess.run([run_kernel.cargo(), 'build', '-p', 'tls', '--release', '--target', 'x86_64-unknown-none'],
+                   cwd=ROOT, check=True, env=env)
     flags = ['--edition', '2024', '--target', 'x86_64-unknown-none', '-C', 'code-model=small',
              '-C', 'relocation-model=pie', '-C', 'panic=abort', '-C', 'link-arg=--entry=_start',
              '-C', 'link-arg=--no-dynamic-linker', '-C', 'link-arg=-pie']
-    small = ['-C', 'opt-level=z', '-C', 'strip=symbols', '--extern', 'tls=' + os.path.join(guest, 'libtls.rlib'),
-             *[a for d in deps for a in ('-L', 'dependency=' + d)]]
+    small = ['-C', 'opt-level=z', '-C', 'strip=symbols', *tls_args()]
     for src, cfg, elf in (('tools/apps/agent.rs', agent_root, 'Agent.ELF'),
                           ('tools/apps/rbuild.rs', 'rbuild_test_root', 'RBuild.ELF')):
         subprocess.run([ad6.RUSTC, *flags, *small, *(['--cfg', cfg] if cfg else []), '-o', os.path.join(OUT, elf),
@@ -794,11 +801,11 @@ def judge_followups(lines, served, built):
         if not any(re.match(r'agent \| exited Some\(-1\d\d\) before it was ready', l) for l in p):
             bad.append('launch: the startup fault did not end the launch as a fault')
     # Cancels 2 s after the tool's line, deadlines of 5 s; each within D + 3 s.
-    hook = ['cancelled', 'deadline', 'cancelled', 'cancelled', 'deadline', 'cancelled', 'deadline']
+    hook = ['cancelled', 'deadline', 'cancelled', 'incomplete', 'deadline', 'cancelled', 'deadline']
     if (p := session('Hook', hook)) is not None:
         c, d = (1, 5), (5, 8)
         timed('hook', p, [('cancelled', '-', *c), ('deadline', '-200', *d), ('cancelled', '-200', *c),
-                          ('cancelled', '-200', *c), ('deadline', '-', *d), ('cancelled', '-', *c),
+                          ('incomplete', '-200', *c), ('deadline', '-', *d), ('cancelled', '-', *c),
                           ('deadline', '-', *d)])
         need(bad, p, 'agent | cancelled before it started; nothing ran', 'agent | deadline before it started; nothing ran',
              'agent work waiting')
@@ -812,9 +819,16 @@ def judge_followups(lines, served, built):
             bad.append(f'race results {r}')
         elif (r[1][1], got[1][1]) not in (('success', '0'), ('cancelled', '-200')):
             bad.append(f'race: status and exit disagree {got[1]}')
-        elif r[1][1] == 'success' and not any(l in ('agent nothing to cancel', 'agent work cancelled the user cancelled the exchange')
-                                               for l in p):
-            bad.append('race: the cancel after the completion acted nowhere')
+        elif r[1][1] == 'success':
+            outcomes = ('agent nothing to cancel', 'agent work cancelled the user cancelled the exchange',
+                        'agent work cancelled cancelled after tool completion',
+                        'agent work cancelled authorization ended after result',
+                        'agent work cancelled authorization ended before exchange')
+            tail = p[p.index('agent result 2 success') + 1:]
+            if sum(l in outcomes for l in tail) != 1:
+                bad.append('race: expected exactly one cancellation after completion')
+            if any(l in outcomes[2:4] for l in tail) and any(l.startswith('agent exchange 3 ') for l in tail):
+                bad.append('race: continued after cancellation at result')
         need(bad, p, 'agent | tree started')
         if not got or not (got[0][1] == '-200' and 1 <= int(got[0][2]) <= 5):
             bad.append(f'race: the CPU-bound tree was not cancelled in time: {got[:1]}')
@@ -836,12 +850,15 @@ def judge_followups(lines, served, built):
             bad.append('late: text or a tool call of the cancelled reply was used')
     if not any(m == 'agent' and n.startswith(('cancelled reply', 'served late reply')) for m, n in served):
         bad.append(f'late: the model server did not serve the late reply: {served}')
-    if (p := session('Session', ['success'])) is not None:
+    if (p := session('Session', ['incomplete'])) is not None:
+        if any(l.startswith('agent | ') for l in p):
+            bad.append('session: expired tool output was published')
         need(bad, p, 'agent work limited the session deadline passed')
         need(bad, p, 'agent actions quit and reopen to renew session')
         if any(l.startswith(('agent exchange 2', 'agent request resume', 'agent request retry')) for l in p):
             bad.append('session: an exchange started after the session deadline')
     if (p := session('Renew', [])) is not None:
+        need(bad, p, 'agent resume 1 run App sleep 7 incomplete: effects uncertain; inspect workspace before retry')
         need(bad, p, 'agent work waiting session renewed', 'agent request resume', 'agent say Session renewed.')
     if (p := session('Decline', ['refused'])) is not None:
         need(bad, p, 'sup session Decline exit -200')
@@ -907,7 +924,8 @@ def judge_followups(lines, served, built):
     if (p := session('Cut2', ['success', 'conflict'], first=2)) is not None:
         need(bad, p, 'agent resume Cut: 1 invocations, 1 exchanges, 1 interrupted',
              f'agent resume {changed} since the record was stored; inspect before trying again',
-             f'agent work incomplete {changed} since the record was stored',
+             'agent work incomplete patch outcome uncertain; remount and inspect before retry',
+             'agent actions remount and inspect before giving new instructions',
              'agent | effects unknown: 1', 'agent | reconcile 1 patch x.txt ', f'agent | since the resumed record: {changed}',
              'agent work waiting')
     need(bad, lines, f'sup cut files Cut/x.txt="two{chr(92)}n" Cut/keep.txt="UNRELATED-KEEP{chr(92)}n"')

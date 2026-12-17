@@ -123,6 +123,8 @@ A context menu checks again before it acts: `Pin to panel` does nothing for an a
 
 ### Screenshots (GUI25)
 
+Opening a [fixed credential modal](AD11-Windows.md#transient-windows-gui13) discards any queued capture. While any such surface exists, Eve refuses both desktop and focused-window captures, including captures of other windows. Changing focus, size or workspace does not release protection. The compositor also checks at capture time. After the last protected window closes, the compositor redraws the damaged area before saving any newly requested frame. This protects the guest screenshot service. A host or hypervisor can still see the display.
+
 Installed Eve writes binary PPM files under `C:/Modern/Files/`. It creates missing directories but refuses to replace a regular file at either directory component. It picks the first free name from `Shot0001.PPM` through `Shot9999.PPM` under the disk lock, including after a reboot. A single listing checks both files and directories. More than 9,999 entries of either kind or exhaustion of the numbered names cancels the save. The image contains the physical pixels of the next composed frame, including the pointer and any overlays. The window crop includes the title and borders, clips at the screen edges and excludes the shadow outside the frame. It requires the same focused window ID at composition.
 
 The first request wins until composition. Holding Print Screen does not repeat it. The file must fit one journal transaction, including the RedSea metadata. Try Eve, an unavailable drive, insufficient space or a failed write produces no success notice. After a successful commit, Alerts records `Screenshot saved` and the filename. The new notice appears after the captured frame.

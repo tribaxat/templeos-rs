@@ -184,10 +184,8 @@ py -I tools/scripts/net_peer.py --selftest
 py -I tools/scripts/test_ad13_dns.py
 # AD14 model contract and Anthropic adapter (docs/AD14-Model.md): host tests of klib::model.
 cargo test -p klib --lib -- model::
-# AD14 real-service smoke test, ignored by default: one streamed request to api.anthropic.com through the tls crate
-# on the host. The credential is read at run time from TOS_MODEL_KEY_FILE (a file outside the repository) or
-# ANTHROPIC_API_KEY, never written anywhere; set one of them first. Needs the network; a few seconds.
-cargo test -p tls --test model_live -- --ignored
+# Live API checks require separate billing approval. Use Ctrl+K in AgentPanel
+# and enter a session-only key manually. See AD15-Agent.md, Native credentials.
 # AD14 in QEMU (WHPX, -cpu host, three boots): the fixture server's own check, then the install onto
 # target/ad14model/disk.img with the fixture credential as C:/Modern/Files/Model.KEY, and eleven streamed cases
 # (good, auth, overload, midstream, drop, early, garbage, cancel, wronghost, refused, silent with its 15 s deadline)
@@ -199,13 +197,7 @@ py -I tools/scripts/model_server.py --selftest
 py -I tools/scripts/test_ad14_model.py
 # Run just the installed Responses portion with a disposable dummy and local TLS fixture.
 py -I tools/scripts/test_ad14_model.py --responses
-# Billed, only with the user's approval: one live turn from installed QEMU, no host service, the key read from
-# KEYFILE (outside the repository), max_tokens 256; afterwards every run copy of the key is deleted and checked
-# gone; the reply is redacted in live.log.
-py -I tools/scripts/test_ad14_model.py --live KEYFILE claude-haiku-5-5
-# Separate OpenAI API billing. Only after scoped approval, with an external key file.
-# One text-only turn on gpt-4.1-nano, max_output_tokens 256. Same cleanup and redaction.
-py -I tools/scripts/test_ad14_model.py --openai --live KEYFILE
+# Native key-file runners are disabled. Use Ctrl+K in AgentPanel for approved native sessions.
 # AD14 Codex bridge (#540). These checks use no subscription. The last boots the normal agent in WHPX.
 # Set $cli to the absolute path of the native Codex 0.177.3 executable, not a shell wrapper.
 py -I tools/scripts/test_ad14_codex.py --host
@@ -287,13 +279,15 @@ py -I tools/scripts/test_ad15_ui.py --menus
 # WHPX boots with networking disabled. Check visible scroll rows, wheel routing, queued drags
 # in both directions, focus interruption, progress and multiline text. See target/ad15ui/reading-*.ppm.
 py -I tools/scripts/test_ad15_ui.py --reading
-# The one real-model run, by hand (it calls api.anthropic.com and spends the user's credit): the same desktop
-# with the credential read from <key file> (outside the repository; one line), an agent built with Mozilla's
-# roots, and one panel task that lists the workspace. Prints the panel's lines for the user to judge and keeps
-# the panel's screen dump in target/ad15ui/panel-real.ppm; removes
-# every Test.HC that held the key; delete target/ad15ui/disk.img afterwards, since it holds the key.
-py -I tools/scripts/test_ad15_ui.py --real-model <key file> [model name, default claude-opus-5-5]
-# The same run on the user's subscription instead of an API key (I82d). The model defaults to the active
+# AD34.3. Synthetic panel entry, lock, journal failure, reboot, unlock and forget.
+cargo test --locked -p tls --lib --test credentials
+py -I tools/scripts/test_ad15_ui.py --vault
+# AD34.3 fixed credential modal. Check untrusted launches, compare desktop and window
+# PPMs at both scales before and after protection, and scan the installed disk.
+py -I tools/scripts/test_ad15_ui.py --capture
+# Exercise Session admission and settlement with a synthetic publication callback.
+py -I tools/scripts/test_ad15_ui.py --settlement
+# Subscription bridge (I82d). The model defaults to the active
 # bridge_profile.py profile: claude-sonnet-5-5, or gpt-6.2-sol after `use codex`. With gpt-6.2-sol it
 # starts the Codex bridge from codex_bridge.py's default directory (made and signed in once, see the Codex bridge
 # above) with the native Codex of `serve`. With claude-sonnet-5-5 it starts the Claude bridge from claude_bridge.py's

@@ -675,6 +675,12 @@ pub fn set(h: u64, what: u64, a: u64, b: u64) -> Result<i64, i64> {
         copy_in(a, &mut bytes)?;
         let words = bytes.as_chunks::<4>().0;
         let rect = [0, 1, 2, 3].map(|i| i32::from_le_bytes(words[i]));
+        // Only Session's immutable panel image. Installed names, window
+        // titles and launch arguments confer no authority here.
+        let p = cur(state());
+        if what == WS_MODAL && p.image_agent && !p.installed && p.name == b"AgentPanel" {
+            return open(b, |desk, pid| desk.credential_modal(pid, slot, rect));
+        }
         return open(b, |desk, pid| desk.create_child(pid, slot, what, rect));
     }
     let s = svc().ok_or(E_BADHANDLE)?;
