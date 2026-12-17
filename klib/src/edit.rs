@@ -1663,6 +1663,18 @@ mod tests {
     }
 
     #[test]
+    fn shared_slot_without_a_decoded_path_has_no_owner() {
+        // The guest collision boot uses this pair. An empty or truncated
+        // occupant yields no path, so neither editor may claim the slot.
+        assert_eq!(draft_name(b"/w/56.txt"), draft_name(b"/w/a.txt"));
+        let d = draft_encode(b"/w/a.txt", Some(b"A"), b"AB");
+        let path = d.windows(8).position(|w| w == b"/w/a.txt").unwrap() + 8;
+        for torn in [&d[..0], &d[..path], &d[..d.len() - 1]] {
+            assert!(draft_decode(torn, 64).is_err(), "{torn:?}");
+        }
+    }
+
+    #[test]
     fn legacy_draft_names_are_top_level_service_names() {
         let n = legacy_draft(b"/w/a.txt");
         assert_eq!(n.len(), 30);

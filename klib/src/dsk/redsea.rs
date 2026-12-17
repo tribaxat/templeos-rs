@@ -698,6 +698,12 @@ fn workspace_last_slot_is_readable_but_growth_is_bounded() {
         assert_eq!(scan(&buf).growth(), Some(0));
         buf[last + NAME] = b'x';
         assert_eq!(scan(&buf).growth(), None);
+        // DirNew reuses a deleted slot first, so the stale successor stays hidden.
+        let kept = buf[2 * CDIR..3 * CDIR].to_vec();
+        let attr = (ent_attr(&kept) | RS_ATTR_DELETED) as u16;
+        buf[2 * CDIR..2 * CDIR + 2].copy_from_slice(&attr.to_le_bytes());
+        assert_eq!(scan(&buf).growth(), Some(0));
+        buf[2 * CDIR..3 * CDIR].copy_from_slice(&kept);
         buf[last + NAME] = 0;
         buf[last - CDIR..last].copy_from_slice(&ent(RS_ATTR_CONTIGUOUS, b"last", 800, 1, 0));
         let full = scan(&buf);
@@ -2088,6 +2094,33 @@ fn live_writers_reject_stale_append_before_allocating() {
         assert_eq!(copy_single(&cx, src, dst), Ok(true));
         assert!(file_read_at(&cx, dst, 0, &mut bytes).unwrap().is_some());
         assert_eq!(&bytes, b"next");
+    }
+}
+
+#[test]
+fn free_runs_reject_a_run_overlapping_a_claim() {
+    let mut ranges = WorkspaceRanges::default();
+    assert!(ranges.claim(50..52, 20, 0));
+    // SAFETY: the zeroed drive serves only as the queue head. Both nodes
+    // outlive every traversal and are not moved after insertion.
+    unsafe {
+        let mut dv: CDrv = core::mem::zeroed();
+        let dv = &raw mut dv;
+        let (mut a, mut b): (CFreeLst, CFreeLst) = (core::mem::zeroed(), core::mem::zeroed());
+        (a.start, a.size, b.start, b.size) = (40, 10, 52, 8);
+        let b = &raw mut b;
+        que_init(&raw mut (*dv).next_free);
+        que_ins(&raw mut a, (*dv).last_free);
+        que_ins(b, (*dv).last_free);
+        // Runs touching the claim on either side are free.
+        assert_eq!(
+            ranges.free_runs(dv, 10, 100, true),
+            Ok(alloc::vec![40..50, 52..60])
+        );
+        (*b).start = 51;
+        assert_eq!(ranges.free_runs(dv, 10, 100, false), Err(Throw::Drv));
+        (*b).start = 49;
+        assert_eq!(ranges.free_runs(dv, 10, 100, true), Err(Throw::Drv));
     }
 }
 

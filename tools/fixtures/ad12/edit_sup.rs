@@ -819,6 +819,7 @@ fn draft_cases(mode: &[u8]) -> u32 {
     match mode {
         b"cut" => {
             // First transaction of this boot. The injected cut must stop it.
+            debug(b"initializing store");
             directory_init(MARKER, FORMAT);
             return 1;
         }
