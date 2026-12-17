@@ -477,7 +477,11 @@ class ResponsesServer(model_server.Server):
                 events = responses_stream(text='Discard this candidate.')
             elif name in ('ResultLock', 'ResultExpiry', 'KeepOutput'):
                 events = responses_stream('read proof.txt')
-            elif name in ('BeforeOutput', 'MidOutput'):
+            elif name == 'LastSlot' and len(history) > 1:
+                if 'Resume from' not in str(history) or '@result 1 list' not in str(history):
+                    return 'lost last-slot receipt'
+                events = responses_stream(text='Last slot resumed.')
+            elif name in ('BeforeOutput', 'MidOutput', 'OpenOutput', 'StopOutput'):
                 events = responses_stream('read proof.txt 0 8192')
             elif name in ('FailedCancel', 'FailedLock'):
                 events = responses_stream('patch proof.txt new\nold\n@with\nwritten')
@@ -550,7 +554,7 @@ def judge_responses(a15, log, lines, srv, reboot):
                 'ResultLock', 'ResultExpiry', 'ReceiptCancel', 'SingleIo', 'BatchIo',
                 'ConflictLock', 'FailedLock', 'ConflictCancel', 'FailedCancel', 'AfterResult',
                 'RefuseResult', 'UncertainStore', 'KeepOutput', 'KeepOutput',
-                'NextCancel', 'BeforeOutput', 'MidOutput',
+                'NextCancel', 'BeforeOutput', 'MidOutput', 'OpenOutput', 'StopOutput', 'LastSlot', 'LastSlot',
                 'ClosedInstall', 'Installed', 'Recovery',
                 'Live', 'Recover', 'DropResult', 'CutRetry', 'Resumed']
     for name, result in [('OutputLock', 'agent work cancelled'), ('OutputExpiry', 'agent work limited'),
@@ -563,7 +567,7 @@ def judge_responses(a15, log, lines, srv, reboot):
                          ('FailedCancel', 'agent result 1 failed'), ('FailedLock', 'agent result 1 failed'),
                          ('AfterResult', 'agent result 1 success'), ('RefuseResult', 'agent resume 1 patch proof.txt'),
                          ('NextCancel', 'agent result 1 success'), ('BeforeOutput', 'agent result 1 success'),
-                         ('MidOutput', 'agent result 1 success'),
+                         ('MidOutput', 'agent result 1 success'), ('StopOutput', 'agent result 1 success'),
                          ('UncertainStore', 'agent work incomplete work record commit uncertain'),
                          ('BatchIo', 'agent result 1 incomplete')]:
         part = parts.get(name, [])
@@ -578,6 +582,12 @@ def judge_responses(a15, log, lines, srv, reboot):
                 bad.append(f'{name}: queued cancellation missed')
         if name == 'NextCancel':
             a15.need(bad, part, 'agent resume NextCancel: 1 invocations, 1 exchanges')
+        if name in ('ReceiptCancel', 'ConflictCancel', 'FailedCancel'):
+            reason = 'agent work cancelled cancelled after tool completion'
+            status = result.split()[-1]
+            if part.count(reason) != 2 or not any(
+                    l.startswith('agent resume 1 patch proof.txt ') and f' {status}:' in l for l in part):
+                bad.append(f'{name}: terminal cancellation or durable receipt missing')
         if name in ('ConflictCancel', 'FailedCancel', 'ConflictLock', 'FailedLock'):
             a15.need(bad, part, 'agent work cancelled')
             if any('effects uncertain' in l for l in part):
@@ -586,7 +596,7 @@ def judge_responses(a15, log, lines, srv, reboot):
             a15.need(bad, part, 'agent work limited the session deadline passed', 'agent work waiting session renewed')
         if name == 'BeforeOutput' and any(l.startswith('agent | ') for l in part):
             bad.append('result output started after expiry')
-        if name == 'MidOutput':
+        if name in ('MidOutput', 'StopOutput'):
             a15.need(bad, part, 'agent | @result 1 read proof.txt', 'agent | pppppppp')
             if any(l.startswith('agent | @end') for l in part):
                 bad.append('result output continued after expiry')
@@ -596,6 +606,20 @@ def judge_responses(a15, log, lines, srv, reboot):
             a15.need(bad, part, 'agent resume UncertainStore: 1 invocations, 1 exchanges, 0 interrupted')
         if any((name != 'StoreLock' and 'stale-done' in l) or l.startswith('agent work done') for l in part):
             bad.append(f'{name}: stale completion published')
+    complete = len(b'agent | ' + b'p' * 4096 + b'private-result-marker\nagent | @end\n')
+    for name, size in [('BeforeOutput', 0), ('MidOutput', 4096), ('StopOutput', 4096), ('OpenOutput', complete)]:
+        part = parts.get(name, [])
+        if [l for l in part if l.startswith('sup stalled output bytes ')] != [f'sup stalled output bytes {size}']:
+            bad.append(f'{name}: wrong byte count or queue never filled')
+        a15.need(bad, part, 'agent resume 1 read proof.txt 0 8192 success:', f'sup effects checked {name}')
+    a15.need(bad, parts.get('StopOutput', []), 'agent work cancelled authorization ended after result')
+    a15.need(bad, parts.get('OpenOutput', []), 'agent | @end', 'agent result 1 success')
+    last = parts.get('LastSlot', [])
+    a15.need(bad, last, 'agent work cancelled authorization ended before exchange',
+             'agent resume LastSlot: 1 invocations, 63 exchanges', 'agent resume 1 list success:',
+             'agent request resume', 'agent say Last slot resumed.', 'sup effects checked LastSlot')
+    if sum(l.startswith('agent exchange 64 ') for l in last) != 2:
+        bad.append('last slot was not announced again after cancellation')
     a15.need(bad, parts.get('KeepOutput', []), 'agent resume KeepOutput: 1 invocations, 2 exchanges',
              'agent work cancelled', 'sup effects checked KeepOutput')
     a15.need(bad, parts.get('ClosedInstall', []), 'agent result 1 success', 'sup session ClosedInstall exit 0')

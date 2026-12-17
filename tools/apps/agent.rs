@@ -535,6 +535,19 @@ impl Input {
         true
     }
 
+    // Agent is the sole writer of its launch stdout. Once writable, only
+    // this thread can fill the slot. Peer close and global byte exhaustion
+    // fail the send immediately. Always sample controls and time after wait.
+    fn result_ready(&mut self, out: u64, active: bool) -> bool {
+        loop {
+            let ready = tos::wait_timeout(&[self.h, out], 1000);
+            if ready < 0 || self.revoked() || active && self.lines.iter().any(|l| l == "cancel") {
+                return false;
+            }
+            if ready == 1 { return true; }
+        }
+    }
+
     #[cfg(agent_test_root)]
     fn queue_cancel(&self) {
         say("fixture awaiting cancellation");
@@ -1530,25 +1543,46 @@ impl Rt {
         }
         let Some(r) = self.work.records.last() else { return true };
         let status = r.status;
+        let out = tos::block().handles[0];
         #[cfg(agent_test_root)]
-        if self.project == "BeforeOutput" { self.input.session_end = now(); }
+        let mut stalled = false;
+        #[cfg(agent_test_root)]
+        let mut full = false;
         // stdout splits long lines into blocking sends. Recheck each message
         // and terminate any partial line before the separate status receipt.
         'output: for l in r.render().lines() {
             let line = format!("agent | {l}\n");
+            #[cfg(agent_test_root)]
+            if !stalled && (self.project == "BeforeOutput"
+                || line.len() > tos::CHUNK && matches!(self.project.as_str(), "MidOutput" | "OpenOutput" | "StopOutput")) {
+                // The supervisor pauses on this line. Leave one slot for
+                // the first chunk when testing a blocked continuation.
+                say("fixture pause receiver");
+                for _ in 0..if self.project == "BeforeOutput" { 16 } else { 15 } {
+                    say("fixture filler");
+                }
+                stalled = true;
+            }
             for (i, chunk) in line.as_bytes().chunks(tos::CHUNK).enumerate() {
-                if self.input.revoked() {
+                #[cfg(agent_test_root)]
+                if stalled && (self.project == "BeforeOutput" || i == 1) && tos::wait_poll(&[out]) == 1 {
+                    full = true;
+                    if matches!(self.project.as_str(), "BeforeOutput" | "MidOutput") {
+                        self.input.session_end = now().saturating_add(1);
+                    }
+                }
+                if !self.input.result_ready(out, !stop) {
                     if i != 0 { tos::stdout(b"\n"); }
                     break 'output;
                 }
-                if tos::stdout(chunk) < 0 { break 'output; }
-                #[cfg(agent_test_root)]
-                if self.project == "MidOutput" && chunk.len() == tos::CHUNK { self.input.session_end = now(); }
+                if tos::send(out, chunk) < 0 { break 'output; }
             }
         }
+        #[cfg(agent_test_root)]
+        if full { say("fixture result queue full"); }
         say(&format!("result {id} {}", status.label()));
         #[cfg(agent_test_root)]
-        if self.project == "AfterResult" { self.input.session_end = now(); }
+        if matches!(self.project.as_str(), "AfterResult" | "OpenOutput") { self.input.session_end = now(); }
         if stored && !recovery_pending && (self.input.revoked() || !stop && self.input.take_cancel())
             && (!stop || self.input.expired && self.work.status != WorkStatus::Limited) {
             self.end_turn("authorization ended after result");
@@ -1807,6 +1841,10 @@ impl Rt {
         if matches!(line, "retry" | "resume") {
             say(&format!("request {line}"));
         }
+        #[cfg(agent_test_root)]
+        if self.project == "LastSlot" && self.work.exchanges == 0 {
+            self.work.exchanges = agent::EXCHANGES_MAX - 2;
+        }
         loop {
             #[cfg(agent_test_root)]
             if self.project == "NextCancel" && self.work.exchanges == 1 {
@@ -1829,17 +1867,21 @@ impl Rt {
                     break;
                 }
             };
-            self.work.exchanges += 1;
-            self.progress();
             say(&format!(
                 "exchange {} inference remote model {} at {}:{}",
-                self.work.exchanges, cfg.name, cfg.host, cfg.port
+                self.work.exchanges + 1, cfg.name, cfg.host, cfg.port
             ));
+            #[cfg(agent_test_root)]
+            if self.project == "LastSlot" && line != "resume" && self.work.exchanges == agent::EXCHANGES_MAX - 1 {
+                self.input.queue_cancel();
+            }
             if self.input.cancel() {
                 self.end_turn("authorization ended before exchange");
                 break;
             }
+            self.work.exchanges += 1;
             let reply = exchange(cfg, tls_cfg, key, &self.work, &mut self.input, self.exchange_secs);
+            self.progress();
             if self.input.revoked() {
                 self.end_turn("authorization ended");
                 break;

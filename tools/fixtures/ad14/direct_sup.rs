@@ -80,10 +80,29 @@ fn drive(project: &str, steps: &[(&str, Act)]) {
         return;
     };
     let (mut next, mut held, mut m) = (0, Vec::new(), [0; CHUNK]);
+    let mut measured = None;
     loop {
         let n = recv(h[2], &mut m);
         if n < 0 {
             break;
+        }
+        // Count complete IPC messages before debug truncates long lines.
+        match &m[..n as usize] {
+            b"agent fixture pause receiver\n" => {
+                measured = Some(0usize);
+                pause(2);
+                if project == "StopOutput" {
+                    send(h[1], b"cancel\n");
+                    pause(1);
+                }
+            }
+            b"agent fixture filler\n" | b"\n" => {}
+            b"agent fixture result queue full\n" => {
+                if let Some(bytes) = measured.take() {
+                    debug(format!("sup stalled output bytes {bytes}").as_bytes());
+                }
+            }
+            _ => if let Some(bytes) = &mut measured { *bytes += n as usize; },
         }
         held.extend_from_slice(&m[..n as usize]);
         while let Some(i) = held.iter().position(|&b| b == b'\n') {
@@ -226,14 +245,16 @@ fn main() -> u32 {
             for name in ["OutputLock", "OutputExpiry", "StoreLock", "StreamExpiry", "FeedLock", "Receipt", "Unknown",
                          "EditLock", "ResultLock", "ResultExpiry", "ReceiptCancel", "SingleIo", "BatchIo",
                          "ConflictLock", "FailedLock", "ConflictCancel", "FailedCancel", "AfterResult",
-                         "RefuseResult", "UncertainStore", "KeepOutput", "NextCancel", "BeforeOutput", "MidOutput"] {
-                let output = matches!(name, "BeforeOutput" | "MidOutput");
+                         "RefuseResult", "UncertainStore", "KeepOutput", "NextCancel", "BeforeOutput", "MidOutput",
+                         "OpenOutput", "StopOutput", "LastSlot"] {
+                let output = matches!(name, "BeforeOutput" | "MidOutput" | "OpenOutput" | "StopOutput");
+                let queued = matches!(name, "ReceiptCancel" | "ConflictCancel" | "FailedCancel" | "NextCancel" | "LastSlot");
                 if matches!(name, "ResultLock" | "ResultExpiry" | "KeepOutput") || output {
                     let prefix = if output { "p".repeat(CHUNK) } else { String::new() };
                     if project_create(name.as_bytes()) != 0 ||
                         !put(format!("{name}/proof.txt").as_bytes(), format!("{prefix}private-result-marker").as_bytes()) { return 8; }
                     drive(name, &[("work waiting no task yet", Act::Send(name)), ("work ", Act::Send("quit"))]);
-                } else if matches!(name, "ReceiptCancel" | "ConflictCancel" | "FailedCancel" | "NextCancel") {
+                } else if queued {
                     session(name, &[("work waiting no task yet", Act::Send(name)),
                                     ("fixture awaiting cancellation", Act::Send("cancel")),
                                     ("work ", Act::Send("quit"))]);
@@ -250,7 +271,9 @@ fn main() -> u32 {
                     drive(name, &[("work ", Act::Send("quit"))]);
                 }
                 if name == "BatchIo" && read_file(b"BatchIo/also.txt", 128).is_err() { return 10; }
-                if output || matches!(name, "RefuseResult" | "UncertainStore" | "AfterResult" | "ResultExpiry" | "KeepOutput" | "NextCancel") {
+                if name == "LastSlot" {
+                    drive(name, &[("work ", Act::Send("resume")), ("work ", Act::Send("quit"))]);
+                } else if output || queued || matches!(name, "RefuseResult" | "UncertainStore" | "AfterResult" | "ResultExpiry" | "KeepOutput") {
                     drive(name, &[("work ", Act::Send("quit"))]);
                 }
                 debug(format!("sup effects checked {name}").as_bytes());

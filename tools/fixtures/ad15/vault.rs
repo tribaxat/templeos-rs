@@ -18,6 +18,18 @@ pub fn focus_checks() -> bool {
     true
 }
 
+pub fn receiver(consume: bool) -> u32 {
+    use super::tos::*;
+    let input = block().handles[1];
+    if wait_timeout(&[input], 5000) != 0 { return 7; }
+    if consume {
+        let mut buf = [0; CHUNK];
+        if recv(input, &mut buf) != 10 || &buf[..10] != b"install 0\n"
+            || wait_poll(&[input]) != 1 { return 8; }
+    }
+    0
+}
+
 pub fn ordering(app: &mut super::App) -> bool {
     use super::tos::*;
     for v in &mut app.view[..5] { *v = b"active".to_vec(); }
@@ -46,11 +58,23 @@ pub fn ordering(app: &mut super::App) -> bool {
     });
     app.asked = true;
     if !app.install_reply(b"40 recovery") || app.asked || !app.pump() || app.agent.is_some()
-        || app.settlement != b"Closed Origin reboot and verify install" || app.vault.is_none()
+        || app.settlements.len() != 1 || app.vault.is_none()
         || !app.detached.is_empty() { return false; }
     app.draw();
     app.key(27, 0);
-    if app.vault.is_some() || app.settlement != b"Closed Origin reboot and verify install" { return false; }
+    if app.vault.is_some() || app.settlements.len() != 1 { return false; }
+    for (id, mode) in [(43, "unread"), (44, "consume")] {
+        let req = alloc::format!("\x02\0\0\0AgentPanel\0{mode}\0/Demo\0");
+        if launch(req.as_bytes(), LAUNCH_CONFINE, &mut h) != 0 { return false; }
+        app.project = mode.as_bytes().to_vec();
+        app.agent = Some(super::Agent {
+            installing: Some(id), proc: h[0], to: h[1], from: Some(h[2]), lines: Default::default(),
+        });
+        if !app.install_reply(alloc::format!("{id} 0").as_bytes())
+            || app.install_reply(alloc::format!("{id} recovery").as_bytes())
+            || wait_timeout(&[h[0]], 5000) != 0 || wait(h[0]) != 0
+            || !app.pump() || app.agent.is_some() { return false; }
+    }
     app.reset_view();
     // Reuse the same synthetic handles to ensure the launch, rather than
     // the numeric handle or currently displayed project, owns a submission.
@@ -67,13 +91,19 @@ pub fn ordering(app: &mut super::App) -> bool {
     a.installing = Some(42);
     app.asked = true;
     if app.install_reply(b"40 0") || !app.install_reply(b"41 0") || app.install_reply(b"41 recovery")
-        || app.settlement != b"Closed Former install committed"
         || !app.asked || app.agent.as_ref().and_then(|a| a.installing) != Some(42)
         || app.history.line(app.history.first()).is_some() { return false; }
     app.detach();
-    if !app.install_reply(b"42 recovery") || app.settlement != b"Closed Next reboot and verify install"
-        || !app.detached.is_empty() { return false; }
-    app.settlement.clear();
+    if !app.install_reply(b"42 recovery") || !app.detached.is_empty() { return false; }
+    for expected in [b"Origin reboot and verify install  Esc".as_slice(),
+                     b"unread install committed  Esc", b"consume install committed  Esc",
+                     b"Former install committed  Esc", b"Next reboot and verify install  Esc"] {
+        app.key(27, 0); // queued before drawing cannot acknowledge the next notice
+        if app.settlements.first().map(|n| n.as_slice()) != Some(expected) { return false; }
+        app.draw();
+        app.key(27, 0);
+    }
+    if !app.settlements.is_empty() { return false; }
     app.asked = false;
     app.project.clear();
     app.reset_view();

@@ -317,7 +317,8 @@ struct App {
     // Sequence numbers never repeat on this panel's Session channel. Detached
     // receipts go to the panel notice, never another workspace's transcript.
     detached: Vec<(u64, Vec<u8>)>,
-    settlement: Vec<u8>,
+    settlements: Vec<Vec<u8>>,
+    notice_drawn: bool,
     launch_tool: Option<(u64, Vec<u8>)>,
     launch: Option<Vec<u8>>,
     install_tool: Option<u64>,
@@ -539,7 +540,6 @@ impl App {
     }
 
     fn key(&mut self, code: u32, mods: u32) {
-        if self.vault.is_none() { self.settlement.clear(); }
         let ctrl = mods & (MOD_CTRL | MOD_ALT) == MOD_CTRL;
         if ctrl && code | 32 == 0x71 {
             self.vault = None;
@@ -612,6 +612,11 @@ impl App {
                 0x6E | 0x1B if mods == 0 => self.answer(false),
                 _ => {}
             }
+            return;
+        }
+        if code == 27 && mods == 0 && self.notice_drawn {
+            self.settlements.remove(0);
+            self.notice_drawn = false;
             return;
         }
         match code {
@@ -764,6 +769,12 @@ impl App {
                 if product() {
                     let (Some(id), Some(until)) = (parts.next().and_then(number), parts.next().and_then(number)) else { return };
                     if parts.next().is_some() || self.install_tool.take() != Some(id) { return; }
+                    // Reserve space for every in-flight outcome, even if the
+                    // originating Agent closes before Session replies.
+                    if self.settlements.len() + self.detached.len() >= 8 {
+                        self.send(b"install refused");
+                        return self.note(b"Acknowledge previous installs with Esc before retrying.");
+                    }
                     let Some(seq) = self.sequence.checked_add(1) else { return };
                     self.sequence = seq;
                     control(b"arm", &[p, format!(" {} {until}", self.sequence).as_bytes()].concat());
@@ -832,32 +843,26 @@ impl App {
         let Some(space) = reply.iter().position(|&b| b == b' ') else { return false };
         let Some(id) = number(&reply[..space]) else { return false };
         let status = &reply[space + 1..];
-        let closed = |project: &[u8]| {
+        let notice = |project: &[u8]| {
             let outcome: &[u8] = match status {
                 b"0" => b" install committed",
                 b"recovery" => b" reboot and verify install",
                 _ => b" install refused",
             };
-            [b"Closed ".as_slice(), project, outcome].concat()
+            [project, outcome, b"  Esc"].concat()
         };
         if let Some(i) = self.detached.iter().position(|(seq, _)| *seq == id) {
-            self.settlement = closed(&self.detached.remove(i).1);
+            self.settlements.push(notice(&self.detached.remove(i).1));
             return true;
         }
         let Some(a) = &mut self.agent else { return false };
         if a.installing != Some(id) { return false; }
         a.installing = None;
         self.asked = false;
-        // The receiver can close before pump reaps this launch.
-        if send(a.to, &[b"install ", status, b"\n"].concat()) != 0 {
-            self.settlement = closed(&self.project);
-            return true;
-        }
-        self.note(match status {
-            b"0" => b"Install committed.",
-            b"recovery" => b"Install uncertain. Reboot and verify the active version.",
-            _ => b"Install refused.",
-        });
+        // Enqueue does not acknowledge receipt. Keep only a fixed outcome
+        // and the original project outside all Agent transcripts.
+        self.settlements.push(notice(&self.project));
+        send(a.to, &[b"install ", status, b"\n"].concat());
         true
     }
 
@@ -972,7 +977,10 @@ impl App {
         let mut c = c.styled(&mut self.look, 1);
         if let Some(v) = &self.vault {
             v.draw(&mut c);
-            c.text(8, 164, &self.settlement, w.saturating_sub(16) / 8, ui::pal().focus);
+            if let Some(notice) = self.settlements.first() {
+                c.text(8, 164, notice, w.saturating_sub(16) / 8, ui::pal().focus);
+            }
+            self.notice_drawn = false;
             let r = window_draw(self.h, 0, 0, w as u32, &px);
             px.fill(0);
             core::hint::black_box(&px);
@@ -989,8 +997,8 @@ impl App {
             c.outline(Rect::new(2, 2, W as i64 - 4, ui::ROW + 2), 2, ui::pal().focus);
         }
         let controls = [b"Ctrl+K keys/lock  Ctrl+R raw  ", self.actions.as_slice()].concat();
-        let hint: &[u8] = if !self.settlement.is_empty() {
-            &self.settlement
+        let hint: &[u8] = if let Some(notice) = self.settlements.first() {
+            notice
         } else if self.agent.is_none() {
             b"NAME to open   new NAME   previous APP   restore APP   Ctrl+Q close"
         } else if self.raw {
@@ -1003,6 +1011,7 @@ impl App {
         self.field.draw(&mut c, self.active && !self.confirm);
         ui::button(&mut c, cancel_rect(h), b"Cancel", false, self.agent.is_some());
         let r = window_draw(self.h, 0, 0, w as u32, &px);
+        self.notice_drawn = r >= 0 && !self.settlements.is_empty();
         if r < 0 {
             report(&[format!("panel draw failed {r}").as_bytes()]);
         }
@@ -1015,6 +1024,10 @@ fn main() -> u32 {
     #[cfg(vault_fixture)]
     if args().nth(1) == Some(b"probe".as_slice()) {
         return fixture::probe();
+    }
+    #[cfg(vault_fixture)]
+    if let Some(mode @ (b"unread" | b"consume")) = args().nth(1) {
+        return fixture::receiver(mode == b"consume");
     }
     let Ok(h) = window_create(W as u64, H as u64) else {
         return 1;
@@ -1038,7 +1051,8 @@ fn main() -> u32 {
         armed: false,
         asked: false,
         detached: Vec::new(),
-        settlement: Vec::new(),
+        settlements: Vec::new(),
+        notice_drawn: false,
         launch_tool: None,
         launch: None,
         install_tool: None,
