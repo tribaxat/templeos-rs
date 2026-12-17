@@ -1033,6 +1033,9 @@ impl App {
             && drawn == width && field_rect(h).parts().1 >= TOP;
         if r < 0 {
             report(&[format!("panel draw failed {r}").as_bytes()]);
+        } else if cfg!(confirmation_fixture) && self.confirm && !self.armed {
+            // The question logged by line() precedes this frame's submission.
+            report(&[b"panel confirmation drawn"]);
         }
     }
 }

@@ -144,6 +144,9 @@ impl Proc {
                 } else if let Some(p) = l.strip_prefix(b"install? ") {
                     let r = answer_install(p, key, local);
                     send(self.h[1], format!("install {r}\n").as_bytes());
+                } else if l == b"panel confirmation drawn" {
+                    debug(&l);
+                    debug(b"screen");
                 } else {
                     debug(&l);
                 }

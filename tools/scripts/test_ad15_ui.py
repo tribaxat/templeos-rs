@@ -80,7 +80,7 @@ import test_ad14_bridge  # noqa: E402
 import test_ad15_agent as ad15  # noqa: E402
 import test_ad17_wasi as ad17w  # noqa: E402
 import test_ad6_memory as ad6  # noqa: E402
-from test_display import BORDER, PANEL, TITLE, placed, ppm  # noqa: E402
+from test_display import BORDER, PANEL, TITLE, fnv, placed, ppm  # noqa: E402
 
 ROOT = ad15.ROOT
 SCALE = 2 if __name__ == '__main__' and sys.argv[1:] == ['--scale', '2'] else 1
@@ -209,9 +209,10 @@ def keys_first(dump):
         'Torn\n', wait('panel agent ended with 4'), '\x01', shot('panel-torn'),
         'Demo\n', wait('panel agent agent work waiting no task yet'),
         PROMPT + '\n', wait('panel view Running 3 build App 1'), shot('panel-build-running'),
-        wait('panel confirm? Demo'),
+        wait('panel confirm? Demo'), wait('panel confirmation drawn'), '\x05win screen hash \n',
         key('ctrl-c'), wait('panel agent agent work cancelled'), '\x01', shot('panel-cancelled'),
-        'resume\n', wait('panel confirm? Demo'), '\x01', mon('screendump ' + dump.replace(os.sep, '/')), '\x01',
+        'resume\n', wait('panel confirm? Demo'), wait('panel confirmation drawn'), '\x05win screen hash \n',
+        mon('screendump ' + dump.replace(os.sep, '/')), '\x01',
         'y', wait('panel view Status done'), '\x01', shot('panel-done'), key('ctrl-q'),
     ])
 
@@ -473,12 +474,14 @@ def widgets():
     return 0
 
 
-def build(agent_root='agent_test_root', *, vault=False):
+def build(agent_root='agent_test_root', *, vault=False, confirmation=False):
     sizes = ad15.build_apps(agent_root)
     look = ad6.look_args()   # the panel includes klib/src/look.rs
     look = [*look, *ad15.tls_args()]
     if vault:
         look += ['--cfg', 'vault_fixture']
+    if confirmation:
+        look += ['--cfg', 'confirmation_fixture']
     for src, elf, opt in (('tools/apps/agentpanel.rs', 'Panel.ELF', ['-C', 'opt-level=1', *look]),
                           ('tools/fixtures/ad15/ui_sup.rs', 'UiSup.ELF', [])):
         compile_app(src, elf, opt)
@@ -584,9 +587,9 @@ def judge_first(log, served, dump):
         'panel view Build Remote - fixture-builder (https://tls.test:',
         'panel view Result 3 success',
         'panel view Running 4 install location supervisor deadline 120s',
-        'panel view Status install Demo? y installs, n refuses', 'panel confirm? Demo',
+        'panel view Status install Demo? y installs, n refuses', 'panel confirm? Demo', 'panel confirmation drawn',
         'panel cancel', 'panel agent agent result 4 cancelled', 'panel view Status cancelled the user cancelled a tool',
-        'panel agent agent tool 5 install', 'panel confirm? Demo', 'panel confirmed Demo',
+        'panel agent agent tool 5 install', 'panel confirm? Demo', 'panel confirmation drawn', 'panel confirmed Demo',
         'sup install check exit 0', 'panel agent agent result 5 success',
         'panel agent agent result 6 success',
         # The application's output is data too.
@@ -625,6 +628,10 @@ def judge_first(log, served, dump):
         x, y = (CONTENT[0] + 10) * SCALE, (CONTENT[1] + 2) * SCALE
         if px[(y * w + x) * 3:(y * w + x) * 3 + 3] != FOCUS:
             bad.append('the screen does not show the confirmation outline')
+        # Both requests have the same outline. Only the resumed frame may satisfy the dump.
+        resumed = log.partition('proc 1: panel agent agent tool 5 install')[2].partition('proc 1: panel confirmed Demo')[0]
+        if re.findall(r'^win screen hash ([0-9a-f]{16})\r?$', resumed, re.M) != [f'{fnv(px):016x}']:
+            bad.append('screen dump does not match the resumed confirmation frame')
     return bad
 
 
@@ -1006,7 +1013,7 @@ def main():
            f'build {build_server.SERVICE} 10.0.2.2 {svc.ports["good"]} tls.test {svc.key_hex} {svc.tool} '
            f'{build_server.TARGET}\n')
     ad15.install(base, cfg)
-    sizes = build()
+    sizes = build(confirmation=True)
     print('  images:', sizes)
     dump = os.path.join(OUT, 'confirm.ppm')
     if os.path.exists(dump):
