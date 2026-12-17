@@ -78,8 +78,6 @@ fn product() -> bool {
 // A successful WS_MODAL alone also works on old kernels. Only the fixed
 // loader supplies this exact area. Run.TXT splits spaces, an app_spawn
 // path cannot contain ':', and app_launch must append at least a cwd NUL.
-// Production Save stays disabled pending independent display verification.
-#[cfg(capture_fixture)]
 fn credential_window(parent: u64) -> Result<u64, i64> {
     let b = block();
     let marker = b"capture: modal-v1";
@@ -89,6 +87,55 @@ fn credential_window(parent: u64) -> Result<u64, i64> {
         return Err(E_RIGHTS);
     }
     window_child(parent, WS_MODAL, [12, 12, 416, 96])
+}
+
+/// Shows a new unlock code only in the kernel-protected modal (AD11 GUI13) until Enter
+/// (`Ok(true)`), Esc, a close or focus loss (`Ok(false)`). Every return after the modal
+/// opened has cleared and closed it; if that fails the process exits so the kernel
+/// tears the surface down.
+fn show_code(parent: u64, code: &[u8; 32]) -> Result<bool, i64> {
+    let child = credential_window(parent)?;
+    let mut px = alloc::vec![ui::pal().bg; 416 * 96];
+    let mut rows = [[b' '; 39]; 2];
+    for (i, &b) in code.iter().enumerate() {
+        let (r, j) = (i / 16, i % 16);
+        let at = j * 2 + j / 2; // groups of four digits
+        rows[r][at] = b"0123456789abcdef"[usize::from(b >> 4)];
+        rows[r][at + 1] = b"0123456789abcdef"[usize::from(b & 15)];
+    }
+    let drawn = if let Some(mut c) = Canvas::new(&mut px, 416) {
+        c.text(16, 12, &rows[0], 39, ui::pal().fg);
+        c.text(16, 36, &rows[1], 39, ui::pal().fg);
+        c.text(16, 68, b"Write it down outside Eve, then Enter.", 48, ui::pal().dim);
+        // The capture fixture adds the code as a scanline of distinct RGB triples.
+        #[cfg(capture_fixture)]
+        for (p, &b) in px.iter_mut().zip(code) { *p = 0x17cf00 | u32::from(b); }
+        window_draw(child, 0, 0, 416, &px)
+    } else {
+        E_INVAL
+    };
+    for r in &mut rows { model::wipe(r); }
+    px.fill(0);
+    core::hint::black_box(&px);
+    let shown = if drawn != 0 {
+        Err(drawn)
+    } else {
+        #[cfg(capture_fixture)]
+        stdout(b"protected");
+        loop {
+            match window_event(child) {
+                Ok(Some([EV_KEY, 10, 0, _])) => break Ok(true),
+                Ok(Some([EV_KEY, 27, ..] | [EV_CLOSE, ..] | [EV_FOCUS, 0, ..])) => break Ok(false),
+                Ok(Some(_)) => {}
+                Ok(None) => { wait_any(&[child]); }
+                Err(e) => break Err(e),
+            }
+        }
+    };
+    if window_draw(child, 0, 0, 416, &px) != 0 || close(child) != 0 {
+        exit(1);
+    }
+    shown
 }
 
 fn report(parts: &[&[u8]]) {
@@ -151,7 +198,10 @@ struct Agent {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Stage {
-    Locking, Choose, Session, Save, Record, Unlock, Forget, Activating(bool), Result(&'static [u8]),
+    // Save: key entry. Show: the new code in the protected modal. Confirm: the user
+    // types the code back. Record: possession proved, `y` replaces the slot.
+    Locking, Choose, Session, Save, Show, Confirm, Record, Unlock, Forget, Activating(bool),
+    Result(&'static [u8]),
 }
 
 // No TextField, clipboard, history, formatting of secrets or command strings.
@@ -162,18 +212,49 @@ struct Vault {
     packet: [u8; model::KEY_MAX + 2],
     len: usize,
     code: [u8; 32],
+    /// The code typed back while the new key waits in `packet`.
+    typed: [u8; 64],
+    typed_len: usize,
+    /// Storage fixtures skip the display: their dummy code is known outside.
+    #[cfg(vault_fixture)]
+    withheld: bool,
 }
 
 impl Drop for Vault {
     fn drop(&mut self) {
         model::wipe(&mut self.packet);
         model::wipe(&mut self.code);
+        model::wipe(&mut self.typed);
     }
 }
 
+/// Appends a printable key or removes the last one. False when the entry is full.
+fn entry(buf: &mut [u8], len: &mut usize, k: u32) -> bool {
+    if k == 8 {
+        if *len > 0 {
+            *len -= 1;
+            model::wipe(&mut buf[*len..*len + 1]);
+        }
+    } else if *len == buf.len() {
+        return false;
+    } else {
+        buf[*len] = k as u8;
+        *len += 1;
+    }
+    true
+}
+
 impl Vault {
+    fn new(stage: Stage, slot: Slot) -> Vault {
+        Vault {
+            stage, slot, packet: [0; model::KEY_MAX + 2], len: 0, code: [0; 32], typed: [0; 64],
+            typed_len: 0, #[cfg(vault_fixture)] withheld: false,
+        }
+    }
+
     fn blur(&mut self) {
-        if matches!(self.stage, Stage::Session | Stage::Save | Stage::Record | Stage::Unlock | Stage::Forget) {
+        if matches!(self.stage, Stage::Session | Stage::Save | Stage::Confirm | Stage::Record
+                    | Stage::Unlock | Stage::Forget) {
             self.finish(b"Entry cancelled on focus loss.");
         }
     }
@@ -194,7 +275,9 @@ impl Vault {
     fn finish(&mut self, message: &'static [u8]) {
         model::wipe(&mut self.packet);
         model::wipe(&mut self.code);
+        model::wipe(&mut self.typed);
         self.len = 0;
+        self.typed_len = 0;
         self.stage = Stage::Result(message);
     }
 
@@ -219,8 +302,12 @@ impl Vault {
         match (self.stage, k) {
             (Choose, 10) => self.stage = Session,
             // Storage fixtures use an externally known dummy code.
-            (Choose, 116) if cfg!(vault_fixture) => self.stage = Save,
-            (Choose, 115) => self.finish(b"Save unavailable. Eve cannot protect the code from capture."),
+            #[cfg(vault_fixture)]
+            (Choose, 116) => {
+                self.withheld = true;
+                self.stage = Save;
+            }
+            (Choose, 115) => self.stage = Save,
             (Choose, 117) => self.stage = Unlock,
             (Choose, 102) => self.stage = Forget,
             (Forget, 121) => self.commit(to, &[]),
@@ -233,16 +320,30 @@ impl Vault {
                 }
                 model::wipe(&mut buf);
             }
-            (Session | Save | Unlock, 8) if self.len > 0 => {
-                self.len -= 1;
-                model::wipe(&mut self.packet[2+self.len..3+self.len]);
-            }
-            (Session | Save | Unlock, 32..=126) => {
-                if self.len == if self.stage == Unlock { 64 } else { model::KEY_MAX } {
-                    return self.finish(b"Entry too long. Locked.");
+            (Session | Save | Unlock, 8 | 32..=126) => {
+                let cap = if self.stage == Unlock { 64 } else { model::KEY_MAX };
+                if !entry(&mut self.packet[2..2 + cap], &mut self.len, k) {
+                    self.finish(b"Entry too long. Locked.");
                 }
-                self.packet[2+self.len] = k as u8;
-                self.len += 1;
+            }
+            (Confirm, 8 | 32..=126) => {
+                if !entry(&mut self.typed, &mut self.typed_len, k) {
+                    self.finish(b"Entry too long. Nothing saved.");
+                }
+            }
+            (Confirm, 10) => {
+                let mut typed = [0; 32];
+                let ok = credentials::decode(&self.typed[..self.typed_len], &mut typed);
+                // Constant time over the 32 bytes.
+                let diff = typed.iter().zip(&self.code).fold(0, |d, (a, b)| d | (a ^ b));
+                model::wipe(&mut typed);
+                model::wipe(&mut self.typed);
+                self.typed_len = 0;
+                if ok && core::hint::black_box(diff) == 0 {
+                    self.stage = Record;
+                } else {
+                    self.finish(b"Code does not match. Nothing saved.");
+                }
             }
             (Unlock, 10) => {
                 let mut record = read_file(self.file(), credentials::MAX).unwrap_or_default();
@@ -266,7 +367,9 @@ impl Vault {
                 } else if tls::random(&mut self.code).is_ok() {
                     #[cfg(vault_fixture)]
                     fixture::code(&mut self.code, self.len > 29);
-                    self.stage = Record;
+                    self.stage = Show;
+                    #[cfg(vault_fixture)]
+                    if self.withheld { self.stage = Confirm; }
                 } else {
                     self.finish(b"No secure entropy. Nothing saved.");
                 }
@@ -287,11 +390,13 @@ impl Vault {
             Locking => b"Waiting for Agent to lock...",
             Activating(_) => b"Waiting for Agent...",
             Choose if cfg!(vault_fixture) => b"Locked. Enter session only   t Fixture save   u Unlock",
-            Choose => b"Locked. Enter session only   u Unlock   Save unavailable",
+            Choose => b"Locked. Enter session only   s Save   u Unlock",
             Session => b"Session API key. Enter to use until locked or closed.",
-            Save => b"New API key. Enter to generate an external unlock code.",
+            Save => b"New API key. Enter to show a new external unlock code.",
+            Show => b"Unlock code shown in a protected window.",
+            Confirm => b"Type the 64 digits of the new code to prove you have it.",
             Unlock => b"Enter the 64 lowercase hex digits of your unlock code.",
-            Record => b"Fixture only. Code withheld from the desktop.",
+            Record => b"Code confirmed. It unlocks only this new slot.",
             Forget => b"y Forget saved slot? Old disk copies may still exist.",
             Result(msg) => msg,
         };
@@ -301,7 +406,8 @@ impl Vault {
         } else if self.stage == Choose {
             c.text(8, 62, b"f Forget saved key   Esc Stay signed out", 64, ui::pal().fg);
         } else {
-            c.text(8, 62, &[b'*'; 48][..self.len.min(48)], 48, ui::pal().fg);
+            let n = if self.stage == Confirm { self.typed_len } else { self.len };
+            c.text(8, 62, &[b'*'; 48][..n.min(48)], 48, ui::pal().fg);
         }
         c.text(8, 136, b"Esc Close credentials", 64, ui::pal().dim);
     }
@@ -568,6 +674,8 @@ impl App {
             } else if self.active && mods & !MOD_SHIFT == 0 && let Some(a) = &self.agent {
                 if matches!(v.stage, Stage::Record | Stage::Forget) && !self.armed { return; }
                 v.key(a.to, code);
+                if v.stage == Stage::Show { self.show(); }
+                let Some(v) = &self.vault else { return };
                 #[cfg(vault_fixture)]
                 if let Stage::Result(msg) = v.stage { report(&[b"panel vault ", msg]); }
                 if matches!(v.stage, Stage::Record | Stage::Forget) { self.armed = false; }
@@ -576,10 +684,10 @@ impl App {
         } else if ctrl && code | 32 == 0x6b && !self.quitting && let Some(a) = &self.agent {
             control(b"cancel", &self.project);
             let ok = send(a.to, &[0xff]) == 0;
-            self.vault = Some(Vault {
-                stage: if ok { Stage::Locking } else { Stage::Result(b"Agent unavailable.") },
-                slot: Slot::Anthropic, packet: [0; model::KEY_MAX + 2], len: 0, code: [0; 32],
-            });
+            self.vault = Some(Vault::new(
+                if ok { Stage::Locking } else { Stage::Result(b"Agent unavailable.") },
+                Slot::Anthropic,
+            ));
             self.confirm = false;
             self.asked = false;
             self.launch = None;
@@ -641,6 +749,23 @@ impl App {
                     self.submit();
                 }
             }
+        }
+    }
+
+    /// The modal holds focus while the code is shown, so this panel blocks there. Its own
+    /// events queued meanwhile then pass through `arm`: keys are dropped, and a close or a
+    /// final focus loss still cancels before Confirm.
+    fn show(&mut self) {
+        let Some(v) = &self.vault else { return };
+        let shown = show_code(self.h, &v.code);
+        self.arm();
+        let Some(v) = &mut self.vault else { return };
+        if v.stage != Stage::Show { return; }
+        match shown {
+            Ok(true) if self.active => v.stage = Stage::Confirm,
+            Ok(true) => v.finish(b"Entry cancelled on focus loss."),
+            Ok(false) => v.finish(b"Save cancelled. Nothing saved."),
+            Err(_) => v.finish(b"Save unavailable. Eve cannot protect the code from capture."),
         }
     }
 

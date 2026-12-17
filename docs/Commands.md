@@ -279,10 +279,11 @@ py -I tools/scripts/test_ad15_ui.py --menus
 # WHPX boots with networking disabled. Check visible scroll rows, wheel routing, queued drags
 # in both directions, focus interruption, progress and multiline text. See target/ad15ui/reading-*.ppm.
 py -I tools/scripts/test_ad15_ui.py --reading
-# AD34.3. Synthetic panel entry, lock, journal failure, reboot, unlock and forget.
+# AD34.3. Synthetic panel entry, lock, possession mismatch, Save refused without the protected
+# modal, journal failure, reboot, unlock and forget.
 cargo test --locked -p tls --lib --test credentials
 py -I tools/scripts/test_ad15_ui.py --vault
-# AD34.3 fixed credential modal. Check untrusted launches, compare desktop and window
+# AD34.3 fixed credential modal through the production code display. Check untrusted launches, compare desktop and window
 # PPMs at both scales before and after protection, and scan the installed disk.
 py -I tools/scripts/test_ad15_ui.py --capture
 # Exercise Session admission and settlement with a synthetic publication callback.

@@ -863,13 +863,16 @@ def vault():
     sample = key('ctrl-j')
     ready = wait('panel agent agent native session ready') + key('esc')
     close = key('ctrl-q')
-    save = lock + 't' + sample + '\n\x01' + shot('native-withheld') + 'y'
+    # 't' saves with the withheld fixture code; the code is then typed back.
+    save = lock + 't' + sample + '\n' + sample + '\n\x01' + shot('native-confirmed') + 'y'
     unlock = lock + 'u' + sample + '\n'
     absent = wait('panel vault Cannot unlock') + key('esc')
     forget = lock + 'f\x01y'
-    replace = lock + 't' + key('ctrl-l') + '\n\x01y'
+    replace = lock + 't' + key('ctrl-l') + '\n' + key('ctrl-l') + '\n\x01y'
     second = lock + 'u' + key('ctrl-l') + '\n'
-    blocked = lock + 's' + wait('panel vault Save unavailable') + key('esc')
+    # Production 's' needs the fixed panel's protected modal, which this launch lacks.
+    blocked = lock + 's' + sample + '\n' + wait('panel vault Save unavailable') + key('esc')
+    mismatch = lock + 't' + key('ctrl-l') + '\n' + sample + '\n' + wait('panel vault Code does not match') + key('esc')
     check('first', start + blocked + lock + '\n' + sample + '\x01' + shot('native-masked') + '\n' + ready +
           lock + key('esc') + '\x01' + shot('native-locked') + close)
     check('vault', start + unlock + absent + save + ready + close)
@@ -878,7 +881,7 @@ def vault():
     check('vault', start + replace, 'data')
     check('vault', start + second + absent + unlock + ready + replace, 'commit')
     check('vault', start + unlock + absent + second + ready + forget + wait('panel vault Saved slot forgotten') + close)
-    check('vault', start + second + absent + close)
+    check('vault', start + mismatch + second + absent + close)
     enter = key('ctrl-k') + wait('panel agent agent native locked OpenAI') + '\n' + sample + '\n'
     check('expiry', start + enter + ready + wait('panel agent agent native expired') +
           enter + wait('panel agent agent native refused: session expired') + close)

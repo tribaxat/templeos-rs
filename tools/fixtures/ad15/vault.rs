@@ -2,8 +2,8 @@
 //! in the run manifest, executable, command, serial log or screenshot.
 use super::{Stage, Vault};
 
-/// The only pixels submitted to the protected surface are synthetic.
-/// Neither the marker nor the dummy code is a production Save path.
+/// Drives the production display with a synthetic code. Only the dummy
+/// code and its sentinel scanline are fixture-specific.
 #[cfg(capture_fixture)]
 pub fn capture() -> u32 {
     use super::tos::*;
@@ -13,37 +13,20 @@ pub fn capture() -> u32 {
     c.text(16, 24, b"AgentPanel   /   Credential display verification", 55, 0xffffff);
     c.text(16, 64, b"Protected window closed. Capture available.", 55, 0x89e2ad);
     if window_draw(parent, 0, 0, 480, &background) != 0 { return 4; }
-    let child = match super::credential_window(parent) {
-        Ok(h) => h,
+    let mut sample = [0; 32];
+    code(&mut sample, false);
+    let shown = super::show_code(parent, &sample);
+    super::model::wipe(&mut sample);
+    match shown {
+        Ok(true) => {}
         Err(E_RIGHTS) => {
             debug(b"capture attestation refused");
             return 0;
         }
+        Ok(false) => return 8,
         Err(_) => return 5,
-    };
-    let mut px = alloc::vec![0x172433; 416 * 96];
-    let mut sample = [0; 32];
-    code(&mut sample, false);
-    let mut digits = [0; 64];
-    for (&byte, pair) in sample.iter().zip(digits.chunks_exact_mut(2)) {
-        pair[0] = b"0123456789abcdef"[usize::from(byte >> 4)];
-        pair[1] = b"0123456789abcdef"[usize::from(byte & 15)];
     }
-    let Some(mut c) = super::Canvas::new(&mut px, 416) else { return 6 };
-    c.text(16, 16, &digits[..32], 32, 0xffffff);
-    c.text(16, 42, &digits[32..], 32, 0xffffff);
-    // Include the same sentinel as a scanline of distinct RGB triples.
-    for (p, &b) in px.iter_mut().zip(&sample) { *p = 0x17cf00 | u32::from(b); }
-    let result = window_draw(child, 0, 0, 416, &px);
-    super::model::wipe(&mut sample);
-    super::model::wipe(&mut digits);
-    px.fill(0);
-    if result != 0 { return 7; }
-    stdout(b"protected");
-    if !wait_enter(child) { return 8; }
-    // This modal is never shared with the parent. On error the process
-    // exits and the kernel tears down its owned surfaces.
-    if window_draw(child, 0, 0, 416, &px) != 0 || close(child) != 0 { return 9; }
+    // show_code returns only after clearing and closing the modal.
     stdout(b"cleared");
     if !wait_enter(parent) { return 10; }
     0
@@ -63,12 +46,18 @@ fn wait_enter(h: u64) -> bool {
 }
 
 pub fn focus_checks() -> bool {
-    let mut v = Vault {
-        stage: Stage::Record, slot: super::Slot::OpenAi,
-        packet: [1; super::model::KEY_MAX + 2], len: 1, code: [1; 32],
-    };
+    let mut v = Vault::new(Stage::Record, super::Slot::OpenAi);
+    for entry in [Stage::Record, Stage::Confirm] {
+        (v.stage, v.packet, v.len, v.code) = (entry, [1; super::model::KEY_MAX + 2], 1, [1; 32]);
+        (v.typed, v.typed_len) = ([1; 64], 1);
+        v.blur();
+        if v.len != 0 || v.typed_len != 0 || v.code != [0; 32] || v.typed != [0; 64]
+            || v.packet.iter().any(|b| *b != 0) { return false; }
+    }
+    // The protected modal, not the panel's focus, ends the display.
+    v.stage = Stage::Show;
     v.blur();
-    if v.len != 0 || v.code != [0; 32] || v.packet.iter().any(|b| *b != 0) { return false; }
+    if v.stage != Stage::Show { return false; }
     for pending in [Stage::Locking, Stage::Activating(false), Stage::Activating(true),
                     Stage::Result(b"Saved encrypted. Session ready.")] {
         v.stage = pending;
@@ -97,10 +86,7 @@ pub fn ordering(app: &mut super::App) -> bool {
     app.plan_next = true;
     app.actions = b"stale".to_vec();
     let before = app.view.clone();
-    app.vault = Some(Vault {
-        stage: Stage::Locking, slot: super::Slot::OpenAi,
-        packet: [0; super::model::KEY_MAX + 2], len: 0, code: [0; 32],
-    });
+    app.vault = Some(Vault::new(Stage::Locking, super::Slot::OpenAi));
     app.line(b"agent work done obsolete result");
     app.line(b"agent say obsolete result");
     if app.view != before || app.history.line(app.history.first()).is_some() { return false; }
@@ -200,7 +186,7 @@ pub fn type_sample(v: &mut Vault, to: u64, replacement: bool) {
                 v.key(to, 65 + (i * 7) % 26);
             }
         }
-        Stage::Unlock => {
+        Stage::Unlock | Stage::Confirm => {
             let mut bytes = [0; 32];
             code(&mut bytes, replacement);
             for b in bytes {
