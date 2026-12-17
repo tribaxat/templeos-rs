@@ -8,8 +8,8 @@ document states what the kernel enforces, so that the boundary holds against an 
 ignores the runtime. The compatibility profile runs HolyC in ring 0 and enforces none of it
 (decision 12).
 
-Status: implemented. `klib::policy::Confine` holds the rules with host tests, `kernel/src/proc.rs`
-and `kernel/src/proc/workspace.rs` enforce them, and `test_ad16_policy.py` passes every row below.
+Status: implemented. `klib::policy::Confine` holds the rules with host tests, `kernel/src/proc.rs`,
+`kernel/src/proc/files.rs` and `kernel/src/proc/workspace.rs` enforce them, and `test_ad16_policy.py` passes every row below.
 With the path check disabled, five rows of the same script fail.
 
 ## Confinement
