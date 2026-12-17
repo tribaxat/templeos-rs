@@ -108,7 +108,7 @@ struct Orphan {
 }
 
 struct Orphans {
-    pending: Vec<Vec<u8>>,
+    pending: Vec<edit::Entry>,
     rows: Vec<Orphan>,
     list: ui::List,
     skipped: bool,
@@ -127,18 +127,8 @@ impl Orphans {
                 Vec::new()
             }
         };
-        for (prefix, entries) in [(&b""[..], root), (edit::DRAFT_PREFIX, store)] {
-            for e in entries.split(|&b| b == 0).filter(|s| !s.is_empty()) {
-                let name = [prefix, &e[1..]].concat();
-                if edit::draft_candidate(&name) {
-                    if e[0] == b'f' {
-                        pending.push(name);
-                    } else {
-                        skipped = true;
-                    }
-                }
-            }
-        }
+        skipped |= edit::draft_entries(b"", &root, &mut pending);
+        skipped |= edit::draft_entries(edit::DRAFT_PREFIX, &store, &mut pending);
         pending.sort_unstable_by(|a, b| b.cmp(a));
         Ok(Self {
             pending,
@@ -154,14 +144,15 @@ impl Orphans {
     }
 
     fn advance(&mut self, current: &[u8]) {
-        let Some(name) = self.pending.pop() else {
+        let Some(entry) = self.pending.pop() else {
             return;
         };
-        let Ok(mut bytes) = read_file(&name, TEXT_MAX + edit::DRAFT_HEAD) else {
+        let name = entry.path();
+        let Ok(mut bytes) = read_file(name, TEXT_MAX + edit::DRAFT_HEAD) else {
             self.skipped = true;
             return;
         };
-        let Some(path) = edit::orphan_path(&name, &bytes, TEXT_MAX) else {
+        let Some(path) = edit::orphan_path(name, &bytes, TEXT_MAX) else {
             self.skipped = true;
             return;
         };
@@ -172,7 +163,11 @@ impl Orphans {
             E_NOENT => {
                 let path = path.to_vec();
                 bytes.shrink_to_fit();
-                self.rows.push(Orphan { name, path, bytes });
+                self.rows.push(Orphan {
+                    name: name.to_vec(),
+                    path,
+                    bytes,
+                });
             }
             0 => {}
             _ => self.skipped = true,

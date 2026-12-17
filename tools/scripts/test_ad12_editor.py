@@ -631,6 +631,8 @@ def draft_cases(base, app, display, size):
         ask, go, see('proc 1: saved returned'), accept, see('proc 4: Saved path present or unverified; draft kept'),
         go, see('proc 1: missing again'), show, ask, go, see('proc 1: orphan replaced'), accept, see('proc 4: Draft changed; nothing removed'),
         go, see('proc 1: orphan reset'), show, ask, accept, removed, go, see('proc 1: new orphan ready'),
+        show, ask, go, see('proc 1: marker replaced'), accept, see('proc 4: Draft store unavailable; draft kept'),
+        go, see('proc 1: marker restored'),
         show, ask, accept, removed, key('esc'),
     ]))
     if any(ppm(p)[:2] != size for p in (shot, confirm)):

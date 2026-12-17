@@ -892,6 +892,34 @@ pub fn draft_candidate(name: &[u8]) -> bool {
         .is_some_and(|s| s.len() == len && s.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
 }
 
+/// Reuse the inline search entry so a full legacy listing does not need
+/// one guest page per name. Only the two exact filename shapes qualify.
+pub fn draft_entries(prefix: &[u8], listing: &[u8], pending: &mut Vec<Entry>) -> bool {
+    let mut skipped = false;
+    for row in listing.split(|&b| b == 0).filter(|row| !row.is_empty()) {
+        let len = prefix.len() + row.len() - 1;
+        if len > PATH_BYTES {
+            skipped = true;
+            continue;
+        }
+        let mut bytes = [0; PATH_BYTES];
+        bytes[..prefix.len()].copy_from_slice(prefix);
+        bytes[prefix.len()..len].copy_from_slice(&row[1..]);
+        if draft_candidate(&bytes[..len]) {
+            if row[0] == b'f' {
+                pending.push(Entry {
+                    bytes,
+                    len: len as u8,
+                    dir: false,
+                });
+            } else {
+                skipped = true;
+            }
+        }
+    }
+    skipped
+}
+
 /// An orphan must name an ordinary document, not another recovery file.
 /// The service still validates the path and permissions on lookup.
 pub fn orphan_path<'a>(name: &[u8], bytes: &'a [u8], max: usize) -> Option<&'a [u8]> {
@@ -1642,6 +1670,26 @@ mod tests {
         assert!(!n.contains(&b'/'));
         assert_ne!(n, legacy_draft(b"/w/b.txt"));
         assert_eq!(n, legacy_draft(b"/w/a.txt"));
+    }
+
+    #[test]
+    fn draft_listing_packs_both_generations_and_skips_folders() {
+        let mut root = Vec::new();
+        for i in 0..4096 {
+            root.extend_from_slice(alloc::format!("fEditDraft-{i:016x}.TXT\0").as_bytes());
+        }
+        let mut pending = Vec::new();
+        assert!(!draft_entries(b"", &root, &mut pending));
+        assert_eq!(pending.len(), 4096);
+        assert_eq!(pending[4095].path(), b"EditDraft-0000000000000fff.TXT");
+        assert!(draft_entries(
+            DRAFT_PREFIX,
+            b"dEditDraft-00.TXT\0fFormat\0fEditDraft-ff.TXT\0",
+            &mut pending
+        ));
+        assert_eq!(pending.len(), 4097);
+        assert_eq!(pending[4096].path(), b"EditDrafts/EditDraft-ff.TXT");
+        assert!(pending.len() * core::mem::size_of::<Entry>() < 512 * 1024);
     }
 
     #[test]

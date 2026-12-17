@@ -844,6 +844,15 @@ fn draft_cases(mode: &[u8]) -> u32 {
                 return 1;
             }
             debug(b"new orphan ready");
+            if !signal() || !put(b"EditDrafts/Format", b"unknown") {
+                return 1;
+            }
+            debug(b"marker replaced");
+            if !signal() || get(&slot) != bytes || !put(b"EditDrafts/Format", b"Eve Edit drafts v1")
+            {
+                return 1;
+            }
+            debug(b"marker restored");
             if wait(p) != 0
                 || close(p) != 0
                 || read_file(&slot, FILE_MAX) != Err(E_NOENT)
