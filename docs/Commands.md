@@ -497,7 +497,7 @@ py -I tools/scripts/test_gui24_session.py
 # target/ad12edit/disk.img. The full run adds nine boots per scale at 1280x800 and 1920x1080 without networking.
 # --drafts adds four per scale (10 total). Prepare an installed copy, refuse fragmented parent growth,
 # autosave and reboot to test recovery, legacy drafts and confirmed orphan removal (180 s per boot).
-# --recover adds six per scale (14 total), including those four, GUI71 recovery (600 s timeout)
+# --recover adds two per scale (6 total), GUI71 recovery (600 s timeout)
 # and the Save As conflict boot (150 s). These cover competing writers, crashes and full-drive refusal.
 # Use --project for only the confined Editor boot
 # with active scan cancellation, query replacement, partial results, draft preservation, stale targets,

@@ -37,8 +37,9 @@ def inputs(asked, size, k):
     save_as = key('ctrl-shift-s') + PAUSE
     return ''.join([
         keys('alt-spc', 'ret'), WAIT,
-        keys('down', 'down', 'ret'), PAUSE, key('ret'),          # oversized file, dismiss message
-        key('ctrl-o'), PAUSE, keys('down', 'ret'), PAUSE,       # w/
+        # The recovery boot added EditDrafts beside Edit and w.
+        keys('down', 'down', 'down', 'ret'), PAUSE, key('ret'),  # Big.TXT
+        key('ctrl-o'), PAUSE, keys('down', 'down', 'ret'), PAUSE,  # w/
         mon('screendump ' + asked.replace('-asks', '-open').replace(os.sep, '/')),
         keys('down', 'ret'), PAUSE,                             # a.txt
         keys(*['shift-right'] * 5, 'ctrl-c'),
@@ -654,7 +655,7 @@ def main():
     os.environ['TOS_QEMU_ARGS'] = (f'{base} -nic none -drive file={DISK},format=raw,if=none,id=nv0 '
                                    '-device nvme,serial=tosdesk0,drive=nv0')
     failed = False
-    if sys.argv[1:] in ([], ['--recover'], ['--drafts']):
+    if sys.argv[1:] in ([], ['--drafts']):
         for _, display, size, _ in CASES:
             draft_cases(base, app, display, size)
         if sys.argv[1:] == ['--drafts']:
