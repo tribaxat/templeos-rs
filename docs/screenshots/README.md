@@ -7,6 +7,14 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-17 02:37:53 | [2026-12-17-023753-files-purge2.png](2026-12-17-023753-files-purge2.png) | 47744e72277f | `target/gui31/purge2.ppm` | #577 Files Trash copy deletion and original location with Cancel selected at scale 2 |
+| 2026-12-17 02:37:08 | [2026-12-17-023708-files-trash2.png](2026-12-17-023708-files-trash2.png) | 22b4644c56e3 | `target/gui31/trash2.ppm` | #577 Files bounded Trash restore destination at scale 2 |
+| 2026-12-17 02:36:07 | [2026-12-17-023607-files-confirm2.png](2026-12-17-023607-files-confirm2.png) | e0ea85891166 | `target/gui31/confirm2.ppm` | #577 Files move to trash confirmation at scale 2 |
+| 2026-12-17 02:36:00 | [2026-12-17-023600-files-browse2.png](2026-12-17-023600-files-browse2.png) | 11313e6bafe4 | `target/gui31/browse2.ppm` | #577 Files nested file list at scale 2 |
+| 2026-12-17 02:28:21 | [2026-12-17-022821-files-purge1.png](2026-12-17-022821-files-purge1.png) | 6715346e4e1f | `target/gui31/purge1.ppm` | #577 Files Trash copy deletion and original location with Cancel selected at scale 1 |
+| 2026-12-17 02:26:44 | [2026-12-17-022644-files-trash1.png](2026-12-17-022644-files-trash1.png) | 8e462e3cd1da | `target/gui31/trash1.ppm` | #577 Files bounded Trash restore destination at scale 1 |
+| 2026-12-17 02:25:42 | [2026-12-17-022542-files-confirm1.png](2026-12-17-022542-files-confirm1.png) | a89ea240dcd6 | `target/gui31/confirm1.ppm` | #577 Files move to trash confirmation at scale 1 |
+| 2026-12-17 02:25:35 | [2026-12-17-022535-files-browse1.png](2026-12-17-022535-files-browse1.png) | b94aff78a06a | `target/gui31/browse1.ppm` | #577 Files nested file list at scale 1 |
 | 2026-12-17 01:59:51 | [2026-12-17-015951-files-purge2.png](2026-12-17-015951-files-purge2.png) | b0b6ca829457 | `target/gui31/purge2.ppm` | #577 Files Trash copy deletion and original location with Cancel selected at scale 2 |
 | 2026-12-17 01:59:07 | [2026-12-17-015907-files-trash2.png](2026-12-17-015907-files-trash2.png) | 4d281b58580c | `target/gui31/trash2.ppm` | #577 Files managed Trash restore destination at scale 2 |
 | 2026-12-17 01:58:06 | [2026-12-17-015806-files-confirm2.png](2026-12-17-015806-files-confirm2.png) | 211f2f931b9b | `target/gui31/confirm2.ppm` | #577 Files move to trash confirmation at scale 2 |
