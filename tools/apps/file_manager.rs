@@ -155,7 +155,7 @@ fn record(name: &[u8], prepare: Option<&[u8]>) -> Result<Vec<u8>, i64> {
     }
     let mut index = join(TRASH, name);
     index[TRASH.len() + 1] = b'R';
-    if let Some(path) = prepare {
+    if prepare.is_some() {
         match stat(&join(TRASH, name)) {
             Ok(_) => return Err(E_EXIST),
             Err(E_NOENT) => {}
