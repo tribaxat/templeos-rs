@@ -453,17 +453,38 @@ enum Change {
     Lock,
     Refused,
     Expired,
-    Activate(Slot, Credential),
+    /// The provider, the model and its key: the panel's explicit account choice (AD34.4).
+    Activate(Slot, String, Credential),
+}
+
+/// A model name the panel may select: 1 to 64 of A-Z a-z 0-9 . _ - : (AD34.4).
+const MODEL_MAX: usize = 64;
+
+fn model_name_ok(name: &[u8]) -> bool {
+    (1..=MODEL_MAX).contains(&name.len()) && name.iter().all(|&c| c.is_ascii_alphanumeric() || b"._-:".contains(&c))
+}
+
+fn slot_of(id: u8) -> Option<Slot> {
+    match id {
+        1 => Some(Slot::Anthropic),
+        2 => Some(Slot::OpenAi),
+        _ => None,
+    }
 }
 
 impl Change {
+    /// `FF` alone locks; `FF <provider> <n> <model, n bytes> <key>` activates. Anything else
+    /// is refused and the previous selection stays (AD34.4).
     fn decode(message: &[u8]) -> Self {
-        let [0xff, id @ (1 | 2), bytes @ ..] = message else { return Self::Lock };
-        if bytes.len() > model::KEY_MAX || !bytes.iter().all(u8::is_ascii_graphic) {
-            return Self::Lock;
+        let [0xff, id, n, rest @ ..] = message else {
+            return if message == [0xff] { Self::Lock } else { Self::Refused };
+        };
+        let Some(slot) = slot_of(*id) else { return Self::Refused };
+        let Some((name, bytes)) = rest.split_at_checked(usize::from(*n)) else { return Self::Refused };
+        if !model_name_ok(name) || bytes.len() > model::KEY_MAX || !bytes.iter().all(u8::is_ascii_graphic) {
+            return Self::Refused;
         }
-        let slot = if *id == 1 { Slot::Anthropic } else { Slot::OpenAi };
-        Credential::new(bytes).map_or(Self::Lock, |key| Self::Activate(slot, key))
+        Credential::new(bytes).map_or(Self::Refused, |key| Self::Activate(slot, String::from(text(name)), key))
     }
 }
 
@@ -473,7 +494,8 @@ struct Input {
     // A pending replacement is a sticky revocation of the executing turn. Only
     // the outer idle loop can consume it, after TLS and children have stopped.
     change: Option<Change>,
-    slot: Option<Slot>,
+    /// A pending connection test from the panel: its generation and provider (AD34.4).
+    test: Option<(u8, Slot)>,
     installing: bool,
     session_end: u64,
     expired: bool,
@@ -497,6 +519,7 @@ impl Input {
                 // already delivered for the one outstanding submission.
                 self.lines.retain(|l| self.installing && l.starts_with("install "));
                 self.change = None;
+                self.test = None;
                 break;
             }
             // Channel sends preserve message boundaries. Never append this
@@ -505,10 +528,14 @@ impl Input {
                 self.installing = true;
                 continue;
             }
+            // `FD <generation> <provider>` tests the connection only; it carries no secret.
+            if n == 3 && m[0] == 0xfd {
+                self.test = slot_of(m[2]).map(|s| (m[1], s));
+                continue;
+            }
             if n > 0 && m[0] == 0xff {
                 self.change = Some(match Change::decode(&m[..n as usize]) {
                     Change::Activate(..) if self.expired() => Change::Expired,
-                    Change::Activate(slot, _) if Some(slot) != self.slot => Change::Refused,
                     change => change,
                 });
                 model::wipe(&mut m);
@@ -627,7 +654,7 @@ impl Input {
             if core::mem::take(&mut self.expiry_notice) {
                 self.report(model, "native expired");
             }
-            if self.change.is_some() {
+            if self.change.is_some() || self.test.is_some() {
                 return Some(String::new());
             }
             if let Some(l) = self.lines.pop_front() {
@@ -1095,6 +1122,32 @@ fn config() -> Config {
         m.no_thinking = no_thinking;
     }
     (model, build, limits, agent::version(profiles.as_bytes()))
+}
+
+/// The direct profile of `slot` with model `name`, as the line `model dns 443 <host> <name>`
+/// would give it; `tokens` and `thinking` lines of Agent.CFG still apply (AD34.4).
+fn native_cfg(slot: Slot, name: String, base: &Result<ModelCfg, String>) -> ModelCfg {
+    let host = match slot { Slot::Anthropic => anthropic::HOST, Slot::OpenAi => openai::HOST };
+    let (tokens, no_thinking) = base.as_ref().map_or((TOKENS_MAX, false), |c| (c.tokens, c.no_thinking));
+    ModelCfg { ip: None, port: 443, host: host.into(), name, tokens, no_thinking,
+        responses: slot == Slot::OpenAi, text_only: false }
+}
+
+/// Seconds a connection test may take: one DNS query and one handshake.
+const TEST_SECS: u64 = 25;
+
+/// The panel's connection test (AD34.4): DNS and a verified TLS handshake with the provider,
+/// then the connection is dropped. No request and no credential is sent, so nothing is
+/// billed; the provider checks the key on the first exchange. A `cancel` line, a pending
+/// change, `quit` or expiry stops it.
+fn test_connection(input: &mut Input, slot: Slot) -> Result<(), model::Error> {
+    let cfg = native_cfg(slot, String::new(), &Err(String::new()));
+    let tls_cfg = tls_config(false).map_err(model::Error::Transport)?;
+    let deadline = now().saturating_add(TEST_SECS).min(input.session_end);
+    let cell = RefCell::new(core::mem::take(input));
+    let r = verified(&cfg, &tls_cfg, deadline, &cell).map(drop);
+    *input = cell.into_inner();
+    r
 }
 
 fn credential(file: &[u8]) -> Result<Credential, String> {
@@ -2261,10 +2314,9 @@ fn runtime(project: &[u8]) -> u32 {
         };
         Ok((c, key, tls_config(via_bridge)?))
     });
-    let slot = cfg.as_ref().ok().and_then(ModelCfg::slot);
-    #[cfg(agent_test_root)]
-    let slot = if matches!(project, "CutExpiry" | "LateRefuse") { Some(Slot::OpenAi) } else { slot };
-    let input = Input { h: tos::block().handles[1], open: true, slot,
+    // The session's provider and model: Agent.CFG's line until the panel activates another.
+    let mut selected = cfg.clone();
+    let input = Input { h: tos::block().handles[1], open: true,
         session_end: now().saturating_add(session_secs), ..Input::default() };
     let mut rt = Rt {
         uncertain_store: false,
@@ -2350,15 +2402,20 @@ fn runtime(project: &[u8]) -> u32 {
     while let Some(l) = rt.input.next(&rt.work, &mut rt.model) {
         if let Some(change) = rt.input.change.take() {
             new_asked = false;
-            if let Ok(c) = &cfg && c.host != bridge::NAME {
-                rt.model = Err(String::from("native credential locked"));
-                if matches!(change, Change::Expired) {
-                    say("native refused: session expired");
-                } else if matches!(change, Change::Refused) {
-                    say("native refused: check provider, DNS, HTTPS and clock");
-                } else if let Change::Activate(slot, key) = change {
-                    if c.slot() == Some(slot) && !rt.input.expired() {
-                        rt.model = tls_config(false).map(|tls| (c.clone(), key, tls));
+            if selected.as_ref().is_ok_and(|c| c.host == bridge::NAME) {
+                drop(change);
+                say("native unavailable: check Agent.CFG");
+                continue;
+            }
+            rt.model = Err(String::from("native credential locked"));
+            match change {
+                Change::Expired => say("native refused: session expired"),
+                Change::Refused => say("native refused: check provider, DNS, HTTPS and clock"),
+                Change::Activate(slot, name, key) => {
+                    let next = native_cfg(slot, name, &cfg);
+                    // Test builds trust only the test root, which no provider presents.
+                    if !cfg!(any(agent_test_root, session_test_ca)) && !rt.input.expired() {
+                        rt.model = tls_config(false).map(|tls| (next.clone(), key, tls));
                     } else {
                         drop(key);
                     }
@@ -2366,18 +2423,32 @@ fn runtime(project: &[u8]) -> u32 {
                         say("native refused: session expired");
                         continue;
                     }
-                    say(if rt.model.is_ok() { "native session ready" } else { "native refused: check provider, DNS, HTTPS and clock" });
-                } else {
-                    say(match c.slot() {
-                        Some(Slot::Anthropic) => "native locked Anthropic",
-                        Some(Slot::OpenAi) => "native locked OpenAI",
-                        None => "native locked: unsupported endpoint",
+                    if rt.model.is_ok() {
+                        // Only a successful explicit activation changes the provider (AD34.4).
+                        selected = Ok(next);
+                        say("native session ready");
+                    } else {
+                        say("native refused: check provider, DNS, HTTPS and clock");
+                    }
+                }
+                Change::Lock => {
+                    let build = if rt.local { "local" } else if rt.build.is_some() { "remote" } else { "none" };
+                    say(&match selected.as_ref().ok().and_then(|c| Some((c.slot()?, &c.name))) {
+                        Some((Slot::Anthropic, m)) => format!("native locked Anthropic {m} build {build}"),
+                        Some((Slot::OpenAi, m)) => format!("native locked OpenAI {m} build {build}"),
+                        None => format!("native locked none build {build}"),
                     });
                 }
-            } else {
-                drop(change);
-                say("native unavailable: check Agent.CFG");
             }
+            continue;
+        }
+        if let Some((generation, slot)) = rt.input.test.take() {
+            let r = test_connection(&mut rt.input, slot);
+            say(&match r {
+                Ok(()) => format!("native test {generation} ok"),
+                Err(model::Error::Cancelled) => format!("native test {generation} cancelled"),
+                Err(e) => format!("native test {generation} failed: {e:?}"),
+            });
             continue;
         }
         let confirmed = new_asked;

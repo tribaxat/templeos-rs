@@ -106,14 +106,14 @@ fn drive(project: &str, steps: &[(&str, Act)]) {
             b"agent fixture pause control\n" if project == "LateRefuse" => {
                 send(h[1], b"\n");
                 pause(1);
-                send(h[1], b"\xff\x02fixture-replacement");
+                send(h[1], b"\xff\x02\x07fixturefixture-replacement");
                 pause(2);
             }
             b"agent fixture pause receiver\n" => {
                 measured = Some(0usize);
                 if project == "CutExpiry" {
                     // Hold a replacement while the original result is stalled.
-                    send(h[1], b"\xff\x02fixture-replacement");
+                    send(h[1], b"\xff\x02\x07fixturefixture-replacement");
                 }
                 pause(2);
                 if matches!(project, "CutCancel" | "CutExpiry") {

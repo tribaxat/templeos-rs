@@ -48,7 +48,7 @@ fn save(parent: u64) -> u32 {
         if let Some(v) = &mut app.vault { type_sample(v, 0, replacement); }
         app.key(10, 0);
     };
-    app.vault = Some(Vault::new(Stage::Choose, super::Slot::Anthropic));
+    app.vault = Some(chosen());
     typed(&mut app, b's', false);
     if stage(&app) != Some(Stage::Confirm) || !app.active { return 11; }
     stdout(b"confirmed");
@@ -63,12 +63,21 @@ fn save(parent: u64) -> u32 {
     stdout(b"saved");
     for (replacement, expected) in [(true, b"Cannot unlock. Check code and saved slot.".as_slice()),
                                     (false, b"Session unavailable.")] {
-        app.vault = Some(Vault::new(Stage::Choose, super::Slot::Anthropic));
+        app.vault = Some(chosen());
         typed(&mut app, b'u', replacement);
         if stage(&app) != Some(Stage::Result(expected)) { return 15; }
     }
     stdout(b"unlocked");
     0
+}
+
+/// The account page as the agent's lock report leaves it for `model dns 443
+/// api.anthropic.com fixture`.
+#[cfg(capture_fixture)]
+fn chosen() -> Vault {
+    let mut v = Vault::new(Stage::Locking, None);
+    v.locked(b"Anthropic fixture build none");
+    v
 }
 
 #[cfg(capture_fixture)]
@@ -85,7 +94,7 @@ fn wait_enter(h: u64) -> bool {
 }
 
 pub fn focus_checks() -> bool {
-    let mut v = Vault::new(Stage::Record, super::Slot::OpenAi);
+    let mut v = Vault::new(Stage::Record, Some(super::Slot::OpenAi));
     for entry in [Stage::Record, Stage::Confirm] {
         (v.stage, v.packet, v.len, v.code) = (entry, [1; super::model::KEY_MAX + 2], 1, [1; 32]);
         (v.typed, v.typed_len) = ([1; 64], 1);
@@ -125,13 +134,16 @@ pub fn ordering(app: &mut super::App) -> bool {
     app.plan_next = true;
     app.actions = b"stale".to_vec();
     let before = app.view.clone();
-    app.vault = Some(Vault::new(Stage::Locking, super::Slot::OpenAi));
+    app.vault = Some(Vault::new(Stage::Locking, None));
     app.line(b"agent work done obsolete result");
     app.line(b"agent say obsolete result");
     if app.view != before || app.history.line(app.history.first()).is_some() { return false; }
-    app.line(b"agent native locked OpenAI");
+    app.line(b"agent native locked OpenAI fixture-o build local");
     if app.view[0] != b"Native locked" || !app.view[1..5].iter().all(|v| v.is_empty())
         || app.building || app.plan_next || !app.actions.is_empty() { return false; }
+    app.agent = Some(super::Agent { installing: None, proc: 0, to: 0, from: None, lines: Default::default() });
+    if !accounts(app) { return false; }
+    app.agent = None;
     // A real receiver exits before delivery, while its process handle is
     // still attached. The panel reaps it only after handling the receipt.
     let mut h = [0; 4];
@@ -209,6 +221,58 @@ pub fn ordering(app: &mut super::App) -> bool {
     app.asked = false;
     app.project.clear();
     app.reset_view();
+    true
+}
+
+/// AD34.4 account page transitions on the panel's own state, no Agent: handle 0 fails
+/// every send. Leaves the page on Choose for OpenAI `fixture-o`.
+fn accounts(app: &mut super::App) -> bool {
+    let selection = |app: &super::App| app.vault.as_ref().map(|v| (v.stage, v.slot, v.model[..v.model_len].to_vec()));
+    let openai = Some((Stage::Choose, Some(super::Slot::OpenAi), b"fixture-o".to_vec()));
+    let note = |app: &super::App, want: &[u8]| app.vault.as_ref().is_some_and(|v| v.note.starts_with(want));
+    let Some(v) = &mut app.vault else { return false };
+    if v.build != b"local" { return false; }
+    let typed = |app: &mut super::App, keys: &[u8]| for &k in keys { app.key(u32::from(k), 0) };
+    // Invalid input, Esc and focus loss keep the previous selection.
+    typed(app, b"1a/b\n");
+    if selection(app) != openai || !note(app, b"Invalid model name") { return false; }
+    typed(app, b"2x");
+    app.key(27, 0);
+    if selection(app) != openai { return false; }
+    typed(app, b"1x");
+    if let Some(v) = &mut app.vault { v.blur(); }
+    if selection(app) != openai || app.vault.is_none() { return false; }
+    typed(app, b"m");
+    typed(app, &[b'm'; 65]);
+    if selection(app) != openai || !note(app, b"Model name too long") { return false; }
+    // Subscriptions are unavailable and never select API billing.
+    for k in [b'3', b'4'] {
+        app.key(u32::from(k), 0);
+        if selection(app) != openai || !note(app, b"Claude subscription unavailable")
+            && !note(app, b"ChatGPT subscription unavailable") { return false; }
+    }
+    // Only the current test's result is taken; any key cancels a test.
+    if let Some(v) = &mut app.vault { v.stage = Stage::Testing(5); }
+    app.line(b"agent native test 4 ok");
+    if app.vault.as_ref().map(|v| v.stage) != Some(Stage::Testing(5)) { return false; }
+    app.line(b"agent native test 5 failed: Transport(\"dns -9\")");
+    if selection(app) != openai || !note(app, b"Offline or unreachable") { return false; }
+    if let Some(v) = &mut app.vault { v.stage = Stage::Testing(6); }
+    app.key(27, 0);
+    app.line(b"agent native test 6 ok");
+    if selection(app) != openai || !note(app, b"Test cancelled.") { return false; }
+    // A complete choice changes only the panel's pending selection.
+    typed(app, b"1fixture-a\n");
+    if selection(app) != Some((Stage::Choose, Some(super::Slot::Anthropic), b"fixture-a".to_vec())) { return false; }
+    typed(app, b"2fixture-o\n");
+    if selection(app) != openai { return false; }
+    // Without a provider nothing signs in or tests.
+    let mut none = Vault::new(Stage::Locking, None);
+    none.locked(b"none build none");
+    for k in [10, b'c' as u32, b'u' as u32, b's' as u32, b'f' as u32, b'm' as u32] {
+        none.key(0, k);
+        if none.stage != Stage::Choose || none.slot.is_some() { return false; }
+    }
     true
 }
 

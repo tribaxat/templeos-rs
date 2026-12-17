@@ -803,24 +803,35 @@ fn main() -> u32 {
         }
         for handle in &h[..3] { close(*handle); }
         debug(b"sup confined probe passed");
-        // Wrong provider and malformed messages cannot authorize a production
-        // agent. No prompt is submitted and no network request is possible.
+        // AD34.4: an explicit activation switches the provider and model; malformed
+        // messages refuse and keep that selection. No prompt is submitted and no
+        // network request is made.
         let Some(h) = start(&[b"Agent", b"Demo"]) else { return 1 };
-        send(h[1], b"\xff\x02wrong-slot");
         let mut buf = [0; CHUNK];
-        loop {
-            let n = recv(h[2], &mut buf);
-            if n < 0 { return 1; }
-            if buf[..n as usize].starts_with(b"agent native ") {
-                if !buf[..n as usize].starts_with(b"agent native refused") { return 1; }
-                break;
+        for (message, want) in [
+            (b"\xff\x02wrong-slot".as_slice(), b"agent native refused".as_slice()),
+            (b"\xff", b"agent native locked Anthropic fixture build "),
+            (b"\xff\x02\x09fixture-bsynthetic-openai", b"agent native session ready"),
+            (b"\xff", b"agent native locked OpenAI fixture-b build "),
+            (b"\xff\x01\x03a/bsynthetic-anthropic", b"agent native refused"),
+            (b"\xff\x03\x01xsynthetic", b"agent native refused"),
+            (b"\xff", b"agent native locked OpenAI fixture-b build "),
+        ] {
+            send(h[1], message);
+            loop {
+                let n = recv(h[2], &mut buf);
+                if n < 0 { return 1; }
+                if buf[..n as usize].starts_with(b"agent native ") {
+                    if !buf[..n as usize].starts_with(want) { return 1; }
+                    break;
+                }
             }
         }
         send(h[1], b"quit\n");
         while recv(h[2], &mut buf) >= 0 {}
         if wait(h[0]) != 0 { return 1; }
         for handle in &h[..3] { close(*handle); }
-        debug(b"sup wrong slot refused");
+        debug(b"sup native selection checked");
     }
     debug(b"ready ad15ui");
     let mut procs: Vec<Proc> = Vec::new();

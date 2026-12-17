@@ -846,7 +846,7 @@ def vault():
         log = boot(phase, sizes, '00' * 32, keys, timeout=180, fault=fault)
         if fault and f'journal: fault {fault} ' not in log:
             raise SystemExit('missing journal fault')
-        if phase == 'vault' and ('sup confined probe passed' not in log or 'sup wrong slot refused' not in log):
+        if phase == 'vault' and ('sup confined probe passed' not in log or 'sup native selection checked' not in log):
             raise SystemExit('missing negative controls')
         if not fault and 'sup AgentPanel exit 0' not in log:
             raise SystemExit('panel failed')
