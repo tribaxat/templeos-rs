@@ -1,0 +1,99 @@
+# Splitting the two collision hotspots
+
+Status: HS1 implemented on branch `hs1-win-split`; HS2 not started; HS3 deferred. Baseline `13732e3f` on `origin/main`, 2026-12-17. Decisions are recorded as D36 in section 10 of [RustPort-Plan.md](RustPort-Plan.md).
+
+## Goal and scope
+
+Two owners can edit different parts of the window service, or different system calls, without touching the same file, while `cargo test -p klib` and the kernel gates give the same results as before.
+
+- In scope: moving code out of `klib/src/win.rs` (HS1) and then out of `kernel/src/proc.rs` (HS2) into submodules. Only moves; no behaviour, symbol or public path changes.
+- Out of scope: splitting the `klib` crate (HS3, deferred, see decision 2), `tools/apps/agent.rs`, the generated `klib/src/hc.rs` and `kernel/src/exports.rs`, and any change to `gate_overlap.py`.
+
+## Evidence
+
+- `klib/src/win.rs` has 9,960 lines, the largest Rust file. It changed in 32 of the last 300 non-merge commits, more than any other code file.
+- Its parts: constants and `Act`, `GLOBAL_KEYS` and `Bindings` (`klib/src/win.rs:21` to `:416`); panel, notice and launcher types (`:417` to `:556`); `Event`, `Cursor` and `Window` (`:557` to `:960`); `Keys` (`:961` to `:1109`); `Desk` (`:1148`) with one `impl Desk` of about 3,050 lines (`:1263` to `:4309`); cursor bitmaps and layout helpers (`:4315` to `:4459`); `mod tests` (`:4460`) and `mod gui56_tests` (`:9517`). The two test modules hold about 5,500 lines.
+- Hunk headers over the last 300 commits: `impl Desk` 357, `mod tests` 110, `impl Window` 14, `impl Keys` 11. Almost every edit lands in the same impl block or the same test module.
+- `impl Desk` falls into groups by line: panel, notices, launcher and menus (`:1329` to `:2069`); shell drawing (`:2370` to `:2690`); window lifecycle (`:2692` to `:2930`); input, focus, geometry and snapping (`:2932` to `:3653`); pointer, mouse and capture (`:3653` to `:4113`); composition (`:4114` to `:4309`).
+- `docs/Modern-GUI-Roadmap.md:162` already limits GUI rows to two at a time "since all of them edit `klib/src/win.rs`".
+- `kernel/src/proc.rs` has 2,623 lines and changed in 30 of the last 300 commits. It already has two submodules, `proc/window.rs` (883 lines) and `proc/workspace.rs` (1,781 lines). Hunks: `fn syscall` 39, `new_proc` 33, `run` 31, `schedule` 18, `images` 15, `settings_write` 14.
+- Groups in `proc.rs`: boot and images (`:327` to `:602`); process creation, scheduling and termination (`:617` to `:1258`, with `syscall` at `:1176`); user copies and test calls (`:1259` to `:1373`); files (`:1374` to `:1660`); channels, TCP and DNS (`:1661` to `:1844`); process calls (`:1845` to `:2054`, `:2234`, `:2381` to the end); display and settings (`:2055` to `:2233`); memory (`:2260` to `:2336`). The dispatcher in `syscall` has about 61 match arms.
+- Outside `proc.rs` only `kernel/src/main.rs:105` (`proc::run`) and `kernel/src/usb.rs:7` (`proc::window`) use it.
+- `klib` is a dependency of `holyc` and `kernel`, so any `klib` edit rebuilds both. `gate_overlap.py:63` gates every path except `docs/`, `.github/`, `.claude/`, `.codex/`, `tools/prototypes/` and `*.md`, so splits change reservations and textual conflicts, not which gates run.
+- No open pull requests on the baseline. `gate_overlap.py --plan klib/src/win.rs kernel/src/proc.rs` reports no conflicts. Focused gates: `cargo test -p klib` for `win.rs`, `py -I tools/scripts/test_kernel.py --smoke` for `proc.rs`.
+
+Not verified:
+
+- Compile time of `klib`, `holyc` and `kernel` before and after. Churn counts stand in for conflict counts; the ledger was not read for actual conflicts per pull request.
+- Whether any `global_asm!` block or the system-call entry names `syscall` by a path that depends on its module. It is `pub extern "sysv64"` at `kernel/src/proc.rs:1176`; HS2 keeps it in `proc.rs` so the question does not arise.
+
+## Decisions for the user
+
+Decided on 2026-12-17:
+
+1. Scope: both hotspots, `win.rs` first, as two pull requests in sequence.
+2. The `klib` crate split (HS3) is deferred. It is decided after the ten measurements of item 21 of the [coordination policy](Coordination-Policy.md): if blocked minutes come mostly from file overlap, HS3 is planned; if they come mostly from gate runtime, it is dropped.
+3. This plan is kept as a file in `docs/`.
+
+4. HS1 is one pull request, so open branches rebase across `win.rs` once.
+5. Each split lands in a quiet window: the coordinator dispatches no other work on the file until the split merges, because a branch that edits moved code gets a conflict Git cannot resolve by rename detection.
+
+## Steps
+
+### HS1: split `klib/src/win.rs`
+
+- Files: `klib/src/win.rs` stays the module root and keeps the types, constants, `Act`, `Bindings`, `Keys`, `Window`, the `Desk` struct with its constructor and accessors, the cursor bitmaps and the layout helpers. New files under `klib/src/win/`: `panel.rs`, `shell.rs`, `life.rs`, `input.rs`, `pointer.rs` and `compose.rs`, each holding one `impl Desk` block from the groups above, and `tests.rs` and `gui56_tests.rs`. `Keys` and `Bindings` stay in the root because their private fields are read by the desk, and they changed in only 16 of the hunks measured.
+- Done: `win.rs` is 1,607 lines. `cargo test -p klib` passes 915 tests before and after, 157 of them in `win`; both clippy lines report the same warnings as the baseline; sorted, unindented lines differ only by rustfmt rewrapping, the module headers and the `mod` lines. Private methods that moved became `pub(super)`, so they stay visible inside `win` and nowhere else.
+- Invariants: every path `klib::win::X` that compiles today still compiles, by `pub use` where an item moves; the number of tests `cargo test -p klib` reports is unchanged; no line other than `use`, `mod` and visibility changes.
+- Edge cases: a private method called from a sibling submodule needs `pub(super)`, never `pub`; a private constant moved into a child and used by the parent needs `pub(super)`; `#[cfg(test)]` stays on both test modules; the `const _: () = assert!` at `:269` moves with `GLOBAL_KEYS`; the test modules use `use super::*` and need the moved items re-exported into `win`.
+- Acceptance: `cargo test -p klib` passes with the same test count as the baseline; `git diff --stat -M -C` shows only moves plus `use`, `mod` and visibility lines; `cargo clippy` shows no new warnings.
+- Waits for: decisions 4 and 5. Blocks: HS2 (decision 1).
+
+### HS2: split `kernel/src/proc.rs`
+
+- Files: `kernel/src/proc.rs` keeps the state (`Kernel`, `Proc`, `K`, `state`, `cur`), `run`, `syscall` and the dispatcher. New files under `kernel/src/proc/`: `sched.rs` (creation, scheduling, termination and `user_fault`), `files.rs`, `net.rs` (channels, TCP, DNS), `calls.rs` (process calls and `spawn`), `settings.rs` (display and settings), `mem.rs` (`map_anon`, `unmap`).
+- Invariants: no exported, `no_mangle` or `global_asm!` symbol changes name; every `unsafe` block keeps its `// SAFETY:` comment; `main.rs` and `usb.rs` compile unchanged.
+- Edge cases: handler functions called from the dispatcher need `pub(super)`; `static mut K` and `SYSLOG` stay in `proc.rs` so no submodule owns kernel state; functions that never return (`schedule`, `finish`, `end`) keep `-> !`; a changed function order may change code layout, which the kernel gates must show is harmless.
+- Acceptance: the three kernel checks pass; `git diff -M -C` shows only moves plus `use`, `mod` and visibility lines.
+- Waits for: HS1 merged. Blocks: nothing.
+
+### HS3: split the `klib` crate (deferred)
+
+Planned only after decision 2 is settled by the item 21 data.
+
+## Gates
+
+- HS1: focused `cargo test -p klib`. Final: the commands `py -I tools/scripts/gate_overlap.py --gates` prints, `cargo fmt && cargo clippy --all-targets` and `cargo clippy -p kernel --target x86_64-unknown-uefi`, then `py -I tools/scripts/check_docs.py`.
+- HS2: focused `py -I tools/scripts/test_kernel.py --smoke`. Final: `test_kernel.py`, `test_kernel_ref.py` and `test_kernel_diff.py` from the [kernel checks](../kernel/AGENTS.md), both clippy lines, the `--gates` list and `check_docs.py`.
+- Telling old failures from new: run the focused gate on the baseline commit first and keep its output. A failure present on the baseline is filed, not fixed in the split.
+- Security review: not due. No new `unsafe`, parser or JIT code. The reviewer checks that moved `unsafe` blocks keep their `// SAFETY:` comments.
+
+## Parallel work
+
+- HS1 and HS2 run one after the other (decision 1). Each needs the whole file it splits, so neither can be shared with another owner.
+- HS2 changes the kernel gates and runs alone in its checkout. Under item 9 of the coordination policy, no pull request touching `kernel/src/proc.rs` or `kernel/src/proc/` merges during its final gate run.
+- While each split is open, work that does not touch its file keeps going.
+
+## Documentation
+
+- HS1: `docs/Modern-GUI-Roadmap.md:162`, which limits parallel GUI rows because of `win.rs`, is rewritten to name the submodules each row touches. `README.md:120` stays valid, because the module `win` keeps its path.
+- HS2: the `kernel/src/proc.rs` references in `docs/AD16-Policy.md:11` and `docs/Hard-Work-Decomposition.md:25` are pointed at the submodules that now hold the code they describe.
+- Both: tick the HS step in this file. Decision 2 goes into section 10 of `docs/RustPort-Plan.md` once the user says "go". Run `codegraph sync .` after each merge.
+
+## Issues
+
+On "go", file one issue for HS1, and a second for HS2 that depends on it. HS3 gets no issue until its decision is made.
+
+## Risks
+
+- A branch open during the split edits code that moved. Check: `gate_overlap.py --plan` of every active reservation before the split starts.
+- Moved code loses `git blame` history. Check: `git blame -C -C` on a moved function still names its original commit.
+- A test module stops compiling or is skipped. Check: compare the test count to the baseline.
+- HS2 changes code layout and a timing-sensitive boot changes. Check: `test_kernel_diff.py` against the baseline run.
+
+## Next actions for the user
+
+- Review and merge the HS1 pull request while the window is quiet.
+- Say "go" for HS2 after HS1 merges.
+
+Not checked: compile times and per-PR conflict counts from the ledger.
