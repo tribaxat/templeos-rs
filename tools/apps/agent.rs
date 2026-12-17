@@ -1960,7 +1960,7 @@ impl Rt {
     /// a failure or a cancel stops the work.
     fn turns(&mut self, line: &str) {
         let expired = self.input.release_expired(&mut self.model);
-        if self.work.reason == PATCH_RECOVERY && matches!(line, "resume" | "retry" | "continue") {
+        if self.work.reason == PATCH_RECOVERY && matches!(line, "resume" | "retry") {
             self.publish();
             return;
         }
