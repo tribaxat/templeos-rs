@@ -1610,7 +1610,7 @@ impl Rt {
             #[cfg(agent_test_root)]
             if !stalled && (self.project == "BeforeOutput"
                 || line.len() > tos::CHUNK && matches!(self.project.as_str(),
-                    "MidOutput" | "OpenOutput" | "StopOutput" | "CutExpiry" | "CutCancel" | "StopIo" | "StopRefuse")) {
+                    "MidOutput" | "OpenOutput" | "StopOutput" | "CutCancel" | "StopIo" | "StopRefuse")) {
                 // The supervisor pauses on this line. Leave one slot for
                 // the first chunk when testing a blocked continuation.
                 say("fixture pause receiver");
@@ -1620,6 +1620,16 @@ impl Rt {
                 stalled = true;
             }
             for (i, chunk) in line.as_bytes().chunks(tos::CHUNK).enumerate() {
+                #[cfg(agent_test_root)]
+                if self.project == "CutExpiry" && i == 1 {
+                    // Signal only after the first chunk. Wait for the peer
+                    // to queue activation without reading another byte.
+                    say("fixture pause receiver");
+                    for _ in 0..16 { say("fixture filler"); }
+                    tos::wait_timeout(&[self.input.h], 5000);
+                    self.input.pump();
+                    stalled = true;
+                }
                 #[cfg(agent_test_root)]
                 if stalled && (self.project == "BeforeOutput" || i == 1) && tos::wait_poll(&[out]) == 1 {
                     full = true;
