@@ -79,6 +79,9 @@ AD17_TESTS = ['tools/scripts/test_ad17_wasi.py', 'tools/scripts/test_ad17_local.
 # local phase runs `build`, whose relay no test names.
 RUNS = {AD17: AD17_TESTS, ('tools/apps/relay.rs',): ['tools/scripts/test_ad15_ui.py'],
         ('tools/scripts/mkrelease.py',): ['tools/scripts/test_release.py'],
+        # Host rustc --test builds of apps that include sys.rs by #[path], not all with klib's app (#716).
+        ('klib/src/sys.rs',): ['tools/scripts/test_gui27_tasks.py', 'tools/scripts/test_gui36_log.py',
+                               'tools/scripts/test_gui31_files.py'],
         ('tools/scripts/guest_sdk.py', 'tools/scripts/app_export.py', 'tools/scripts/xfile.py',
          'tools/apps/', 'tools/fonts/', 'tools/sdk/'):
             ['tools/scripts/test_distribution.py']}
@@ -654,6 +657,8 @@ def test():
     # An import inside a function counts: test_ahci.py imports test_usb.py in main().
     assert gates(['tools/scripts/test_usb.py']) == ['py -I tools/scripts/test_usb.py', 'py -I tools/scripts/test_ahci.py']
     assert gates(['kernel/src/cpu.rs']) == ['cargo fmt', 'cargo clippy -p kernel --target x86_64-unknown-uefi'] + kernel
+    sys_tests = {f'py -I tools/scripts/test_{t}.py' for t in ('gui27_tasks', 'gui36_log', 'gui31_files')}
+    assert sys_tests <= set(gates(['klib/src/sys.rs'], focus=True)) & set(gates(['klib/src/sys.rs']))
     assert gates(['holyc/src/lex.rs'])[:3] == ['cargo fmt', 'cargo clippy --all-targets', 'cargo test']
     assert gates(['holyc/src/lex.rs'])[-3:] == kernel and gates(['patches/Adam/WinMgr.HC'])[-3:] == kernel
     both = gates(['tools/scripts/run_kernel.py', 'tools/scripts/test_run_kernel.py', 'tools/scripts/test_kernel.py'])

@@ -323,11 +323,9 @@ mod tests {
         assert_eq!(change_lengths(missing << 32), Ok((Some(0), None)));
         assert_eq!(change_lengths(0), Ok((Some(0), Some(0))));
         assert_eq!(change_lengths(u64::MAX), Err(E_INVAL));
-        let max = FILE_MAX as u64 | ((crate::app::FILES_BYTES as u64) << 32);
-        assert_eq!(
-            change_lengths(max),
-            Ok((Some(FILE_MAX), Some(crate::app::FILES_BYTES)))
-        );
+        // Apps include this file without `app`; app.rs ties the 1 MiB to FILES_BYTES (#716).
+        let max = FILE_MAX as u64 | (1 << 52);
+        assert_eq!(change_lengths(max), Ok((Some(FILE_MAX), Some(1 << 20))));
         assert_eq!(change_lengths(max + 1), Err(E_LIMIT));
         assert_eq!(change_lengths(max + (1 << 32)), Err(E_LIMIT));
     }

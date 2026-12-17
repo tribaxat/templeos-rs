@@ -1039,5 +1039,10 @@ mod tests {
         assert_eq!(more, Err(E_LIMIT));
         let req = files_request(&[(b"P/a", &big[..])]);
         assert!(req.len() <= FILES_REQUEST_MAX);
+        // FILE_CHANGE replaces one file of at most FILES_BYTES; sys.rs cannot name this module.
+        let absent = u64::from(u32::MAX);
+        let change = |n: usize| crate::sys::change_lengths(absent | (n as u64) << 32);
+        assert_eq!(change(FILES_BYTES), Ok((None, Some(FILES_BYTES))));
+        assert_eq!(change(FILES_BYTES + 1), Err(E_LIMIT));
     }
 }
