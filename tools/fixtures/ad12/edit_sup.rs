@@ -766,7 +766,7 @@ fn draft_cases(mode: &[u8]) -> u32 {
     debug(b"ready drafts");
     match mode {
         b"prepare" => {
-            if !put(b"Pad", b"full") || !put(b"w/control", b"before") {
+            if !put(b"Pad", b"full") {
                 return 1;
             }
         }
@@ -777,8 +777,11 @@ fn draft_cases(mode: &[u8]) -> u32 {
                 || get(b"w/a.txt") != A
                 || get(b"Pad") != b"full"
                 || dir_list(b"EditDrafts", &mut [0; 128]) != E_NOENT
-                || file_change(b"w/control", Some(b"before"), Some(b"after")) != 0
-                || get(b"w/control") != b"after"
+                // Keep w at four leaves. Replacing a fifth leaf would
+                // itself need a two-block directory relocation.
+                || file_change(b"w/build.txt", Some(BUILD), Some(b"after")) != 0
+                || get(b"w/build.txt") != b"after"
+                || get(b"w/a.txt") != A
             {
                 return 1;
             }
