@@ -222,6 +222,12 @@ fn main() -> u32 {
     match rest {
         [b"fixture", good, good2, rogue, silent, deaf] => {
             let [good, good2, rogue, silent, deaf] = [good, good2, rogue, silent, deaf].map(|p| txt(p));
+            hosts(&format!("tls.test 10.0.2.2:{good}"));
+            if !put(b"Agent.CFG", format!("model dns 443 tls.test {}\n", "m".repeat(CHUNK)).as_bytes()) {
+                return 13;
+            }
+            task("CloseAfter", "Long model.");
+            drive("CloseAfter", &[("work ", Act::Send("quit"))]);
             cfg("tls.test", "");
             hosts(&format!("tls.test 10.0.2.2:{good}"));
             session(

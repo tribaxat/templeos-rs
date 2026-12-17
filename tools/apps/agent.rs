@@ -596,7 +596,7 @@ impl Input {
     // Fixed status and storage diagnostics fit one message. A previous
     // receipt may have used the last slot. Keep expiring both key owners
     // while waiting and never enter a blocking send on a full queue.
-    fn report(&mut self, model: &mut Model, line: &str) {
+    fn report(&mut self, model: &mut Model, line: &str) -> bool {
         let out = tos::block().handles[0];
         let message = format!("agent {line}\n");
         loop {
@@ -607,14 +607,15 @@ impl Input {
                 tos::debug(b"fixture expired both owners before stalled diagnostic");
             }
             let ready = tos::wait_timeout(&[out], 1000);
-            if ready < 0 { return self.end_output(); }
+            if ready < 0 { self.end_output(); return false; }
             if ready != 0 {
                 self.pump();
                 continue;
             }
             self.release_expired(model);
-            if tos::send(out, message.as_bytes()) == tos::E_CLOSED { self.end_output(); }
-            return;
+            let sent = tos::send(out, message.as_bytes());
+            if sent == tos::E_CLOSED { self.end_output(); }
+            return sent == 0;
         }
     }
 
@@ -2102,11 +2103,22 @@ impl Rt {
                     break;
                 }
             };
+            // Keep the endpoint visible even for a long configured model.
+            // Only the display label is shortened. Reject oversized endpoints.
+            let label = if cfg.name.len() > 128 { "[long name]" } else { &cfg.name };
             let announcement = format!(
                 "exchange {} inference remote model {} at {}:{}",
-                self.work.exchanges + 1, cfg.name, cfg.host, cfg.port
+                self.work.exchanges + 1, label, cfg.host, cfg.port
             );
-            self.input.report(&mut self.model, &announcement);
+            if announcement.len() + b"agent \n".len() > tos::CHUNK
+                || !self.input.report(&mut self.model, &announcement) {
+                if !self.input.open {
+                    self.end_turn("authorization ended before exchange");
+                } else {
+                    self.set(WorkStatus::Incomplete, "cannot announce endpoint; no request sent");
+                }
+                break;
+            }
             #[cfg(agent_test_root)]
             if self.project == "LastSlot" && line != "resume" && self.work.exchanges == agent::EXCHANGES_MAX - 1 {
                 self.input.queue_cancel();

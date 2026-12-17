@@ -190,7 +190,10 @@ def direct_script(req):
             'type': 'not_found_error', 'message': 'model: fixture-model'}}).encode()]
         model_server.END = []
         return '', note
-    if retry:
+    if task == 'Long model.':
+        note += ' intact' if req['model'] == 'm' * 4096 else ' changed'
+        text, reason = '@tool list\n@end', 'end_turn'
+    elif retry:
         text, reason = 'Fresh turn.\n', 'end_turn'
     else:
         text, reason = (DIRECT.get(task) or [('Nothing is scripted.\n', 'end_turn')])[min(step, 1)]
@@ -240,6 +243,11 @@ def judge_direct(log, lines, served, served2, rogue_served, ports):
         if name in ('Refusal', 'Truncated') and any(l.startswith('agent say ') for l in part):
             bad.append(f'{name}: the stopped reply was shown as a reply')
     notes = [n for m, n in served if m == 'agent']
+    a15.need(bad, s.get('CloseAfter', []), 'agent exchange 1 inference remote model [long name] at tls.test:443',
+             'sup read successful receipt before close', 'sup output closure ended Agent',
+             'agent resume CloseAfter: 1 invocations, 1 exchanges', 'agent resume 1 list success:')
+    if [n for n in notes if 'Long model.' in n] != ['served Long model. 0 a0 tick0 mt4096 intact']:
+        bad.append('long model changed or dispatched after close')
     # The Good session's name moved to the second server between its two exchanges; the max_tokens
     # each request carried: 4096 by default, 64 by `tokens 64`, and 4096 again for `tokens 9999`.
     for need in ('served Direct good. 0 a0 tick0 mt4096', 'served Direct stale. 0',
