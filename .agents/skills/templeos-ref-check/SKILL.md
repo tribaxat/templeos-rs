@@ -33,13 +33,13 @@ Write the program with the Write tool, not through the shell: HolyC sources hold
 | Kernel state the original also has | `ref key=value` lines from a probe, the same lines logged by the kernel, compared by `py -I tools/scripts/test_kernel_ref.py`; an intended difference goes into that script's `EXPECTED` table with its reason |
 | A whole screen or a demo | `tos_ref.py run` with a shots directory, beside `run_kernel.py` with a screenshot path |
 
-Compiler correctness is checked by comparing program output, not machine code. Floating-point results may differ in the last bits (decision 3); nothing else may.
+Compiler correctness is checked by comparing program output, not machine code.
 
 ## Before calling something a bug of the port
 
 Run it on the reference machine first. These looked like bugs and were the original's own behaviour: `(U8)` casts, `throw(1)` hanging, `g1[]={...}` failing on 5.03, an empty `Budget` page, and two of seven `code-review` findings.
 
-When the original's behaviour is undefined (an uninitialised variable, for example) and the port legitimately differs, the fix is a minimal patch in `patches/` that reproduces 5.03's observed result, with a "UEFI port" comment and a line in section 5.6 of `docs/RustPort-Plan.md` (decision I44).
+Fixes for the original's undefined behaviour follow the [patch rules](../../../patches/AGENTS.md).
 
 ## Report
 

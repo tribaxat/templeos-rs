@@ -24,7 +24,8 @@ The plans and reference notes are versioned here with the code they describe. Se
 - [docs/Phase-4-Remaining.md](docs/Phase-4-Remaining.md): what is left of phase 4, in the order it should be done.
 - [CLAUDE.md](CLAUDE.md) imports the canonical guide and lists Claude commands.
 - [AGENTS.md](AGENTS.md) owns shared project rules and links the [shared workflows](.agents/skills/), the shared testing guides and the setup and hook checks in `.codex/`.
-- `.claude/`: the Claude Code project settings, the hooks of `.claude/hooks/guard.py` (the shell guard, `cargo` on `PATH`, the documentation check before a merge) and the project skills in `.claude/skills/`, which the "Skills to use" table of `CLAUDE.md` lists.
+- `.claude/`: the Claude Code project settings, the hooks of `.claude/hooks/guard.py` (the guard for private files, protected paths, destructive Git and shell-written backslashes, a warning when tool output looks like a credential, `cargo` on `PATH`, the documentation check before a merge; tested by `.claude/hooks/test_guard.py`) and the project skills in `.claude/skills/`, which the "Skills to use" table of `CLAUDE.md` lists.
+- [REVIEW.md](REVIEW.md) holds the review-only rules that the built-in `/code-review` reads.
 - [Agent setup](docs/AI-Setup.md) covers `.githooks/` and `tools/scripts/agent_eval.py`.
 - [docs/README.md](docs/README.md): the index of every document in `docs/`, by area. `tools/scripts/check_docs.py` fails when a document is missing from it or a guide names a path that does not exist.
 - [docs/Coordination-Policy.md](docs/Coordination-Policy.md): the rules of the T3 backlog coordinator, its owners and reviewers, for Claude and Codex.

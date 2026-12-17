@@ -27,8 +27,6 @@ An iteration is one completed unit of work: a feature, a fix, a refactor, a rese
 - Docs describe the current state, not the history. Replace outdated text; record AI setup causes and verification in Git commit messages.
 - Write docs in plain, complete sentences.
 - `AGENTS.md`, `README.md` and `docs/` are tracked. Edit them in the task's own checkout and include relevant changes in its commit. Older checkouts may still have local-only copies and `.git/info/exclude` entries; preserve those copies when bringing the tracked documentation in. `.github/README.md` is the public project overview. Reference sources and VM images remain local to the main checkout. Local memory notes describing guides and plans as untracked predate their publication; these rules take precedence.
-- Plan items carry stable prefixed IDs (G1, D3, F6). When the user names a bare number, quote back the item meant before starting work.
-- When the user asks for a plan or report "as md", write it as a file in `docs/`.
 
 For new local guides or changes to skill discovery follow [guide maintenance](../.agents/skills/templeos-guide-maintenance/SKILL.md).
 

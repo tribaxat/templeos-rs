@@ -1,9 +1,15 @@
 """Claude Code hooks for this project.
 
-  py -I .claude/hooks/guard.py bash   PreToolUse on Bash: refuse shell-written text with backslashes,
-                                      and check the documentation of a `gh pr merge`.
+  py -I .claude/hooks/guard.py bash   PreToolUse on shell, Read, Grep and edit tools: refuse
+                                      private .env files, edits of protected paths, destructive Git
+                                      (force push, push to main, reset --hard, clean -f, --no-verify),
+                                      shell-written text with backslashes, and check a `gh pr merge`.
   py -I .claude/hooks/guard.py merge  PreToolUse on T3's pull request merge: check the documentation.
+  py -I .claude/hooks/guard.py scan   PostToolUse: warn when tool output looks like a credential,
+                                      naming only its kind. Never blocks and never echoes the value.
   py -I .claude/hooks/guard.py env    SessionStart: put cargo on PATH for later Bash commands.
+
+Tests: py -I .claude/hooks/test_guard.py
 
 The Bash tool on this host loses or doubles backslashes in heredocs, `sed -i` scripts and
 `-c` one-liners (NUL bytes, BEL, split string literals in kernel/holyc sources), so such
@@ -105,7 +111,7 @@ def bash(data):
         cmd = " ".join(cmd)
     args["command"] = cmd
     path = args.get("file_path", args.get("path", "")).replace("\\", "/")
-    if private(path) or private(cmd) or unsafe_git(cmd) or (
+    if private(path) or private(cmd) or private(args.get("glob", "")) or unsafe_git(cmd) or (
             data.get("tool_name") in ("Write", "Edit", "MultiEdit", "NotebookEdit") and PROTECTED.search(path)):
         sys.stderr.write("Blocked protected file or destructive Git operation. Report the conflict to the user.\n")
         sys.exit(2)
@@ -119,6 +125,27 @@ def bash(data):
     merge(data)
 
 
+SECRETS = {
+    "Anthropic API key": re.compile(r"sk-ant-[A-Za-z0-9_-]{20,}"),
+    "GitHub token": re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{40,})"),
+    "AWS access key": re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    "private key": re.compile(r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY(?: BLOCK)?-----"),
+}
+SCAN_MAX = 1 << 20   # shortcut: a credential past the first MiB of output is not seen
+
+
+def scan(data):
+    out = data.get("tool_response", "")
+    text = out if isinstance(out, str) else json.dumps(out)
+    kinds = [k for k, rx in SECRETS.items() if rx.search(text[:SCAN_MAX])]
+    if kinds:
+        print(json.dumps({"hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "additionalContext": "This output looks like it holds a credential (" + ", ".join(kinds) + "). "
+            "Do not repeat, log, commit or send it anywhere. Tell the user which command or file showed it.",
+        }}))
+
+
 def env(_):
     path = os.environ.get("CLAUDE_ENV_FILE")
     if path:
@@ -128,4 +155,4 @@ def env(_):
 
 if __name__ == "__main__":
     mode = sys.argv[1]
-    {"bash": bash, "merge": merge, "env": env}[mode]({} if mode == "env" else json.load(sys.stdin))
+    {"bash": bash, "merge": merge, "scan": scan, "env": env}[mode]({} if mode == "env" else json.load(sys.stdin))
