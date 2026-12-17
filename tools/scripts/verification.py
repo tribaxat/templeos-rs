@@ -115,7 +115,14 @@ def _paths(ledger, names, worktree=None):
 
 
 def _busy(procs, paths):
-    return next((p for p in procs if _uses(p, paths)), None)
+    # The caller and its ancestors (the owner's own shell naming its worktree) never hold the lane.
+    # shortcut: a dead ancestor's PID reused by a tool would be skipped; compare creation times if that bites.
+    caller, pid = set(), os.getpid()
+    parents = {p.get('pid'): p.get('parentPid') for p in procs}
+    while pid is not None and pid not in caller:
+        caller.add(pid)
+        pid = parents.get(pid)
+    return next((p for p in procs if p.get('pid') not in caller and _uses(p, paths)), None)
 
 
 def release(ledger, owner, reason='owner released', *, processes, worktree=None, clock=None):
@@ -162,17 +169,18 @@ def _identity(lane):
 
 def _granted_at(lane):
     try:
-        return datetime.fromisoformat(lane['grantedAtUtc'].replace('Z', '+00:00')).astimezone(timezone.utc)
+        granted = datetime.fromisoformat(lane['grantedAtUtc'].replace('Z', '+00:00'))
     except (KeyError, AttributeError, TypeError, ValueError):
         return None
+    return granted.astimezone(timezone.utc) if granted.tzinfo else None
 
 
 def reap(ledger, threads, processes, *, clock=None, expected=None):
     """Free the lanes of owners that stopped, in the locked snapshot.
 
     threads(thread_id) returns {'state': 'stopped'|..., 'outcome', 'worktree'}; only 'stopped' (the last
-    run ended completed or failed, none running) qualifies. processes() returns dicts with pid, name and
-    commandLine, or None when unknown. expected maps lane names to _identity() when the probes ran before
+    run ended completed or failed, none running) qualifies. processes() returns dicts with pid, parentPid,
+    name and commandLine, or None when unknown. expected maps lane names to _identity() when the probes ran before
     the lock; a lane that changed since is kept. Lanes granted less than GRACE ago, or at an unknown
     time, are kept. Returns {'freed': {lane: reason}, 'kept': {owner or lane: reason}}.
     """
@@ -260,9 +268,9 @@ def t3_threads(database):
 
 
 def host_processes():
-    """Running processes as dicts with pid, name and commandLine, or None when the list is unavailable."""
+    """Running processes as dicts with pid, parentPid, name and commandLine, or None when unavailable."""
     script = ('[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-CimInstance Win32_Process | '
-              'Select-Object ProcessId,Name,CommandLine | ConvertTo-Json -Compress')
+              'Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress')
     try:
         out = subprocess.run(['powershell', '-NoProfile', '-NonInteractive', '-Command', script],
                              capture_output=True, timeout=120, check=True).stdout
@@ -273,8 +281,8 @@ def host_processes():
     rows = [rows] if isinstance(rows, dict) else rows
     if not isinstance(rows, list) or not rows or not all(isinstance(r, dict) for r in rows):
         return None
-    return [dict(pid=r.get('ProcessId'), name=r.get('Name'), commandLine=r.get('CommandLine'))
-            for r in rows if r.get('ProcessId') != os.getpid()]
+    return [dict(pid=r.get('ProcessId'), parentPid=r.get('ParentProcessId'), name=r.get('Name'),
+                 commandLine=r.get('CommandLine')) for r in rows]
 
 
 def main(argv=None, threads=None, processes=host_processes):
@@ -304,7 +312,10 @@ def main(argv=None, threads=None, processes=host_processes):
             result['freed'] = release(data, args.thread, args.reason, processes=lambda: procs,
                                       worktree=(states[args.thread] or {}).get('worktree'))
             return bool(result['freed'])
-        result.update(reap(data, states.get, lambda: procs, expected=expected))
+        def recheck(owner):  # cheap read-only T3 read under the lock; a changed owner is kept
+            return states.get(owner) if threads(owner) == states.get(owner) else dict(
+                state='changed', reason='T3 thread state changed since the probe')
+        result.update(reap(data, recheck, lambda: procs, expected=expected))
         return bool(result['freed'])
 
     try:

@@ -145,7 +145,7 @@ class Reap(unittest.TestCase):
     def test_fresh_unknown_and_changed_grants_are_kept(self):
         # The coordinator regranted a stopped owner; its resumed run does not exist yet.
         self.lanes['lane1']['grantedAtUtc'] = (NOW - v.GRACE / 2).isoformat()
-        for bad in ('yesterday', None):
+        for bad in ('yesterday', None, '2026-12-17T06:00:00'):
             self.lanes['lane3']['grantedAtUtc'] = bad
             report = self.reap()
             self.assertEqual(report['freed'], {})
@@ -205,7 +205,15 @@ class Reap(unittest.TestCase):
             with self.assertRaises(ValueError):
                 v.release(self.ledger, 'b', processes=procs)
             self.assertEqual(self.lanes['lane3']['state'], 'granted')
-        released = v.release(self.ledger, 'b', 'PR ready', processes=lambda: [dict(qemu, commandLine=WT + 't3-aaa')],
+        # The owner's own shell chain names its worktree; another bash doing so still holds the lane.
+        me = os.getpid()
+        chain = [dict(pid=me, parentPid=70, name='python.exe', commandLine='verification.py release b'),
+                 dict(pid=70, parentPid=60, name='bash.exe', commandLine=f'-c "cd {WT}t3-bbb && py -I ..."'),
+                 dict(pid=60, parentPid=70, name='pwsh.exe', commandLine=f'-c cd {WT}t3-bbb'),
+                 dict(pid=71, parentPid=1, name='bash.exe', commandLine=f'-c "cd {WT}t3-bbb && cargo test"')]
+        with self.assertRaisesRegex(ValueError, 'process 71'):
+            v.release(self.ledger, 'b', processes=lambda: chain)
+        released = v.release(self.ledger, 'b', 'PR ready', processes=lambda: chain[:3] + [dict(qemu, commandLine=WT + 't3-aaa')],
                              clock=NOW)
         self.assertCountEqual(released, ['lane3', 'lane4'])
         self.assertEqual(self.lanes['lane4']['reason'], 'PR ready')
@@ -283,6 +291,11 @@ class Command(unittest.TestCase):
                 v.main(['reap', '--ledger', ledger], **fakes)
             self.assertEqual(os.stat(ledger).st_mtime_ns, stat.st_mtime_ns)
             self.assertEqual(sorted(os.listdir(root)), ['ledger.json'])
+            # The owner resumed between the probe and the lock: kept, nothing written.
+            states = iter([dict(state='stopped', outcome='failed'), dict(state='active', outcome='running')])
+            with mock.patch('builtins.print'):
+                v.main(['reap', '--ledger', ledger], threads=lambda t: next(states), processes=list)
+            self.assertEqual(os.stat(ledger).st_mtime_ns, stat.st_mtime_ns)
             with mock.patch('builtins.print'):
                 v.main(['reap', '--ledger', ledger], **fakes)
             with open(ledger, encoding='utf-8') as f:
