@@ -629,7 +629,7 @@ def judge_responses(a15, log, lines, srv, reboot):
         if any(l.startswith(('agent result ', 'agent exchange 2 ', 'agent work incomplete')) for l in part):
             bad.append(f'{name}: unexpected delivery, continuation or interrupted stop')
     for name, reason, reopened in [
-            ('StopRefuse', 'stop not saved', 'incomplete interrupted before work ended'),
+            ('StopRefuse', 'stop not saved', 'incomplete interrupted before the work ended'),
             ('StopIo', 'work record commit uncertain', 'waiting session renewed')]:
         part = parts.get(name, [])
         a15.need(bad, part, 'sup stalled output bytes 4096', 'agent result 1 success',
