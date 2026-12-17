@@ -82,6 +82,14 @@ The scan reads up to 512 blocks per directory (4096 slots including metadata and
 
 Before staging, Files reserves a single journal transaction covering the rounded payload, directory writes, growth, child links, source removals and the drive bitmap. A transfer that cannot reserve this space returns `E_LIMIT`. No early commit can split the operation. A restart before the durable commit header preserves the original tree. After that point journal replay completes the change.
 
+### Trash and recovery (GUI68)
+
+Files uses call 59 under the same unconfined workspace policy. Creating the `EveTrash` directory is a separate, optional first step. An empty directory represents no items. Each item is one regular file. A guarded move publishes its bytes and restore path together, so no pending record or cleanup step can be confused with a completed transfer. A zero-byte file is a real item.
+
+The leaf starts with `T`, eight lowercase hexadecimal digits for the CRC-32 of the original workspace path and a hyphen. The rest encodes that path with `_s` for slash and `_u` for underscore. Files validates the decoded AD7 path, rejects the trash subtree and requires an exact round trip before restore or permanent deletion. The checksum detects accidental damage. Other unconfined writers can forge records. The displayed path and guarded operation remain subject to the normal workspace checks.
+
+Restore requires an existing parent and a free destination. A second trash operation for the same path also requires a free destination. No operation retries automatically. After an I/O error reboot for journal replay and inspect both locations before retrying. The GUI31 metadata comparison and its limits apply in both directions and to confirmed removal. AD8 checkpoints still cover direct project files, including those in a project named `EveTrash`.
+
 ## Diagnostics
 
 A diagnostic record, version 1, little-endian (`klib::app::diag`):
