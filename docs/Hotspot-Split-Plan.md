@@ -1,6 +1,6 @@
 # Splitting the two collision hotspots
 
-Status: HS1 implemented on branch `hs1-win-split`; HS2 not started; HS3 deferred. Baseline `13732e3f` on `origin/main`, 2026-12-17. Decisions are recorded as D36 in section 10 of [RustPort-Plan.md](RustPort-Plan.md).
+Status: HS1 merged (#725, format fix #726); HS2 implemented on branch `hs2-proc-split`; HS3 deferred. Baseline `13732e3f` on `origin/main`, 2026-12-17. Decisions are recorded as D36 in section 10 of [RustPort-Plan.md](RustPort-Plan.md).
 
 ## Goal and scope
 
@@ -51,7 +51,8 @@ Decided on 2026-12-17:
 
 ### HS2: split `kernel/src/proc.rs`
 
-- Files: `kernel/src/proc.rs` keeps the state (`Kernel`, `Proc`, `K`, `state`, `cur`), `run`, `syscall` and the dispatcher. New files under `kernel/src/proc/`: `sched.rs` (creation, scheduling, termination and `user_fault`), `files.rs`, `net.rs` (channels, TCP, DNS), `calls.rs` (process calls and `spawn`), `settings.rs` (display and settings), `mem.rs` (`map_anon`, `unmap`).
+- Files: `kernel/src/proc.rs` keeps the state (`Kernel`, `Proc`, `K`, `state`, `cur`), `run`, `syscall` and the dispatcher. New files under `kernel/src/proc/`: `sched.rs` (creation, scheduling, termination and `user_fault`), `files.rs`, `net.rs` (channels, TCP, DNS), `calls.rs` (process, log, update, install and boot-slot calls and `spawn`), `prefs.rs` (display and settings; not `settings.rs`, which would clash with the imported `klib::settings`), `mem.rs` (`map_anon`, `unmap`). The user-copy helpers, the policy checks (`supervisor`, `allowed`, `listable`, `unconfined`) and `on_load_stack` stay in `proc.rs`, because every call group uses them. `proc.rs` glob-imports each submodule so the dispatcher and the siblings reach one another, and re-exports `tick` and `user_fault` for `cpu/ring3.rs`.
+- Done: `proc.rs` is 868 lines. Both clippy lines report the same warnings as the baseline, all 26 `SAFETY` comments remain, and sorted, unindented lines differ only by the module headers and the `mod` and `use` lines.
 - Invariants: no exported, `no_mangle` or `global_asm!` symbol changes name; every `unsafe` block keeps its `// SAFETY:` comment; `main.rs` and `usb.rs` compile unchanged.
 - Edge cases: handler functions called from the dispatcher need `pub(super)`; `static mut K` and `SYSLOG` stay in `proc.rs` so no submodule owns kernel state; functions that never return (`schedule`, `finish`, `end`) keep `-> !`; a changed function order may change code layout, which the kernel gates must show is harmless.
 - Acceptance: the three kernel checks pass; `git diff -M -C` shows only moves plus `use`, `mod` and visibility lines.
@@ -93,7 +94,7 @@ On "go", file one issue for HS1, and a second for HS2 that depends on it. HS3 ge
 
 ## Next actions for the user
 
-- Review and merge the HS1 pull request while the window is quiet.
-- Say "go" for HS2 after HS1 merges.
+- Hold dispatches on `kernel/src/proc.rs` and `kernel/src/proc/` until the HS2 pull request merges.
+- Decide HS3 once item 21 of the coordination policy has its ten measurements.
 
 Not checked: compile times and per-PR conflict counts from the ledger.
