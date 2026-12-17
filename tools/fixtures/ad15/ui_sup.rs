@@ -625,7 +625,61 @@ fn reading() -> Result<(), i64> {
 }
 
 
+#[cfg(capture_fixture)]
+fn capture_checks() -> u32 {
+    let mut h = [0; 4];
+    let done = |h: [u64; 4]| {
+        let ok = wait(h[0]) == 0;
+        for &x in &h[..3] { close(x); }
+        ok
+    };
+    if let Some(size) = args().next() {
+        // Debug Run.TXT cannot convey a single argument with a space.
+        // Try a legacy launch and a copied marker, then installed launches
+        // with an empty cwd and the exact first two arguments.
+        for index in [1, 2] {
+            if spawn(index, 0, &mut h) != 0 || !done(h) { return 11; }
+        }
+        let Some(crc) = args().nth(1) else { return 12 };
+        if project_create(b"Pkg") != 0 || install(b"session", 1, size, crc) != 0 { return 13; }
+        if app_spawn(b"session\0capture: modal-v1", 0, &mut h) != E_INVAL { return 14; }
+        let req = b"\x02\0\0\0session\0capture: modal-v1\0\0";
+        if launch(req, 0, &mut h) != 0 || !done(h) { return 15; }
+        debug(b"capture impostors refused");
+        return 0;
+    }
+    // Actual fixed Session boot. The untrusted supervisor's own modal
+    // retains ordinary capture even when it copies the panel title.
+    let Ok(root) = window_create(480, 180) else { return 16 };
+    let Ok(ordinary) = window_child(root, WS_MODAL, [12, 12, 416, 96]) else { return 17 };
+    if window_title(ordinary, b"AgentPanel") != 0 { return 18; }
+    debug(b"ready capture");
+    loop {
+        match window_event(ordinary) {
+            Ok(Some([EV_KEY, 10, _, _])) => break,
+            Ok(Some(_)) => {}
+            Ok(None) => { wait_any(&[ordinary]); }
+            Err(_) => return 19,
+        }
+    }
+    close(ordinary);
+    close(root);
+    if spawn(2, 0, &mut h) != 0 { return 20; }
+    let mut buf = [0; CHUNK];
+    for expected in [b"protected".as_slice(), b"cleared"] {
+        if recv(h[2], &mut buf) != expected.len() as i64 || &buf[..expected.len()] != expected { return 21; }
+        debug(&[b"capture ", expected].concat());
+        debug(b"screen");
+    }
+    if !done(h) { return 22; }
+    debug(b"capture complete");
+    debug(b"screen");
+    loop { yield_now(); }
+}
+
 fn main() -> u32 {
+    #[cfg(capture_fixture)]
+    if cfg!(capture_fixture) { return capture_checks(); }
     #[cfg(widgets)]
     if args().next().is_none() {
         if cfg!(reading) {

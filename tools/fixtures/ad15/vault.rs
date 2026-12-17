@@ -2,6 +2,66 @@
 //! in the run manifest, executable, command, serial log or screenshot.
 use super::{Stage, Vault};
 
+/// The only pixels submitted to the protected surface are synthetic.
+/// Neither the marker nor the dummy code is a production Save path.
+#[cfg(capture_fixture)]
+pub fn capture() -> u32 {
+    use super::tos::*;
+    let Ok(parent) = window_create(480, 180) else { return 2 };
+    let mut background = alloc::vec![0x183049; 480 * 180];
+    let Some(mut c) = super::Canvas::new(&mut background, 480) else { return 3 };
+    c.text(16, 24, b"AgentPanel   /   Credential display verification", 55, 0xffffff);
+    c.text(16, 64, b"Protected window closed. Capture available.", 55, 0x89e2ad);
+    if window_draw(parent, 0, 0, 480, &background) != 0 { return 4; }
+    let child = match super::credential_window(parent) {
+        Ok(h) => h,
+        Err(E_RIGHTS) => {
+            debug(b"capture attestation refused");
+            return 0;
+        }
+        Err(_) => return 5,
+    };
+    let mut px = alloc::vec![0x172433; 416 * 96];
+    let mut sample = [0; 32];
+    code(&mut sample, false);
+    let mut digits = [0; 64];
+    for (&byte, pair) in sample.iter().zip(digits.chunks_exact_mut(2)) {
+        pair[0] = b"0123456789abcdef"[usize::from(byte >> 4)];
+        pair[1] = b"0123456789abcdef"[usize::from(byte & 15)];
+    }
+    let Some(mut c) = super::Canvas::new(&mut px, 416) else { return 6 };
+    c.text(16, 16, &digits[..32], 32, 0xffffff);
+    c.text(16, 42, &digits[32..], 32, 0xffffff);
+    // Include the same sentinel as a scanline of distinct RGB triples.
+    for (p, &b) in px.iter_mut().zip(&sample) { *p = 0x17cf00 | u32::from(b); }
+    let result = window_draw(child, 0, 0, 416, &px);
+    super::model::wipe(&mut sample);
+    super::model::wipe(&mut digits);
+    px.fill(0);
+    if result != 0 { return 7; }
+    stdout(b"protected");
+    if !wait_enter(child) { return 8; }
+    // This modal is never shared with the parent. On error the process
+    // exits and the kernel tears down its owned surfaces.
+    if window_draw(child, 0, 0, 416, &px) != 0 || close(child) != 0 { return 9; }
+    stdout(b"cleared");
+    if !wait_enter(parent) { return 10; }
+    0
+}
+
+#[cfg(capture_fixture)]
+fn wait_enter(h: u64) -> bool {
+    use super::tos::*;
+    loop {
+        match window_event(h) {
+            Ok(Some([EV_KEY, 10, _, _])) => return true,
+            Ok(Some([EV_CLOSE, ..])) | Err(_) => return false,
+            Ok(Some(_)) => {}
+            Ok(None) => { wait_any(&[h]); }
+        }
+    }
+}
+
 pub fn focus_checks() -> bool {
     let mut v = Vault {
         stage: Stage::Record, slot: super::Slot::OpenAi,

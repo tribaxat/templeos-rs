@@ -75,6 +75,22 @@ fn product() -> bool {
     cfg!(session_panel) && cwd().is_none() && args().next() == Some(b"session".as_slice())
 }
 
+// A successful WS_MODAL alone also works on old kernels. Only the fixed
+// loader supplies this exact area. Run.TXT splits spaces, an app_spawn
+// path cannot contain ':', and app_launch must append at least a cwd NUL.
+// Production Save stays disabled pending independent display verification.
+#[cfg(capture_fixture)]
+fn credential_window(parent: u64) -> Result<u64, i64> {
+    let b = block();
+    let marker = b"capture: modal-v1";
+    let len = (b"session".len() + marker.len() + 2) as u32;
+    if !product() || b.argc != 2 || b.args_len != len || b.size != 56 + len
+        || args().nth(1) != Some(marker.as_slice()) {
+        return Err(E_RIGHTS);
+    }
+    window_child(parent, WS_MODAL, [12, 12, 416, 96])
+}
+
 fn report(parts: &[&[u8]]) {
     let mut l = parts.concat();
     if cfg!(session_trace) && !product() { debug(&l); }
@@ -202,8 +218,7 @@ impl Vault {
         use Stage::*;
         match (self.stage, k) {
             (Choose, 10) => self.stage = Session,
-            // No trusted display exclusion exists for GUI25. A fixture can
-            // exercise the transaction with an externally known dummy code.
+            // Storage fixtures use an externally known dummy code.
             (Choose, 116) if cfg!(vault_fixture) => self.stage = Save,
             (Choose, 115) => self.finish(b"Save unavailable. Eve cannot protect the code from capture."),
             (Choose, 117) => self.stage = Unlock,
@@ -1023,6 +1038,8 @@ impl App {
 }
 
 fn main() -> u32 {
+    #[cfg(capture_fixture)]
+    if cfg!(session_panel) { return fixture::capture(); }
     #[cfg(vault_fixture)]
     if !fixture::focus_checks() { return 3; }
     #[cfg(vault_fixture)]

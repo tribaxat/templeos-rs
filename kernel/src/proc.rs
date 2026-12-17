@@ -400,11 +400,13 @@ fn images(supervisor: &str) -> (Vec<Img>, bool) {
                 elf: Elf::Mem(bytes),
                 name: name.as_bytes().to_vec(),
                 args: if panel {
-                    b"session\0".to_vec()
+                    // Fixed panel only. Run.TXT splits whitespace, app_spawn
+                    // rejects ':' in paths, app_launch appends at least a cwd.
+                    b"session\0capture: modal-v1\0".to_vec()
                 } else {
                     Vec::new()
                 },
-                argc: u32::from(panel),
+                argc: if panel { 2 } else { 0 },
             });
         }
         return (images, true);

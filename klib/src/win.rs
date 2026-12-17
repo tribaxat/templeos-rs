@@ -691,6 +691,8 @@ pub struct Window {
     pub owner: u32,
     /// Only the root's workspace is consulted, including for a later transient.
     workspace: u8,
+    /// Lives with the owned surface, independent of focus and visibility.
+    private_modal: bool,
     /// A transient belongs to one top-level window. The pair stays adjacent in z order.
     parent: Option<usize>,
     /// Requested frame displacement from the parent, before the screen clamp.
@@ -2712,6 +2714,24 @@ impl Desk {
         self.open(owner, w as usize, h as usize, Some((parent, kind, offset)))
     }
 
+    /// The kernel authenticates the fixed panel. Child creation checks
+    /// parent ownership and binds protection before returning the handle.
+    pub fn credential_modal(
+        &mut self,
+        owner: u32,
+        parent: usize,
+        rect: [i32; 4],
+    ) -> Result<usize, i64> {
+        let slot = self.create_child(owner, parent, WS_MODAL, rect)?;
+        self.wins[slot].as_mut().ok_or(E_INVAL)?.private_modal = true;
+        self.capture = None;
+        Ok(slot)
+    }
+
+    fn capture_blocked(&self) -> bool {
+        self.wins.iter().flatten().any(|w| w.private_modal)
+    }
+
     fn open(
         &mut self,
         owner: u32,
@@ -2746,6 +2766,7 @@ impl Desk {
         self.wins[slot] = Some(Window {
             id: self.next_id,
             workspace: self.workspace,
+            private_modal: false,
             owner,
             parent: child.map(|c| c.0),
             offset: child.map_or((0, 0), |c| c.2),
@@ -3536,6 +3557,7 @@ impl Desk {
 
     fn act(&mut self, act: Act) {
         match act {
+            Act::Screenshot | Act::WindowShot if self.capture_blocked() => {}
             Act::Workspace(n) => self.change_workspace(n, false),
             Act::SendTo(n) => self.change_workspace(n, true),
             Act::Screenshot => {
@@ -4042,7 +4064,7 @@ impl Desk {
         let Some(request) = self.capture.take() else {
             return;
         };
-        if self.live_session {
+        if self.live_session || self.capture_blocked() {
             return;
         }
         let (x0, y0, x1, y1) = match request {
@@ -5124,6 +5146,53 @@ mod tests {
         );
         // An overrun releases every modifier.
         assert_eq!(keys(&[0x38, 0x2A, 0xFF, 0x1E]), [(97, 0)]);
+    }
+
+    #[test]
+    fn credential_capture_lifetime() {
+        for mods in [0, ALT] {
+            let mut d = desk();
+            let mut px = vec![0; 640 * 480];
+            let mut s = Surface::new(640, 480, 640, true, &mut px).unwrap();
+            let parent = d.create(7, 240, 128).unwrap();
+            let rect = [8, 8, 96, 48];
+            d.key(K_PRINT, mods);
+            assert!(d.capture.is_some());
+            assert_eq!(d.credential_modal(8, parent, rect), Err(E_INVAL));
+            assert!(d.capture.is_some());
+            let child = d.credential_modal(7, parent, rect).unwrap();
+            assert!(d.capture.is_none());
+            d.draw(child, (0, 0, 96, 48), &[0x17cf59; 96 * 48]).unwrap();
+            d.compose(&mut s);
+            d.key(K_PRINT, mods);
+            assert!(d.capture.is_none());
+            assert!(d.resize(child, 112, 64));
+            let other = d.create(8, 144, 64).unwrap();
+            d.key(K_PRINT, mods);
+            assert!(d.capture.is_none());
+            d.capture = Some(Capture::Screen);
+            d.capture(&s, |_| panic!("capture during protection"));
+            d.close(other);
+            d.close(child);
+            let reused = d.create_child(7, parent, WS_MODAL, rect).unwrap();
+            assert_eq!(child, reused);
+            d.compose(&mut s);
+            d.key(K_PRINT, mods);
+            let mut saved = false;
+            d.capture(&s, |image| {
+                let sentinel = [0x17, 0xcf, 0x59].repeat(4);
+                assert!(!image.windows(12).any(|p| p == sentinel));
+                saved = true;
+                None
+            });
+            assert!(saved);
+            d.close(reused);
+            d.credential_modal(7, parent, rect).unwrap();
+            d.key(K_PRINT, mods);
+            d.close(parent);
+            assert!(!d.capture_blocked());
+            assert!(d.capture.is_none());
+        }
     }
 
     #[test]
