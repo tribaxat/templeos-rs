@@ -1,6 +1,6 @@
 # Fleet self-healing and neutral bridge plan
 
-Status: proposal accepted 2026-12-17. Nothing is implemented. Baseline `fd1ff7f8`.
+Status: proposal accepted 2026-12-17. FA1 (checkpoints, #714) and FA4 (lane release and reaping, #715) merged 2026-12-17; the policy and the coordinator tick use them. FA2, FA3, FA5, NB1 and NB2 are open. Baseline `fd1ff7f8`.
 
 ## Goal and scope
 
