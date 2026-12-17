@@ -49,10 +49,10 @@ def active(data):
     return name, record
 
 
-def write_locked(ledger, change):
-    """Apply change(data) to the ledger under the coordinator's dispatch lock."""
+def write_locked(ledger, change, name=LOCK_OWNER):
+    """Apply change(data) to the ledger under the coordinator's dispatch lock. change returning False writes nothing."""
     lock = ledger.parent / 'dispatch.lock'
-    owner = f'{LOCK_OWNER}:{os.getpid()}:{uuid.uuid4().hex}'
+    owner = f'{name}:{os.getpid()}:{uuid.uuid4().hex}'
     try:
         stream = lock.open('x', encoding='utf-8')
     except FileExistsError:
@@ -62,7 +62,8 @@ def write_locked(ledger, change):
         with stream:
             json.dump({'owner': owner, 'created_at': now()}, stream)
         data = read(ledger)
-        change(data)
+        if change(data) is False:
+            return
         fd, tmp = tempfile.mkstemp(dir=ledger.parent, prefix='.ledger-', suffix='.json')
         with os.fdopen(fd, 'w', encoding='utf-8', newline='\n') as out:
             json.dump(data, out, indent=2, ensure_ascii=False)

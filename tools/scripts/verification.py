@@ -1,11 +1,31 @@
-"""Final validation admission under the coordinator lock and bounded boot scheduling."""
+"""Final validation admission under the coordinator lock, lane release and reaping, bounded boot scheduling.
+
+py -I tools/scripts/verification.py release THREAD [--reason TEXT] [--ledger PATH]
+py -I tools/scripts/verification.py reap [--ledger PATH] [--database PATH]
+"""
+import argparse
 import json
 import os
+import sqlite3
+import subprocess
+import sys
 import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from datetime import datetime, timezone
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+LEDGER = Path.home() / '.codex/t3-coordination/templeos-rs/ledger.json'
+DATABASE = Path.home() / '.t3/userdata/statev2.sqlite'
+RUN_STATES = {'running', 'completed', 'failed', 'cancelled', 'interrupted'}
+# A usage limit ends a T3 run as completed or failed; cancelled and interrupted runs keep their lanes.
+ENDED = {'completed', 'failed'}
+CLOSED_HOLDS = {'done', 'cancelled', 'released', 'queued'}
+# A fresh grant to a stopped owner precedes the owner's resumed run; reap leaves it alone this long.
+GRACE = timedelta(minutes=30)
+TOOLS = {'cargo', 'rustc', 'cargo-clippy', 'clippy-driver', 'link', 'lld', 'lld-link', 'rust-lld'}
+SHELLS = {'sh', 'bash', 'cmd', 'powershell', 'pwsh'}
 
 
 def spare(ledger, primary, request, *, release=False):
@@ -49,6 +69,286 @@ def spare(ledger, primary, request, *, release=False):
                                grantedAtUtc=datetime.now(timezone.utc).isoformat())
             return name
     return None
+
+
+def _norm(path):
+    return path.replace('\\', '/').rstrip('/').lower()
+
+
+def _free(lane, reason, clock):
+    """The old grant, with its own previousOwner chain, becomes the free lane's previousOwner."""
+    return dict(state='free', issue=None, threadId=None, requestId=None, releasedAtUtc=clock,
+                reason=reason, previousOwner=dict(lane))
+
+
+def exclusive_holds(ledger):
+    """Exclusive (TCG) holds without a release time, result or closed state. A malformed entry counts as held."""
+    holds = list(ledger.get('exclusiveVmQueue') or []) + list(ledger.get('tcgHoldHistory') or [])
+    return [h for h in holds if not isinstance(h, dict)
+            or not (h.get('releasedAtUtc') or h.get('releaseAtUtc') or h.get('result')
+                    or h.get('state') in CLOSED_HOLDS or str(h.get('state')).startswith('completed'))]
+
+
+def owned(ledger, owner):
+    """The owner's granted lanes. A secondary paired with another thread's granted lane is stale."""
+    lanes = ledger['vmLanes']
+    names = [n for n, lane in lanes.items() if lane.get('state') == 'granted' and lane.get('threadId') == owner]
+    for name, lane in lanes.items():
+        if lane.get('state') == 'granted' and lane.get('secondaryOf') in names and name not in names:
+            raise ValueError(f'stale secondary grant {name}')
+        primary = lanes.get(lane.get('secondaryOf')) or {}
+        if name in names and primary.get('state') == 'granted' and primary.get('threadId') != owner:
+            raise ValueError(f'stale secondary grant {name}')
+        if name in names and (lane.get('exclusive') or 'tcg' in str(lane.get('kind', '')).lower()):
+            raise ValueError(f'{name} is an exclusive hold')
+    if any(not isinstance(h, dict) or h.get('threadId') == owner for h in exclusive_holds(ledger)):
+        raise ValueError('exclusive hold active')
+    return names
+
+
+def _paths(ledger, names, worktree=None):
+    """The owner's worktree and the lanes' run directories, normalized for command-line matching."""
+    lanes, tasks = ledger['vmLanes'], ledger.get('tasks') or {}
+    paths = {worktree} | {lanes[n].get(k) for n in names for k in ('runDir', 'worktree')}
+    paths |= {(tasks.get(str(lanes[n].get('issue'))) or {}).get('worktreePath') for n in names}
+    return {_norm(p) for p in paths if isinstance(p, str) and p.strip()}
+
+
+def _chain(by_pid, pid):
+    """pid and its live ancestors, oldest last, without cycles.
+
+    Windows reuses PIDs: a parent created after its child, or at an unknown time, is not the real parent
+    (that one exited), so the chain stops there.
+    """
+    seen = []
+    while pid is not None and pid not in seen and pid in by_pid:
+        seen.append(pid)
+        parent = by_pid.get(by_pid[pid].get('parentPid'))
+        born, parent_born = by_pid[pid].get('created'), (parent or {}).get('created')
+        if parent is None or type(born) is not int or type(parent_born) is not int or parent_born > born:
+            break
+        pid = parent.get('pid')
+    return seen
+
+
+def _busy(procs, paths, unattributed):
+    """The first tool process attributed to paths: it or an ancestor names one of them.
+
+    With unattributed (reap), a tool whose chain names no worktree at all also counts. The caller and its
+    ancestors (the owner's own shell naming its worktree) never count.
+    """
+    by_pid = {p.get('pid'): p for p in procs}
+    caller = set(_chain(by_pid, os.getpid())) | {os.getpid()}
+    roots = {p.rsplit('/', 1)[0] + '/' for p in paths}
+    for proc in procs:
+        if proc.get('pid') in caller or not _tool(proc, paths):
+            continue
+        text = ' '.join(_norm(str(by_pid[p].get('commandLine') or '')) for p in _chain(by_pid, proc.get('pid')))
+        text = text or _norm(str(proc.get('commandLine') or ''))
+        if any(p in text for p in paths):
+            return proc
+        # shortcut: Windows gives no process working directory here, so reap treats a tool whose chain names
+        # no sibling worktree (relative paths) as possibly the owner's; upgrade if a cwd probe becomes available.
+        if unattributed and not any(r in text for r in roots):
+            return proc
+    return None
+
+
+def release(ledger, owner, reason='owner released', *, processes, worktree=None, clock=None):
+    """Free the owner's primary and secondary lanes in the locked snapshot. Returns their names.
+
+    Trusted caller: only the owner (or the coordinator for it) calls this; the thread id is not authenticated.
+    Refuses while a tool process attributed to the owner runs: it or an ancestor names the owner's worktree
+    or a lane's run directory. Unattributed processes of other owners do not block it.
+    """
+    if not owner:
+        raise ValueError('owner thread required')
+    names = owned(ledger, owner)
+    if not names:
+        return names
+    procs = processes()
+    if procs is None:
+        raise ValueError('process list unavailable')
+    busy = _busy(procs, _paths(ledger, names, worktree), unattributed=False)
+    if busy:
+        raise ValueError(f"process {busy.get('pid')} {busy.get('name')} may use the lane")
+    stamp = (clock or datetime.now(timezone.utc)).isoformat()
+    for name in names:
+        ledger['vmLanes'][name] = _free(ledger['vmLanes'][name], reason, stamp)
+    return names
+
+
+def _tool(proc, paths):
+    name = str(proc.get('name') or '').lower().removesuffix('.exe')
+    line = _norm(str(proc.get('commandLine') or ''))
+    if name in SHELLS:
+        return any(p in line for p in paths)
+    # Long-lived host helpers such as the model bridges are not gates.
+    return name.startswith('qemu') or name in TOOLS or (name.startswith(('py', 'python')) and any(
+        s in line for s in ('test_', 'run_kernel', 'tos_ref')))
+
+
+def _identity(lane):
+    return [lane.get(k) for k in ('state', 'threadId', 'requestId', 'grantedAtUtc', 'secondaryOf')]
+
+
+def _granted_at(lane):
+    try:
+        granted = datetime.fromisoformat(lane['grantedAtUtc'].replace('Z', '+00:00'))
+    except (KeyError, AttributeError, TypeError, ValueError):
+        return None
+    return granted.astimezone(timezone.utc) if granted.tzinfo else None
+
+
+def reap(ledger, threads, processes, *, clock=None, expected=None):
+    """Free the lanes of owners that stopped, in the locked snapshot.
+
+    threads(thread_id) returns {'state': 'stopped'|..., 'outcome', 'worktree'}; only 'stopped' (the last
+    run ended completed or failed, none running) qualifies. processes() returns dicts with pid, parentPid,
+    name, commandLine and created (FILETIME), or None when unknown. expected maps lane names to _identity() when the probes ran before
+    the lock; a lane that changed since is kept. Lanes granted less than GRACE ago, or at an unknown
+    time, are kept. Returns {'freed': {lane: reason}, 'kept': {owner or lane: reason}}.
+    """
+    report = {'freed': {}, 'kept': {}}
+    if exclusive_holds(ledger):
+        report['kept']['*'] = 'exclusive hold active'
+        return report
+    procs = processes()
+    if procs is None:
+        report['kept']['*'] = 'process list unavailable'
+        return report
+    lanes = ledger['vmLanes']
+    owners = []
+    for name, lane in lanes.items():
+        if lane.get('state') != 'granted':
+            continue
+        if not lane.get('threadId'):
+            report['kept'][name] = 'granted without an owner thread'
+        elif lane['threadId'] not in owners:
+            owners.append(lane['threadId'])
+    clock = clock or datetime.now(timezone.utc)
+    stamp = clock.isoformat()
+    for owner in owners:
+        try:
+            names = owned(ledger, owner)
+        except ValueError as error:
+            report['kept'][owner] = str(error)
+            continue
+        if expected is not None and any(expected.get(n) != _identity(lanes[n]) for n in names):
+            report['kept'][owner] = 'grant changed since the probe'
+            continue
+        times = [_granted_at(lanes[n]) for n in names]
+        if None in times:
+            report['kept'][owner] = 'grant time unknown'
+            continue
+        if clock - max(times) < GRACE:
+            report['kept'][owner] = f'granted less than {GRACE} ago'
+            continue
+        state = threads(owner) or {}
+        if state.get('state') != 'stopped':
+            report['kept'][owner] = f"owner {state.get('state', 'unknown')}: {state.get('reason', state.get('outcome'))}"
+            continue
+        paths = _paths(ledger, names, state.get('worktree'))
+        if not paths:
+            report['kept'][owner] = 'owner worktree unknown'
+            continue
+        busy = _busy(procs, paths, unattributed=True)
+        if busy:
+            report['kept'][owner] = f"process {busy.get('pid')} {busy.get('name')} may use the lane"
+            continue
+        reason = (f"reaped: owner's last run {state.get('outcome')}, no run active, "
+                  f"no QEMU, Cargo or test process in {', '.join(sorted(paths))}")
+        for name in names:
+            lanes[name] = _free(lanes[name], reason, stamp)
+            report['freed'][name] = reason
+    return report
+
+
+def t3_threads(database):
+    """threads(thread_id) for reap, reading T3's state database read-only. Anything unexpected is unknown."""
+    def threads(thread_id):
+        try:
+            with closing(sqlite3.connect(Path(database).resolve().as_uri() + '?mode=ro', uri=True)) as db:
+                db.execute('PRAGMA query_only=ON')
+                row = db.execute('SELECT payload_json FROM orchestration_v2_projection_threads '
+                                 'WHERE thread_id=? AND deleted_at IS NULL', (thread_id,)).fetchone()
+                if not row:
+                    return {'state': 'unknown', 'reason': 'no T3 thread'}
+                runs = [r[0] for r in db.execute('SELECT status FROM orchestration_v2_projection_runs '
+                                                 'WHERE thread_id=? ORDER BY ordinal DESC', (thread_id,))]
+                turns = {r[0] for r in db.execute('SELECT DISTINCT status FROM '
+                                                  'orchestration_v2_projection_provider_turns WHERE thread_id=?',
+                                                  (thread_id,))}
+                worktree = json.loads(row[0]).get('worktreePath')
+        except (sqlite3.Error, ValueError, TypeError, AttributeError) as error:
+            return {'state': 'unknown', 'reason': str(error)}
+        if not runs or not (set(runs) | turns) <= RUN_STATES:
+            return {'state': 'unknown', 'reason': 'no runs or an unrecognized run status'}
+        if 'running' in runs or 'running' in turns:
+            return {'state': 'active', 'outcome': 'running'}
+        if runs[0] not in ENDED:
+            return {'state': 'idle', 'outcome': runs[0]}
+        return {'state': 'stopped', 'outcome': runs[0], 'worktree': worktree}
+    return threads
+
+
+def host_processes():
+    """Running processes as dicts with pid, parentPid, name, commandLine and created, or None when unavailable."""
+    script = ('[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-CimInstance Win32_Process | '
+              'Select-Object ProcessId,ParentProcessId,Name,CommandLine,'
+              '@{n="Created";e={if ($_.CreationDate) {$_.CreationDate.ToFileTimeUtc()}}} | ConvertTo-Json -Compress')
+    try:
+        out = subprocess.run(['powershell', '-NoProfile', '-NonInteractive', '-Command', script],
+                             capture_output=True, timeout=120, check=True).stdout
+        # Bytes that do not decode can only sit inside names and command lines; a mangled path stays unattributed.
+        rows = json.loads(out.decode('utf-8', errors='replace'))
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    rows = [rows] if isinstance(rows, dict) else rows
+    if not isinstance(rows, list) or not rows or not all(isinstance(r, dict) for r in rows):
+        return None
+    return [dict(pid=r.get('ProcessId'), parentPid=r.get('ParentProcessId'), name=r.get('Name'),
+                 commandLine=r.get('CommandLine'), created=r.get('Created')) for r in rows]
+
+
+def main(argv=None, threads=None, processes=host_processes):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('command', choices=('release', 'reap'))
+    parser.add_argument('thread', nargs='?', help='release: the owner thread id')
+    parser.add_argument('--reason', default='owner released its lanes')
+    parser.add_argument('--ledger', type=Path, default=LEDGER)
+    parser.add_argument('--database', type=Path, default=DATABASE)
+    args = parser.parse_args(argv)
+    if (args.command == 'release') != bool(args.thread):
+        parser.error('release takes the owner thread id; reap takes none')
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from fleet_profile import read, write_locked
+    # Probe before taking the lock so the coordinator is not blocked; reap rechecks the grants under it.
+    snapshot = read(args.ledger)['vmLanes']
+    threads = threads or t3_threads(args.database)
+    owners = {args.thread} if args.thread else {lane.get('threadId') for lane in snapshot.values()
+                                                if lane.get('state') == 'granted' and lane.get('threadId')}
+    states = {owner: threads(owner) for owner in owners}
+    procs = processes()
+    expected = {name: _identity(lane) for name, lane in snapshot.items()}
+    result = {}
+
+    def change(data):
+        if args.command == 'release':
+            result['freed'] = release(data, args.thread, args.reason, processes=lambda: procs,
+                                      worktree=(states[args.thread] or {}).get('worktree'))
+            return bool(result['freed'])
+        def recheck(owner):  # cheap read-only T3 read under the lock; a changed owner is kept
+            return states.get(owner) if threads(owner) == states.get(owner) else dict(
+                state='changed', reason='T3 thread state changed since the probe')
+        result.update(reap(data, recheck, lambda: procs, expected=expected))
+        return bool(result['freed'])
+
+    try:
+        write_locked(args.ledger, change, 'verification.py')
+    except ValueError as error:
+        raise SystemExit(f'unchanged: {error}')
+    print(json.dumps(result))
 
 
 def capacity():
@@ -99,3 +399,7 @@ class Schedule:
                 done, pending = wait(pending, return_when=FIRST_COMPLETED)
                 for future in done:
                     future.result()
+
+
+if __name__ == '__main__':
+    main()
