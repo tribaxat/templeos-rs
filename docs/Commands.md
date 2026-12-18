@@ -283,6 +283,9 @@ py -I tools/scripts/test_ad15_ui.py --reading
 # modal, journal failure, reboot, unlock and forget.
 cargo test --locked -p tls --lib --test credentials
 py -I tools/scripts/test_ad15_ui.py --vault
+# AD34.4 account page only, on a restricted network: subscriptions unavailable, invalid model,
+# offline test, cancel and retry, OpenAI and back to Anthropic, save, restart and unlock.
+py -I tools/scripts/test_ad15_ui.py --vault accounts
 # AD34.3 fixed credential modal through the production code display. Check untrusted launches, compare desktop and window
 # PPMs at both scales before and after protection, and scan the installed disk.
 py -I tools/scripts/test_ad15_ui.py --capture

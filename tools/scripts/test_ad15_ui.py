@@ -4,7 +4,7 @@ Usage: py -I tools/scripts/test_ad15_ui.py
        py -I tools/scripts/test_ad15_ui.py --widgets  (standalone GUI14, no agent or SDK volume)
        py -I tools/scripts/test_ad15_ui.py --menus    (GUI14 menus in GUI13 children)
        py -I tools/scripts/test_ad15_ui.py --reading  (GUI14 on installed drive C)
-       py -I tools/scripts/test_ad15_ui.py --vault
+       py -I tools/scripts/test_ad15_ui.py --vault [accounts]
        py -I tools/scripts/test_ad15_ui.py --capture
        py -I tools/scripts/test_ad15_ui.py --bridge [model name] [--step 1-4]
 
@@ -91,6 +91,7 @@ ad15.OUT, ad15.DISK = OUT, DISK
 SDK = os.path.join('target', 'sdk', 'sdk.img')
 ad15.DRIVE = f' -drive file={DISK},format=raw,if=none,id=nv0 -device nvme,serial=ad15u0,drive=nv0'
 PROMPT = 'Build App'
+OFFLINE = False   # --vault: restricted user network, so no boot can reach a real provider
 FOCUS = b'\x5b\x9b\xff'   # klib::ui FOCUS
 CONTENT = tuple(v + d for v, d in zip(placed(SIZE, SCALE, 560, 360), (BORDER, TITLE)))
 
@@ -520,7 +521,11 @@ def boot(phase, sizes, key_hex, keys, timeout=600, *, fault=None):
     if phase in ('local', 'real'):
         drive = drive.replace('drive=nv0', 'id=nvme0,drive=nv0') + (
             f' -drive file={SDK},format=raw,if=none,id=sdk,readonly=on -device nvme-ns,drive=sdk,bus=nvme0,nsid=2')
-    os.environ['TOS_QEMU_ARGS'] = https.QEMU.format(legacy='on') + drive
+    qemu = https.QEMU.format(legacy='on')
+    if OFFLINE:
+        # Native credential runs never reach a provider: no host route, no DNS (#625).
+        qemu = qemu.replace('restrict=off', 'restrict=on')
+    os.environ['TOS_QEMU_ARGS'] = qemu + drive
     log = run_kernel.run(timeout=timeout, keys=keys, ready=('ad15ui', 1), image=image(phase, sizes, key_hex),
                          boot_profile=b'modern', boot_display=b'1920x1080\n' if SCALE == 2 else None)
     with open(os.path.join(OUT, f'{phase}.log'), 'w', newline='\n') as f:
@@ -829,10 +834,12 @@ def settlement():
     return 0
 
 
-def vault():
+def vault(accounts_only=False):
     """Production Agent, synthetic input panel. No network request, key file or captured code."""
     import mmap
     from pathlib import Path
+    global OFFLINE
+    OFFLINE = True
     base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
     sizes = build(None, vault=True)
     ad15.install(base, 'model dns 443 api.anthropic.com fixture\n', key='')
@@ -873,6 +880,10 @@ def vault():
     # Production 's' needs the fixed panel's protected modal, which this launch lacks.
     blocked = lock + 's' + wait('panel vault Save unavailable') + key('esc')
     mismatch = lock + 't' + key('ctrl-l') + '\n' + sample + '\n' + wait('panel vault Code does not match') + key('esc')
+    if accounts_only:
+        check('first', start + close)   # installs Agent and AgentPanel
+        accounts(check, start, sample, ready, close)
+        return 0
     check('first', start + blocked + lock + '\n' + sample + '\x01' + shot('native-masked') + '\n' + ready +
           lock + key('esc') + '\x01' + shot('native-locked') + close)
     check('vault', start + unlock + absent + save + ready + close)
@@ -882,10 +893,31 @@ def vault():
     check('vault', start + second + absent + unlock + ready + replace, 'commit')
     check('vault', start + unlock + absent + second + ready + forget + wait('panel vault Saved slot forgotten') + close)
     check('vault', start + mismatch + second + absent + close)
-    enter = key('ctrl-k') + wait('panel agent agent native locked OpenAI') + '\n' + sample + '\n'
+    accounts(check, start, sample, ready, close)
+    enter =key('ctrl-k') + wait('panel agent agent native locked OpenAI') + '\n' + sample + '\n'
     check('expiry', start + enter + ready + wait('panel agent agent native expired') +
           enter + wait('panel agent agent native refused: session expired') + close)
     return 0
+
+
+def accounts(check, start, sample, ready, close):
+    """AD34.4 (#625): from Agent.CFG's Anthropic line, refuse subscriptions and an invalid model,
+    test offline, cancel and retry, sign in to OpenAI and back to Anthropic, save OpenAI, then
+    restart: the session choice is gone and only the saved slot unlocks again."""
+    def locked(provider):
+        return key('ctrl-k') + wait(f'panel agent agent native locked {provider} build none')
+    note = lambda text: wait('panel vault note ' + text)  # noqa: E731
+    check('vault', start + locked('Anthropic fixture') + '\x01' + shot('native-accounts') +
+          '3' + note('Claude subscription unavailable') + '4' + note('ChatGPT subscription unavailable') +
+          '1bad model\n' + note('Invalid model name. Previous selection kept.') +
+          'c' + note('Offline or unreachable') + '\x01' + shot('native-offline') +
+          'c\x01' + key('esc') + note('Test cancelled.') + wait('panel agent agent native test 2 ') +
+          '2fixture-o\n' + note('Selected.') + '\n' + sample + '\x01' + shot('native-openai-masked') + '\n' +
+          ready + locked('OpenAI fixture-o') + '1fixture-a\n\n' + sample + '\n' + ready +
+          locked('Anthropic fixture-a') + '2fixture-o\nt' + sample + '\n' + sample + '\n\x01y' +
+          wait('panel agent agent native session ready') + key('esc') + close)
+    check('vault', start + locked('Anthropic fixture') + '2fixture-o\nu' + sample + '\n' + ready +
+          locked('OpenAI fixture-o') + close)
 
 
 def capture():
@@ -993,8 +1025,8 @@ def main():
     os.makedirs(OUT, exist_ok=True)
     if sys.argv[1:] == ['--capture']:
         return capture()
-    if sys.argv[1:] == ['--vault']:
-        return vault()
+    if sys.argv[1:] in (['--vault'], ['--vault', 'accounts']):
+        return vault(accounts_only=sys.argv[2:] == ['accounts'])
     if sys.argv[1:] == ['--settlement']:
         return settlement()
     if sys.argv[1:] == ['--widgets']:

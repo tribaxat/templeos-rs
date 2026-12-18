@@ -242,7 +242,7 @@ fn accounts(app: &mut super::App) -> bool {
     typed(app, b"1x");
     if let Some(v) = &mut app.vault { v.blur(); }
     if selection(app) != openai || app.vault.is_none() { return false; }
-    typed(app, b"m");
+    typed(app, b"1"); // another provider starts with an empty name
     typed(app, &[b'm'; 65]);
     if selection(app) != openai || !note(app, b"Model name too long") { return false; }
     // Subscriptions are unavailable and never select API billing.
