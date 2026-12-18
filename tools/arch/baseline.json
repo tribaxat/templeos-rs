@@ -1,0 +1,899 @@
+{
+ "hardware": {
+  "kernel/src/main.rs": 6
+ },
+ "layers": {
+  "kernel/src/acpi.rs": [
+   "kbd",
+   "pci",
+   "timer"
+  ],
+  "kernel/src/ahci.rs": [
+   "api",
+   "journal"
+  ],
+  "kernel/src/apic.rs": [
+   "timer"
+  ],
+  "kernel/src/boot.rs": [
+   "install",
+   "nvme"
+  ],
+  "kernel/src/cpu.rs": [
+   "api",
+   "console",
+   "mem",
+   "task"
+  ],
+  "kernel/src/cpu/ring3.rs": [
+   "kbd",
+   "proc"
+  ],
+  "kernel/src/install.rs": [
+   "api"
+  ],
+  "kernel/src/journal.rs": [
+   "api"
+  ],
+  "kernel/src/kbd.rs": [
+   "api",
+   "job"
+  ],
+  "kernel/src/mem.rs": [
+   "api"
+  ],
+  "kernel/src/mp.rs": [
+   "api",
+   "job",
+   "mem",
+   "task",
+   "timer"
+  ],
+  "kernel/src/ms.rs": [
+   "api"
+  ],
+  "kernel/src/nvme.rs": [
+   "api",
+   "journal"
+  ],
+  "kernel/src/paging.rs": [
+   "dma",
+   "mem"
+  ],
+  "kernel/src/paging/user.rs": [
+   "dma",
+   "mem"
+  ],
+  "kernel/src/pci.rs": [
+   "api"
+  ],
+  "kernel/src/proc.rs": [
+   "api"
+  ],
+  "kernel/src/proc/files.rs": [
+   "api"
+  ],
+  "kernel/src/ramdisk.rs": [
+   "api",
+   "journal"
+  ],
+  "kernel/src/task.rs": [
+   "api",
+   "console",
+   "hc",
+   "job",
+   "kbd",
+   "ramdisk"
+  ],
+  "kernel/src/timer.rs": [
+   "api"
+  ],
+  "kernel/src/update.rs": [
+   "api"
+  ],
+  "kernel/src/usb.rs": [
+   "proc"
+  ]
+ },
+ "lints": {
+  "host": {
+   "desktop/src/display.rs": {
+    "clippy::cast_possible_truncation": 10,
+    "clippy::chunks_exact_to_as_chunks": 2,
+    "clippy::redundant_guards": 1
+   },
+   "desktop/src/edit.rs": {
+    "clippy::cast_possible_truncation": 13
+   },
+   "desktop/src/keys.rs": {
+    "clippy::cast_possible_truncation": 1
+   },
+   "desktop/src/look.rs": {
+    "clippy::allow_attributes_without_reason": 2,
+    "clippy::cast_possible_truncation": 14
+   },
+   "desktop/src/pins.rs": {
+    "clippy::cast_possible_truncation": 2
+   },
+   "desktop/src/settings.rs": {
+    "clippy::cast_possible_truncation": 2,
+    "clippy::mem_replace_with_default": 1
+   },
+   "desktop/src/shell_session.rs": {
+    "clippy::cast_possible_truncation": 3
+   },
+   "desktop/src/term.rs": {
+    "clippy::cast_possible_truncation": 17
+   },
+   "desktop/src/ui.rs": {
+    "clippy::cast_possible_truncation": 12
+   },
+   "desktop/src/win.rs": {
+    "clippy::cast_possible_truncation": 1
+   },
+   "desktop/src/win/compose.rs": {
+    "clippy::cast_possible_truncation": 6
+   },
+   "desktop/src/win/gui56_tests.rs": {
+    "clippy::cast_possible_truncation": 2
+   },
+   "desktop/src/win/input.rs": {
+    "clippy::cast_possible_truncation": 9
+   },
+   "desktop/src/win/life.rs": {
+    "clippy::cast_possible_truncation": 1
+   },
+   "desktop/src/win/panel.rs": {
+    "clippy::cast_possible_truncation": 1
+   },
+   "desktop/src/win/pointer.rs": {
+    "clippy::cast_possible_truncation": 2
+   },
+   "desktop/src/win/shell.rs": {
+    "clippy::cast_possible_truncation": 3
+   },
+   "desktop/src/win/tests.rs": {
+    "clippy::byte_char_slices": 1,
+    "clippy::cast_possible_truncation": 90,
+    "clippy::needless_range_loop": 1
+   },
+   "holyc/src/asm.rs": {
+    "clippy::allow_attributes_without_reason": 1,
+    "clippy::cast_possible_truncation": 5
+   },
+   "holyc/src/codegen.rs": {
+    "clippy::cast_possible_truncation": 24
+   },
+   "holyc/src/enc.rs": {
+    "clippy::allow_attributes_without_reason": 1,
+    "clippy::cast_possible_truncation": 2
+   },
+   "holyc/src/exp.rs": {
+    "clippy::cast_possible_truncation": 4
+   },
+   "holyc/src/lex.rs": {
+    "clippy::cast_possible_truncation": 2
+   },
+   "holyc/src/run.rs": {
+    "clippy::cast_possible_truncation": 5
+   },
+   "holyc/src/stmt.rs": {
+    "clippy::cast_possible_truncation": 2
+   },
+   "holyc/src/svc.rs": {
+    "clippy::cast_possible_truncation": 7,
+    "clippy::multiple_unsafe_ops_per_block": 11,
+    "clippy::undocumented_unsafe_blocks": 3
+   },
+   "holyc/src/sym.rs": {
+    "clippy::cast_possible_truncation": 8
+   },
+   "holyc/src/uasm.rs": {
+    "clippy::cast_possible_truncation": 5
+   },
+   "holyc/tests/asm.rs": {
+    "clippy::unwrap_used": 4
+   },
+   "holyc/tests/corpus.rs": {
+    "clippy::unwrap_used": 5
+   },
+   "holyc/tests/diff.rs": {
+    "clippy::unwrap_used": 7
+   },
+   "holyc/tests/host/mod.rs": {
+    "clippy::cast_possible_truncation": 7,
+    "clippy::expect_used": 1,
+    "clippy::multiple_unsafe_ops_per_block": 8,
+    "clippy::unwrap_used": 10
+   },
+   "holyc/tests/unsized_init.rs": {
+    "clippy::unwrap_used": 1
+   },
+   "klib/src/acpi.rs": {
+    "clippy::cast_possible_truncation": 2
+   },
+   "klib/src/agent.rs": {
+    "clippy::cast_possible_truncation": 11
+   },
+   "klib/src/ahci.rs": {
+    "clippy::allow_attributes_without_reason": 1,
+    "clippy::cast_possible_truncation": 10
+   },
+   "klib/src/app.rs": {
+    "clippy::cast_possible_truncation": 5
+   },
+   "klib/src/blk.rs": {
+    "clippy::cast_possible_truncation": 3
+   },
+   "klib/src/chan.rs": {
+    "clippy::cast_possible_truncation": 4
+   },
+   "klib/src/compress.rs": {
+    "clippy::cast_possible_truncation": 16,
+    "clippy::multiple_unsafe_ops_per_block": 3
+   },
+   "klib/src/date.rs": {
+    "clippy::cast_possible_truncation": 15
+   },
+   "klib/src/dsk.rs": {
+    "clippy::allow_attributes_without_reason": 1,
+    "clippy::cast_possible_truncation": 29,
+    "clippy::multiple_unsafe_ops_per_block": 36
+   },
+   "klib/src/dsk/file.rs": {
+    "clippy::cast_possible_truncation": 8,
+    "clippy::multiple_unsafe_ops_per_block": 32
+   },
+   "klib/src/dsk/path.rs": {
+    "clippy::cast_possible_truncation": 2,
+    "clippy::multiple_unsafe_ops_per_block": 9
+   },
+   "klib/src/dsk/redsea.rs": {
+    "clippy::cast_possible_truncation": 44,
+    "clippy::chunks_exact_to_as_chunks": 4,
+    "clippy::multiple_unsafe_ops_per_block": 40
+   },
+   "klib/src/elf.rs": {
+    "clippy::cast_possible_truncation": 14
+   },
+   "klib/src/gpt.rs": {
+    "clippy::cast_possible_truncation": 11
+   },
+   "klib/src/handle.rs": {
+    "clippy::cast_possible_truncation": 1
+   },
+   "klib/src/hash.rs": {
+    "clippy::allow_attributes_without_reason": 1,
+    "clippy::cast_possible_truncation": 10,
+    "clippy::multiple_unsafe_ops_per_block": 24
+   },
+   "klib/src/hda.rs": {
+    "clippy::cast_possible_truncation": 3
+   },
+   "klib/src/hid.rs": {
+    "clippy::cast_possible_truncation": 2
+   },
+   "klib/src/install.rs": {
+    "clippy::cast_possible_truncation": 17
+   },
+   "klib/src/journal.rs": {
+    "clippy::cast_possible_truncation": 21,
+    "clippy::unwrap_used": 1
+   },
+   "klib/src/kbd.rs": {
+    "clippy::cast_possible_truncation": 20
+   },
+   "klib/src/lib.rs": {
+    "clippy::cast_possible_truncation": 7,
+    "clippy::multiple_unsafe_ops_per_block": 4,
+    "clippy::undocumented_unsafe_blocks": 1
+   },
+   "klib/src/madt.rs": {
+    "clippy::cast_possible_truncation": 9
+   },
+   "klib/src/math.rs": {
+    "clippy::cast_possible_truncation": 6,
+    "clippy::multiple_unsafe_ops_per_block": 10
+   },
+   "klib/src/mem.rs": {
+    "clippy::cast_possible_truncation": 32,
+    "clippy::multiple_unsafe_ops_per_block": 22
+   },
+   "klib/src/mem/log.rs": {
+    "clippy::multiple_unsafe_ops_per_block": 1
+   },
+   "klib/src/model.rs": {
+    "clippy::allow_attributes_without_reason": 1,
+    "clippy::cast_possible_truncation": 6
+   },
+   "klib/src/net.rs": {
+    "clippy::cast_possible_truncation": 16
+   },
+   "klib/src/net/stack.rs": {
+    "clippy::cast_possible_truncation": 2
+   },
+   "klib/src/nvme.rs": {
+    "clippy::cast_possible_truncation": 17
+   },
+   "klib/src/pci.rs": {
+    "clippy::cast_possible_truncation": 19
+   },
+   "klib/src/pci/command_tests.rs": {
+    "clippy::cast_possible_truncation": 2
+   },
+   "klib/src/pkg.rs": {
+    "clippy::cast_possible_truncation": 2
+   },
+   "klib/src/procs.rs": {
+    "clippy::cast_possible_truncation": 7
+   },
+   "klib/src/qsort.rs": {
+    "clippy::cast_possible_truncation": 16,
+    "clippy::multiple_unsafe_ops_per_block": 3
+   },
+   "klib/src/que.rs": {
+    "clippy::cast_possible_truncation": 2,
+    "clippy::multiple_unsafe_ops_per_block": 6
+   },
+   "klib/src/rbuild.rs": {
+    "clippy::cast_possible_truncation": 1
+   },
+   "klib/src/scan.rs": {
+    "clippy::cast_possible_truncation": 7,
+    "clippy::multiple_unsafe_ops_per_block": 4
+   },
+   "klib/src/sdk.rs": {
+    "clippy::cast_possible_truncation": 3
+   },
+   "klib/src/shell/mod.rs": {
+    "clippy::cast_possible_truncation": 1
+   },
+   "klib/src/str.rs": {
+    "clippy::cast_possible_truncation": 3,
+    "clippy::multiple_unsafe_ops_per_block": 1
+   },
+   "klib/src/sys.rs": {
+    "clippy::cast_possible_truncation": 4
+   },
+   "klib/src/syslog.rs": {
+    "clippy::cast_possible_truncation": 7
+   },
+   "klib/src/text.rs": {
+    "clippy::cast_possible_truncation": 2
+   },
+   "klib/src/update.rs": {
+    "clippy::cast_possible_truncation": 15
+   },
+   "klib/src/usb/capability.rs": {
+    "clippy::cast_possible_truncation": 3
+   },
+   "klib/src/usb/descriptor.rs": {
+    "clippy::cast_possible_truncation": 3
+   },
+   "klib/src/usb/extended.rs": {
+    "clippy::cast_possible_truncation": 3
+   },
+   "klib/src/usb/layout.rs": {
+    "clippy::cast_possible_truncation": 3
+   },
+   "klib/src/usb/ring.rs": {
+    "clippy::cast_possible_truncation": 2
+   },
+   "klib/src/virtio_net.rs": {
+    "clippy::cast_possible_truncation": 4
+   },
+   "klib/src/virtio_net/admission.rs": {
+    "clippy::cast_possible_truncation": 2
+   },
+   "klib/src/virtio_net/admission/tests.rs": {
+    "clippy::cast_possible_truncation": 5
+   },
+   "klib/src/virtio_net/layout.rs": {
+    "clippy::cast_possible_truncation": 2
+   },
+   "klib/src/virtio_net/tests.rs": {
+    "clippy::cast_possible_truncation": 28
+   },
+   "klib/tests/dsk.rs": {
+    "clippy::cast_possible_truncation": 70,
+    "clippy::chunks_exact_to_as_chunks": 1,
+    "clippy::expect_used": 1,
+    "clippy::multiple_unsafe_ops_per_block": 40,
+    "clippy::undocumented_unsafe_blocks": 5,
+    "clippy::unwrap_used": 26
+   },
+   "klib/tests/net.rs": {
+    "clippy::cast_possible_truncation": 21,
+    "clippy::unwrap_used": 19
+   },
+   "klib/tests/null_pool.rs": {
+    "clippy::multiple_unsafe_ops_per_block": 1
+   },
+   "tls/src/credentials.rs": {
+    "clippy::cast_possible_truncation": 1,
+    "clippy::chunks_exact_to_as_chunks": 1
+   },
+   "tls/src/lib.rs": {
+    "clippy::expect_used": 1
+   },
+   "tls/tests/model_live.rs": {
+    "clippy::allow_attributes_without_reason": 1,
+    "clippy::expect_used": 3,
+    "clippy::unwrap_used": 1
+   },
+   "tls/tests/tls.rs": {
+    "clippy::cast_possible_truncation": 1,
+    "clippy::expect_used": 1,
+    "clippy::unwrap_used": 13
+   },
+   "wasirt/src/lib.rs": {
+    "clippy::allow_attributes_without_reason": 1,
+    "clippy::cast_possible_truncation": 15
+   },
+   "wasirt/src/tests.rs": {
+    "clippy::cast_possible_truncation": 6
+   },
+   "wasirt/tests/host.rs": {
+    "clippy::cast_possible_truncation": 4,
+    "clippy::unwrap_used": 23
+   },
+   "wasirt/tests/readdir.rs": {
+    "clippy::unwrap_used": 4
+   },
+   "wasirt/tests/relay.rs": {
+    "clippy::unwrap_used": 1
+   }
+  },
+  "uefi": {
+   "desktop/src/display.rs": {
+    "clippy::cast_possible_truncation": 7,
+    "clippy::chunks_exact_to_as_chunks": 2,
+    "clippy::redundant_guards": 1
+   },
+   "desktop/src/edit.rs": {
+    "clippy::cast_possible_truncation": 9
+   },
+   "desktop/src/keys.rs": {
+    "clippy::cast_possible_truncation": 1
+   },
+   "desktop/src/look.rs": {
+    "clippy::allow_attributes_without_reason": 2,
+    "clippy::cast_possible_truncation": 7
+   },
+   "desktop/src/settings.rs": {
+    "clippy::cast_possible_truncation": 2,
+    "clippy::mem_replace_with_default": 1
+   },
+   "desktop/src/shell_session.rs": {
+    "clippy::cast_possible_truncation": 1
+   },
+   "desktop/src/term.rs": {
+    "clippy::cast_possible_truncation": 9
+   },
+   "desktop/src/ui.rs": {
+    "clippy::cast_possible_truncation": 10
+   },
+   "desktop/src/win.rs": {
+    "clippy::cast_possible_truncation": 1
+   },
+   "desktop/src/win/compose.rs": {
+    "clippy::cast_possible_truncation": 6
+   },
+   "desktop/src/win/input.rs": {
+    "clippy::cast_possible_truncation": 9
+   },
+   "desktop/src/win/life.rs": {
+    "clippy::cast_possible_truncation": 1
+   },
+   "desktop/src/win/panel.rs": {
+    "clippy::cast_possible_truncation": 1
+   },
+   "desktop/src/win/pointer.rs": {
+    "clippy::cast_possible_truncation": 2
+   },
+   "desktop/src/win/shell.rs": {
+    "clippy::cast_possible_truncation": 3
+   },
+   "holyc/src/asm.rs": {
+    "clippy::allow_attributes_without_reason": 1,
+    "clippy::cast_possible_truncation": 5
+   },
+   "holyc/src/codegen.rs": {
+    "clippy::cast_possible_truncation": 24
+   },
+   "holyc/src/enc.rs": {
+    "clippy::allow_attributes_without_reason": 1,
+    "clippy::cast_possible_truncation": 2
+   },
+   "holyc/src/exp.rs": {
+    "clippy::cast_possible_truncation": 4
+   },
+   "holyc/src/lex.rs": {
+    "clippy::cast_possible_truncation": 2
+   },
+   "holyc/src/run.rs": {
+    "clippy::cast_possible_truncation": 5
+   },
+   "holyc/src/stmt.rs": {
+    "clippy::cast_possible_truncation": 2
+   },
+   "holyc/src/svc.rs": {
+    "clippy::cast_possible_truncation": 7,
+    "clippy::multiple_unsafe_ops_per_block": 11,
+    "clippy::undocumented_unsafe_blocks": 3
+   },
+   "holyc/src/sym.rs": {
+    "clippy::cast_possible_truncation": 8
+   },
+   "holyc/src/uasm.rs": {
+    "clippy::cast_possible_truncation": 5
+   },
+   "kernel/build.rs": {
+    "clippy::expect_used": 1
+   },
+   "kernel/src/acpi.rs": {
+    "clippy::cast_possible_truncation": 1,
+    "clippy::multiple_unsafe_ops_per_block": 1,
+    "clippy::unnecessary_cast": 1
+   },
+   "kernel/src/ad5.rs": {
+    "clippy::cast_possible_truncation": 2,
+    "clippy::multiple_unsafe_ops_per_block": 3
+   },
+   "kernel/src/ahci.rs": {
+    "clippy::cast_possible_truncation": 3,
+    "clippy::multiple_unsafe_ops_per_block": 7
+   },
+   "kernel/src/api.rs": {
+    "clippy::allow_attributes_without_reason": 1,
+    "clippy::cast_possible_truncation": 21,
+    "clippy::multiple_unsafe_ops_per_block": 9,
+    "clippy::undocumented_unsafe_blocks": 1
+   },
+   "kernel/src/api/cmp.rs": {
+    "clippy::cast_possible_truncation": 8,
+    "clippy::multiple_unsafe_ops_per_block": 16
+   },
+   "kernel/src/api/dbg.rs": {
+    "clippy::cast_possible_truncation": 22,
+    "clippy::multiple_unsafe_ops_per_block": 40
+   },
+   "kernel/src/api/desk.rs": {
+    "clippy::allow_attributes_without_reason": 1,
+    "clippy::cast_possible_truncation": 38,
+    "clippy::multiple_unsafe_ops_per_block": 36,
+    "clippy::undocumented_unsafe_blocks": 11
+   },
+   "kernel/src/api/dsk.rs": {
+    "clippy::cast_possible_truncation": 6,
+    "clippy::multiple_unsafe_ops_per_block": 7,
+    "clippy::undocumented_unsafe_blocks": 64
+   },
+   "kernel/src/api/jobs.rs": {
+    "clippy::cast_possible_truncation": 3,
+    "clippy::multiple_unsafe_ops_per_block": 3
+   },
+   "kernel/src/api/lib.rs": {
+    "clippy::cast_possible_truncation": 7,
+    "clippy::multiple_unsafe_ops_per_block": 14,
+    "clippy::undocumented_unsafe_blocks": 49
+   },
+   "kernel/src/api/strs.rs": {
+    "clippy::cast_possible_truncation": 2,
+    "clippy::multiple_unsafe_ops_per_block": 5
+   },
+   "kernel/src/apic.rs": {
+    "clippy::cast_possible_truncation": 4,
+    "clippy::multiple_unsafe_ops_per_block": 2
+   },
+   "kernel/src/boot.rs": {
+    "clippy::cast_possible_truncation": 7,
+    "clippy::multiple_unsafe_ops_per_block": 2
+   },
+   "kernel/src/console.rs": {
+    "clippy::cast_possible_truncation": 10,
+    "clippy::multiple_unsafe_ops_per_block": 7
+   },
+   "kernel/src/cpu.rs": {
+    "clippy::cast_possible_truncation": 9,
+    "clippy::multiple_unsafe_ops_per_block": 12,
+    "clippy::undocumented_unsafe_blocks": 1
+   },
+   "kernel/src/cpu/ring3.rs": {
+    "clippy::cast_possible_truncation": 1,
+    "clippy::multiple_unsafe_ops_per_block": 2
+   },
+   "kernel/src/display.rs": {
+    "clippy::cast_possible_truncation": 2,
+    "clippy::deref_addrof": 1,
+    "clippy::multiple_unsafe_ops_per_block": 2
+   },
+   "kernel/src/dma.rs": {
+    "clippy::allow_attributes_without_reason": 2,
+    "clippy::cast_possible_truncation": 1
+   },
+   "kernel/src/hc.rs": {
+    "clippy::cast_possible_truncation": 1,
+    "clippy::multiple_unsafe_ops_per_block": 5
+   },
+   "kernel/src/hda.rs": {
+    "clippy::cast_possible_truncation": 7,
+    "clippy::multiple_unsafe_ops_per_block": 4
+   },
+   "kernel/src/install.rs": {
+    "clippy::cast_possible_truncation": 2
+   },
+   "kernel/src/iommu_probe.rs": {
+    "clippy::cast_possible_truncation": 1,
+    "clippy::chunks_exact_to_as_chunks": 1,
+    "clippy::multiple_unsafe_ops_per_block": 6
+   },
+   "kernel/src/job.rs": {
+    "clippy::cast_possible_truncation": 4,
+    "clippy::multiple_unsafe_ops_per_block": 20
+   },
+   "kernel/src/journal.rs": {
+    "clippy::cast_possible_truncation": 1,
+    "clippy::chunks_exact_to_as_chunks": 1
+   },
+   "kernel/src/kbd.rs": {
+    "clippy::cast_possible_truncation": 4,
+    "clippy::multiple_unsafe_ops_per_block": 17
+   },
+   "kernel/src/main.rs": {
+    "clippy::multiple_unsafe_ops_per_block": 4
+   },
+   "kernel/src/mem.rs": {
+    "clippy::cast_possible_truncation": 6,
+    "clippy::multiple_unsafe_ops_per_block": 10,
+    "clippy::undocumented_unsafe_blocks": 1
+   },
+   "kernel/src/mp.rs": {
+    "clippy::cast_possible_truncation": 9,
+    "clippy::multiple_unsafe_ops_per_block": 13
+   },
+   "kernel/src/ms.rs": {
+    "clippy::cast_possible_truncation": 20,
+    "clippy::multiple_unsafe_ops_per_block": 17
+   },
+   "kernel/src/net.rs": {
+    "clippy::cast_possible_truncation": 17,
+    "clippy::multiple_unsafe_ops_per_block": 5
+   },
+   "kernel/src/nvme.rs": {
+    "clippy::cast_possible_truncation": 7,
+    "clippy::deref_addrof": 4,
+    "clippy::multiple_unsafe_ops_per_block": 12
+   },
+   "kernel/src/paging.rs": {
+    "clippy::allow_attributes_without_reason": 1,
+    "clippy::cast_possible_truncation": 15,
+    "clippy::multiple_unsafe_ops_per_block": 7,
+    "clippy::undocumented_unsafe_blocks": 1
+   },
+   "kernel/src/paging/user.rs": {
+    "clippy::cast_possible_truncation": 7,
+    "clippy::multiple_unsafe_ops_per_block": 5
+   },
+   "kernel/src/pci.rs": {
+    "clippy::allow_attributes_without_reason": 3,
+    "clippy::cast_possible_truncation": 6,
+    "clippy::multiple_unsafe_ops_per_block": 2
+   },
+   "kernel/src/proc.rs": {
+    "clippy::cast_possible_truncation": 5
+   },
+   "kernel/src/proc/calls.rs": {
+    "clippy::cast_possible_truncation": 4
+   },
+   "kernel/src/proc/files.rs": {
+    "clippy::cast_possible_truncation": 8,
+    "clippy::multiple_unsafe_ops_per_block": 1
+   },
+   "kernel/src/proc/mem.rs": {
+    "clippy::cast_possible_truncation": 1
+   },
+   "kernel/src/proc/prefs.rs": {
+    "clippy::cast_possible_truncation": 4,
+    "clippy::multiple_unsafe_ops_per_block": 2
+   },
+   "kernel/src/proc/sched.rs": {
+    "clippy::cast_possible_truncation": 6,
+    "clippy::multiple_unsafe_ops_per_block": 1
+   },
+   "kernel/src/proc/window.rs": {
+    "clippy::cast_possible_truncation": 13,
+    "clippy::multiple_unsafe_ops_per_block": 2
+   },
+   "kernel/src/proc/workspace.rs": {
+    "clippy::allow_attributes_without_reason": 1,
+    "clippy::cast_possible_truncation": 15,
+    "clippy::chunks_exact_to_as_chunks": 1,
+    "clippy::multiple_unsafe_ops_per_block": 27,
+    "clippy::undocumented_unsafe_blocks": 1
+   },
+   "kernel/src/ramdisk.rs": {
+    "clippy::cast_possible_truncation": 9,
+    "clippy::multiple_unsafe_ops_per_block": 6
+   },
+   "kernel/src/snd.rs": {
+    "clippy::cast_possible_truncation": 1,
+    "clippy::multiple_unsafe_ops_per_block": 2
+   },
+   "kernel/src/task.rs": {
+    "clippy::cast_possible_truncation": 24,
+    "clippy::multiple_unsafe_ops_per_block": 26
+   },
+   "kernel/src/timer.rs": {
+    "clippy::cast_possible_truncation": 6,
+    "clippy::multiple_unsafe_ops_per_block": 7
+   },
+   "kernel/src/usb.rs": {
+    "clippy::cast_possible_truncation": 14,
+    "clippy::multiple_unsafe_ops_per_block": 7,
+    "clippy::undocumented_unsafe_blocks": 2
+   },
+   "klib/src/acpi.rs": {
+    "clippy::cast_possible_truncation": 1
+   },
+   "klib/src/agent.rs": {
+    "clippy::cast_possible_truncation": 7
+   },
+   "klib/src/ahci.rs": {
+    "clippy::allow_attributes_without_reason": 1,
+    "clippy::cast_possible_truncation": 5
+   },
+   "klib/src/app.rs": {
+    "clippy::cast_possible_truncation": 3
+   },
+   "klib/src/chan.rs": {
+    "clippy::cast_possible_truncation": 2
+   },
+   "klib/src/compress.rs": {
+    "clippy::cast_possible_truncation": 10,
+    "clippy::multiple_unsafe_ops_per_block": 2
+   },
+   "klib/src/date.rs": {
+    "clippy::cast_possible_truncation": 13
+   },
+   "klib/src/dsk.rs": {
+    "clippy::allow_attributes_without_reason": 1,
+    "clippy::cast_possible_truncation": 29,
+    "clippy::multiple_unsafe_ops_per_block": 36
+   },
+   "klib/src/dsk/file.rs": {
+    "clippy::cast_possible_truncation": 8,
+    "clippy::multiple_unsafe_ops_per_block": 32
+   },
+   "klib/src/dsk/path.rs": {
+    "clippy::multiple_unsafe_ops_per_block": 7
+   },
+   "klib/src/dsk/redsea.rs": {
+    "clippy::cast_possible_truncation": 28,
+    "clippy::chunks_exact_to_as_chunks": 3,
+    "clippy::multiple_unsafe_ops_per_block": 36
+   },
+   "klib/src/elf.rs": {
+    "clippy::cast_possible_truncation": 13
+   },
+   "klib/src/gpt.rs": {
+    "clippy::cast_possible_truncation": 2
+   },
+   "klib/src/handle.rs": {
+    "clippy::cast_possible_truncation": 1
+   },
+   "klib/src/hash.rs": {
+    "clippy::allow_attributes_without_reason": 1,
+    "clippy::cast_possible_truncation": 8,
+    "clippy::multiple_unsafe_ops_per_block": 22
+   },
+   "klib/src/hda.rs": {
+    "clippy::cast_possible_truncation": 3
+   },
+   "klib/src/hid.rs": {
+    "clippy::cast_possible_truncation": 1
+   },
+   "klib/src/install.rs": {
+    "clippy::cast_possible_truncation": 12
+   },
+   "klib/src/journal.rs": {
+    "clippy::cast_possible_truncation": 3,
+    "clippy::unwrap_used": 1
+   },
+   "klib/src/kbd.rs": {
+    "clippy::cast_possible_truncation": 15
+   },
+   "klib/src/lib.rs": {
+    "clippy::cast_possible_truncation": 7,
+    "clippy::multiple_unsafe_ops_per_block": 4
+   },
+   "klib/src/madt.rs": {
+    "clippy::cast_possible_truncation": 1
+   },
+   "klib/src/math.rs": {
+    "clippy::cast_possible_truncation": 5,
+    "clippy::multiple_unsafe_ops_per_block": 9
+   },
+   "klib/src/mem.rs": {
+    "clippy::cast_possible_truncation": 28,
+    "clippy::multiple_unsafe_ops_per_block": 16
+   },
+   "klib/src/model.rs": {
+    "clippy::allow_attributes_without_reason": 1,
+    "clippy::cast_possible_truncation": 2
+   },
+   "klib/src/net.rs": {
+    "clippy::cast_possible_truncation": 9
+   },
+   "klib/src/net/stack.rs": {
+    "clippy::cast_possible_truncation": 2
+   },
+   "klib/src/nvme.rs": {
+    "clippy::cast_possible_truncation": 15
+   },
+   "klib/src/pci.rs": {
+    "clippy::cast_possible_truncation": 18
+   },
+   "klib/src/procs.rs": {
+    "clippy::cast_possible_truncation": 5
+   },
+   "klib/src/qsort.rs": {
+    "clippy::cast_possible_truncation": 14
+   },
+   "klib/src/que.rs": {
+    "clippy::cast_possible_truncation": 2,
+    "clippy::multiple_unsafe_ops_per_block": 4
+   },
+   "klib/src/rbuild.rs": {
+    "clippy::cast_possible_truncation": 1
+   },
+   "klib/src/scan.rs": {
+    "clippy::cast_possible_truncation": 6,
+    "clippy::multiple_unsafe_ops_per_block": 2
+   },
+   "klib/src/sdk.rs": {
+    "clippy::cast_possible_truncation": 1
+   },
+   "klib/src/shell/mod.rs": {
+    "clippy::cast_possible_truncation": 1
+   },
+   "klib/src/str.rs": {
+    "clippy::cast_possible_truncation": 3,
+    "clippy::multiple_unsafe_ops_per_block": 1
+   },
+   "klib/src/sys.rs": {
+    "clippy::cast_possible_truncation": 4
+   },
+   "klib/src/syslog.rs": {
+    "clippy::cast_possible_truncation": 5
+   },
+   "klib/src/text.rs": {
+    "clippy::cast_possible_truncation": 1
+   },
+   "klib/src/update.rs": {
+    "clippy::cast_possible_truncation": 7
+   },
+   "klib/src/usb/capability.rs": {
+    "clippy::cast_possible_truncation": 3
+   },
+   "klib/src/usb/extended.rs": {
+    "clippy::cast_possible_truncation": 1
+   },
+   "klib/src/usb/layout.rs": {
+    "clippy::cast_possible_truncation": 2
+   },
+   "klib/src/usb/ring.rs": {
+    "clippy::cast_possible_truncation": 2
+   },
+   "klib/src/virtio_net.rs": {
+    "clippy::cast_possible_truncation": 4
+   },
+   "klib/src/virtio_net/admission.rs": {
+    "clippy::cast_possible_truncation": 2
+   },
+   "klib/src/virtio_net/layout.rs": {
+    "clippy::cast_possible_truncation": 2
+   }
+  }
+ }
+}

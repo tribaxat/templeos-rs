@@ -880,6 +880,9 @@ Before requesting review, exercise a successful control and the most relevant re
 py -I tools/scripts/gate_overlap.py --focus [path ...]
 py -I tools/scripts/gate_overlap.py --focus tools/fixtures/ad6/sched.rs
 py -I tools/scripts/test_kernel.py --smoke
+# D37 ratchet (docs/Architecture.md): crate graph, kernel layers, hardware access and per-file clippy counts
+# against tools/arch/baseline.json. --no-lints skips clippy; --update shrinks the baseline and refuses growth.
+py -I tools/scripts/arch_check.py [--no-lints | --update | --test]
 # AD17 preflight, no VM, a few seconds. --focus and --gates print it first when a listed test boots the volume.
 # It rebuilds a missing or stale volume from the compiler cached for the pins in target/sdk-cache/ of the main
 # checkout (the first use of a generation runs stage.sh in WSL, about 10 s). --manifest also rewrites

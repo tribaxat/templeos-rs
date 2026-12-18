@@ -9,3 +9,6 @@ edition = "2024"
 klib = { path = "../klib" }
 fontdue = { version = "0.9.5", default-features = false, features = ["hashbrown"] }
 tiny-skia = { version = "0.12.0", default-features = false, features = ["no-std-float"] }
+
+[lints]
+workspace = true

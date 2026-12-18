@@ -36,6 +36,7 @@ The plans and reference notes are versioned here with the code they describe. Se
 - `tools/scripts/shots.py` and `docs/screenshots/`: UI screenshots kept as a record of progress. The script converts QEMU's PPM screendumps to PNG, names them by local timestamp and area, skips images already recorded and lists them newest first in `docs/screenshots/README.md`.
 - `tools/scripts/tos_ref.py`: the reference machine. It installs the original TempleOS into a QEMU disk image under `vm/` and runs a HolyC file there, returning its output.
 - `tools/scripts/guest_events.py`: bounded host serial event decoder, recorded by `run_kernel.py`; `tools/scripts/test_guest_events.py` tests its protocol and resource bounds without a VM.
+- `tools/scripts/arch_check.py` and `tools/arch/baseline.json`: the D37 ratchet for the [architecture rules](docs/Architecture.md): crate graph, kernel layers, hardware access and per-file clippy counts, which may only shrink.
 - `kernel/src/usb.rs` and `tools/scripts/test_usb.py`: QEMU-only xHCI enumeration, HID boot keyboards and mice, and their WHPX fixtures; see `docs/P7-USB-Runtime.md` and `docs/P7-HID-Integration.md`.
 - `kernel/src/hda.rs` and `tools/scripts/test_hda.py`: a QEMU-only bounded HD Audio tone and its WHPX WAV-capture fixture. `Snd` stays the PC speaker; see `docs/P7-Audio-Runtime.md`.
 - `kernel/src/iommu_probe.rs` and `tools/scripts/test_iommu_probe.py` check one HD Audio DMA domain in a debug QEMU boot. See [the AD22 probe](docs/AD22-IOMMU-Probe.md).

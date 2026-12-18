@@ -6,3 +6,6 @@ edition = "2024"
 [dependencies]
 # D21: the AD19 slot digests (docs/AD19-Update.md).
 sha2 = { version = "0.11.3", default-features = false }
+
+[lints]
+workspace = true

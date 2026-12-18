@@ -24,3 +24,17 @@ opt-level = 2
 # AD19 slot digests (D21): the installer hashes the kernel and drive B, tens of MiB.
 [profile.dev.package.sha2]
 opt-level = 2
+
+# D37 (docs/Architecture.md): workspace lints. Denied lints have no hits; warned lints are counted
+# per file by tools/scripts/arch_check.py, which fails when a count rises above tools/arch/baseline.json.
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "warn"
+multiple_unsafe_ops_per_block = "warn"
+cast_possible_truncation = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+missing_safety_doc = "warn"
+allow_attributes_without_reason = "warn"

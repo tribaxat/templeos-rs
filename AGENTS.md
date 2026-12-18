@@ -6,6 +6,7 @@ Status: phases 0–7 and 9–11 complete. Phase 12 builds, packaging, recovery a
 ## Read before working
 Use the [index](docs/README.md), [decisions](docs/Decision-Index.md), [layout](docs/Layout.md), relevant design and [commands](docs/Commands.md). Before edits, reviews and scope changes run `py -I tools/scripts/check_docs.py --guides PATH...` at root. Read the listed guides, host notes and rules and follow cross-directory routes even for graph-only work. `check_docs.py --rules` lists only path rules.
 
+- [Architecture rules](docs/Architecture.md) for any Rust change.
 - [Compiler](holyc/AGENTS.md), [kernel library](klib/AGENTS.md), [reference probes](tools/scripts/probes/AGENTS.md).
 - [Kernel](kernel/AGENTS.md), [HolyC API](kernel/src/api/AGENTS.md), [bindings](hcbindgen/AGENTS.md), [HolyC patches](patches/AGENTS.md).
 - [Guest apps](tools/apps/AGENTS.md), [host scripts](tools/scripts/AGENTS.md), [documentation](docs/AGENTS.md).
@@ -15,7 +16,7 @@ Imports: [holyc](holyc/CLAUDE.md), [klib](klib/CLAUDE.md), [probes](tools/script
 ## Layout
 - Never modify `TempleOS_v5-03.ISO`. `extracted/TempleOS/` is read-only. See [extraction](README.md).
 - Leave the unrelated third-party clone `tools/ree/` untouched.
-- `tls/` and `wasirt/` are never dependencies of `kernel`. `desktop/` holds the modern desktop modules and is never a dependency of `holyc` or `klib` (D36).
+- Crate dependencies follow [Architecture](docs/Architecture.md#crates).
 - Keep the base OS in one workspace. Build new external apps from the exported SDK. Keep the pinned AD17 compiler volume separate.
 - `kernel` and `select` build only with `-p <crate> --target x86_64-unknown-uefi`; they are not default workspace members.
 - Never edit or redirect onto `klib/src/hc.rs` or `kernel/src/exports.rs`. Use only `sh tools/scripts/gen.sh`.
