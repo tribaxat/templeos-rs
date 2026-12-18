@@ -38,6 +38,20 @@ class KeyTokens(unittest.TestCase):
         with self.assertRaises(SystemExit):
             list(run_kernel.key_tokens('\x06C:/k/key.txt'))
 
+    def test_secret_keys_types_only_its_charset(self):
+        with mock.patch.dict(run_kernel.SECRETS, {'k': 'aZ9-_'}):
+            self.assertEqual(run_kernel.secret_keys('k'), ['a', 'shift-z', '9', 'minus', 'shift-minus'])
+        for bad in ('', 'a b', 'a\nb', 'é', 'a/b'):
+            with mock.patch.dict(run_kernel.SECRETS, {'k': bad}), self.assertRaises(SystemExit) as e:
+                run_kernel.secret_keys('k')
+            self.assertEqual(str(e.exception), 'keys: secret invalid or not set')
+        with self.assertRaises(SystemExit):
+            run_kernel.secret_keys('unset')
+
+    def test_secret_keys_refuses_ps2_flow(self):
+        with mock.patch.dict(run_kernel.SECRETS, {'k': 'abc'}), self.assertRaises(SystemExit):
+            run_kernel.secret_keys('k', ps2_flow=True)
+
 
 class Fixture(unittest.TestCase):
     def setUp(self):
