@@ -140,16 +140,19 @@ PLAN_ID = re.compile(r'\b(AD|GUI)(\d+)\b')
 
 
 def header_ids(path):
-    """The plan IDs (AD11, GUI56) in the leading //! comment of a source file."""
+    """The plan IDs (AD11, GUI56) in the leading //! comment of a source file. Blank lines, plain // comments
+    and #![...] attributes before it are skipped; a file that cannot be read gives none."""
     try:
-        lines = Path(ROOT, path).read_text(encoding='utf-8').splitlines()
+        lines = Path(ROOT, path).read_text(encoding='utf-8', errors='replace').splitlines()
     except OSError:
         return set()
     head = []
     for line in lines:
-        if not line.startswith('//!'):
+        s = line.strip()
+        if s.startswith('//!'):
+            head.append(s)
+        elif head or not (s == '' or s.startswith('//') or s.startswith('#![')):
             break
-        head.append(line)
     return {f'{a.lower()}{n}' for a, n in PLAN_ID.findall('\n'.join(head))}
 
 
@@ -174,22 +177,48 @@ def test_texts():
     return {f'tools/scripts/{p.name}': p.read_text(encoding='utf-8', errors='replace') for p in d.glob('test_*.py')}
 
 
-def module_users(path):
-    """GT6: the scenario tests that exercise a changed desktop, klib or kernel module, derived from source:
-    tests named after a plan ID in the module's //! header or its parent module's (test_gui56_*.py for GUI56),
-    tests that name the module (desktop::win, klib/src/sys), and the tests of apps and fixtures that include
-    the file by #[path]. Selection only grows; the cost is longer gates for widely used modules."""
+def module_parts(path):
+    """(crate, module, the module's root files) of a desktop, klib or kernel source path, or None. Test files
+    (tests.rs, *_tests.rs) are not modules a scenario exercises."""
     m = MODULE.match(path)
-    if not m:
-        return []
+    if not m or Path(path).name == 'tests.rs' or Path(path).name.endswith('_tests.rs'):
+        return None
     crate, module = m.groups()
-    ids = header_ids(path) | header_ids(f'{crate}/src/{module}.rs')
-    found = {t for t in test_texts() if any(Path(t).name.startswith(f'test_{i}_') for i in ids)}
+    return crate, module, (f'{crate}/src/{module}.rs', f'{crate}/src/{module}/mod.rs')
+
+
+def id_route(path):
+    """Tests named after a plan ID in the //! header of the file or of its module root (test_gui56_* for GUI56)."""
+    crate, module, roots = module_parts(path)
+    ids = header_ids(path).union(*(header_ids(r) for r in roots))
+    return {t for t in test_texts() if any(Path(t).name.startswith(f'test_{i}_') for i in ids)}
+
+
+def name_route(path):
+    """Tests that name the module: desktop::win, klib/src/sys, kernel/src/proc."""
+    crate, module, _ = module_parts(path)
     names = re.compile(rf'\b{crate}(?:::|/src/){module}\b')
-    found |= {t for t, text in test_texts().items() if names.search(text)}
-    for src in path_includes().get(path, ()):
-        found.update(users(src, True))
-    return sorted(found)
+    return {t for t, text in test_texts().items() if names.search(text)}
+
+
+def include_route(path, direct=False):
+    """The tests of the apps and fixtures that include the file, or its module root, by #[path]; a root's
+    submodule files are compiled with it."""
+    _, _, roots = module_parts(path)
+    found = set()
+    for target in {path, *roots}:
+        for src in path_includes().get(target, ()):
+            found.update(users(src, direct))
+    return found
+
+
+def module_users(path, direct=False):
+    """GT6: the scenario tests that exercise a changed desktop, klib or kernel module, derived from source by the
+    three routes above. Selection only grows; the cost is longer gates for widely used modules. --focus does not
+    use it, so focused checks stay host-only."""
+    if module_parts(path) is None:
+        return []
+    return sorted(id_route(path) | name_route(path) | include_route(path, direct))
 
 
 def users(path, direct=False):
@@ -260,7 +289,8 @@ def gates(paths, base=None, focus=False):
             if not focus and (p != test or not entry_only(test, base)):
                 tests += importers(test)
         tests += [t for prefixes, ts in RUNS.items() if p.startswith(prefixes) for t in ts] + users(p, focus)
-        tests += module_users(p)
+        if not focus:
+            tests += module_users(p)
     # A crate's tests/ directory is host-only, except the programs test_kernel_diff.py boots; a path this
     # table does not know is taken to boot.
     boots = any((p.startswith(BOOTED) or not p.startswith('tools/'))
@@ -701,16 +731,9 @@ def test():
     assert arch in gates(['kernel/src/pci.rs'], focus=True) and arch in gates(['kernel/src/pci.rs'])
     assert gates(['tools/scripts/arch_check.py'], focus=True)[:2] == [arch + ' --test', arch]
     assert arch in gates(['clippy.toml']) and arch not in gates(['tools/apps/term.rs'])
-    win = gates(['desktop/src/win.rs'], focus=True)
-    assert win[:2] == ['py -I tools/scripts/arch_check.py', 'cargo test -p desktop'], win
-    # GT6: a desktop module selects the scenario tests that exercise it (header IDs, names, #[path] includes).
-    panel = gates(['desktop/src/win/panel.rs'])
-    assert {'py -I tools/scripts/test_ad11_windows.py', 'py -I tools/scripts/test_ad12_shell.py'} <= set(panel)
-    assert 'py -I tools/scripts/test_ad12_editor.py' in gates(['desktop/src/edit.rs'])
-    assert 'py -I tools/scripts/test_gui56_pins.py' in gates(['desktop/src/pins.rs'])
-    assert 'py -I tools/scripts/test_gui55_keys.py' in gates(['desktop/src/keys.rs'])
-    assert 'py -I tools/scripts/test_ad7_services.py' in gates(['kernel/src/proc/files.rs'])
-    assert module_users('holyc/src/codegen.rs') == [] and module_users('docs/x.md') == []
+    # --focus stays host-only: GT6 adds nothing to it.
+    assert gates(['desktop/src/win.rs'], focus=True) == ['py -I tools/scripts/arch_check.py', 'cargo test -p desktop']
+    test_module_users()
     assert gates(['tools/fixtures/ad12/edit_sup.rs']) == ['cargo fmt', 'py -I tools/scripts/test_ad12_editor.py']
     assert len(gates(['tools/fixtures/ad6/common.rs'])) > 15
     assert gates(['tools/fixtures/ad6/unknown.rs']) == gates(['tools/fixtures/ad6/common.rs'])
@@ -786,6 +809,40 @@ def test():
     test_prepare(tempfile)
     print('ok')
     return 0
+
+
+def test_module_users():
+    """GT6: each source route selects on its own, a module root's header and an include of its mod.rs reach its
+    submodules, test files select nothing, and selection only grows over a fixed path list."""
+    global module_users
+    t = 'tools/scripts/'
+    # Each route, with a test only that route reaches.
+    assert f'{t}test_gui55_keys.py' in id_route('desktop/src/keys.rs')
+    assert f'{t}test_ad11_windows.py' in id_route('desktop/src/win/panel.rs')   # AD11 is in win.rs, not panel.rs
+    assert f'{t}test_ad9_shell.py' in id_route('klib/src/shell/expand.rs')      # the header of shell/mod.rs
+    assert f'{t}test_ad6_memory.py' in name_route('desktop/src/look.rs') - id_route('desktop/src/look.rs')
+    edit = include_route('desktop/src/edit.rs')
+    assert f'{t}test_dev_recovery.py' in edit - id_route('desktop/src/edit.rs') - name_route('desktop/src/edit.rs')
+    assert f'{t}test_dev_recovery.py' not in include_route('desktop/src/edit.rs', True), 'importers are --gates only'
+    gates_panel = gates(['desktop/src/win/panel.rs'])
+    assert {f'py -I {t}test_ad11_windows.py', f'py -I {t}test_ad12_shell.py'} <= set(gates_panel)
+    assert f'py -I {t}test_dev_recovery.py' in gates(['desktop/src/edit.rs'])
+    assert f'py -I {t}test_ad7_services.py' in gates(['kernel/src/proc/files.rs'])
+    assert module_users('desktop/src/win/tests.rs') == [] and module_users('desktop/src/win/gui56_tests.rs') == []
+    assert module_users('holyc/src/codegen.rs') == [] and module_users('docs/x.md') == []
+    # Selection only grows: without GT6 every path selects a subset of what it selects now.
+    sample = ['desktop/src/win/panel.rs', 'desktop/src/ui.rs', 'desktop/src/edit.rs', 'klib/src/sys.rs',
+              'klib/src/shell/expand.rs', 'kernel/src/proc/files.rs', 'kernel/src/pci.rs', 'holyc/src/codegen.rs',
+              'tools/apps/edit.rs', 'tools/sdk/tos.rs', 'Cargo.toml']
+    now = {(p, f): gates([p], focus=f) for p in sample for f in (False, True)}
+    real = module_users
+    module_users = lambda path, direct=False: []   # noqa: E731
+    try:
+        for (p, f), selected in now.items():
+            missing = set(gates([p], focus=f)) - set(selected)
+            assert not missing, f'GT6 dropped {missing} for {p} (focus {f})'
+    finally:
+        module_users = real
 
 
 def test_prepare(tempfile):
