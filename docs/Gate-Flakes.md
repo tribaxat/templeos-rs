@@ -1,6 +1,6 @@
 # Gate flake register
 
-A gate listed here has failed under concurrent VM load and passed alone. The rule is the user decision of 2026-12-18 (decision 3 of the gate speed plan, step GT5, #735), named in [Fast path item 11](Coordination-Policy.md#fast-path-user-decision-2026-12-08-overrides-everything-below) and the [kernel-gates skill](../.agents/skills/templeos-kernel-gates/SKILL.md#the-flake-rule). Rule 2 and the exact symptom match of rule 3 clarify that decision, confirmed by the user 2026-12-18. The rule covers a rerun after a failure, not after a rebase, which Fast path item 9 governs.
+A gate listed here has failed under concurrent VM load and passed alone. The rule is the user decision of 2026-12-18 (decision 3 of the gate speed plan, step GT5, #735), named in [Fast path item 11](Coordination-Policy.md#fast-path-user-decision-2026-12-08-overrides-everything-below) and the [kernel-gates skill](../.agents/skills/templeos-kernel-gates/SKILL.md#the-flake-rule). Rule 2 clarifies that decision, confirmed by the user 2026-12-18. The rule covers a rerun after a failure, not after a rebase, which Fast path item 9 governs.
 
 ## The rule
 
