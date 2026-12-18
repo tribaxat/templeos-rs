@@ -1909,7 +1909,7 @@ fn task_presses_stay_in_the_shell() {
 #[test]
 fn overflow_rows_follow_live_tasks() {
     // The status area (GUI18) takes its own room; the tasks keep 736 pixels' worth.
-    let mut d = Desk::new(736 + STATUS_W as usize, 480, 1);
+    let mut d = Desk::new(px(736 + STATUS_W), 480, 1);
     for i in 0..MAX_WINDOWS {
         d.create(i as u32, 40, 20).unwrap();
     }
@@ -1957,7 +1957,7 @@ fn overflow_rows_follow_live_tasks() {
 
 #[test]
 fn notice_reflows_full_panel() {
-    let mut d = Desk::new(736 + STATUS_W as usize, 480, 1);
+    let mut d = Desk::new(px(736 + STATUS_W), 480, 1);
     for i in 0..MAX_WINDOWS {
         d.create(i as u32, 40, 20).unwrap();
     }
@@ -2025,7 +2025,7 @@ fn alert_reflow_keeps_clock_and_agent_clicks() {
     // Agent indices.
     let w = 956 + STATUS_W;
     for (x, expected) in [(w - 20, Chrome::Agent), (w - 140, Chrome::Calendar)] {
-        let mut d = Desk::new(w as usize, 600, 1);
+        let mut d = Desk::new(px(w), 600, 1);
         d.set_clock(Calendar::local(1_704_067_200, 0).unwrap());
         for i in 0..MAX_WINDOWS {
             d.create(i as u32, 40, 20).unwrap();

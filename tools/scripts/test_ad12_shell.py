@@ -746,7 +746,8 @@ def judge(log, shot, size, boot):
         fails.append(f'no {IDLE!r} while the supervisor waited in shell_take')
     if boot == 1 and 'shell apps: Notes Pad' not in log.split('ready\tad12')[0]:
         fails.append('the second boot did not list the installed applications before the installs')
-    pids = {'hidden': 12 if boot == 0 else 8}
+    # The first task under More: 8 visible tasks at scale 1 and 4 at scale 2 beside the status area.
+    pids = {'hidden': 10 if boot == 0 else 6}
     if log.count(': fifth window -5') != 5:
         fails.append('the five fifth windows were not refused')
     for name, tag in (('Pad', 'p'), ('Notes', 'n')):

@@ -73,7 +73,7 @@ fn narrow_desk_drops_the_area_and_keeps_its_tasks() {
         assert_eq!(d.chrome(), Some(Chrome::Calendar));
     }
     // The control: from the threshold up, all three show.
-    let at = (476 + 2 * TASK_MIN + STATUS_W) as usize;
+    let at = px(476 + 2 * TASK_MIN + STATUS_W);
     assert_eq!(Desk::new(at - 1, 480, 1).status_count(), 0);
     assert_eq!(Desk::new(at, 480, 1).status_count(), INDICATORS.len());
 }
@@ -173,15 +173,15 @@ fn drawn_at_both_scales() {
         let (w, h) = (1280 * k, 600 * k);
         let mut d = Desk::new(w, h, k);
         assert_eq!(d.status_count(), INDICATORS.len());
-        let mut px = vec![0; w * h];
-        let mut s = Surface::new(w, h, w, true, &mut px).unwrap();
+        let mut buf = vec![0; w * h];
+        let mut s = Surface::new(w, h, w, true, &mut buf).unwrap();
         d.compose(&mut s).unwrap();
         let unknown = s.hash();
         for k2 in 0..INDICATORS.len() {
             let (x, y, width, height) = d.indicator_rect(k2).parts();
-            let top = (d.h - PANEL + y) as usize * k;
-            let cells = (x as usize * k..(x + width) as usize * k)
-                .flat_map(|cx| (top..top + height as usize * k).map(move |cy| (cx, cy)));
+            let top = px(d.h - PANEL + y) * k;
+            let cells = (px(x) * k..px(x + width) * k)
+                .flat_map(|cx| (top..top + px(height) * k).map(move |cy| (cx, cy)));
             let colours: Vec<u32> = cells.map(|(cx, cy)| s.get(cx, cy)).collect();
             assert!(
                 colours.iter().any(|&c| c != colours[0]),

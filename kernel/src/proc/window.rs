@@ -194,6 +194,21 @@ impl Service {
         }
     }
 
+    /// Logs the status area's states (GUI18). Its own frame: `note` runs from window calls and
+    /// the supervisor's `screen` close to the end of a process's 16 KiB kernel stack.
+    #[inline(never)]
+    fn note_status(&mut self) {
+        let status = self.desk.status();
+        let l = |i| text(status.label(i));
+        log!(
+            "desk status net={} update={} agent={}",
+            l(Indicator::Net),
+            l(Indicator::Update),
+            l(Indicator::Agent)
+        );
+        self.status = Some(status);
+    }
+
     /// Logs a change of the shell's focus, the task list, the pointer's shape, the focus and
     /// each window's geometry, the evidence of the tests.
     fn note(&mut self) {
@@ -267,16 +282,8 @@ impl Service {
             );
             self.attention = attention;
         }
-        let status = self.desk.status();
-        if self.status != Some(status) {
-            let l = |i| text(status.label(i));
-            log!(
-                "desk status net={} update={} agent={}",
-                l(Indicator::Net),
-                l(Indicator::Update),
-                l(Indicator::Agent)
-            );
-            self.status = Some(status);
+        if self.status != Some(self.desk.status()) {
+            self.note_status();
         }
         if items != self.items {
             if pinned {

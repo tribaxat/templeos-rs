@@ -72,6 +72,12 @@ pub const INDICATORS: [Indicator; 3] = [Indicator::Net, Indicator::Update, Indic
 const STATUS_STEP: i64 = 34;
 pub(super) const STATUS_W: i64 = INDICATORS.len() as i64 * STATUS_STEP;
 
+/// A logical length as a pixel count, for the tests' desk sizes.
+#[cfg(test)]
+pub(super) fn px(n: i64) -> usize {
+    usize::try_from(n).unwrap()
+}
+
 impl Status {
     /// The button's two letters: the source, then `?` unknown, `-` off, `~` in progress, `!`
     /// needs attention or `+` well.
@@ -191,15 +197,5 @@ impl Desk {
     pub(super) fn indicator_rect(&self, k: usize) -> Rect {
         let x = self.w - 4 - AGENT_W - self.clock_room() - self.status_room();
         Rect::new(x + k as i64 * STATUS_STEP, 4, STATUS_STEP - 4, PANEL - 8)
-    }
-
-    pub(super) fn draw_indicators(&self, c: &mut Canvas, at: Option<usize>) {
-        let first = self.status_first();
-        for k in 0..self.status_count() {
-            let i = INDICATORS[k];
-            let label = self.status.label(i);
-            let r = self.indicator_rect(k);
-            ui::button(c, r, label, at == Some(first + k), self.status.alert(i));
-        }
     }
 }
