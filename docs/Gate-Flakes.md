@@ -1,0 +1,30 @@
+# Gate flake register
+
+A gate listed here has failed under concurrent VM load and passed alone. The rule is the user decision of 2026-12-18 (decision 3 of the gate speed plan, step GT5, #735), named in [Fast path item 11](Coordination-Policy.md#fast-path-user-decision-2026-12-08-overrides-everything-below) and the [kernel-gates skill](../.agents/skills/templeos-kernel-gates/SKILL.md#the-flake-rule). Rule 2 and the exact symptom match of rule 3 clarify that decision; they are not the user's words. The rule covers a rerun after a failure, not after a rebase, which Fast path item 9 governs.
+
+## The rule
+
+1. A failing gate is rerun once, by itself, with no other VM running on the host. There are no automatic or silent retries, and no second rerun.
+2. The rerun applies only to a failure that can depend on load or timing: a timeout, a missing frame, event or guest message, or the error a row below already names. A build, lint or host test failure is deterministic, and so is a failed comparison of output. It is fixed, never rerun into a pass.
+3. A rerun pass counts only when all of these hold:
+   - The gate has a row here with an open issue. A gate without a row gets one, with a new issue, in the same pull request.
+   - The pull request, or the owner report that uses the rerun, links the row and records both run directories: the failed run under load and the passing run alone.
+   - It also records the QEMU processes running on the host when the rerun started, or the lane holders, to show that no other VM ran.
+   - The reviewer reads the failed run's log and confirms that its symptom matches the row exactly. A symptom that matches no row exactly is a real failure.
+   - Any further evidence the row asks for, such as a log excerpt, is in the pull request.
+4. A deterministic failure, or a failed rerun, is a real failure. The owner then follows "When a gate fails" in the kernel-gates skill: it reruns the gate on clean `main` to tell a regression of the branch from an old failure.
+5. A gate with an open row still needs a recorded pass for each change. Every rerun that uses a row updates its "last seen" date. A gate with three recorded reruns in one week gets priority for a fix.
+6. Fixing the cause closes the issue, and the pull request that fixes it removes the row.
+7. Typing failures of `test_kernel.py` follow "An intermittent typing failure" in the kernel-gates skill, not this rule.
+
+## Register
+
+Each row names the gate, its issue, the symptom under load, the known or suspected cause, and the evidence a rerun pass must carry.
+
+| Gate | Issue | Symptom under load | Cause | Evidence for a rerun pass | First seen | Last seen |
+|---|---|---|---|---|---|---|
+| `test_kernel_diff.py` | #733 | `No exit after 300 s`, partway through a program, not always the same one | One boot takes 253 to 260 s alone against its 300 s timeout (`tools/scripts/test_kernel_diff.py:30`), so other VMs push it over; the row ends when GT2 splits the boot | Both run directories, and the rerun alone finishes every program | 2026-12-14 | 2026-12-18 |
+| `test_ad15_agent.py` | #738 | `FAIL first: missing: agent say @done stale` and `agent work unverified` | Not known; it passed alone in 387 s | Both run directories, and the rerun alone shows the `@done stale` message | 2026-12-17 | 2026-12-17 |
+| `test_ad8_install.py` | #739 | `app install refused: image 1: manifest error -8`, then `FAIL setup: test ad8.manifest: fail` | Not known. An error code, not a timeout, so possibly a real race; #739 investigates it before it is treated as load only | Both run directories, the same error code and nothing else in the failed run, and the rerun alone installs the app. Because #739 may be a real race, the pull request also quotes the failed run's log lines around the error | 2026-12-18 | 2026-12-18 |
+| `test_ad11_windows.py` | #740 | `no final frame after 'proc 1: test windows.children pass'` | Not known; it passed alone in 224 s | Both run directories, and the rerun alone records the final frame | 2026-12-18 | 2026-12-18 |
+| `test_ad17_local.py` | #521 | `sup runtime not restored` after the `ad17.timeout` row | A suspected race in the restore after the timeout step; whether load alone triggers it is not known | Both run directories, and the rerun alone passes the restore after `ad17.timeout` | 2026-12-12 | 2026-12-12 |

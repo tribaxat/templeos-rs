@@ -57,6 +57,10 @@ Do not blame the change yet, and do not bisect.
 
 On 2026-12-07 the plain TCG run of `test_kernel_diff.py` and the `-cpu max` and `-m 256` set-ups of `test_kernel.py` failed on `main` itself, each at a different point. Two sessions lost 55 and 28 minutes bisecting them as regressions. Never loosen a timing bound only to make TCG pass.
 
+### The flake rule
+
+A gate that fails on a load or timing symptom (a timeout, a missing frame, event or guest message, or the error its register row names) gets one rerun, by itself, with no other VM running. No automatic retries and no second rerun. The rerun pass counts only when the gate has a row with an open issue in [the flake register](../../../docs/Gate-Flakes.md), added in the same pull request if missing. The pull request or owner report links the row and records both run directories and the QEMU processes running at the rerun. The reviewer confirms that the failed run's symptom matches the row exactly. A build, lint, host test or output comparison failure is deterministic and is never rerun into a pass. A deterministic failure, or a failed rerun, is a real failure: continue with the steps above. Typing failures of `test_kernel.py` follow "An intermittent typing failure" below, not this rule. The full rule is in the register (Fast path item 11 (g) of the [coordination policy](../../../docs/Coordination-Policy.md)).
+
 ### An intermittent typing failure
 
 When one machine set-up of `test_kernel.py` fails at a typed step (`'42'` or `'392'` missing, or a run that fails at stage keys) and the others pass, isolate that set-up instead of repeating the whole gate:
