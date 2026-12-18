@@ -1,6 +1,6 @@
 # Faster and steadier gates
 
-Status: accepted 2026-12-18; issues #733 to #740 filed. GT1 measured and GT2 merged (#744); GT7 merged (#747); GT6 implemented on branch `gt6-scenario-select`. Baseline `04d78c0b` (branch `ae-architecture-enforcement`, on `main` `ab6f9c85`), 2026-12-18.
+Status: accepted 2026-12-18; issues #733 to #740 filed. GT1 measured and GT2 merged (#744); GT7 merged (#747); GT6 merged (#748); GT3 and GT4 implemented on branch `gt3-parallel-boots` for three of the five tests, timings pending. Baseline `04d78c0b` (branch `ae-architecture-enforcement`, on `main` `ab6f9c85`), 2026-12-18.
 
 ## Goal and scope
 
@@ -36,7 +36,6 @@ Durations are the average of the runs of 2026-12-17 and 2026-12-18 for HS3 (#730
 Not verified:
 
 - Why `test_kernel_diff.py` went from about 40 s to about 255 s alone: more programs (47 now), a slower boot or compile, or both.
-- Whether the boots of `test_gui31_files.py`, `test_ad20_release.py` and `test_ad12_terminal.py` are independent of each other the way the editor's are.
 - Why `test_ad8_install.py` returns `manifest error -8` under load: an error code, not a timeout, so possibly a real race.
 
 ## Decisions for the user
@@ -91,6 +90,20 @@ Measured on 2026-12-18 on one lane (details in #733): the full set times out at 
 - Change: per test, confirm which boots are independent (a boot that reads the disk another wrote is not), then move those to the GT3 pool.
 - Acceptance: per test as in GT3, with the measured times recorded in this plan.
 - Waits for: GT3. Blocks: nothing.
+
+### GT3 and GT4 result
+
+Implemented on branch `gt3-parallel-boots` (#734). `verification.boots` runs cases of boots with `TOS_KERNEL_JOBS` workers; a case may wait for the earlier case whose disk it starts from. `run_kernel.run` takes `build_env` for one boot's fault build and builds the NVMe selector under the same lock as the kernel. Boot independence, read from the sources:
+
+| Test | Boots | Cases |
+|---|---|---|
+| `test_ad12_editor.py` | 30 | Two installation boots first. Per display size, the nine draft boots on that size's own copies of the installed disk, and the recover, find, Save As, editor and project boots on another copy. These five each read what the previous wrote. Before the change the second size started from the first size's disk; now each size starts from the freshly installed disk, as the first size did. |
+| `test_ad12_terminal.py` | 10 | Per display size: its own installation (two boots, one installation at a time because `ad7.install` uses module globals), then the session, reboot and offline help boots on that drive. |
+| `test_gui31_files.py` | 34 after installation | Per scale a chain on its own disk. The capacity, purge and collision boots fork a copy and run beside it. The trash and wide-move rollback halves each start from a copy of scale 2's final disk. |
+| `test_ad12_shell.py` | 19 | One chain, not converted. The second display size checks that the first size's captures survived the reboot. The fault and replay boots continue on that disk. Only the nine SDK namespace boots are separable, and they share a writable scratch disk. |
+| `test_ad20_release.py` | 27 after installation | Not converted. The main stages form one chain. The branches (partial, retained, launches, approvals) copy a stage's disk, but they write the slot through `test_ad19_update.py` helpers that keep the disk as a module global. They find their run through a per-process run directory listing, and they write variant images under shared names. The X4 publication kernel is rebuilt outside `run_kernel.py`'s build lock. All guests share one scripted model server that serves one connection at a time. Converting it needs changes to `test_ad20_product.py` and `test_ad19_update.py`. |
+
+Timings, one worker against two (GT4 acceptance): not measured yet.
 
 ### GT5: the flake rule and register
 
@@ -163,4 +176,4 @@ Filed on 2026-12-18: #733 (GT1 and GT2), #734 (GT3 and GT4), #735 (GT5), #736 (G
 
 - The user said "go" on 2026-12-18, to start after the AE pull request merges: file the issues, then GT1 and GT7. The coordinator can dispatch the rest once it resumes.
 
-Not checked: the cause of `test_kernel_diff.py`'s slowdown, the independence of boots in the other slow tests, and the cause of `manifest error -8` under load.
+Not checked: the cause of `manifest error -8` under load. The independence of the slow tests' boots is in the [GT3 and GT4 result](#gt3-and-gt4-result).
