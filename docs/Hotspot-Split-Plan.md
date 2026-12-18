@@ -1,6 +1,6 @@
 # Splitting the two collision hotspots
 
-Status: HS1 merged (#725, format fix #726); HS2 merged (#727); HS3 implemented on branch `hs3-desktop-crate` (#729). Baseline `13732e3f` on `origin/main`, 2026-12-17. Decisions are recorded as D36 in section 10 of [RustPort-Plan.md](RustPort-Plan.md).
+Status: HS1 merged (#725, format fix #726); HS2 merged (#727); HS3 merged (#730, issue #729). Baseline `13732e3f` on `origin/main`, 2026-12-17. Decisions are recorded as D36 in section 10 of [RustPort-Plan.md](RustPort-Plan.md).
 
 ## Goal and scope
 
