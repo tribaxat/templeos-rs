@@ -68,7 +68,8 @@ def inputs(w, h):
         key('alt-p'), wait('shell focus panel'), key('left'), key('left'), key('left'), key('ret'),
         wait('shell focus none', LAUNCH),
         key('a'), wait(status(agent='A~')),
-        key('f'), wait('proc 1: gui18 agent ended', status(agent='A!')), dump(f'failed-{w}.ppm'),
+        key('f'), wait('proc 1: gui18 agent ended', status(agent='A!')),
+        move(0, -300), dump(f'failed-{w}.ppm'),                            # the pointer off the panel
         key('a'), wait(status(agent='A~')),
         key('x'), wait('proc 1: gui18 agent ended 0', status(agent='A-')),
         key('q'),
@@ -102,7 +103,25 @@ def judge(log, size, w):
         shot = os.path.join(OUT, f'{name}-{w}.ppm')
         if not os.path.isfile(shot) or ppm(shot)[:2] != size:
             fails.append(f'missing screen {name}-{w}.ppm')
+            return fails
+    # The drawn indicators: only the agent's changed between the first screen and the fault.
+    before, after = (indicators(os.path.join(OUT, f'{n}-{w}.ppm'), size[0] // w) for n in ('status', 'failed'))
+    if [a != b for a, b in zip(before, after)] != [False, False, True]:
+        fails.append('the drawn indicators did not change as the agent alone')
     return fails
+
+
+def indicators(path, scale):
+    """The pixels of each indicator's button in a screen dump."""
+    w, h, px = ppm(path)
+    x0 = w // scale - 4 - AGENT_W - CLOCK_W - 3 * STEP
+    y0 = h // scale - PANEL + 4
+    out = []
+    for k in range(3):
+        x = (x0 + k * STEP) * scale
+        out.append(b''.join(px[(row * w + x) * 3:(row * w + x + (STEP - 4) * scale) * 3]
+                            for row in range(y0 * scale, (y0 + PANEL - 8) * scale)))
+    return out
 
 
 def main():

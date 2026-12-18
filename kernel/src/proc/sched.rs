@@ -209,12 +209,7 @@ pub(super) fn schedule() -> ! {
         let agent =
             (k.procs.iter().flatten()).any(|p| p.state != State::Ended && p.name == window::AGENT);
         window::set_status(|s| {
-            use desktop::win::Net;
-            s.net = match crate::net::state() {
-                None => Net::Off,
-                Some(false) => Net::Starting,
-                Some(true) => Net::Online,
-            };
+            s.net = desktop::win::Net::sample(crate::net::state());
             s.agent_runs(agent);
         });
         while let Some(pid) = window::take_end() {

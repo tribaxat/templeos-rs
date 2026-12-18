@@ -128,6 +128,14 @@ def build(port):
     return write('SlotA.IMG', mkimage.build_image([tree, os.path.join(ROOT, 'patches'), over]))
 
 
+def panel_updates(log, *states):
+    """The panel's update indicator (GUI18) takes these states in this order, from the first line."""
+    seen = [line.split('update=')[1].split()[0] for line in log.splitlines() if line.startswith('desk status ')]
+    if [s for i, s in enumerate(seen) if i == 0 or s != seen[i - 1]] != list(states):
+        raise SystemExit(f'panel update states {seen}, expected {list(states)}')
+    print(f'ok   panel update {" ".join(states)}')
+
+
 def boot(srv, plan='check', profile=MODERN, test='"no Test.HC\\n";\n', halt=None):
     """One boot of disk.img through the selector with the server's plan; the kernel must not halt, but at
     the fault point `halt`, which it must reach."""
@@ -271,15 +279,19 @@ def main():
     expect([True, False], active=0, trial=0xFF, confirmed=1)
 
     fresh('good')
-    test_install.need(boot(srv, 'good'), 'select: starting slot A', 'boot profile: modern', 'test ad19.stage pass',
+    log = boot(srv, 'good')
+    test_install.need(log, 'select: starting slot A', 'boot profile: modern', 'test ad19.stage pass',
                       'test ad19.activate pass', 'update: slot B staged', 'update: slot B is the trial',
                       'ad19 done ok')
+    panel_updates(log, 'U+', 'U~')   # GUI18: none waiting, then the activated candidate
     expect([True, True], active=0, trial=1, tries=2, confirmed=1)
     copy(os.path.join(ROOT, DISK), os.path.join(ROOT, ACTIVATED))
     # One try left on the first trial boot (the selector spent one).
-    test_install.need(boot(srv), 'select: starting slot B as a trial', 'ad19 candidate running',
+    log = boot(srv)
+    test_install.need(log, 'select: starting slot B as a trial', 'ad19 candidate running',
                       'ad19 status booted 1 trial_boot true active 0 trial 1 tries 1 ',
                       'test ad19.confirm pass', 'update: slot B confirmed', 'ad19 done ok')
+    panel_updates(log, 'U!', 'U+')   # GUI18: the unconfirmed trial, then confirmed
     test_install.need(boot(srv), 'select: starting slot B', 'ad19 candidate running', 'test ad19.kept pass',
                       'ad19 done ok')
     expect([True, True], active=1, trial=0xFF, tries=0, confirmed=3)

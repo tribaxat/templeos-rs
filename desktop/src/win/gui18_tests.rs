@@ -68,6 +68,13 @@ fn narrow_desk_drops_the_area_and_keeps_its_tasks() {
         assert_eq!((d.status_room(), d.status_count()), (0, 0));
         assert_eq!(d.indicator(d.status_first()), None);
         assert_eq!(d.layout().buttons, before.buttons.min(d.layout().buttons));
+        // A full desk keeps every task reachable: More, with the visible tasks before it.
+        for i in 0..MAX_WINDOWS {
+            d.create(u32::try_from(i).unwrap(), 40, 20).unwrap();
+        }
+        let l = d.layout();
+        assert!(l.buttons >= 1 && l.buttons == l.visible + 1, "width {w}");
+        assert_eq!(d.items().len(), MAX_WINDOWS);
         // The clock and Agent keep their places and actions.
         d.activate(d.agent_index() - 1);
         assert_eq!(d.chrome(), Some(Chrome::Calendar));
@@ -76,6 +83,111 @@ fn narrow_desk_drops_the_area_and_keeps_its_tasks() {
     let at = px(476 + 2 * TASK_MIN + STATUS_W);
     assert_eq!(Desk::new(at - 1, 480, 1).status_count(), 0);
     assert_eq!(Desk::new(at, 480, 1).status_count(), INDICATORS.len());
+}
+
+#[test]
+fn live_desk_threshold_and_warning_beside_the_area() {
+    let live = |w| {
+        let mut d = status_desk(w);
+        d.set_live_session(true);
+        d
+    };
+    assert_eq!(live(889).status_count(), 0);
+    assert_eq!(live(890).status_count(), INDICATORS.len());
+    for w in 890..=2000 {
+        let d = live(w);
+        let warning = d.live_warning().len() as i64 * look::CELL;
+        let x = d.w - d.clock_room() - AGENT_W - d.notice_room();
+        let (ws, _, ww, _) = d.workspace_button(4).parts();
+        let alerts = d.element(d.status_first() - 1).parts().0;
+        let first = d.indicator_rect(0).parts().0;
+        assert!(
+            ws + ww <= x && x + warning <= alerts && alerts < first,
+            "width {w}"
+        );
+    }
+}
+
+#[test]
+fn kernel_samples_map_to_states() {
+    assert_eq!(Net::sample(None), Net::Off);
+    assert_eq!(Net::sample(Some(false)), Net::Starting);
+    assert_eq!(Net::sample(Some(true)), Net::Online);
+    // No hand-over: unknown, bright; the live medium's slot: no update source, dim.
+    assert_eq!(Update::at_boot(None), Update::Unknown);
+    assert_eq!(
+        Update::at_boot(Some((klib::update::NONE, false))),
+        Update::Off
+    );
+    assert_eq!(Update::at_boot(Some((1, true))), Update::Unconfirmed);
+    assert_eq!(Update::at_boot(Some((0, false))), Update::Current);
+    let off = Status {
+        update: Update::Off,
+        ..Status::default()
+    };
+    assert!(!off.alert(Indicator::Update));
+    use klib::update::{ACTIVATE, CONFIRM, STATUS};
+    assert_eq!(Update::after(ACTIVATE), Some(Update::Pending));
+    assert_eq!(Update::after(CONFIRM), Some(Update::Current));
+    assert_eq!(Update::after(STATUS), None);
+    assert_eq!(Update::after(9), None);
+}
+
+#[test]
+fn every_state_has_its_label_and_tip() {
+    let cases: [(Status, Indicator, &[u8], &[u8]); 7] = [
+        (
+            st(Net::Off, Update::Unknown, Agent::Unknown),
+            Indicator::Net,
+            b"N-",
+            b"Network: off.",
+        ),
+        (
+            st(Net::Unknown, Update::Off, Agent::Unknown),
+            Indicator::Update,
+            b"U-",
+            b"Update: none on",
+        ),
+        (
+            st(Net::Unknown, Update::Current, Agent::Unknown),
+            Indicator::Update,
+            b"U+",
+            b"Update: none waiting",
+        ),
+        (
+            st(Net::Unknown, Update::Pending, Agent::Unknown),
+            Indicator::Update,
+            b"U~",
+            b"Update: restart",
+        ),
+        (
+            st(Net::Unknown, Update::Unconfirmed, Agent::Unknown),
+            Indicator::Update,
+            b"U!",
+            b"Update: trial",
+        ),
+        (
+            st(Net::Unknown, Update::Unknown, Agent::Running),
+            Indicator::Agent,
+            b"A~",
+            b"Agent: running",
+        ),
+        (
+            st(Net::Unknown, Update::Unknown, Agent::Failed),
+            Indicator::Agent,
+            b"A!",
+            b"Agent: failed",
+        ),
+    ];
+    for (s, i, label, tip) in cases {
+        assert_eq!(s.label(i), label);
+        assert!(s.describe(i).starts_with(tip), "{:?}", s);
+        assert!(s.describe(i).ends_with(b". Opens Settings"));
+    }
+}
+
+fn st(net: Net, update: Update, agent: Agent) -> Status {
+    Status { net, update, agent }
 }
 
 #[test]

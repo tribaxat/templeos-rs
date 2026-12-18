@@ -51,13 +51,6 @@ impl Desk {
                 ui::pal().fg,
             );
         }
-        // The status area (GUI18), at the clock button's stack depth: the process kernel stack
-        // that composes from a window call has no frame to spare.
-        let first = self.status_first();
-        for (k, &i) in INDICATORS.iter().enumerate().take(self.status_count()) {
-            let (r, alert) = (self.indicator_rect(k), self.status.alert(i));
-            ui::button(c, r, self.status.label(i), at == Some(first + k), alert);
-        }
         if let Some(d) = self.clock {
             let label = alloc::format!(
                 "{:02}:{:02}  {}-{:02}-{:02}",
@@ -117,6 +110,7 @@ impl Desk {
             }
             self.draw_tasks(c, at);
             self.draw_status(c, at);
+            self.draw_indicators(c, at);
         });
         let alerts = self.chrome == Some(Chrome::Alerts) && self.switching.is_none();
         let (x, y, w, h) = self.toast_area();

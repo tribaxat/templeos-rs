@@ -3,7 +3,9 @@
 //! reports the states; the window service draws them, so no application draws into the panel
 //! (decision 3). Every state starts `Unknown` and stays so until its source reports: an
 //! indicator never shows a healthy state it was not told. A click or Enter opens Settings.
-//! A new indicator (the volume of GUI42) is one more `Indicator` row with its state.
+//! A new indicator (the volume of GUI42) needs a `Status` field and an `Indicator` row, its
+//! arms in `label` and `describe`, the kernel's sample, and the widths in docs/AD12-Shell.md and
+//! the QEMU scripts (`STATUS_W`).
 use super::*;
 
 /// The network device: `Off` without one or once its run ended, `Starting` until it serves.
@@ -16,16 +18,50 @@ pub enum Net {
     Online,
 }
 
+impl Net {
+    /// The kernel's device sample (`net::state`): none, starting (`false`) or serving.
+    pub fn sample(device: Option<bool>) -> Net {
+        match device {
+            None => Net::Off,
+            Some(false) => Net::Starting,
+            Some(true) => Net::Online,
+        }
+    }
+}
+
 /// The system update (AD19): `Pending` once a candidate is activated and waits for a restart,
 /// `Unconfirmed` while this boot is a trial nobody confirmed. Staging alone is not pending: the
-/// activation is a separate step.
+/// activation is a separate step. `Off`: the live medium, which has no slots to update.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Update {
     #[default]
     Unknown,
+    Off,
     Current,
     Pending,
     Unconfirmed,
+}
+
+impl Update {
+    /// The state at boot from the AD19 hand-over's slot and trial flag; unknown without a
+    /// hand-over (a runner boot).
+    pub fn at_boot(handover: Option<(u8, bool)>) -> Update {
+        match handover {
+            None => Update::Unknown,
+            Some((klib::update::NONE, _)) => Update::Off,
+            Some((_, true)) => Update::Unconfirmed,
+            Some(_) => Update::Current,
+        }
+    }
+
+    /// The state after a successful `boot_slot(op)` other than `STATUS`.
+    pub fn after(op: u64) -> Option<Update> {
+        match op {
+            klib::update::ACTIVATE => Some(Update::Pending),
+            klib::update::CONFIRM => Some(Update::Current),
+            _ => None,
+        }
+    }
 }
 
 /// The agent runtime: `Failed` after its process faulted, until one runs again.
@@ -91,6 +127,7 @@ impl Status {
             },
             Indicator::Update => match self.update {
                 Update::Unknown => b"U?",
+                Update::Off => b"U-",
                 Update::Current => b"U+",
                 Update::Pending => b"U~",
                 Update::Unconfirmed => b"U!",
@@ -115,6 +152,7 @@ impl Status {
             },
             Indicator::Update => match self.update {
                 Update::Unknown => b"Update: unknown. Opens Settings",
+                Update::Off => b"Update: none on the live medium. Opens Settings",
                 Update::Current => b"Update: none waiting. Opens Settings",
                 Update::Pending => b"Update: restart to try it. Opens Settings",
                 Update::Unconfirmed => b"Update: trial not confirmed. Opens Settings",
@@ -197,5 +235,16 @@ impl Desk {
     pub(super) fn indicator_rect(&self, k: usize) -> Rect {
         let x = self.w - 4 - AGENT_W - self.clock_room() - self.status_room();
         Rect::new(x + k as i64 * STATUS_STEP, 4, STATUS_STEP - 4, PANEL - 8)
+    }
+
+    /// Draws the indicators. Called from `draw_shell` beside `draw_status`, never inside it:
+    /// a window call composes on a process's 16 KiB kernel stack (docs/AD12-Shell.md).
+    #[inline(never)]
+    pub(super) fn draw_indicators(&self, c: &mut Canvas, at: Option<usize>) {
+        let first = self.status_first();
+        for (k, &i) in INDICATORS.iter().enumerate().take(self.status_count()) {
+            let (r, alert) = (self.indicator_rect(k), self.status.alert(i));
+            ui::button(c, r, self.status.label(i), at == Some(first + k), alert);
+        }
     }
 }

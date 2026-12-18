@@ -105,7 +105,9 @@ pub fn init(i8042: bool, live: bool) {
     let mut desk = Desk::new(mode.width, mode.height, mode.scale);
     desk.set_look(look());
     desk.set_live_session(live);
-    desk.set_status(|s| s.update = boot_update());
+    // GUI18: `boot_slot` changes it later.
+    let handover = crate::update::handover().map(|h| (h.slot, h.trial));
+    desk.set_status(|s| s.update = Update::at_boot(handover));
     // SAFETY: no process runs yet; this is the only write.
     unsafe {
         (&raw mut SVC).write(Some(Service {
@@ -861,17 +863,6 @@ pub fn notify(title: u64, n: u64, body: u64, m: u64) -> Result<i64, i64> {
     // A notification asks for attention: the caller's windows without the focus (GUI56).
     s.desk.attention(cur(state()).pid);
     Ok(0)
-}
-
-/// The update state at boot (GUI18): unknown without an installed slot's hand-over (a test
-/// runner or the live medium), unconfirmed on a trial, else current. `boot_slot` changes it.
-fn boot_update() -> Update {
-    match crate::update::handover() {
-        Some(h) if h.slot == klib::update::NONE => Update::Unknown,
-        Some(h) if h.trial => Update::Unconfirmed,
-        Some(_) => Update::Current,
-        None => Update::Unknown,
-    }
 }
 
 /// Changes the status area's states (GUI18): the scheduler's samples and `boot_slot`.
