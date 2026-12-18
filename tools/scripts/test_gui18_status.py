@@ -69,7 +69,9 @@ def inputs(w, h):
         wait('shell focus none', LAUNCH),
         key('a'), wait(status(agent='A~')),
         key('f'), wait('proc 1: gui18 agent ended', status(agent='A!')),
-        move(0, -300), dump(f'failed-{w}.ppm'),                            # the pointer off the panel
+        # The pointer off the panel. Its move logs nothing: two seconds more than dump's own wait
+        # cover the repaint, and judge() fails on a stale tip or indicator.
+        move(0, -300), '\x01', dump(f'failed-{w}.ppm'),
         key('a'), wait(status(agent='A~')),
         key('x'), wait('proc 1: gui18 agent ended 0', status(agent='A-')),
         key('q'),
