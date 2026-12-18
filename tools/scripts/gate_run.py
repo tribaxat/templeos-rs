@@ -150,11 +150,13 @@ def main(args):
     head = git(ROOT, 'rev-parse', 'HEAD')
     check_worktrees(args, head)
     commands = commands or gate_overlap.branch_gates()
-    for t in args:   # once per worktree, one after another: they share the SDK compiler cache
-        subprocess.run([sys.executable, '-I', 'tools/scripts/gate_overlap.py', '--prepare'], cwd=t,
-                       stdin=subprocess.DEVNULL, check=True)
     out = ROOT / 'target/gate_run' / datetime.datetime.now().strftime('%Y%m%d-%H%M%S')
     out.mkdir(parents=True)
+    listed = out / 'commands.txt'
+    listed.write_text('\n'.join(commands) + '\n', encoding='utf-8', newline='\n')
+    for t in args:   # once per worktree, one after another: they share the SDK compiler cache
+        subprocess.run([sys.executable, '-I', 'tools/scripts/gate_overlap.py', '--prepare', str(listed)], cwd=t,
+                       stdin=subprocess.DEVNULL, check=True)
     times = json.loads(TIMES.read_text(encoding='utf-8')) if TIMES.exists() else {}
     print(f'{len(commands)} commands on {len(args)} lanes at {head[:8]}, logs in {out}', flush=True)
     s = Runner(args, commands, out, times).run()

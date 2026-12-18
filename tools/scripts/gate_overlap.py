@@ -3,7 +3,8 @@
 Usage: py -I tools/scripts/gate_overlap.py            before starting a long gate
        py -I tools/scripts/gate_overlap.py --gated SHA after rebasing a branch whose gates ran at SHA
        py -I tools/scripts/gate_overlap.py --gates     the gates this branch's changed files need
-       py -I tools/scripts/gate_overlap.py --prepare   make or copy the inputs those gates need but do not build
+       py -I tools/scripts/gate_overlap.py --prepare [FILE]   make or copy the inputs those gates (or FILE's
+                                                              commands) need but do not build
        py -I tools/scripts/gate_overlap.py --focus [path ...]   development checks, never PR evidence alone
        py -I tools/scripts/gate_overlap.py --sdk [--manifest] [image]   AD17 preflight before the first boot
        py -I tools/scripts/gate_overlap.py --plan [path ...] [-- path ...]...   shared inputs before dispatch
@@ -871,8 +872,10 @@ if __name__ == '__main__':
         # The documentation check takes a second and applies to every branch, ungated files included.
         print('\n'.join(branch_gates()))
         sys.exit(0)
-    if args == ['--prepare']:
-        print('\n'.join(prepare(branch_gates())) or 'nothing to prepare')
+    if args[:1] == ['--prepare'] and len(args) <= 2:
+        # A file of commands (gate_run.py --commands) instead of this branch's own gates.
+        commands = Path(args[1]).read_text(encoding='utf-8').splitlines() if len(args) == 2 else branch_gates()
+        print('\n'.join(prepare([c.strip() for c in commands if c.strip()])) or 'nothing to prepare')
         sys.exit(0)
     if len(args) == 2 and args[0] == '--gated':
         sys.exit(after(args[1]))
