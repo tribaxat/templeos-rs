@@ -5,7 +5,7 @@
 //! the log with their expectations. Included by `#[path]`.
 use crate::tos::*;
 #[allow(dead_code)]
-#[path = "../../klib/src/shell_session.rs"]
+#[path = "../../desktop/src/shell_session.rs"]
 mod shell_session;
 use alloc::format;
 use alloc::vec::Vec;

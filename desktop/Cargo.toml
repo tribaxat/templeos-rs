@@ -1,0 +1,11 @@
+[package]
+name = "desktop"
+version = "0.1.0"
+edition = "2024"
+
+# The modern profile's desktop: windows, shell, widgets, text and the display (AD11, AD12, D36).
+# D18: anti-aliased text and shapes (docs/AD12-Look.md), used only by `look`.
+[dependencies]
+klib = { path = "../klib" }
+fontdue = { version = "0.9.5", default-features = false, features = ["hashbrown"] }
+tiny-skia = { version = "0.12.0", default-features = false, features = ["no-std-float"] }

@@ -1,6 +1,6 @@
 //! AD12 application (#50), installed by `shell_sup.rs` as `Notes`, `Pad` and `Gone` and started
 //! from the panel's launcher. It draws a 240 by 64 window with the shared widgets of
-//! `klib/src/ui.rs`, included with `#[path]` beside the SDK: a text field, a `Clear` button and a
+//! `desktop/src/ui.rs`, included with `#[path]` beside the SDK: a text field, a `Clear` button and a
 //! disabled `Save` button, in that focus order (Tab, Shift+Tab; `Save` is skipped). The field's
 //! Ctrl+C, Ctrl+X and Ctrl+V use the clipboard calls and log `copy <bytes>: <result>`,
 //! `cut <bytes>: <result>` and `paste <length>`; Enter logs `text <field>`, `Clear` logs
@@ -14,15 +14,15 @@ extern crate alloc;
 #[path = "../../../klib/src/font.rs"]
 mod font;
 #[allow(dead_code)]
-#[path = "../../../klib/src/display.rs"]
+#[path = "../../../desktop/src/display.rs"]
 mod display;
 #[allow(dead_code)]
-#[path = "../../../klib/src/look.rs"]
+#[path = "../../../desktop/src/look.rs"]
 mod look;
 #[path = "../../sdk/tos.rs"]
 mod tos;
 #[allow(dead_code)]
-#[path = "../../../klib/src/ui.rs"]
+#[path = "../../../desktop/src/ui.rs"]
 mod ui;
 
 use alloc::vec;

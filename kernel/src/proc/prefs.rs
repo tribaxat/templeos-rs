@@ -8,7 +8,7 @@ pub(super) const DISPLAY_PATH: &[u8] = b"C:/Modern/Display.TXT";
 pub(super) unsafe fn mounted_display(
     cx: &dsk::Ctx,
     writing: bool,
-) -> Result<Option<klib::display::Request>, dsk::Throw> {
+) -> Result<Option<desktop::display::Request>, dsk::Throw> {
     // SAFETY: let2drv checks the drive and the lock keeps it mounted. Every
     // transfer is one checked block into a private 512-byte buffer.
     unsafe {
@@ -28,15 +28,15 @@ pub(super) unsafe fn mounted_display(
                 )
         };
         if writing {
-            klib::display::display_path(start, end, true, read).map_err(|_| dsk::Throw::Drv)?;
+            desktop::display::display_path(start, end, true, read).map_err(|_| dsk::Throw::Drv)?;
             Ok(None)
         } else {
-            klib::display::stored_request(start, end, read).map_err(|_| dsk::Throw::Drv)
+            desktop::display::stored_request(start, end, read).map_err(|_| dsk::Throw::Drv)
         }
     }
 }
 
-pub(super) fn display_text(r: klib::display::Request) -> String {
+pub(super) fn display_text(r: desktop::display::Request) -> String {
     format!("{}x{}@{}\n", r.width, r.height, r.scale)
 }
 
@@ -83,7 +83,7 @@ pub(super) fn settings_write(ptr: u64, len: u64) -> Result<i64, i64> {
     copy_in(ptr, line)?;
     let mut new = state().settings.clone();
     let (path, changed, request) = if let Some(value) = line.strip_prefix(b"display=") {
-        let r = klib::display::parse_display(value).map_err(|_| E_INVAL)?;
+        let r = desktop::display::parse_display(value).map_err(|_| E_INVAL)?;
         if !value.contains(&b'@') || !crate::display::supported(r) {
             return Err(E_INVAL);
         }

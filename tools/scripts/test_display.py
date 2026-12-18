@@ -5,7 +5,7 @@ Usage: py -I tools/scripts/test_display.py
 Each case boots with -accel whpx unless TOS_QEMU_ARGS says otherwise. Seven boot the modern profile
 and save the screen after the kernel halts; the kernel logs the geometry it chose and the hash of the
 surface it presented, and the screen dump must have that size and that hash (FNV-1a 64 of the PPM's
-pixel bytes, klib::display::Surface::hash):
+pixel bytes, desktop::display::Surface::hash):
   current:    no Display.TXT; the firmware's mode is kept;
   1024x768:   Display.TXT asks for 1024x768, text scale 1;
   1920x1080:  Display.TXT asks for 1920x1080, text scale 2, with CR LF;
@@ -40,13 +40,13 @@ CASES = [
 ]
 
 
-# The window service's frame and panel in logical pixels (klib::win), for the AD11 and AD12 tests.
+# The window service's frame and panel in logical pixels (desktop::win), for the AD11 and AD12 tests.
 BORDER, TITLE, PANEL = 3, 24, 28
 
 
 def placed(size, scale, w, h, n=1):
     """The frame's top left of window n (ids from 1) with a content of w by h on a screen of `size`
-    pixels at `scale`: centred above the panel, each next one 24 lower right (klib::win::Desk::create)."""
+    pixels at `scale`: centred above the panel, each next one 24 lower right (desktop::win::Desk::create)."""
     sw, sh = size[0] // scale, size[1] // scale
     at = (n - 1) % 8 * 24
     dx, dy = sw - w - 2 * BORDER, sh - PANEL - h - TITLE - BORDER

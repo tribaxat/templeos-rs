@@ -3,10 +3,6 @@ name = "klib"
 version = "0.1.0"
 edition = "2024"
 
-# D18: anti-aliased text and shapes for the modern desktop (docs/AD12-Look.md). The kernel's
-# window service and guest applications use them; the compatibility profile never calls them.
 [dependencies]
-fontdue = { version = "0.9.5", default-features = false, features = ["hashbrown"] }
 # D21: the AD19 slot digests (docs/AD19-Update.md).
 sha2 = { version = "0.11.3", default-features = false }
-tiny-skia = { version = "0.12.0", default-features = false, features = ["no-std-float"] }

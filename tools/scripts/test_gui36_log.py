@@ -24,14 +24,15 @@ DISK = 'target/gui36/disk.img'
 def host_tests():
     # Link the host widgets and fonts from the same Cargo build, including
     # toolchains which place each dependency in its own output directory.
-    output = subprocess.check_output(['cargo', 'build', '--locked', '-p', 'klib',
+    output = subprocess.check_output(['cargo', 'build', '--locked', '-p', 'klib', '-p', 'desktop',
                                       '--message-format=json'], cwd=ROOT, text=True)
     libs = {m['target']['name']: Path(f) for m in map(json.loads, output.splitlines())
             if m['reason'] == 'compiler-artifact' for f in m['filenames'] if f.endswith('.rlib')}
     deps = [arg for d in sorted({p.parent for p in libs.values()}) for arg in ('-L', f'dependency={d}')]
     tests = OUT / 'logtest.exe'
     subprocess.run(['rustc', '--edition', '2024', '--test', ROOT / 'tools/apps/logview.rs',
-                    '--extern', f'klib={libs["klib"]}', *deps, '-o', tests], check=True)
+                    '--extern', f'klib={libs["klib"]}', '--extern', f'desktop={libs["desktop"]}', *deps,
+                    '-o', tests], check=True)
     # One thread: the palette (GUI33) is one per process, as on the guest.
     subprocess.run([tests, '--test-threads=1'], check=True)
 

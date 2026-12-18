@@ -108,7 +108,7 @@ def build():
     """Every image; their `size crc` arguments in IMAGES order."""
     ad17w.OUT = OUT
     ad17w.build()   # Wasi.ELF and Build.ELF into OUT
-    look = ad6.look_args()   # the terminal and the editor include klib/src/look.rs
+    look = ad6.look_args()   # the terminal and the editor include desktop/src/look.rs
     for elf, src in [('LocalSup.ELF', 'tools/fixtures/ad17/local_sup.rs')] + [i for i in IMAGES if i[1]]:
         subprocess.run([ad6.RUSTC, *ad17w.FLAGS, '-C', 'opt-level=1', '-C', 'strip=debuginfo', *look,
                         '-o', os.path.join(OUT, elf), os.path.join(ROOT, src)], check=True)

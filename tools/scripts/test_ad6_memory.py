@@ -40,11 +40,11 @@ IMAGES = [('Sup.ELF', 'sup.rs'), ('Peer.ELF', 'peer.rs'), ('Culprit.ELF', 'culpr
 
 
 def look_args():
-    """The rustc arguments an application that includes klib/src/look.rs needs (docs/AD12-Look.md):
-    the guest build of fontdue and tiny-skia (D18), which cargo makes as klib's dependencies."""
+    """The rustc arguments an application that includes desktop/src/look.rs needs (docs/AD12-Look.md):
+    the guest build of fontdue and tiny-skia (D18), which cargo makes as desktop's dependencies."""
     import json
     import run_kernel
-    cmd = [run_kernel.cargo(), 'build', '-p', 'klib', '--release', '--target', 'x86_64-unknown-none',
+    cmd = [run_kernel.cargo(), 'build', '-p', 'desktop', '--release', '--target', 'x86_64-unknown-none',
            '--message-format=json']
     out = subprocess.run(cmd, check=True, cwd=ROOT, stdout=subprocess.PIPE, text=True).stdout
     args, dirs = [], set()

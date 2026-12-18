@@ -6,7 +6,7 @@ extern crate alloc;
 #[path = "../../klib/src/app.rs"]
 mod app;
 #[cfg(not(test))]
-#[path = "../../klib/src/display.rs"]
+#[path = "../../desktop/src/display.rs"]
 mod display;
 #[path = "../../klib/src/elf.rs"]
 mod elf;
@@ -16,7 +16,7 @@ mod font;
 #[path = "../../klib/src/gpt.rs"]
 mod gpt;
 #[cfg(not(test))]
-#[path = "../../klib/src/look.rs"]
+#[path = "../../desktop/src/look.rs"]
 mod look;
 #[path = "../../klib/src/sys.rs"]
 mod sys;
@@ -24,7 +24,7 @@ mod sys;
 #[path = "../sdk/tos.rs"]
 mod tos;
 #[cfg(not(test))]
-#[path = "../../klib/src/ui.rs"]
+#[path = "../../desktop/src/ui.rs"]
 mod ui;
 use alloc::{format, vec, vec::Vec};
 use sys::{FileInfo, WORKSPACE, WS_COPY, WS_DELETE, WS_MKDIR, WS_MOVE, WS_STAT};

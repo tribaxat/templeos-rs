@@ -64,7 +64,7 @@ def gated(path):
     return not (path.startswith(UNGATED) or path.endswith('.md'))
 
 
-HOST = ('holyc/', 'klib/', 'hcbindgen/', 'Cargo.')   # what `cargo test` and the host clippy line cover
+HOST = ('holyc/', 'klib/', 'desktop/', 'hcbindgen/', 'Cargo.')   # what `cargo test` and the host clippy line cover
 # What ends up in the booted kernel or its RAM disk, and what the three kernel gates import or run.
 BOOTED = HOST + ('kernel/', 'patches/') + tuple('tools/scripts/' + s for s in (
     'run_kernel.py', 'verification.py', 'guest_events.py', 'tos_ref.py', 'mkimage.py', 'redsea_', 'gen.sh', 'probes/', 'test_jobs.HC',
@@ -205,7 +205,7 @@ def gates(paths, base=None, focus=False):
                 and ('/tests/' not in p or p.startswith('holyc/tests/diff/')) for p in paths)
     selector = ['py -I tools/scripts/gate_overlap.py --test'] if 'tools/scripts/gate_overlap.py' in paths else []
     if focus:
-        out = [f'cargo test -p {crate}' for crate in ('holyc', 'klib', 'hcbindgen', 'tls', 'wasirt')
+        out = [f'cargo test -p {crate}' for crate in ('holyc', 'klib', 'desktop', 'hcbindgen', 'tls', 'wasirt')
                if any(p.startswith(crate + '/') for p in paths)]
         if 'tools/scripts/test_kernel.py' in tests:
             tests.remove('tools/scripts/test_kernel.py')
@@ -625,7 +625,7 @@ def test():
     assert gates(['kernel/src/cpu.rs'], focus=True) == ['py -I tools/scripts/test_kernel.py --smoke']
     assert gates(['tools/scripts/test_kernel.py'], focus=True) == ['py -I tools/scripts/test_kernel.py --smoke']
     assert gates(['tools/scripts/gate_overlap.py']) == ['py -I tools/scripts/gate_overlap.py --test']
-    assert gates(['klib/src/win.rs'], focus=True) == ['cargo test -p klib']
+    assert gates(['desktop/src/win.rs'], focus=True) == ['cargo test -p desktop']
     assert gates(['tools/fixtures/ad12/edit_sup.rs']) == ['cargo fmt', 'py -I tools/scripts/test_ad12_editor.py']
     assert len(gates(['tools/fixtures/ad6/common.rs'])) > 15
     assert gates(['tools/fixtures/ad6/unknown.rs']) == gates(['tools/fixtures/ad6/common.rs'])

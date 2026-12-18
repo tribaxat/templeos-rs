@@ -44,12 +44,12 @@ ELF = 'Keys.ELF'
 
 
 def rows():
-    """Each changeable row's place in the Shortcuts list, read from klib/src/win.rs."""
-    with open(os.path.join(ROOT, 'klib/src/win.rs'), encoding='utf-8') as f:
+    """Each changeable row's place in the Shortcuts list, read from desktop/src/win.rs."""
+    with open(os.path.join(ROOT, 'desktop/src/win.rs'), encoding='utf-8') as f:
         src = f.read()
     table = re.search(r'pub const KEY_NAMES: &\[&\[u8\]\] = &\[(.*?)\n\];', src, re.S)
     if not table:
-        sys.exit('test_gui55_keys.py: KEY_NAMES not found in klib/src/win.rs')
+        sys.exit('test_gui55_keys.py: KEY_NAMES not found in desktop/src/win.rs')
     names = [n for n in re.findall(r'b"(\w+)"', table[1]) if n not in ('next', 'previous')]
     return {n: i for i, n in enumerate(names)}
 
@@ -118,7 +118,7 @@ DESK = {
 
 
 def host_tests():
-    subprocess.run(['cargo', 'test', '-q', '--locked', '-p', 'klib', '--lib', '--', 'gui55', 'keys::',
+    subprocess.run(['cargo', 'test', '-q', '--locked', '-p', 'klib', '-p', 'desktop', '--lib', '--', 'gui55', 'keys::',
                     'settings::', 'win::tests::key_'], cwd=ROOT, check=True)
 
 

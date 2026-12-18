@@ -1,12 +1,12 @@
 //! The modern profile's screen (AD11, docs/AD11-Display.md): draws the status screen into the
-//! back buffer `boot` allocated with `klib::display`, presents the damaged area onto the
+//! back buffer `boot` allocated with `desktop::display`, presents the damaged area onto the
 //! frame buffer, and keeps both for the window service (`compose`, docs/AD11-Windows.md). In
 //! the modern profile only this module writes to the frame buffer; `console` owns it in the
 //! compatibility profile, and the two never run in one boot.
 use crate::boot::{Display, FrameBuffer};
 use crate::log;
 use core::fmt::{self, Write};
-use klib::display::{self as kd, Area, Pick, Redraw, Surface};
+use desktop::display::{self as kd, Area, Pick, Redraw, Surface};
 
 /// One formatted line on the stack: there is no heap in the modern profile yet.
 struct Line {

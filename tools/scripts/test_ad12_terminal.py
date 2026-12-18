@@ -77,11 +77,11 @@ IDLE = 'modern idle: the processor halts until input'
 SIZE = (640, 400)
 RESIZED = (640 - 3 * 8, 400 - 5 * 8)
 ROW = 16
-FG, ERR, FOCUS = b'\xe8\xea\xee', b'\xf0\x70\x70', b'\x5b\x9b\xff'   # klib::ui FG, klib::term ERR, ui FOCUS
-CLOSE_HOT = b'\xc4\x2b\x1c'   # klib::win CLOSE_HOT
-BUTTON_HOT = b'\x55\x63\x80'   # klib::win BUTTON_HOT
-BAR_ON, DIM = b'\x3b\x45\x60', b'\x7c\x84\x94'   # klib::win BAR_ON, klib::ui DIM
-TASK_X = 76   # klib::win TASK_X: the first task button's left edge
+FG, ERR, FOCUS = b'\xe8\xea\xee', b'\xf0\x70\x70', b'\x5b\x9b\xff'   # desktop::ui FG, desktop::term ERR, ui FOCUS
+CLOSE_HOT = b'\xc4\x2b\x1c'   # desktop::win CLOSE_HOT
+BUTTON_HOT = b'\x55\x63\x80'   # desktop::win BUTTON_HOT
+BAR_ON, DIM = b'\x3b\x45\x60', b'\x7c\x84\x94'   # desktop::win BAR_ON, desktop::ui DIM
+TASK_X = 76   # desktop::win TASK_X: the first task button's left edge
 
 
 def content(size, scale):
@@ -91,7 +91,7 @@ def content(size, scale):
 
 
 def close_box(origin):
-    """The resized terminal's close button (klib::win::Window::close_box): x, y and side."""
+    """The resized terminal's close button (desktop::win::Window::close_box): x, y and side."""
     wx, wy = origin[0] - BORDER, origin[1] - TITLE
     return wx + RESIZED[0] + 2 * BORDER - BORDER - 3 - 18, wy + 3, 18
 
@@ -102,7 +102,7 @@ def maxed(size, scale):
 
 
 def grid(w, h):
-    """The terminal's columns and rows in a content of w by h (tools/apps/term.rs, klib::term)."""
+    """The terminal's columns and rows in a content of w by h (tools/apps/term.rs, desktop::term)."""
     return min(256, max(1, (w - 8 - 6) // 8)), max(1, (h - 36 - 6) // ROW)
 PIPELINE = 'cat notes.txt | grep error | sort | uniq'
 CHARS = {'|': 'shift-backslash', '$': 'shift-4', '?': 'shift-slash'}
@@ -143,7 +143,7 @@ def click():
 
 
 def task1(size, scale):
-    """A point on the first task button (klib::win TASK_X, TASK_W) right of its text."""
+    """A point on the first task button (desktop::win TASK_X, TASK_W) right of its text."""
     return TASK_X + 80, size[1] // scale - PANEL // 2
 
 
@@ -253,7 +253,7 @@ STEPS = [
 
 def build():
     os.makedirs(OUT, exist_ok=True)
-    look = ad6.look_args()   # the apps include klib/src/look.rs
+    look = ad6.look_args()   # the apps include desktop/src/look.rs
     for elf, src in IMAGES:
         cmd = [ad6.RUSTC, '--edition', '2024', '--target', 'x86_64-unknown-none', '-C', 'code-model=small',
                '-C', 'relocation-model=pie', '-C', 'panic=abort', '-C', 'opt-level=1',
@@ -327,7 +327,7 @@ def minimised(mins, size, scale, origin):
     lit = {name: max(sum(c) for c in colours(d, task, scale)) for name, d in (('shown', shown), ('hidden', hidden))}
     if not lit['hidden'] <= sum(DIM) < lit['shown']:
         fails.append(f'the task button is not dim while minimised: brightest {lit}')
-    # The minimise button under the pointer is lighter (klib::win BUTTON_HOT, #432).
+    # The minimise button under the pointer is lighter (desktop::win BUTTON_HOT, #432).
     bx, by, side = close_box(origin)
     c = pixel(hover, bx - 2 * side + 1, by + 1, scale)
     if c != BUTTON_HOT:
@@ -391,7 +391,7 @@ def rendering(session, resized, wheeled, maxshot, mins, closing, size, scale, or
         if pixel(m, x, y, scale) != FOCUS:
             fails.append(f'maximised, no field outline at {x},{y}: {pixel(m, x, y, scale).hex()}')
     fails += minimised(mins, size, scale, origin)
-    # The close button under the pointer is red (klib::win CLOSE_HOT).
+    # The close button under the pointer is red (desktop::win CLOSE_HOT).
     bx, by, _ = close_box(origin)
     c = pixel(ppm(closing), bx + 1, by + 1, scale)
     if c != CLOSE_HOT:

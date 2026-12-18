@@ -1,6 +1,6 @@
 //! The desktop terminal of the modern profile (AD12, #51, docs/AD12-Terminal.md): a window
 //! that runs the AD9 shell (`tools/apps/shell.rs`, installed as `shell`) as its child through
-//! `app_launch`, shows its standard output and error in the scrollback of `klib/src/term.rs`
+//! `app_launch`, shows its standard output and error in the scrollback of `desktop/src/term.rs`
 //! and sends it the command lines typed into a `klib::ui::TextField`. The shell does the rest:
 //! parsing, launches, pipelines, redirections, status and the cancellation of a stage.
 //!
@@ -22,26 +22,26 @@
 extern crate alloc;
 
 #[allow(dead_code)]
-#[path = "../../klib/src/display.rs"]
+#[path = "../../desktop/src/display.rs"]
 mod display;
 #[path = "../../klib/src/font.rs"]
 mod font;
 #[allow(dead_code)]
-#[path = "../../klib/src/look.rs"]
+#[path = "../../desktop/src/look.rs"]
 mod look;
 #[allow(dead_code)]
 #[path = "../../klib/src/shell/mod.rs"]
 mod shell;
 #[allow(dead_code)]
-#[path = "../../klib/src/shell_session.rs"]
+#[path = "../../desktop/src/shell_session.rs"]
 mod shell_session;
 #[allow(dead_code)]
-#[path = "../../klib/src/term.rs"]
+#[path = "../../desktop/src/term.rs"]
 mod term;
 #[path = "../sdk/tos.rs"]
 mod tos;
 #[allow(dead_code)]
-#[path = "../../klib/src/ui.rs"]
+#[path = "../../desktop/src/ui.rs"]
 mod ui;
 
 use alloc::collections::VecDeque;

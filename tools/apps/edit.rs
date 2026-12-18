@@ -6,15 +6,15 @@
 extern crate alloc;
 
 #[allow(dead_code)]
-#[path = "../../klib/src/display.rs"]
+#[path = "../../desktop/src/display.rs"]
 mod display;
 #[allow(dead_code)]
-#[path = "../../klib/src/edit.rs"]
+#[path = "../../desktop/src/edit.rs"]
 mod edit;
 #[path = "../../klib/src/font.rs"]
 mod font;
 #[allow(dead_code)]
-#[path = "../../klib/src/look.rs"]
+#[path = "../../desktop/src/look.rs"]
 mod look;
 // Only the totals record is used, for uptime and drive space.
 #[allow(dead_code)]
@@ -27,7 +27,7 @@ mod shell;
 #[path = "../sdk/tos.rs"]
 mod tos;
 #[allow(dead_code)]
-#[path = "../../klib/src/ui.rs"]
+#[path = "../../desktop/src/ui.rs"]
 mod ui;
 
 use alloc::vec;

@@ -2,7 +2,7 @@
 
 The user approved GUI1 to GUI47 under D23, GUI48 to GUI52 under D27, and GUI53 to GUI72 and the [desktop interaction guide](Desktop-Experience.md) under D30. Each ID has one GitHub issue. Check its state and merged QEMU evidence for delivery. The [interactive prototype](../tools/prototypes/eve.html) illustrates the target.
 
-This document continues AD11 and AD12 of [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md). It does not change phases 11 to 14, and it can run beside them, because most rows touch only `klib::win`, `klib::ui`, `kernel/src/proc/window.rs` and the applications in `tools/apps/`.
+This document continues AD11 and AD12 of [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md). It does not change phases 11 to 14, and it can run beside them, because most rows touch only `desktop::win`, `desktop::ui`, `kernel/src/proc/window.rs` and the applications in `tools/apps/`.
 
 ## What the desktop has today
 
@@ -69,8 +69,8 @@ The user chose these on 2026-12-11 (D23).
 | ID | Issue | Scope and done-when | Depends | Size |
 |---|---|---|---|---|
 | GUI13 (#364) | Child windows: menus, drop-downs, tooltips and dialogs | A window may open a transient child placed relative to it, always above it, closed with it and, for a modal dialog, taking its input. A press outside a menu closes it. This is the base of GUI14, GUI15 and GUI19 | GUI3 | M |
-| GUI14 (#365) | More shared widgets | `klib::ui` gains check box, radio group, drop-down, menu and context menu, tabs, scroll view, slider, progress bar, tooltip and a multi-line label, each with keyboard use, a focus indicator and host tests, as the present widgets have | GUI13 for menus | L, split by widget group |
-| GUI15 (#366) | Common dialogs | A message box, a confirmation and an open and save file dialog in `klib::ui`. The editor uses them for Save As, unsaved text and opening, in place of its own browser pane | GUI13, GUI14 | M |
+| GUI14 (#365) | More shared widgets | `desktop::ui` gains check box, radio group, drop-down, menu and context menu, tabs, scroll view, slider, progress bar, tooltip and a multi-line label, each with keyboard use, a focus indicator and host tests, as the present widgets have | GUI13 for menus | L, split by widget group |
+| GUI15 (#366) | Common dialogs | A message box, a confirmation and an open and save file dialog in `desktop::ui`. The editor uses them for Save As, unsaved text and opening, in place of its own browser pane | GUI13, GUI14 | M |
 | GUI16 (#367) | Clock and calendar in the panel | The panel shows the time and date from the wall clock of call 34, with a time zone offset from the settings file. A click shows the month | none | S |
 | GUI17 (#368) | [Notifications](AD12-Shell.md) (implemented) | A call posts a title and a text (bounded, rate limited per process). The window service draws toasts above the panel's right end, expires them, and keeps the last 32 in a list opened from the panel; one switch silences them. `shell_notice` becomes a notification. The end of an application by a fault posts one with its name and fault | GUI1 | M |
 | GUI18 (#369) | Status area | Small indicators before the clock: network state, a pending or unconfirmed system update (AD19), the agent's state, sound volume once GUI42 exists. Each opens its place in the settings | GUI16 | M |
@@ -97,7 +97,7 @@ The user chose these on 2026-12-11 (D23).
 | GUI30 (#381) | Directories in the file service | The file service and shell support nested project directories with AD16 confinement (I124, [PR #610](https://github.com/AMisljenovic/templeos-rs/pull/610)). GUI31 covers the file manager. | none | L |
 | GUI31 (#382) | [Files](Distribution.md) (implemented) | An application of its own: a directory view with names, sizes and dates, new folder, copy, move, rename, delete with a confirmation, properties, and opening a file with the application registered for its type | GUI15, GUI32; GUI30 for nesting | M |
 | GUI32 (#383) | [File types and default applications](AD12-Shell.md#file-types-gui32) (implemented) | An application's manifest names the file endings it opens; the launcher's `app_spawn` path passes the file as an argument. The settings choose between several candidates | GUI28 | S |
-| GUI33 (#384) | Themes | The palette of `klib::ui` and `klib::win` becomes one value loaded from the settings: dark (the present one), light, and high contrast, each with an accent colour. A change repaints the desk and reaches applications as an event, so no restart is needed | GUI28 | M |
+| GUI33 (#384) | Themes | The palette of `desktop::ui` and `desktop::win` becomes one value loaded from the settings: dark (the present one), light, and high contrast, each with an accent colour. A change repaints the desk and reaches applications as an event, so no restart is needed | GUI28 | M |
 | GUI34 (#385) | Icons | A manifest may carry an icon at two fixed sizes in the format of decision 5; the task buttons, the launcher, the title bar and the switcher show it. A small symbolic set covers the title-bar buttons, the status area and the dialogs | decision 5 | M |
 | GUI35 (#386) | Editor and terminal follow-ups | Editor: find and replace, redo, a typed tab, Save As (through GUI15). Terminal: colour escape sequences and preserving the draft during history recall. Keep the reflow already delivered under GUI5 | GUI15 for Save As | M, two issues |
 | GUI36 (#387) | System log viewer | A read-only call returns the kernel's recent log lines and diagnostic records (AD7), and an application shows and filters them. The call exists since AD25 (#445): `log_read`, call 48, with `klib::syslog`'s records (I113); the viewer reuses it. It gives the user what the serial log gives the host | GUI26 | S |
@@ -159,7 +159,7 @@ The [interaction guide](Desktop-Experience.md) defines shared behaviour and acce
 
 Follow the [delivery sequence](Desktop-Experience.md#delivery-and-acceptance) for the new work. D27 and D29 retain precedence.
 
-Milestone A needs no decision but 4 and has no dependency outside `klib::win`. GUI1, GUI2, GUI8, GUI9, GUI11 and GUI12 can start at once; at most two run together, since all of them edit `klib::win`. Its desk code is split by area into `klib/src/win/` (`panel.rs`, `shell.rs`, `life.rs`, `input.rs`, `pointer.rs`, `compose.rs`, D36), so rows that touch different areas overlap only in `klib/src/win.rs` and the tests. Milestone B starts with GUI13, which GUI14, GUI15 and GUI20 wait for. Milestone C starts with the two contract rows, GUI26 and GUI28. Milestone D rows are independent of each other.
+Milestone A needs no decision but 4 and has no dependency outside `desktop::win`. GUI1, GUI2, GUI8, GUI9, GUI11 and GUI12 can start at once; at most two run together, since all of them edit `desktop::win`. Its desk code is split by area into `desktop/src/win/` (`panel.rs`, `shell.rs`, `life.rs`, `input.rs`, `pointer.rs`, `compose.rs`, D36), so rows that touch different areas overlap only in `desktop/src/win.rs` and the tests. Milestone B starts with GUI13, which GUI14, GUI15 and GUI20 wait for. Milestone C starts with the two contract rows, GUI26 and GUI28. Milestone D rows are independent of each other.
 
 The user set this order for the terminal and its surroundings on 2026-12-12 (D27): GUI48 first, then GUI30, so that the current directory has depth before the file manager is built, then GUI49, GUI50 and the terminal half of GUI35 (colour escape sequences), ahead of the other open rows of their milestones. GUI51 and GUI52 follow the themes (GUI28, GUI33).
 

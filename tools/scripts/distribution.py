@@ -26,6 +26,8 @@ DEVELOPER = {**DESKTOP, 'build': 'build', 'wasi': 'wasi', 'agent': 'Agent',
 PROFILES = {'compatibility': {}, 'minimal': MINIMAL, 'desktop': DESKTOP, 'developer': DEVELOPER}
 MODULES = ('agent app display edit elf font gpt look model pkg prefs procs rbuild shell/mod shell/expand '
            'shell_session sys syslog term text ui').split()
+# The shared modules that live in the desktop crate (D36); the others are klib's.
+DESKTOP_MODULES = {'display', 'edit', 'look', 'shell_session', 'term', 'ui'}
 
 
 def export(kit, apps):
@@ -42,16 +44,18 @@ def export(kit, apps):
     for name in ('Sans.TTF', 'Mono.TTF', 'LICENSE-DejaVu.txt'):
         shutil.copyfile(ROOT / 'tools/fonts' / name, kit / 'fonts' / name)
     for module in MODULES:
-        shutil.copyfile(ROOT / f'klib/src/{module}.rs', kit / f'sdk/shared/{module}.rs')
+        crate = 'desktop' if module in DESKTOP_MODULES else 'klib'
+        shutil.copyfile(ROOT / f'{crate}/src/{module}.rs', kit / f'sdk/shared/{module}.rs')
     sources = [*apps, 'session', 'session_requests']
     if 'build' in apps:
         sources.append('relay')
     for app in sources:
         source = (ROOT / f'tools/apps/{app}.rs').read_text(encoding='utf-8')
-        source = source.replace('#[path = "../../klib/src/', '#[path = "../sdk/shared/')
+        for crate in ('klib', 'desktop'):
+            source = source.replace(f'#[path = "../../{crate}/src/', '#[path = "../sdk/shared/')
         (kit / f'apps/{app}.rs').write_text(source, encoding='utf-8', newline='\n')
 
-    crates = ['klib']
+    crates = ['klib', 'desktop']   # desktop brings fontdue and tiny-skia (D18)
     if 'agent' in apps:
         crates += ['tls', 'wasirt']
     cmd = ['cargo', 'build', '--locked', '--release', '--target', guest_sdk.TARGET,
@@ -65,7 +69,7 @@ def export(kit, apps):
             continue
         name = msg['target']['name']
         for file in map(Path, msg['filenames']):
-            if name == 'klib' or file.suffix not in ('.rlib', '.dll', '.so', '.dylib'):
+            if name in ('klib', 'desktop') or file.suffix not in ('.rlib', '.dll', '.so', '.dylib'):
                 continue
             shutil.copyfile(file, kit / 'lib' / file.name)
             if name in ('tiny_skia', 'fontdue', 'tls', 'wasirt'):

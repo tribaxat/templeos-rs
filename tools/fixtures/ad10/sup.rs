@@ -15,7 +15,7 @@
 extern crate alloc;
 
 #[allow(dead_code)]
-#[path = "../../../klib/src/shell_session.rs"]
+#[path = "../../../desktop/src/shell_session.rs"]
 mod shell_session;
 #[path = "../../sdk/tos.rs"]
 mod tos;

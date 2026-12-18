@@ -24,7 +24,7 @@ OUT = os.path.join(ROOT, 'target', 'ad12edit')
 DISK = 'target/ad12edit/disk.img'
 PAUSE = WAIT[0]    # two seconds
 BUILDS = [('EditSup.ELF', 'tools/fixtures/ad12/edit_sup.rs'), ('Edit.ELF', 'tools/apps/edit.rs')]
-FG = b'\xe8\xea\xee'   # klib::ui::FG
+FG = b'\xe8\xea\xee'   # desktop::ui::FG
 
 
 def keys(*names):
@@ -94,7 +94,7 @@ STEPS = [
 
 def build():
     os.makedirs(OUT, exist_ok=True)
-    look = ad6.look_args()   # the apps include klib/src/look.rs
+    look = ad6.look_args()   # the apps include desktop/src/look.rs
     for elf, src in BUILDS:
         cmd = [ad6.RUSTC, '--edition', '2024', '--target', 'x86_64-unknown-none', '-C', 'code-model=small',
                '-C', 'relocation-model=pie', '-C', 'panic=abort', '-C', 'link-arg=--entry=_start',

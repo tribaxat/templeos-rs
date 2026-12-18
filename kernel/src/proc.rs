@@ -16,11 +16,12 @@ use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use desktop::settings;
 use klib::chan::Chans;
 use klib::handle::{self, Entry, Kind, Table};
 use klib::policy::Confine;
 use klib::sys::*;
-use klib::{app, dsk, elf, procs, settings, syslog, uaccess};
+use klib::{app, dsk, elf, procs, syslog, uaccess};
 use x86_64::instructions::interrupts;
 
 mod calls;
@@ -220,7 +221,7 @@ struct Proc {
     confine: Option<Confine>,
     /// Its application's name (`Img::name`).
     name: Vec<u8>,
-    notifications: klib::win::NoticeRate,
+    notifications: desktop::win::NoticeRate,
     /// The pid of the process that started it; 0 for the supervisor (GUI26).
     parent: u32,
     /// Timer ticks of 1 ms in ring 3 and system calls.
@@ -262,8 +263,8 @@ struct Img {
 
 struct Kernel {
     settings: settings::Settings,
-    display_disk: Option<klib::display::DisplayDisk>,
-    next_display: Option<klib::display::Request>,
+    display_disk: Option<desktop::display::DisplayDisk>,
+    next_display: Option<desktop::display::Request>,
     procs: [Option<Box<Proc>>; MAX_PROCS],
     chans: Chans,
     files: [Option<File>; FILES],
@@ -592,9 +593,9 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
     window::apply_settings(&s, false);
     state().settings = s;
     // GUI56: pins and recent projects; a missing or invalid file gives none.
-    let mut panel = klib::pins::Panel::default();
-    panel.load_pins(&read_file(klib::pins::PINS, settings::FILE_MAX).unwrap_or_default());
-    panel.load_recent(&read_file(klib::pins::RECENT, settings::FILE_MAX).unwrap_or_default());
+    let mut panel = desktop::pins::Panel::default();
+    panel.load_pins(&read_file(desktop::pins::PINS, settings::FILE_MAX).unwrap_or_default());
+    panel.load_recent(&read_file(desktop::pins::RECENT, settings::FILE_MAX).unwrap_or_default());
     window::set_panel(panel);
     let k = state();
     match load(k, 0, None, 0, [0; 4], vm::PROC_FRAMES) {

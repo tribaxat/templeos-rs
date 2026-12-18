@@ -8,7 +8,7 @@ The compatibility profile is unchanged. It keeps the firmware's GOP mode, the 64
 
 | Path | Content |
 |---|---|
-| `klib/src/display.rs` | Everything that touches no hardware, with host tests: the mode rule (`choose`), the `Display.TXT` parsers (`parse_request` and `parse_display`) and bounded lookup (`installed_request`), the size limits (`bytes`), `Surface` with clipped fills, a clip area, scaled copies, text and a pixel hash, `Redraw`, and the status screen. It allocates nothing; a surface draws into a buffer its caller owns. |
+| `desktop/src/display.rs` | Everything that touches no hardware, with host tests: the mode rule (`choose`), the `Display.TXT` parsers (`parse_request` and `parse_display`) and bounded lookup (`installed_request`), the size limits (`bytes`), `Surface` with clipped fills, a clip area, scaled copies, text and a pixel hash, `Redraw`, and the status screen. It allocates nothing; a surface draws into a buffer its caller owns. |
 | `klib/src/font.rs` | The 8x8 font converted from `Kernel/FontStd.HC`, shared by both profiles. It moved here from `kernel/src` so that the host tests draw with it. |
 | `kernel/src/boot.rs` | `modern_display`: before `ExitBootServices`, and only when `Profile.TXT` selects the modern profile, it reads `Display.TXT`, lists the GOP modes, applies `choose`, sets the mode if it differs from the current one, checks the frame buffer against the chosen mode, and allocates the back buffer. |
 | `kernel/src/display.rs` | `show`: draws the status screen into the back buffer, presents the damaged area onto the frame buffer, and logs the result. In the modern profile it is the only writer of the frame buffer. |

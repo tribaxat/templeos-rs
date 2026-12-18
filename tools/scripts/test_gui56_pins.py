@@ -113,12 +113,12 @@ SHOTS = {'first': ['tip1.ppm'], 'second': ['pins2.ppm', 'cleared2.ppm'], 'third'
 
 
 def host_tests():
-    subprocess.run(['cargo', 'test', '-q', '--locked', '-p', 'klib', '--lib', '--', 'gui56', 'pins::',
+    subprocess.run(['cargo', 'test', '-q', '--locked', '-p', 'klib', '-p', 'desktop', '--lib', '--', 'gui56', 'pins::',
                     'win::tests::task_'], cwd=ROOT, check=True)
 
 
 def build():
-    look = ad6.look_args()  # Edit includes klib/src/look.rs
+    look = ad6.look_args()  # Edit includes desktop/src/look.rs
     for elf, src in BUILDS:
         cmd = [ad6.RUSTC, '--edition', '2024', '--target', 'x86_64-unknown-none', '-C', 'code-model=small',
                '-C', 'relocation-model=pie', '-C', 'panic=abort', '-C', 'link-arg=--entry=_start',

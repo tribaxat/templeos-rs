@@ -1,7 +1,7 @@
 //! The application SDK of the modern profile, version 1 (AD7, docs/AD7-Services.md): the ABI
 //! note, the start block and its arguments, the system calls, the standard streams, files,
 //! source-linked diagnostics, windows (AD11, docs/AD11-Windows.md), the clipboard and the
-//! shell's launcher calls (AD12, docs/AD12-Shell.md; widgets: `klib/src/ui.rs`), a global
+//! shell's launcher calls (AD12, docs/AD12-Shell.md; widgets: `desktop/src/ui.rs`), a global
 //! allocator over
 //! `map_anon` and a panic handler that reports the panic's source location. A `no_std`
 //! application for `x86_64-unknown-none`
@@ -554,7 +554,7 @@ pub const EV_CLOSE: u32 = 5;
 pub const EV_WHEEL: u32 = 6;
 /// Coalesced change. Read the latest settings with settings_read.
 pub const EV_SETTINGS: u32 = 7;
-/// Modifier bits of a key event, and the arrow codes: copies of `klib/src/ui.rs`'s, which
+/// Modifier bits of a key event, and the arrow codes: copies of `desktop/src/ui.rs`'s, which
 /// `tools/fixtures/ad12/notes.rs` checks at build time.
 pub const MOD_SHIFT: u32 = 1;
 pub const MOD_CTRL: u32 = 2;

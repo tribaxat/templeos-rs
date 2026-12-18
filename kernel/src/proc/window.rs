@@ -1,7 +1,7 @@
 //! The window service of the modern profile (AD11, #49, docs/AD11-Windows.md): windows reached
 //! through process-owned handles, the bytes of the PS/2 keyboard and mouse handed on at the
 //! timer tick, and composition onto the screen by damage at most every `PERIOD` ticks. The rules
-//! are `klib::win`'s; this module owns the desk, the devices' bytes and the handles. The kernel
+//! are `desktop::win`'s; this module owns the desk, the devices' bytes and the handles. The kernel
 //! runs on one core, and the interrupts it takes during a call touch only the input ring
 //! (`kbd::modern_irq`, I107), so the desk is touched by one flow at a time. It also
 //! holds the desktop shell's state of AD12 (#50, docs/AD12-Shell.md): the clipboard, the
@@ -10,12 +10,12 @@ use super::{Wait, block, copy_in, copy_out, cur, state, supervisor, writable};
 use crate::{display, kbd, log};
 use alloc::string::String;
 use alloc::vec::Vec;
+use desktop::look::Look;
+use desktop::ui;
+use desktop::win::{Chrome, Cursor, Desk, EVENT_SIZE, MAX_PIXELS, NOTICE_MAX, TITLE_MAX};
 use klib::handle::{self, Entry, Kind};
 use klib::kbd::{Mouse, Src};
-use klib::look::Look;
 use klib::sys::*;
-use klib::ui;
-use klib::win::{Chrome, Cursor, Desk, EVENT_SIZE, MAX_PIXELS, NOTICE_MAX, TITLE_MAX};
 
 /// Ticks of 1 ms between two compositions at most.
 const PERIOD: u64 = 16;
@@ -48,7 +48,7 @@ struct Service {
     /// The pointer's shape, as last logged (GUI8).
     cursor: Cursor,
     /// The pins and recent projects, and the task area's order, as last logged (GUI56).
-    panel: klib::pins::Panel,
+    panel: desktop::pins::Panel,
     items: String,
     /// The ids of the windows marked for attention, as last logged (GUI56).
     attention: Vec<u32>,
@@ -127,7 +127,7 @@ pub fn init(i8042: bool, live: bool) {
 }
 
 /// At boot and after a committed change.
-pub fn apply_settings(new: &klib::settings::Settings, changed: bool) {
+pub fn apply_settings(new: &desktop::settings::Settings, changed: bool) {
     if let Some(s) = svc() {
         let offset = new.offset;
         s.utc_offset = offset;
@@ -240,11 +240,11 @@ impl Service {
         };
         let items: String = (items.into_iter())
             .map(|i| match i {
-                klib::win::Item::Pin(p) => {
+                desktop::win::Item::Pin(p) => {
                     let name = self.desk.panel().pins().get(p).map_or("?", |a| text(a));
                     alloc::format!(" pin:{name}")
                 }
-                klib::win::Item::Task(s) => {
+                desktop::win::Item::Task(s) => {
                     alloc::format!(" {}", self.desk.window(s).map_or(0, |w| w.id))
                 }
             })
@@ -355,9 +355,10 @@ fn save_screenshot(ppm: &[u8]) -> Option<String> {
         let entries = if clus == 0 {
             Default::default()
         } else {
-            dsk::red_sea_dir_names(cx, dv, clus, klib::win::SHOT_LIMIT)?.ok_or(dsk::Throw::File)?
+            dsk::red_sea_dir_names(cx, dv, clus, desktop::win::SHOT_LIMIT)?
+                .ok_or(dsk::Throw::File)?
         };
-        let name = klib::win::screenshot_name(&entries).ok_or(dsk::Throw::File)?;
+        let name = desktop::win::screenshot_name(&entries).ok_or(dsk::Throw::File)?;
         let path = [FILES_DIR, name.as_bytes()].concat();
         // Include both dot slots, the new entry and the end marker.
         let slots = entries[0].len() + entries[1].len() + 4;
@@ -403,7 +404,7 @@ fn save_store(path: &[u8], bytes: &[u8]) -> bool {
         workspace::room(cx, blocks + 2 + i64::from(missing))?;
         let mut prefix = [0; 1];
         let old = dsk::file_read_at(cx, path, 0, &mut prefix)?.map_or(0, |run| run.size as usize);
-        let required = klib::settings::journal_blocks(blocks as usize, old);
+        let required = desktop::settings::journal_blocks(blocks as usize, old);
         if !journal::begin_install(bd, required) {
             return Err(dsk::Throw::Drv);
         }
@@ -429,7 +430,7 @@ fn save_store(path: &[u8], bytes: &[u8]) -> bool {
 }
 
 /// The pins and recent projects read from drive C at start-up (GUI56).
-pub fn set_panel(panel: klib::pins::Panel) {
+pub fn set_panel(panel: desktop::pins::Panel) {
     if let Some(s) = svc() {
         s.desk.set_panel(panel);
     }
@@ -822,7 +823,7 @@ pub fn shell_take(ptr: u64, cap: u64, flags: u64) -> Result<i64, i64> {
 }
 
 pub fn notify(title: u64, n: u64, body: u64, m: u64) -> Result<i64, i64> {
-    let mut head = [0; klib::win::NOTICE_TITLE];
+    let mut head = [0; desktop::win::NOTICE_TITLE];
     let mut buf = [0; NOTICE_MAX];
     if !(1..=head.len() as u64).contains(&n) || !(1..=buf.len() as u64).contains(&m) {
         return Err(E_INVAL);

@@ -67,7 +67,7 @@ CASES = {
 
 
 def host_tests():
-    subprocess.run(['cargo', 'test', '-q', '--locked', '-p', 'klib', '--lib', '--', 'gui37', 'settings::',
+    subprocess.run(['cargo', 'test', '-q', '--locked', '-p', 'klib', '-p', 'desktop', '--lib', '--', 'gui37', 'settings::',
                     'kbd::tests::layouts', 'hid::tests::typematic'], cwd=ROOT, check=True)
 
 
