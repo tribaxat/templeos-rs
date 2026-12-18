@@ -850,11 +850,13 @@ def vault(accounts_only=False):
     samples.extend(s.hex().encode() for s in samples[1:3])
 
     def check(phase, keys, fault=None):
-        log = boot(phase, sizes, '00' * 32, keys, timeout=180, fault=fault)
+        log = boot(phase, sizes, '00' * 32, keys, timeout=300 if phase == 'native' else 180, fault=fault)
         if fault and f'journal: fault {fault} ' not in log:
             raise SystemExit('missing journal fault')
-        if phase == 'vault' and ('sup confined probe passed' not in log or 'sup native selection checked' not in log):
+        if phase == 'vault' and 'sup confined probe passed' not in log:
             raise SystemExit('missing negative controls')
+        if phase == 'native' and 'sup native selection checked' not in log:
+            raise SystemExit('native selection and test ordering failed')
         if not fault and 'sup AgentPanel exit 0' not in log:
             raise SystemExit('panel failed')
         for root in [Path(OUT), *(set(runs.iterdir()) - before)]:
@@ -882,6 +884,7 @@ def vault(accounts_only=False):
     mismatch = lock + 't' + key('ctrl-l') + '\n' + sample + '\n' + wait('panel vault Code does not match') + key('esc')
     if accounts_only:
         check('first', start + close)   # installs Agent and AgentPanel
+        check('native', start + close)
         accounts(check, start, sample, ready, close)
         return 0
     check('first', start + blocked + lock + '\n' + sample + '\x01' + shot('native-masked') + '\n' + ready +
@@ -893,6 +896,7 @@ def vault(accounts_only=False):
     check('vault', start + second + absent + unlock + ready + replace, 'commit')
     check('vault', start + unlock + absent + second + ready + forget + wait('panel vault Saved slot forgotten') + close)
     check('vault', start + mismatch + second + absent + close)
+    check('native', start + close)
     accounts(check, start, sample, ready, close)
     enter = key('ctrl-k') + wait('panel agent agent native locked OpenAI') + '\n' + sample + '\n'
     check('expiry', start + enter + ready + wait('panel agent agent native expired') +

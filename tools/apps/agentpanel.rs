@@ -914,6 +914,10 @@ impl App {
     fn key(&mut self, code: u32, mods: u32) {
         let ctrl = mods & (MOD_CTRL | MOD_ALT) == MOD_CTRL;
         if ctrl && code | 32 == 0x71 {
+            // No exit leaves a test running in Agent.
+            if let (Some(Vault { stage: Stage::Testing(_), .. }), Some(a)) = (&self.vault, &self.agent) {
+                send(a.to, b"cancel\n");
+            }
             self.vault = None;
         } else if let Some(v) = &mut self.vault {
             #[cfg(vault_fixture)]
@@ -1077,9 +1081,11 @@ impl App {
         if let Some(v) = &mut self.vault && raw.starts_with(b"agent native ") && raw != b"agent native expired" {
             let locked = raw.strip_prefix(b"agent native locked ");
             match (v.stage, raw) {
+                (Stage::Testing(_), _) if let Some(r) = raw.strip_prefix(b"agent native test ") => v.tested(r),
+                // A late test result answers no lock or sign-in.
+                _ if raw.starts_with(b"agent native test ") => {}
                 (Stage::Locking, _) if let Some(rest) = locked => v.locked(rest),
                 (Stage::Locking, _) => v.finish(b"Agent.CFG selects a bridge. Native accounts unavailable."),
-                (Stage::Testing(_), _) if let Some(r) = raw.strip_prefix(b"agent native test ") => v.tested(r),
                 (Stage::Activating(true), b"agent native session ready") => v.finish(b"Saved encrypted. Session ready."),
                 (Stage::Activating(false), b"agent native session ready") => v.finish(b"Session ready."),
                 (Stage::Activating(true), _) => v.finish(b"Saved encrypted. Session refused."),

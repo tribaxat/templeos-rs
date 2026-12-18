@@ -102,6 +102,10 @@ pub fn focus_checks() -> bool {
         if v.len != 0 || v.typed_len != 0 || v.code != [0; 32] || v.typed != [0; 64]
             || v.packet.iter().any(|b| *b != 0) { return false; }
     }
+    // Focus loss ends a running test on the account page.
+    v.stage = Stage::Testing(1);
+    v.blur(0);
+    if v.stage != Stage::Choose || v.note != b"Test cancelled on focus loss." { return false; }
     // The protected modal, not the panel's focus, ends the display.
     v.stage = Stage::Show;
     v.blur(0);
@@ -225,7 +229,7 @@ pub fn ordering(app: &mut super::App) -> bool {
 }
 
 /// AD34.4 account page transitions on the panel's own state, no Agent: handle 0 fails
-/// every send. Leaves the page on Choose for OpenAI `fixture-o`.
+/// every send. Leaves the page on the result of an OpenAI `fixture-o` sign-in.
 fn accounts(app: &mut super::App) -> bool {
     let selection = |app: &super::App| app.vault.as_ref().map(|v| (v.stage, v.slot, v.model[..v.model_len].to_vec()));
     let openai = Some((Stage::Choose, Some(super::Slot::OpenAi), b"fixture-o".to_vec()));
@@ -280,6 +284,18 @@ fn accounts(app: &mut super::App) -> bool {
     if selection(app) != Some((Stage::Choose, Some(super::Slot::Anthropic), b"fixture-a".to_vec())) { return false; }
     typed(app, b"2fixture-o\n");
     if selection(app) != openai { return false; }
+    // A late test result answers no lock or sign-in (N2); the real replies still do.
+    let stage = |app: &super::App| app.vault.as_ref().map(|v| v.stage);
+    if let Some(v) = &mut app.vault { v.stage = Stage::Locking; }
+    app.line(b"agent native test 9 cancelled");
+    if stage(app) != Some(Stage::Locking) { return false; }
+    app.line(b"agent native locked OpenAI fixture-o build local");
+    if selection(app) != openai { return false; }
+    if let Some(v) = &mut app.vault { v.stage = Stage::Activating(false); }
+    app.line(b"agent native test 9 failed: Transport(\"dns -5\")");
+    if stage(app) != Some(Stage::Activating(false)) { return false; }
+    app.line(b"agent native session ready");
+    if stage(app) != Some(Stage::Result(b"Session ready.")) { return false; }
     // Without a provider nothing signs in or tests.
     let mut none = Vault::new(Stage::Locking, None);
     none.locked(b"none build none");

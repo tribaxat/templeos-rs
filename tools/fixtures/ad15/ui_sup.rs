@@ -803,37 +803,58 @@ fn main() -> u32 {
         }
         for handle in &h[..3] { close(*handle); }
         debug(b"sup confined probe passed");
+    }
+    if phase == b"native" {
         // AD34.4: an explicit activation switches the provider and model; malformed
-        // messages refuse and keep that selection. No prompt is submitted and no
-        // network request is made.
+        // messages refuse and keep that selection. No prompt is submitted. The tests
+        // run on the restricted network: DNS answers E_LIMIT until the test's deadline,
+        // so a test runs about 25 s unless cancelled.
         let Some(h) = start(&[b"Agent", b"Demo"]) else { return 1 };
         let mut buf = [0; CHUNK];
-        // Messages of one step are sent back to back, so Agent reads them in one pump.
-        // The tests run on the restricted network, so each fails or is cancelled.
-        let steps: [(&[&[u8]], &[u8]); 12] = [
-            (&[b"\xff\x02wrong-slot"], b"agent native refused"),
-            (&[b"\xff"], b"agent native locked Anthropic fixture build "),
-            (&[b"\xff\x02\x09fixture-bsynthetic-openai"], b"agent native session ready"),
-            (&[b"\xff"], b"agent native locked OpenAI fixture-b build "),
-            (&[b"\xff\x01\x03a/bsynthetic-anthropic"], b"agent native refused"),
-            (&[b"\xff\x03\x01xsynthetic"], b"agent native refused"),
-            (&[b"\xff\x01\x05sk-absynthetic"], b"agent native refused"),
-            (&[b"\xff"], b"agent native locked OpenAI fixture-b build "),
-            // A cancel sent before a test belongs to an earlier one; one sent after stops it.
-            (&[b"cancel\n", b"\xfd\x07\x01"], b"agent native test 7 failed"),
-            (&[b"\xfd\x08\x01", b"cancel\n"], b"agent native test 8 cancelled"),
+        let long_sk = [b"\xff\x02\x40sk-".as_slice(), &[b'q'; 61], b"synthetic"].concat();
+        // Each step: messages sent back to back (Agent reads them in one pump), then,
+        // after 2 s with the first one running, the rest; then the replies expected.
+        let steps: [(&[&[u8]], &[&[u8]], &[&[u8]]); 14] = [
+            (&[b"\xff\x02wrong-slot"], &[], &[b"agent native refused"]),
+            (&[b"\xff"], &[], &[b"agent native locked Anthropic fixture build "]),
+            (&[b"\xff\x02\x09fixture-bsynthetic-openai"], &[], &[b"agent native session ready"]),
+            (&[b"\xff"], &[], &[b"agent native locked OpenAI fixture-b build "]),
+            (&[b"\xff\x01\x03a/bsynthetic-anthropic"], &[], &[b"agent native refused"]),
+            (&[b"\xff\x03\x01xsynthetic"], &[], &[b"agent native refused"]),
+            (&[b"\xff\x01\x05sk-absynthetic"], &[], &[b"agent native refused"]),
+            (&[&long_sk], &[], &[b"agent native refused"]),
+            (&[b"\xff"], &[], &[b"agent native locked OpenAI fixture-b build "]),
+            // With no test running, a cancel sent before a test belongs to an earlier one;
+            // one sent after stops it (control).
+            (&[b"cancel\n", b"\xfd\x07\x01"], &[], &[b"agent native test 7 failed"]),
+            (&[b"\xfd\x08\x01", b"cancel\n"], &[], &[b"agent native test 8 cancelled"]),
             // A lock drops a queued test: the next test line is the next test's own.
-            (&[b"\xfd\x09\x01", b"\xff"], b"agent native locked OpenAI fixture-b build "),
-            (&[b"\xfd\x0a\x02"], b"agent native test 10 failed"),
+            (&[b"\xfd\x09\x01", b"\xff"], &[], &[b"agent native locked OpenAI fixture-b build "]),
+            // A running test is cancelled by a cancel and a new test arriving together (N1),
+            // and by a lock (N3); the new test then runs on its own.
+            (&[b"\xfd\x0a\x01"], &[b"cancel\n", b"\xfd\x0b\x02"],
+             &[b"agent native test 10 cancelled", b"agent native test 11 failed"]),
+            (&[b"\xfd\x0c\x01"], &[b"\xff"],
+             &[b"agent native test 12 cancelled", b"agent native locked OpenAI fixture-b build "]),
         ];
-        for (messages, want) in steps {
-            for message in messages { send(h[1], message); }
-            loop {
-                let n = recv(h[2], &mut buf);
-                if n < 0 { return 1; }
-                if buf[..n as usize].starts_with(b"agent native ") {
-                    if !buf[..n as usize].starts_with(want) { return 1; }
-                    break;
+        for (first, later, wants) in steps {
+            for message in first { send(h[1], message); }
+            if !later.is_empty() {
+                let until = clock_time().unwrap_or(0).saturating_add(2);
+                while clock_time().is_some_and(|t| t < until) { yield_now(); }
+                for message in later { send(h[1], message); }
+            }
+            for want in wants {
+                loop {
+                    let n = recv(h[2], &mut buf);
+                    if n < 0 { return 1; }
+                    let line = &buf[..n as usize];
+                    if line.starts_with(b"agent native ") {
+                        // Native replies hold no secret: show them for review.
+                        debug(&[b"sup ", line.trim_ascii_end()].concat());
+                        if !line.starts_with(want) { return 1; }
+                        break;
+                    }
                 }
             }
         }
@@ -873,13 +894,13 @@ fn main() -> u32 {
             debug(&[b"sup ", &p.name[..], format!(" exit {code}").as_bytes()].concat());
             if p.name == PANEL {
                 panels += 1;
-                if !first && !matches!(phase, b"vault" | b"expiry") && panels == 1 {
+                if !first && !matches!(phase, b"vault" | b"expiry" | b"native") && panels == 1 {
                     let r = remove(b"Model.KEY");
                     debug(format!("sup model key removed {r}").as_bytes());
                 }
             }
         }
-        if procs.is_empty() && panels == if first || matches!(phase, b"vault" | b"expiry") { 1 } else { 2 } {
+        if procs.is_empty() && panels == if first || matches!(phase, b"vault" | b"expiry" | b"native") { 1 } else { 2 } {
             break;
         }
         yield_now();

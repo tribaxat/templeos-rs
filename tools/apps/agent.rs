@@ -498,6 +498,8 @@ struct Input {
     change: Option<Change>,
     /// A pending connection test from the panel: its generation and provider (AD34.4).
     test: Option<(u8, Slot)>,
+    /// A connection test runs: a newly queued test cancels it.
+    testing: bool,
     installing: bool,
     session_end: u64,
     expired: bool,
@@ -533,8 +535,11 @@ impl Input {
             // `FD <generation> <provider>` tests the connection only; it carries no secret.
             if n == 3 && m[0] == 0xfd {
                 self.test = slot_of(m[2]).map(|s| (m[1], s));
-                // A cancel sent before this test was for an earlier one.
-                self.lines.retain(|l| l != "cancel");
+                // With no test running, a cancel sent before this one was for an earlier test
+                // that has ended. A running test reads it, and this queued test ends it anyway.
+                if !self.testing {
+                    self.lines.retain(|l| l != "cancel");
+                }
                 continue;
             }
             if n > 0 && m[0] == 0xff {
@@ -582,7 +587,7 @@ impl Input {
     }
 
     fn cancel(&mut self) -> bool {
-        self.revoked() || self.take_cancel()
+        self.revoked() || self.take_cancel() || (self.testing && self.test.is_some())
     }
 
     fn take_cancel(&mut self) -> bool {
@@ -1150,9 +1155,11 @@ fn test_connection(input: &mut Input, slot: Slot) -> Result<(), model::Error> {
     let cfg = native_cfg(slot, String::new(), &Err(String::new()));
     let tls_cfg = tls_config(false).map_err(model::Error::Transport)?;
     let deadline = now().saturating_add(TEST_SECS).min(input.session_end);
+    input.testing = true;
     let cell = RefCell::new(core::mem::take(input));
     let r = verified(&cfg, &tls_cfg, deadline, &cell).map(drop);
     *input = cell.into_inner();
+    input.testing = false;
     r
 }
 
