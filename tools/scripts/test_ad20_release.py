@@ -683,7 +683,7 @@ HOSTS = {'anthropic': 'api.anthropic.com', 'openai': 'api.openai.com'}
 # that day; unverified against a bill. Change it with the model.
 PRICES = {'anthropic': (2.0, 10.0), 'openai': (0.40, 1.60)}
 PRICES['dry'] = PRICES['anthropic']
-STOP_USD = 4.0      # stop before an estimated worst case passes it; the fifth dollar is the reserve
+STOP_USD = 4.5      # stop before an estimated worst case passes it (user, 2026-12-18); the cap is 5 USD a provider
 TOKENS = 4096       # Agent.CFG `tokens`: max_tokens of every request, thinking included
 FIRST = 24 << 10    # bytes of a task's first request: instructions, tools and prompt (dry run: under 3 KiB)
 CUT = 240           # the panel truncates a relayed line to 256 bytes: a line this long counts as OUTPUT_MAX
@@ -968,9 +968,11 @@ REFUSAL = re.compile(r'Incorrect API key|invalid_api_key|invalid x-api-key|authe
 
 
 def scrubbed(secret, text):
-    """`text` with the secret's last four characters masked in every provider refusal line."""
-    tail = secret[-4:]
-    return '\n'.join(l.replace(tail, '****') if REFUSAL.search(l) else l for l in text.split('\n'))
+    """`text` with the secret's last four characters masked in every provider refusal line and the line
+    after it, where a wrapped refusal continues."""
+    tail, lines = secret[-4:], text.split('\n')
+    hit = [bool(REFUSAL.search(l)) for l in lines]
+    return '\n'.join(l.replace(tail, '****') if hit[i] or (i and hit[i - 1]) else l for i, l in enumerate(lines))
 
 
 def scrub(secret, paths):
@@ -986,8 +988,18 @@ def scrub(secret, paths):
                     print('scrubbed a key fragment from', path.name, file=f)
 
 
-def wipe(path):
+def wipe(path, secret):
+    """Overwrites and removes the key file, only when it is a plain file that still holds `secret`: a
+    symbolic link, or a file replaced during a long run, is left alone."""
     try:
+        if os.path.islink(path):
+            print('the key file is a symbolic link; not wiped, remove it by hand')
+            return
+        with open(path, 'rb') as f:
+            held = f.read(601).removeprefix(b'\xef\xbb\xbf').rstrip(b'\r\n')
+        if held != secret.encode():
+            print('the key file changed during the run; not wiped, remove it by hand')
+            return
         size = os.path.getsize(path)
         with open(path, 'r+b') as f:
             f.write(b'\0' * size)
@@ -1109,7 +1121,7 @@ def live(argv):
             raise SystemExit(f'synthetic key found in {leaks}')
         print('test_ad20_release live dry: ok')
         return 0
-    keyfile = Path(argv[1]).resolve()
+    keyfile = Path(argv[1])
     # Both refusals leave the key file for the next attempt.
     if base[0]:
         raise SystemExit(f'host services running: {base[0]}')
@@ -1131,7 +1143,7 @@ def live(argv):
         # Only a key that was typed is wiped: a run that failed before (a build, a missing disk) keeps the file.
         typed = 'key' in ad.run_kernel.SECRETS_USED
         if typed:
-            wipe(keyfile)
+            wipe(keyfile, secret)
         leaks = scan(secret, ad.smoke_runs() - runs_before)
         with (OUT / 'evidence.txt').open('a', newline='\n') as f:
             print(mode, 'key scan:', 'clean' if not leaks else f'{len(leaks)} files',

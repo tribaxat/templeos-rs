@@ -177,9 +177,28 @@ class KeyFile(Out):
             t.read_key(t.OUT / 'absent', 'openai')
 
     def test_wipe_removes_the_file(self):
-        path = self.write(KEY.encode())
-        t.wipe(path)
+        path = self.write(b'\xef\xbb\xbf' + KEY.encode() + b'\r\n')
+        t.wipe(path, KEY)
         self.assertFalse(path.exists())
+
+    def test_wipe_keeps_a_replaced_file(self):
+        path = self.write(b'someone else\'s notes\n')
+        t.wipe(path, KEY)
+        self.assertEqual(path.read_bytes(), b'someone else\'s notes\n')
+
+    def test_wipe_keeps_a_symbolic_link_and_its_target(self):
+        target = self.write(KEY.encode())
+        link = t.OUT / 'link.txt'
+        try:
+            link.symlink_to(target)
+        except OSError:
+            self.skipTest('symbolic links need privilege here')
+        t.wipe(link, KEY)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(target.read_bytes(), KEY.encode())
+
+    def test_stop_level_is_the_users(self):
+        self.assertEqual(t.STOP_USD, 4.5)
 
 
 class LiveOrder(Out):
@@ -264,6 +283,12 @@ class Scrub(Out):
         path.write_text(f'proc 1: a {tail}\nproc 1: Incorrect API key provided: sk-...{tail}\n', newline='\n')
         t.scrub(KEY, [path, t.OUT / 'absent.log'])
         self.assertEqual(path.read_text(), f'proc 1: a {tail}\nproc 1: Incorrect API key provided: sk-...****\n')
+
+    def test_wrapped_refusal_line_is_masked(self):
+        tail = KEY[-4:]
+        text = f'x {tail}\nIncorrect API key provided: sk-...\n{tail}. You can find\ny {tail}'
+        self.assertEqual(t.scrubbed(KEY, text), f'x {tail}\nIncorrect API key provided: sk-...\n****. You can find\n'
+                                                f'y {tail}')
 
 
 class Services(unittest.TestCase):
