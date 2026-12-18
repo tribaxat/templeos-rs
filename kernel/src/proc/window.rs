@@ -12,7 +12,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use desktop::look::Look;
 use desktop::ui;
-use desktop::win::{Chrome, Cursor, Desk, EVENT_SIZE, MAX_PIXELS, NOTICE_MAX, TITLE_MAX};
+use desktop::win::{
+    Chrome, Cursor, Desk, EVENT_SIZE, Indicator, MAX_PIXELS, NOTICE_MAX, Status, TITLE_MAX, Update,
+};
 use klib::handle::{self, Entry, Kind};
 use klib::kbd::{Mouse, Src};
 use klib::sys::*;
@@ -52,6 +54,8 @@ struct Service {
     items: String,
     /// The ids of the windows marked for attention, as last logged (GUI56).
     attention: Vec<u32>,
+    /// The status area's states as last logged (GUI18); `None` before the first line.
+    status: Option<desktop::win::Status>,
 }
 
 /// `b` as text for the log; names and notices are printable ASCII.
@@ -101,6 +105,9 @@ pub fn init(i8042: bool, live: bool) {
     let mut desk = Desk::new(mode.width, mode.height, mode.scale);
     desk.set_look(look());
     desk.set_live_session(live);
+    // GUI18: `boot_slot` changes it later.
+    let handover = crate::update::handover().map(|h| (h.slot, h.trial));
+    desk.set_status(|s| s.update = Update::at_boot(handover));
     // SAFETY: no process runs yet; this is the only write.
     unsafe {
         (&raw mut SVC).write(Some(Service {
@@ -122,6 +129,7 @@ pub fn init(i8042: bool, live: bool) {
             panel: Default::default(),
             items: String::new(),
             attention: Vec::new(),
+            status: None,
         }))
     };
 }
@@ -186,6 +194,21 @@ impl Service {
         if let Some((dx, dy, buttons, dz)) = self.mouse.byte(b, gap) {
             self.desk.mouse_report(dx, dy, buttons, dz);
         }
+    }
+
+    /// Logs the status area's states (GUI18) on each change, from `set_status`. Its own frame,
+    /// called only on a change.
+    #[inline(never)]
+    fn note_status(&mut self) {
+        let status = self.desk.status();
+        let l = |i| text(status.label(i));
+        log!(
+            "desk status net={} update={} agent={}",
+            l(Indicator::Net),
+            l(Indicator::Update),
+            l(Indicator::Agent)
+        );
+        self.status = Some(status);
     }
 
     /// Logs a change of the shell's focus, the task list, the pointer's shape, the focus and
@@ -839,7 +862,24 @@ pub fn notify(title: u64, n: u64, body: u64, m: u64) -> Result<i64, i64> {
     Ok(0)
 }
 
+/// Changes the status area's states (GUI18): the scheduler's samples and `boot_slot`. A change
+/// is logged at once: a supervisor may end before the next tick's `note`.
+pub fn set_status(f: impl FnOnce(&mut Status)) {
+    if let Some(s) = svc() {
+        s.desk.set_status(f);
+        if s.status != Some(s.desk.status()) {
+            s.note_status();
+        }
+    }
+}
+
+/// The name of the agent runtime's process, whose state the status area shows (GUI18).
+pub const AGENT: &[u8] = b"Agent";
+
 pub fn fault_notice(name: &[u8], vector: u64) {
+    if name == AGENT {
+        set_status(|s| s.agent = desktop::win::Agent::Failed);
+    }
     if let Some(s) = svc() {
         let reason = match vector {
             0 => "divide error",

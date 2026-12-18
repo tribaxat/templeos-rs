@@ -244,11 +244,12 @@ impl Desk {
             - TASK_X
             - TASK_MIN
             - self.alerts_room()
+            - self.status_room()
             - WORKSPACE_W;
         if room >= LIVE_WARNING.len() as i64 * look::CELL + 8 {
             LIVE_WARNING
         } else {
-            b"Live: changes lost"
+            LIVE_SHORT
         }
     }
 
@@ -256,13 +257,15 @@ impl Desk {
         if self.alerts_button() { 76 } else { 0 }
     }
 
+    /// The room between the workspace buttons and the clock: the live warning, Alerts and the
+    /// status area (GUI18).
     pub(super) fn notice_room(&self) -> i64 {
         let warning = if self.live_session {
             self.live_warning().len() as i64 * look::CELL + 8
         } else {
             0
         };
-        warning + self.alerts_room()
+        warning + self.alerts_room() + self.status_room()
     }
 
     pub(super) fn toast_area(&self) -> (i64, i64, i64, i64) {
@@ -524,19 +527,26 @@ impl Desk {
             return None;
         }
         let layout = self.layout();
+        let first = self.status_first();
+        let status = first..first + self.status_count();
         let i = match self.chrome {
             Some(Chrome::Panel(i)) => i,
             None if self.grab.is_none() => {
                 let py = self.ptr.1 - (self.h - PANEL);
                 (1..=layout.visible)
+                    .chain(status.clone())
                     .find(|&i| py >= 0 && self.element(i).contains(self.ptr.0, py))?
             }
             _ => return None,
         };
-        if !(1..=layout.visible).contains(&i) {
+        // An indicator's tip says its state in words (GUI18).
+        let label = if let Some(k) = self.indicator(i) {
+            self.status.describe(INDICATORS[k]).to_vec()
+        } else if (1..=layout.visible).contains(&i) {
+            self.item_label(*self.items().get(i - 1)?)
+        } else {
             return None;
-        }
-        let label = self.item_label(*self.items().get(i - 1)?);
+        };
         let w = (label.len() as i64 * look::CELL + 12).min(self.w);
         let x = self.element(i).parts().0.clamp(0, (self.w - w).max(0));
         let h = LINE + 6;
@@ -553,6 +563,7 @@ impl Desk {
     pub(super) fn agent_index(&self) -> usize {
         self.layout().buttons
             + 1
+            + self.status_count()
             + usize::from(self.clock.is_some())
             + usize::from(self.alerts_button())
     }
@@ -565,7 +576,10 @@ impl Desk {
         } else if i <= buttons {
             Rect::new(TASK_X + (i as i64 - 1) * step, 4, step - 4, PANEL - 8)
         } else if i == buttons + 1 && self.alerts_button() {
-            Rect::new(self.w - self.clock_room() - AGENT_W - 80, 4, 72, PANEL - 8)
+            let x = self.w - self.clock_room() - self.status_room() - AGENT_W - 80;
+            Rect::new(x, 4, 72, PANEL - 8)
+        } else if let Some(k) = self.indicator(i) {
+            self.indicator_rect(k)
         } else if i < self.agent_index() {
             Rect::new(
                 self.w - 4 - AGENT_W - self.clock_room(),
@@ -695,6 +709,9 @@ impl Desk {
             self.set_chrome(Some(Chrome::More));
         } else if i == layout.buttons + 1 && self.alerts_button() {
             self.set_chrome(Some(Chrome::Alerts));
+        } else if self.indicator(i).is_some() {
+            // Settings has no page per indicator yet (GUI29, #380): its first page opens.
+            self.open_app(SETTINGS.to_vec());
         } else if i < self.agent_index() {
             self.set_chrome(Some(Chrome::Calendar));
         } else if let Some(p) = self.apps.iter().position(|a| a == AGENT_PANEL) {

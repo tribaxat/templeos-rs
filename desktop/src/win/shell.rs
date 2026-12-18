@@ -110,6 +110,7 @@ impl Desk {
             }
             self.draw_tasks(c, at);
             self.draw_status(c, at);
+            self.draw_indicators(c, at);
         });
         let alerts = self.chrome == Some(Chrome::Alerts) && self.switching.is_none();
         let (x, y, w, h) = self.toast_area();

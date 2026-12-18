@@ -272,6 +272,16 @@ pub fn frames() -> Option<[u32; 2]> {
         .map(|d| d.frames)
 }
 
+/// The device's state for the panel (GUI18): `None` without one or once its run ended,
+/// `Some(true)` while it serves the applications' connections, `Some(false)` before that.
+pub fn state() -> Option<bool> {
+    // SAFETY: as in `step`.
+    unsafe { (&raw const ATTACHED).as_ref() }
+        .and_then(Option::as_ref)
+        .filter(|d| d.phase != Phase::Done)
+        .map(|d| d.phase == Phase::Serve)
+}
+
 /// Ends the `https` case's service: the next `step` stops the device and logs the result.
 pub fn end_service() {
     // SAFETY: as in `step`.

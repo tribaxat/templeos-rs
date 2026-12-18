@@ -68,6 +68,7 @@ IDLE = 'modern idle: the processor halts until input'
 TASK_X, TASK_W = 76, 104   # the first task button's left edge and the step between buttons (desktop::win)
 AGENT_W = 64
 CLOCK_W = 160
+STATUS_W = 3 * 34   # the status area's three indicators before the clock (GUI18)
 WORKSPACE_W = 4 * 24
 DESK_TOP, PANEL_BG = b'\x33\x47\x66', b'\x16\x1a\x22'   # desktop::win's palette
 LAUNCHER_BG = b'\x23\x28\x34'   # desktop::ui::BG
@@ -117,7 +118,7 @@ def inputs(w, h):
     Notes and Pad; Pad becomes window 1 and Notes window 2."""
     y = h - PANEL // 2
     task2 = TASK_X + TASK_W + 30
-    desk1 = w - CLOCK_W - AGENT_W - 4 - WORKSPACE_W + 10
+    desk1 = w - CLOCK_W - STATUS_W - AGENT_W - 4 - WORKSPACE_W + 10
     agent = w - 4 - AGENT_W // 2
     return ''.join([
         key('alt-spc'), key('down'), key('down'), key('ret'), WAIT,        # launch Pad: window 1
@@ -155,7 +156,8 @@ def inputs(w, h):
         key('alt-p'), key('left'), key('left'), key('ret'),
         '\x05shell focus calendar\n\x05win screen hash\n',
         mon(f'screendump {toast_shot(w, calendar=True)}'), key('esc'), '\x05shell focus none\n',
-        key('alt-p'), key('left'), key('left'), key('left'), key('ret'),   # Agent, clock, Alerts
+        # Agent, clock, the three status indicators (GUI18), Alerts.
+        key('alt-p'), *(key('left') for _ in range(6)), key('ret'),
     ])
 
 
@@ -541,7 +543,7 @@ def task_shot(w):
 
 def task_inputs(w, h, agent):
     """Fill the desk, toggle Pad, raise the first overflow row and middle-click Pad."""
-    room = w - TASK_X - CLOCK_W - AGENT_W - 4 - WORKSPACE_W
+    room = w - TASK_X - CLOCK_W - STATUS_W - AGENT_W - 4 - WORKSPACE_W
     buttons = room // 80
     step = room // buttons
     first = TASK_X + 12
@@ -568,7 +570,7 @@ def task_pixels(path, size, scale):
     if (w, h) != size:
         return ['wrong task dump size']
     width = w // scale
-    room = width - TASK_X - CLOCK_W - AGENT_W - 4 - WORKSPACE_W
+    room = width - TASK_X - CLOCK_W - STATUS_W - AGENT_W - 4 - WORKSPACE_W
     count = room // 80
     step = room // count
 
@@ -582,7 +584,7 @@ def task_pixels(path, size, scale):
         if len(colours(x + 5, y + 6, step - 14, 16)) < 8 or colours(x + step - 4, y + 6, 4, 16) != {PANEL_BG}:
             return [f'blank task or label outside button {i}']
     for i in range(min(8, 17 - count)):
-        if len(colours(width - CLOCK_W - AGENT_W - 196, y - 23 - 16 * i, 170, 16)) < 8:
+        if len(colours(width - CLOCK_W - STATUS_W - AGENT_W - 196, y - 23 - 16 * i, 170, 16)) < 8:
             return [f'blank overflow row {i}']
     return []
 
@@ -598,7 +600,7 @@ def workspace_pixels(path, size, scale):
     w, h, px = ppm(path)
     if (w, h) != size:
         return ['wrong workspace dump size']
-    left = w // scale - CLOCK_W - AGENT_W - 4 - WORKSPACE_W
+    left = w // scale - CLOCK_W - STATUS_W - AGENT_W - 4 - WORKSPACE_W
 
     def pixel(x, y):
         i = ((h - (PANEL - y) * scale) * w + x * scale) * 3
@@ -744,7 +746,8 @@ def judge(log, shot, size, boot):
         fails.append(f'no {IDLE!r} while the supervisor waited in shell_take')
     if boot == 1 and 'shell apps: Notes Pad' not in log.split('ready\tad12')[0]:
         fails.append('the second boot did not list the installed applications before the installs')
-    pids = {'hidden': 12 if boot == 0 else 8}
+    # The first task under More: 8 visible tasks at scale 1 and 4 at scale 2 beside the status area.
+    pids = {'hidden': 10 if boot == 0 else 6}
     if log.count(': fifth window -5') != 5:
         fails.append('the five fifth windows were not refused')
     for name, tag in (('Pad', 'p'), ('Notes', 'n')):

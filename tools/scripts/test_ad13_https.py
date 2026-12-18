@@ -79,6 +79,9 @@ def judge(log, served):
                  'modern: every process has ended', 'net: stopped status=0', 'net: pass case=https'):
         if not any(l.startswith(text) for l in lines):
             bad.append(f'missing: {text}')
+    # The panel's network indicator (GUI18) shows the device serving.
+    if not any(l.startswith('desk status net=N+ ') for l in lines):
+        bad.append('missing: the panel status net=N+')
     if any(l == 'halted' or l.startswith('fault 0x') for l in lines):
         bad.append('the kernel halted or dumped a fault')
     if [s for s in served if s[1] in ('served', 'cut')] != SERVED:

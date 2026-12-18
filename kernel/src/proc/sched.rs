@@ -205,6 +205,13 @@ pub(super) fn schedule() -> ! {
         crate::net::step(); // one bounded NIC step between slices; a no-op once it ended
         crate::usb::step(); // USB reports to the desk (GUI41)
         let k = state();
+        // The status area's samples (GUI18); the desk repaints only on a change.
+        let agent =
+            (k.procs.iter().flatten()).any(|p| p.state != State::Ended && p.name == window::AGENT);
+        window::set_status(|s| {
+            s.net = desktop::win::Net::sample(crate::net::state());
+            s.agent_runs(agent);
+        });
         while let Some(pid) = window::take_end() {
             force_end(k, pid);
         }

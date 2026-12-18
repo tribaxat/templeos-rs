@@ -7,6 +7,8 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-18 19:37:02 | [2026-12-18-193702-gui18-status-failed-960.png](2026-12-18-193702-gui18-status-failed-960.png) | 7e39ff278bd1 | `target/gui18/failed-960.ppm` | #369 status area at scale 2: agent indicator A! after the stand-in agent's fault |
+| 2026-12-18 19:36:13 | [2026-12-18-193613-gui18-status-tip-1280.png](2026-12-18-193613-gui18-status-tip-1280.png) | e470c37d3534 | `target/gui18/tip-1280.ppm` | #369 status area at scale 1: network, update and agent indicators before the clock, network tip |
 | 2026-12-18 10:05:13 | [2026-12-18-100513-ad15-agent-native-openai-masked.png](2026-12-18-100513-ad15-agent-native-openai-masked.png) | 99a0a3795156 | `target/ad15ui/native-openai-masked.ppm` | #625 OpenAI session sign-in: masked key field shows only asterisks |
 | 2026-12-18 10:05:04 | [2026-12-18-100504-ad15-agent-native-offline.png](2026-12-18-100504-ad15-agent-native-offline.png) | efaa59150723 | `target/ad15ui/native-offline.ppm` | #625 connection test on the restricted network: Offline or unreachable, c retries |
 | 2026-12-18 10:04:33 | [2026-12-18-100433-ad15-agent-native-accounts.png](2026-12-18-100433-ad15-agent-native-accounts.png) | b9adf65f5e87 | `target/ad15ui/native-accounts.ppm` | #625 account page for Anthropic fixture: model, API billing, remote inference, what is sent, builds unavailable |
