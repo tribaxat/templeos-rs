@@ -1,10 +1,12 @@
 """Exercise final grants, fail-closed scheduling and the real kernel case list without a VM."""
+import io
 import json
 import os
 import sqlite3
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from datetime import datetime, timezone
 from unittest import mock
@@ -387,6 +389,97 @@ class Matrix(unittest.TestCase):
             self.assertEqual(row['run'], 'target/runs/example')
             self.assertGreaterEqual(row['elapsed_s'], 0)
             self.assertGreaterEqual(row['wait_s'], 0)
+
+
+class Pool(unittest.TestCase):
+    """verification.boots with fake boots: a slow one, a failing one and a successful control."""
+    def setUp(self):
+        self.lock = threading.Lock()
+        self.live = self.most = 0
+        self.started = []
+
+    def boot(self, name, seconds, fail=False):
+        def action():
+            with self.lock:
+                self.started.append(name)
+                self.live += 1
+                self.most = max(self.most, self.live)
+            print(f'{name} line 1')
+            time.sleep(seconds)
+            print(f'run recorded in target/runs/{name}', file=sys.stderr)
+            print(f'{name} line 2')
+            with self.lock:
+                self.live -= 1
+            if fail:
+                raise SystemExit(f'{name} check failed')
+            return name.upper()
+        return name, action
+
+    def run_pool(self, cases, jobs, **opts):
+        out = io.StringIO()
+        with mock.patch.object(sys, 'stdout', out), mock.patch.object(sys, 'stderr', out):
+            try:
+                return v.boots(cases, jobs, **opts), out.getvalue()
+            except BaseException as error:
+                error.output = out.getvalue()
+                raise
+            finally:
+                self.assertIs(sys.stdout, out)
+                self.assertIs(sys.stderr, out)
+
+    def test_two_jobs_order_results_and_output(self):
+        cases = [self.boot('slow', 0.3), self.boot('a', 0.05), self.boot('b', 0.05), self.boot('c', 0)]
+        results, out = self.run_pool(cases, 2)
+        self.assertEqual(results, ['SLOW', 'A', 'B', 'C'])
+        self.assertEqual(self.most, 2)
+        lines = [line for line in out.splitlines() if ' done in ' not in line]
+        self.assertEqual(lines, [f'{n} line {k}' if k else f'run recorded in target/runs/{n}'
+                                 for n in ('slow', 'a', 'b', 'c') for k in (1, 0, 2)])
+        self.assertEqual([line.split(':')[0] for line in out.splitlines() if ' done in ' in line],
+                         ['slow', 'a', 'b', 'c'])
+
+    def test_one_job_keeps_sequence(self):
+        results, out = self.run_pool([self.boot('a', 0.05), self.boot('b', 0)], 1)
+        self.assertEqual((results, self.most, self.started), (['A', 'B'], 1, ['a', 'b']))
+
+    def test_failure_drains_reports_its_runs_and_starts_nothing_more(self):
+        cases = [self.boot('slow', 0.3), self.boot('bad', 0.05, fail=True), self.boot('late', 0)]
+        with self.assertRaisesRegex(SystemExit, 'bad check failed') as caught:
+            self.run_pool(cases, 2)
+        self.assertEqual(self.started, ['slow', 'bad'])
+        self.assertEqual(self.live, 0)
+        out = caught.exception.output
+        self.assertIn('slow line 2', out)   # the running case finished
+        self.assertIn('FAILED case bad: bad check failed; run directories: target/runs/bad', out)
+        self.assertLess(out.index('slow line 2'), out.index('bad line 1'))
+
+    def test_one_job_failure_stops_the_sequence(self):
+        with self.assertRaises(SystemExit):
+            self.run_pool([self.boot('bad', 0, fail=True), self.boot('next', 0)], 1)
+        self.assertEqual(self.started, ['bad'])
+
+    def test_interrupt_stops_running_boots(self):
+        halt = threading.Event()
+
+        def waiting():
+            self.started.append('waiting')
+            if not halt.wait(5):
+                raise AssertionError('not stopped')
+            raise KeyboardInterrupt('stopped by the boot pool')
+
+        real = v.wait
+        calls = iter([KeyboardInterrupt()])
+
+        def interrupted(*args, **kw):
+            error = next(calls, None)
+            if error:
+                raise error
+            return real(*args, **kw)
+
+        with mock.patch.object(v, 'wait', interrupted), self.assertRaises(KeyboardInterrupt):
+            self.run_pool([('waiting', waiting), self.boot('never', 0)], 1, stop=halt.set)
+        self.assertTrue(halt.is_set())
+        self.assertEqual(self.started, ['waiting'])
 
 
 if __name__ == '__main__':

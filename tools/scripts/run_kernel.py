@@ -467,15 +467,17 @@ def final_frame(text, marker):
     return bool(found and re.search(r'^win screen hash [0-9a-f]{16}\n', tail, re.M))
 
 
-def build_kernel(cmd, manifest, boot_efi, batch):
-    """Keep one immutable EFI/map pair in the calling test process, never across invocations."""
+def build_kernel(cmd, manifest, boot_efi, batch, environ=None):
+    """Keep one immutable EFI/map pair in the calling test process, never across invocations. environ is the
+    build's environment, os.environ by default."""
+    environ = os.environ if environ is None else environ
     build = manifest['build']
     source_info = manifest['source']
     if batch is not None:
         if not re.fullmatch('[0-9a-f]{40,64}', source_info.get('head', '')) or any(
                 s.startswith('??') for s in source_info['status']):
             batch = None  # source.diff does not cover untracked inputs
-        key = (cmd, source_info, manifest['toolchain'], {k: v for k, v in os.environ.items() if k != 'TOS_QEMU_ARGS'})
+        key = (cmd, source_info, manifest['toolchain'], {k: v for k, v in environ.items() if k != 'TOS_QEMU_ARGS'})
     dest = Path(boot_efi)
     symbols = Path(ROOT, manifest['dir'], 'kernel.map')
     if batch is not None and batch.get('key') == key:
@@ -484,7 +486,7 @@ def build_kernel(cmd, manifest, boot_efi, batch):
             symbols.write_bytes(batch['map'])
         build['reused_from'] = batch['id']
     else:
-        built = subprocess.run(cmd, cwd=ROOT, stdout=sys.stderr)
+        built = subprocess.run(cmd, cwd=ROOT, stdout=sys.stderr, env=dict(environ))
         if built.returncode:
             raise SystemExit(f'cargo build failed with {built.returncode}')
         shutil.copyfile(Path(ROOT, 'target/x86_64-unknown-uefi', build['profile'], 'kernel.efi'), dest)
@@ -497,11 +499,18 @@ def build_kernel(cmd, manifest, boot_efi, batch):
 
 
 _prepare = threading.Lock()  # Cargo, shared batch and PID-named image cache, never the VM
+# Set by a boot pool on interrupt: every running boot stops its QEMU, records the stop and raises.
+STOP = threading.Event()
+
+
+def stopped():
+    if STOP.is_set():
+        raise KeyboardInterrupt('stopped by the boot pool')
 
 
 def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shots=None, image=None, replay=None,
         esp=True, boot_profile=None, boot_display=None, boot_fonts=None, install_profile=None, selector=False,
-        finish_after=None, batch=None, ps2_flow=False, qemu_args=None, record=None):
+        finish_after=None, batch=None, ps2_flow=False, qemu_args=None, record=None, build_env=None):
     """Boots the kernel and returns its serial log. `keys` is typed once the log holds the line ready[0]
     ready[1] times and, for the stage "prompt", the line "Adam serves" (StartOS.HC has finished); in
     `keys`, byte 0x14 is <CTRL-ALT-T>, after which typing waits for one more ready[0], the new
@@ -532,7 +541,9 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
     esp False, so a test can compare it with an installed disk.
     With finish_after, take the last shot after all input and the screen hash following that exact log
     line. A missing frame fails at the deadline. A batch holds one built kernel for a fixed test matrix.
-    qemu_args overrides TOS_QEMU_ARGS for one boot. record receives the run directory.
+    qemu_args overrides TOS_QEMU_ARGS for one boot. record receives the run directory. build_env overrides
+    variables of the build environment, such as KERNEL_JOURNAL_FAULT, for one boot; a value None removes one.
+    Concurrent boots in one process pass both instead of changing os.environ (verification.boots).
     A failure at any stage is recorded in run.json before it is raised."""
     # Paths are relative to the repository root: QEMU's fat: drive mishandles a drive-letter colon.
     started = time.time()
@@ -560,7 +571,8 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
             extra, debug_exit = old['qemu']['extra'], old['qemu']['debug_exit']
         else:
             stage = 'build'
-            env = {k: os.environ.get(k) for k in ('KERNEL_FAULT', 'KERNEL_TRACE', 'KERNEL_NVME', 'KERNEL_NVME_FAULT', 'KERNEL_INSTALL_FAULT', 'KERNEL_JOURNAL_FAULT', 'KERNEL_UPDATE_FAULT', 'KERNEL_AHCI', 'KERNEL_AHCI_FAULT', 'KERNEL_USB', 'KERNEL_USB_FAULT', 'KERNEL_HDA', 'KERNEL_HDA_CASE', 'KERNEL_NET', 'KERNEL_NET_CASE', 'KERNEL_AD5', 'TOS_DEBUGKEY_TRACE', 'TOS_RELEASE')}
+            environ = {k: v for k, v in {**os.environ, **(build_env or {})}.items() if v is not None}
+            env = {k: environ.get(k) for k in ('KERNEL_FAULT', 'KERNEL_TRACE', 'KERNEL_NVME', 'KERNEL_NVME_FAULT', 'KERNEL_INSTALL_FAULT', 'KERNEL_JOURNAL_FAULT', 'KERNEL_UPDATE_FAULT', 'KERNEL_AHCI', 'KERNEL_AHCI_FAULT', 'KERNEL_USB', 'KERNEL_USB_FAULT', 'KERNEL_HDA', 'KERNEL_HDA_CASE', 'KERNEL_NET', 'KERNEL_NET_CASE', 'KERNEL_AD5', 'TOS_DEBUGKEY_TRACE', 'TOS_RELEASE')}
             features = 'dev-guest-events'
             if env['TOS_DEBUGKEY_TRACE'] == '1':
                 features += ',dev-debugkey-trace'
@@ -573,17 +585,21 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
             manifest['build'] = {'command': cmd[1:], 'profile': profile, 'env': env}
             write_manifest(run_dir, manifest)
             with _prepare:
-                build_kernel(cmd, manifest, boot_efi, batch)
+                build_kernel(cmd, manifest, boot_efi, batch, environ)
             stage = 'inputs'
             if selector or env['KERNEL_NVME'] == 'qemu':
                 stage = 'build'
                 cmd = [cargo(), 'build', '-p', 'select', '--target', 'x86_64-unknown-uefi']
                 if profile == 'release':
                     cmd.append('--release')
-                if subprocess.run(cmd, cwd=ROOT, stdout=sys.stderr).returncode:
-                    raise SystemExit('cargo build of the selector failed')
+                # The build and its copy hold the kernel's lock, so a concurrent boot cannot replace it between them.
+                with _prepare:
+                    if subprocess.run(cmd, cwd=ROOT, stdout=sys.stderr, env=environ).returncode:
+                        raise SystemExit('cargo build of the selector failed')
+                    built_select = os.path.join(abs_dir, 'select.efi')
+                    shutil.copyfile(os.path.join(ROOT, f'target/x86_64-unknown-uefi/{profile}/select.efi'),
+                                    built_select)
                 stage = 'inputs'
-                built_select = os.path.join(ROOT, f'target/x86_64-unknown-uefi/{profile}/select.efi')
             if env['KERNEL_NVME'] == 'qemu':
                 # What NVMeInstall writes as the installed disk's BOOTX64.EFI (docs/AD19-Update.md).
                 path = os.path.join(abs_dir, 'esp/EFI/TOS/SELECT.EFI')
@@ -675,6 +691,7 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
         complete = False
         while p.poll() is None and time.monotonic() < end:
             time.sleep(0.2)
+            stopped()
             if finish_after and typed is None and os.path.exists(log) and final_frame(read_log(log), finish_after):
                 complete = True
                 break
@@ -694,6 +711,7 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
                                     stage = 'keys'
                                     raise SystemExit(f'keys: QEMU ended or the deadline passed before {want!r} was seen')
                                 time.sleep(0.2)
+                                stopped()
                             ends.append(at + 1 + len(want))
                         found = max(ends)
                         continue

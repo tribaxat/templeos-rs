@@ -1,4 +1,5 @@
-"""Final validation admission under the coordinator lock, lane release and reaping, bounded boot scheduling.
+"""Final validation admission under the coordinator lock, lane release and reaping, bounded boot scheduling
+and the boot pool of scenario tests (boots).
 
 py -I tools/scripts/verification.py release THREAD [--reason TEXT] [--ledger PATH]
 py -I tools/scripts/verification.py reap [--ledger PATH] [--database PATH]
@@ -6,6 +7,7 @@ py -I tools/scripts/verification.py reap [--ledger PATH] [--database PATH]
 import argparse
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -351,12 +353,110 @@ def main(argv=None, threads=None, processes=host_processes):
     print(json.dumps(result))
 
 
-def capacity():
+def kernel_jobs():
     value = os.environ.get('TOS_KERNEL_JOBS', '1')
     if value not in ('1', '2'):
         raise SystemExit('TOS_KERNEL_JOBS must be 1 or 2')
+    return int(value)
+
+
+def capacity():
     # Selector builds have additional shared outputs outside the plain kernel batch.
-    return 1 if os.environ.get('KERNEL_NVME') == 'qemu' else int(value)
+    return 1 if os.environ.get('KERNEL_NVME') == 'qemu' else kernel_jobs()
+
+
+class _Out:
+    """sys.stdout or sys.stderr during boots(): a worker's writes go to its case's buffer, and through at
+    once when live. Everything else, such as fileno() for a child process, is the real stream's."""
+    def __init__(self, real, local, live):
+        self.real, self.local, self.live = real, local, live
+
+    def write(self, text):
+        buf = getattr(self.local, 'buf', None)
+        if buf is not None:
+            buf.append(text)
+        if buf is None or self.live:
+            self.real.write(text)
+            self.real.flush()
+        return len(text)
+
+    def flush(self):
+        self.real.flush()
+
+    def __getattr__(self, name):
+        return getattr(self.real, name)
+
+
+def boots(cases, jobs=None, stop=None):
+    """Run independent cases of a scenario test with at most jobs (TOS_KERNEL_JOBS) at once.
+
+    A case is (name, action). action() runs its boots in order on its own disk copy, run directories and output
+    paths, never changing os.environ (run_kernel.run takes qemu_args and build_env), and returns its result.
+    Results come back in case order. Each case's output is printed whole in case order, live with one job, then
+    a line with its time. After a failure no further case starts; running ones finish. The first failure in case
+    order is then raised after a line naming its case and run directories. On an interrupt stop() is called (for
+    example run_kernel.STOP.set) so running boots end, they are drained, and the interrupt is raised.
+    """
+    jobs = kernel_jobs() if jobs is None else jobs
+    live = jobs == 1
+    local = threading.local()
+    real = sys.stdout, sys.stderr
+    n = len(cases)
+    results, errors, texts = [None] * n, [None] * n, [None] * n
+
+    def one(i):
+        name, action = cases[i]
+        local.buf = []
+        start = time.monotonic()
+        try:
+            results[i] = action()
+        except BaseException as error:   # also SystemExit and an interrupted boot
+            errors[i] = error
+        finally:
+            print(f"{name}: {'failed' if errors[i] is not None else 'done'} in {time.monotonic() - start:.0f} s")
+            texts[i], local.buf = ''.join(local.buf), None
+
+    def emit(done):
+        while not live and done < n and texts[done] is not None:
+            real[0].write(texts[done])
+            real[0].flush()
+            done += 1
+        return done
+
+    shown, pending, todo = 0, {}, iter(range(n))
+    sys.stdout, sys.stderr = (_Out(r, local, live) for r in real)
+    try:
+        with ThreadPoolExecutor(max_workers=jobs) as pool:
+            try:
+                while True:
+                    while len(pending) < jobs and all(e is None for e in errors):
+                        i = next(todo, None)
+                        if i is None:
+                            break
+                        pending[pool.submit(one, i)] = i
+                    if not pending:
+                        break
+                    # A timeout keeps the wait interruptible on Windows.
+                    done, _ = wait(pending, timeout=1, return_when=FIRST_COMPLETED)
+                    for future in done:
+                        del pending[future]
+                    shown = emit(shown)
+            except BaseException:
+                if stop:
+                    stop()
+                while pending:
+                    pending = wait(pending, timeout=1).not_done
+                raise
+    finally:
+        sys.stdout, sys.stderr = real
+        emit(shown)
+    for i, error in enumerate(errors):
+        if error is not None:
+            runs = re.findall(r'recorded in (\S+)', texts[i] or '')
+            print(f"FAILED case {cases[i][0]}: {error}; run directories: {', '.join(runs) or 'none'}",
+                  file=sys.stderr, flush=True)
+            raise error
+    return results
 
 
 class Schedule:
