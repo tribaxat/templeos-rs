@@ -10,7 +10,7 @@ Usage: py -I tools/scripts/test_ad12_terminal.py
    tools/apps/term.rs, tools/apps/text.rs, tools/fixtures/ad9/tool.rs, tools/fixtures/ad12/notes.rs and tools/apps/edit.rs
    as static PIE ELF images (D15).
 2. For each of two scales, at the firmware's 1280x800 (scale 1) and with Display.TXT asking for
-   1920x1080 (scale 2): makes target/ad12term/disk.img afresh and installs onto it with a
+   1920x1080 (scale 2): makes target/ad12term/disk-<width>.img afresh and installs onto it with a
    compatibility boot (as test_ad7_services.py does), then boots the modern profile under
    TOS_QEMU_ARGS_BASE (default "-accel whpx -cpu host"), with no network device. The supervisor
    installs the images and reports "ready ad12term"; the runner then types keys and moves and clicks
@@ -53,6 +53,7 @@ import shutil
 import subprocess
 import sys
 import threading
+from unittest import mock
 import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -729,11 +730,27 @@ def reboot(img, display, tag, size, scale, qemu):
     return []
 
 
+def latest_run():
+    """ad7.latest_run, skipping a run directory that the other size's boot pruned meanwhile. The result is
+    unused here; the other size's run can be the latest."""
+    runs = os.path.join(ROOT, run_kernel.RUNS)
+    found = []
+    for name in os.listdir(runs):
+        try:
+            if os.path.exists(os.path.join(runs, name, 'run.json')):
+                found.append((os.path.getmtime(os.path.join(runs, name)), name))
+        except OSError:
+            continue
+    return os.path.join(runs, max(found)[1])
+
+
 def display_boots(base, img, name, display, size, scale):
     """One display size's boots in order on its own installed drive C; each reads what the earlier wrote.
     Returns True when a check failed."""
     disk = f'target/ad12term/disk-{size[0]}.img'
-    with INSTALL:
+    # ad7.install sets os.environ for its own two boots; the other size's boots pass qemu_args and the
+    # KERNEL_* variables it removes were removed in main, so they are unaffected.
+    with INSTALL, mock.patch.object(ad7, 'latest_run', latest_run):
         ad7.OUT, ad7.DISK = OUT, disk
         ad7.install(base)   # a fresh drive C, so the supervisor's installs start from nothing
     qemu = (f'{base} -nic none -drive file={disk},format=raw,if=none,id=nv0 '

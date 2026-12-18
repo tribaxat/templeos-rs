@@ -77,7 +77,7 @@ Measured on 2026-12-18 on one lane (details in #733): the full set times out at 
 
 ### GT3: a shared boot pool for scenario tests
 
-- Files: `tools/scripts/verification.py` (the pool already used by `test_kernel.py`), `tools/scripts/test_ad12_editor.py`.
+- Files: `tools/scripts/verification.py` (the pool already used by `test_kernel.py`), `tools/scripts/test_ad12_editor.py`, `tools/scripts/run_kernel.py` (one boot's build environment, the selector built under the kernel's lock, a stop event) and the self-tests `tools/scripts/test_verification.py` and `tools/scripts/test_run_kernel.py`. GT4 adds `test_ad12_terminal.py` and `test_gui31_files.py`.
 - Change: expose the pool as a small helper that takes a list of independent boot functions and runs them with `TOS_KERNEL_JOBS` workers, each with its own run directory, disk copy and display output. Convert the editor's independent boots to it.
 - Invariant: each boot gets the same image, keys and checks as when run alone; results are reported in the original order; the test fails if any boot fails.
 - Edge cases: boots that share a disk file or a screenshot path are not run concurrently (each boot copies its disk first, as `run_kernel.run` does today); an interrupted test stops its running boots; `TOS_KERNEL_JOBS=1` gives today's order and output.

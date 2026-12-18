@@ -450,7 +450,7 @@ class Pool(unittest.TestCase):
         self.assertEqual(self.live, 0)
         out = caught.exception.output
         self.assertIn('slow line 2', out)   # the running case finished
-        self.assertIn('FAILED case bad: bad check failed; run directories: target/runs/bad', out)
+        self.assertIn('FAILED case bad: bad check failed; run directory: target/runs/bad', out)
         self.assertLess(out.index('slow line 2'), out.index('bad line 1'))
 
     def test_a_follower_waits_for_its_disk_and_the_next_ready_case_runs_first(self):
@@ -467,6 +467,31 @@ class Pool(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, 'bad check failed'):
             self.run_pool(cases, 2)
         self.assertNotIn('fork', self.started)
+
+    def test_every_finished_case_and_failure_is_reported_past_a_case_that_never_started(self):
+        cases = [self.boot('bad', 0.05, fail=True), (*self.boot('fork', 0), 'bad'),
+                 self.boot('slow', 0.2, fail=True)]
+        with self.assertRaisesRegex(SystemExit, 'bad check failed') as caught:
+            self.run_pool(cases, 2)
+        out = caught.exception.output
+        for line in ('bad line 2', 'slow line 2', 'FAILED case bad: bad check failed; run directory: target/runs/bad',
+                     'FAILED case slow: slow check failed; run directory: target/runs/slow'):
+            self.assertIn(line, out)
+        self.assertNotIn('fork', self.started)
+
+    def test_the_failing_boots_directory_is_named(self):
+        def boots():
+            print('run recorded in target/runs/first', file=sys.stderr)
+            print('run failed at keys; recorded in target/runs/second', file=sys.stderr)
+            raise SystemExit('keys')
+        with self.assertRaises(SystemExit) as caught:
+            self.run_pool([('two', boots)], 1)
+        self.assertIn('FAILED case two: keys; run directory: target/runs/second\n', caught.exception.output)
+
+    def test_case_names_are_unique(self):
+        with self.assertRaisesRegex(ValueError, 'unique'):
+            self.run_pool([self.boot('a', 0), self.boot('a', 0)], 2)
+        self.assertEqual(self.started, [])
 
     def test_a_follower_must_follow_an_earlier_case(self):
         for cases in ([(*self.boot('fork', 0), 'later'), self.boot('later', 0)], [(*self.boot('self', 0), 'self')]):

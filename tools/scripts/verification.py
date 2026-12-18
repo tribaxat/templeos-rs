@@ -394,10 +394,11 @@ def boots(cases, jobs=None, stop=None):
     directories and output paths, never changing os.environ (run_kernel.run takes qemu_args and build_env), and
     returns its result. A case with after starts only once the earlier case of that name passed, for a disk
     another case wrote; a fork copies its disk at the end of the case it follows. The earliest ready case starts
-    first, so one job runs them in list order. Results come back in case order. Each case's output is printed
-    whole in case order, live with one job, then a line with its time. After a failure no further case starts;
-    running ones finish. The first failure in case order is then raised after a line naming its case and run
-    directories. On an interrupt stop() is called (for example run_kernel.STOP.set) so running boots end, they
+    first, so one job runs them in list order. Results come back in case order. Each case's output, its stdout
+    and stderr merged, is printed whole in case order, live with one job, then a line with its time. After a
+    failure no further case starts; running ones finish, and every finished case's output is printed. Each
+    failed case then gets a line naming it and its failing boot's run directory, and the first failure in case
+    order is raised. On an interrupt stop() is called (for example run_kernel.STOP.set) so running boots end, they
     are drained, and the interrupt is raised.
     """
     jobs = kernel_jobs() if jobs is None else jobs
@@ -406,7 +407,9 @@ def boots(cases, jobs=None, stop=None):
     real = sys.stdout, sys.stderr
     n = len(cases)
     names = [case[0] for case in cases]
-    after = [case[2] if len(case) > 2 else None for case in cases]
+    if len(set(names)) != n:
+        raise ValueError('case names must be unique: after refers to a case by name')
+    after =[case[2] if len(case) > 2 else None for case in cases]
     for i, name in enumerate(after):
         if name is not None and name not in names[:i]:
             raise ValueError(f'case {names[i]} follows {name}, which is not an earlier case')
@@ -461,13 +464,20 @@ def boots(cases, jobs=None, stop=None):
                 raise
     finally:
         sys.stdout, sys.stderr = real
-        emit(shown)
-    for i, error in enumerate(errors):
-        if error is not None:
-            runs = re.findall(r'recorded in (\S+)', texts[i] or '')
-            print(f"FAILED case {cases[i][0]}: {error}; run directories: {', '.join(runs) or 'none'}",
-                  file=sys.stderr, flush=True)
-            raise error
+        # Every finished case, also one after a case that never started.
+        for text in texts[shown:] if not live else ():
+            if text is not None:
+                real[0].write(text)
+        real[0].flush()
+    failed = [i for i, error in enumerate(errors) if error is not None]
+    for i in failed:
+        # The failing boot's own directory when run_kernel reported one, else the case's last run.
+        runs = (re.findall(r'run failed at .*; recorded in (\S+)', texts[i] or '')
+                or re.findall(r'recorded in (\S+)', texts[i] or '')[-1:])
+        print(f"FAILED case {names[i]}: {errors[i]}; run directory: {', '.join(runs) or 'none'}",
+              file=sys.stderr, flush=True)
+    if failed:
+        raise errors[failed[0]]
     return results
 
 
