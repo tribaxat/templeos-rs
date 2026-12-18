@@ -150,7 +150,7 @@ Compatibility behaviour (the original desktop, HolyC, kernel structures) is acce
 
 ```sh
 py -I tools/scripts/test_kernel.py                 # allow 10 minutes for 15 boots
-py -I tools/scripts/test_kernel_diff.py [Name ...] # about 40 seconds; one boot
+py -I tools/scripts/test_kernel_diff.py [Name ...] # about 60 seconds; one WHPX boot
 py -I tools/scripts/test_kernel_ref.py             # about 40 seconds; needs vm/ref-base.img
 py -I tools/scripts/tos_ref.py run Prog.HC [timeout-seconds] [shots-dir]
 py -I tools/scripts/diff_ref.py [Name ...|--all]   # new .txt reference outputs
