@@ -12,12 +12,16 @@ import re
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_ad20_release as t  # noqa: E402
 
 P = t.P
-KEY = 'sk-ant-' + 'Zq7_' * 12
+# Synthetic keys, built from parts so no file holds a key-shaped literal.
+KEY = 'sk-' + 'ant-' + 'Zq7_' * 12
+OPENAI = 'sk-' + 'proj-' + 'Rt5-' * 12
+LEGACY = 'sk-' + 'Ab3' * 16
 
 
 def log(*lines):
@@ -151,22 +155,115 @@ class KeyFile(Out):
         return path
 
     def test_accepted_forms(self):
-        self.assertEqual(t.read_key(self.write(KEY.encode() + b'\r\n'), 'sk-ant-'), KEY)
-        self.assertEqual(t.read_key(self.write(b'\xef\xbb\xbf' + KEY.encode()), 'sk-ant-'), KEY)
+        self.assertEqual(t.read_key(self.write(KEY.encode() + b'\r\n'), 'anthropic'), KEY)
+        self.assertEqual(t.read_key(self.write(b'\xef\xbb\xbf' + KEY.encode()), 'anthropic'), KEY)
+        self.assertEqual(t.read_key(self.write(OPENAI.encode() + b'\n'), 'openai'), OPENAI)
+        self.assertEqual(t.read_key(self.write(LEGACY.encode()), 'openai'), LEGACY)
 
     def test_refused_forms_leave_the_file(self):
-        for data, prefix in [(KEY.encode('utf-16'), 'sk-ant-'), (KEY.encode(), 'sk-proj-'),
-                             (b'sk-ant-short', 'sk-ant-'), (KEY.encode() + b'!', 'sk-ant-'), (b'', 'sk-')]:
+        for data, provider in [(KEY.encode('utf-16'), 'anthropic'), (KEY.encode(), 'openai'),
+                               (OPENAI.encode(), 'anthropic'), (LEGACY.encode(), 'anthropic'),
+                               (b'sk-ant-short', 'anthropic'), (KEY.encode() + b'!', 'anthropic'), (b'', 'openai'),
+                               (KEY.encode() + b'\nsecond line\n', 'anthropic'),
+                               (b'sk-ant-' + b'a' * 506, 'anthropic'), (b'sk-' + b'a-b' * 20, 'openai')]:
             path = self.write(data)
-            with self.subTest(data=data[:12]), self.assertRaises(SystemExit) as e:
-                t.read_key(path, prefix)
+            with self.subTest(data=data[:12], provider=provider), self.assertRaises(SystemExit) as e:
+                t.read_key(path, provider)
             self.assertEqual(str(e.exception), 'key file invalid')
             self.assertTrue(path.exists())
+
+    def test_missing_file_is_refused(self):
+        with self.assertRaises(SystemExit):
+            t.read_key(t.OUT / 'absent', 'openai')
 
     def test_wipe_removes_the_file(self):
         path = self.write(KEY.encode())
         t.wipe(path)
         self.assertFalse(path.exists())
+
+
+class LiveOrder(Out):
+    """live() reads the key before its try, keeps a refused or never-typed key file, wipes a typed one."""
+
+    def setUp(self):
+        super().setUp()
+        self.keys = tempfile.TemporaryDirectory()   # the key file lives outside the scanned outputs
+        self.addCleanup(self.keys.cleanup)
+
+    def run_live(self, data, body):
+        path = Path(self.keys.name) / 'k.txt'
+        path.write_bytes(data)
+        quiet = ([], [], set())
+        with mock.patch.object(t, 'host_services', return_value=quiet), \
+                mock.patch.object(t, 'run_live', side_effect=body), \
+                mock.patch.object(t.ad, 'smoke_runs', return_value=set()):
+            try:
+                t.live(['anthropic', str(path)])
+            except SystemExit as e:
+                return path, str(e)
+        return path, None
+
+    def test_refused_key_file_survives(self):
+        path, err = self.run_live(b'sk-' + b'proj-' + b'x' * 50, lambda *a, **k: self.fail('ran'))
+        self.assertEqual(err, 'key file invalid')
+        self.assertTrue(path.exists())
+
+    def test_failure_before_typing_keeps_the_file(self):
+        def body(*a, **k):
+            raise SystemExit('cargo build failed')
+        path, err = self.run_live(KEY.encode(), body)
+        self.assertEqual(err, 'cargo build failed')
+        self.assertTrue(path.exists())
+        self.assertEqual(t.ad.run_kernel.SECRETS, {})
+
+    def test_typed_key_is_wiped_even_on_failure(self):
+        def body(*a, **k):
+            t.ad.run_kernel.secret_keys('key')
+            raise SystemExit('stage failed')
+        path, err = self.run_live(KEY.encode(), body)
+        self.assertEqual(err, 'stage failed')
+        self.assertFalse(path.exists())
+        self.assertEqual(t.ad.run_kernel.SECRETS, {})
+
+    def test_services_refusal_keeps_the_file(self):
+        path = Path(self.keys.name) / 'k.txt'
+        path.write_bytes(KEY.encode())
+        with mock.patch.object(t, 'host_services', return_value=(['9 py codex_bridge.py'], [], set())), \
+                mock.patch.object(t.ad, 'smoke_runs', return_value=set()), self.assertRaises(SystemExit):
+            t.live(['anthropic', str(path)])
+        self.assertTrue(path.exists())
+
+
+class StopOrder(Out):
+    def test_halt_sets_stop_before_writing(self):
+        seen = []
+        stop = mock.Mock()
+        stop.set.side_effect = lambda: seen.append((t.OUT / 'ledger.txt').exists())
+        with mock.patch.object(t.ad.run_kernel, 'STOP', stop):
+            t.halt_qemu('s', 'why')
+        self.assertEqual(seen, [False])
+        self.assertIn('s stopped: why', (t.OUT / 'ledger.txt').read_text())
+
+    def test_save_replaces_atomically(self):
+        with mock.patch.object(t.os, 'replace', wraps=os.replace) as rep:
+            t.Ledger('dry', reset=True)
+        rep.assert_called_once()
+        self.assertEqual(rep.call_args[0][1], t.OUT / 'spend.json')
+
+    def test_negative_total_is_refused(self):
+        led = t.Ledger('dry', reset=True)
+        led.total = -1.0
+        with self.assertRaises(SystemExit):
+            led.admit('x')
+
+
+class Scrub(Out):
+    def test_refusal_lines_lose_the_tail_only(self):
+        path = t.OUT / 'serial.log'
+        tail = KEY[-4:]
+        path.write_text(f'proc 1: a {tail}\nproc 1: Incorrect API key provided: sk-...{tail}\n', newline='\n')
+        t.scrub(KEY, [path, t.OUT / 'absent.log'])
+        self.assertEqual(path.read_text(), f'proc 1: a {tail}\nproc 1: Incorrect API key provided: sk-...****\n')
 
 
 class Services(unittest.TestCase):

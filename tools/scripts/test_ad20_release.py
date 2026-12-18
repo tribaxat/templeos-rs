@@ -1,6 +1,7 @@
 """I120 (#543): drive the installed release desktop against the scripted model only."""
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import queue
@@ -808,7 +809,7 @@ class Ledger:
     def admit(self, stage):
         """Refuses a stage whose first exchange could pass STOP_USD; otherwise reserves it on disk."""
         worst = self.next_worst('')
-        if not worst <= STOP_USD:   # NaN refuses too
+        if not (self.total >= 0 and math.isfinite(worst) and worst <= STOP_USD):
             raise SystemExit(f'{stage}: refused, {self.provider} estimated {worst:.4f} USD with one more exchange '
                              f'passes {STOP_USD}')
         self.save(worst)
@@ -823,6 +824,13 @@ class Ledger:
                   'USD, provider total', f'{self.total:.4f}', file=f)
 
 
+def halt_qemu(stage, why):
+    """Stops the running boot first, then records why: a failing write cannot keep QEMU running."""
+    ad.run_kernel.STOP.set()
+    with (OUT / 'ledger.txt').open('a', newline='\n') as f:
+        print(stage, 'stopped:', why, file=f)
+
+
 def guarded(ledger, stage, keys, timeout, image):
     """boot() with a watcher that stops QEMU before the next exchange could pass STOP_USD or the stage's
     exchange cap; any failure of the watcher stops QEMU too. The ledger closes even when the boot fails."""
@@ -834,10 +842,7 @@ def guarded(ledger, stage, keys, timeout, image):
         run = next(iter(ad.smoke_runs() - before), None)
         return ad.run_kernel.read_log(run / 'serial.log') if run and (run / 'serial.log').exists() else ''
 
-    def stop(why):
-        ad.run_kernel.STOP.set()
-        with (OUT / 'ledger.txt').open('a', newline='\n') as f:
-            print(stage, 'stopped:', why, file=f)
+    stop = lambda why: halt_qemu(stage, why)  # noqa: E731
 
     def watch():
         try:
@@ -911,7 +916,7 @@ def judge_live(stage, log, host, model=None):
     if any(s in log for s in ('location remote', 'RBuild')) or (host != 'tls.test' and '10.0.2.2:' in log):
         bad.append('remote build or host address')
     # A refused key's error can quote its last characters (OpenAI) and reaches the log through the panel.
-    if re.search(r'Incorrect API key|invalid_api_key|invalid x-api-key|authentication_error', log):
+    if REFUSAL.search(log):
         bad.append('the provider refused the key: the log may hold a key fragment, do not publish it')
     want = {
         'create': [ok('build Find'), ok('test Find'), installed, ok('launch Find'), needle],
@@ -937,20 +942,48 @@ def judge_live(stage, log, host, model=None):
         raise SystemExit(f'{stage}: {bad}')
 
 
-PREFIX = {'anthropic': 'sk-ant-', 'openai': 'sk-'}
+# Each provider's key forms; an Anthropic key never passes as an OpenAI key and the reverse.
+KEY_FORMS = {'anthropic': re.compile(r'sk-ant-[A-Za-z0-9_-]+'),
+             'openai': re.compile(r'sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]+|sk-[A-Za-z0-9]+')}
 
 
-def read_key(path, prefix):
-    """The key file's first line (a UTF-8 BOM is dropped), with the provider's prefix and at least 40
-    characters of A-Z a-z 0-9 _ -. Errors name no byte; a refused file is left as it is."""
+def read_key(path, provider):
+    """The key file's single line (a UTF-8 BOM and a final line feed are dropped): 40 to 512 characters
+    of A-Z a-z 0-9 _ - in the provider's form. Anything else, a second line included, is refused without
+    naming a byte, and a refused file is left as it is."""
+    data = b''
     try:
         with open(path, 'rb') as f:
-            secret = f.readline(4096).strip().removeprefix(b'\xef\xbb\xbf').decode('ascii')
+            data = f.read(601)
+        text = data.removeprefix(b'\xef\xbb\xbf').decode('ascii').rstrip('\r\n')
     except (OSError, UnicodeError):
-        secret = ''
-    if not (re.fullmatch(r'[A-Za-z0-9_-]{40,}', secret) and secret.startswith(prefix)):
+        text = ''
+    if not (len(data) <= 600 and re.fullmatch(r'[A-Za-z0-9_-]{40,512}', text)
+            and KEY_FORMS[provider].fullmatch(text)):
         raise SystemExit('key file invalid') from None
-    return secret
+    return text
+
+
+REFUSAL = re.compile(r'Incorrect API key|invalid_api_key|invalid x-api-key|authentication_error')
+
+
+def scrubbed(secret, text):
+    """`text` with the secret's last four characters masked in every provider refusal line."""
+    tail = secret[-4:]
+    return '\n'.join(l.replace(tail, '****') if REFUSAL.search(l) else l for l in text.split('\n'))
+
+
+def scrub(secret, paths):
+    """Masks the tail in refusal lines of `paths` in place; a changed file no longer matches run.json's digest,
+    which evidence.txt then records."""
+    for path in paths:
+        if path.is_file():
+            text = path.read_bytes().decode('latin-1')
+            new = scrubbed(secret, text)
+            if new != text:
+                path.write_bytes(new.encode('latin-1'))
+                with (OUT / 'evidence.txt').open('a', newline='\n') as f:
+                    print('scrubbed a key fragment from', path.name, file=f)
 
 
 def wipe(path):
@@ -1080,8 +1113,9 @@ def live(argv):
     # Both refusals leave the key file for the next attempt.
     if base[0]:
         raise SystemExit(f'host services running: {base[0]}')
-    secret = read_key(keyfile, PREFIX[mode])
+    secret = read_key(keyfile, mode)
     ad.run_kernel.SECRETS['key'] = secret
+    ad.run_kernel.SECRETS_USED.discard('key')
     leaks = []
     try:
         if mode == 'openai':
@@ -1094,10 +1128,14 @@ def live(argv):
                  services=base[2])
     finally:
         ad.run_kernel.SECRETS.clear()
-        wipe(keyfile)
+        # Only a key that was typed is wiped: a run that failed before (a build, a missing disk) keeps the file.
+        typed = 'key' in ad.run_kernel.SECRETS_USED
+        if typed:
+            wipe(keyfile)
         leaks = scan(secret, ad.smoke_runs() - runs_before)
         with (OUT / 'evidence.txt').open('a', newline='\n') as f:
-            print(mode, 'key scan:', 'clean' if not leaks else f'{len(leaks)} files', file=f)
+            print(mode, 'key scan:', 'clean' if not leaks else f'{len(leaks)} files',
+                  'key file wiped' if typed else 'key never typed, key file kept', file=f)
         if leaks:
             print('the key appears in', leaks, ': do not publish target/ad20live or target/runs')
     if leaks:
@@ -1129,10 +1167,17 @@ def run_live(cfg, test_root, credential, stages, ledger, secret, runs_before, *,
     else:
         ad.ad19.copy(OUT / 'last.img', ROOT / DISK)
     for stage, keys, host, timeout, *model in stages:
-        log = guarded(ledger, stage, keys + quit_vm, timeout, OUT / 'Slot.IMG')
+        before = ad.smoke_runs()
+        try:
+            log = guarded(ledger, stage, keys + quit_vm, timeout, OUT / 'Slot.IMG')
+        finally:
+            scrub(secret, [OUT / (stage + '.log'), *(r / 'serial.log' for r in ad.smoke_runs() - before)])
+        log = scrubbed(secret, log)
         for l in (l.removeprefix('proc 1: ') for l in log.splitlines()):
-            if (l.startswith(P) and ' | ' not in l) or l.startswith(('panel confirm', 'panel launch', 'app install:',
-                                                                    'launch ', 'shell launch')):
+            if REFUSAL.search(l):
+                print('  (a provider refusal: not printed)')
+            elif (l.startswith(P) and ' | ' not in l) or l.startswith(('panel confirm', 'panel launch',
+                                                                      'app install:', 'launch ', 'shell launch')):
                 print(' ', l[:200])
         judge_live(stage, log, host, *model)
         leaks = scan(secret, ad.smoke_runs() - runs_before)

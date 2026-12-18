@@ -329,7 +329,9 @@ def replay_inputs(replay, abs_dir, manifest):
 
 
 # Secrets typed by the 0x06 token, by label: set in this process only, never written to a run record.
+# SECRETS_USED holds the labels whose keys were produced for typing.
 SECRETS = {}
+SECRETS_USED = set()
 
 
 def secret_keys(label, ps2_flow=False):
@@ -340,6 +342,7 @@ def secret_keys(label, ps2_flow=False):
     secret = SECRETS.get(label, '')
     if not re.fullmatch(r'[A-Za-z0-9_-]+', secret):
         raise SystemExit('keys: secret invalid or not set')
+    SECRETS_USED.add(label)
     return [KEYS.get(c, 'shift-' + c.lower() if c.isupper() else c) for c in secret]
 
 

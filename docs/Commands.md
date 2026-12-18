@@ -335,11 +335,17 @@ py -I tools/scripts/test_ad20_release.py x3
 # for OpenAI chosen in the panel, and a reboot must not restore it. It also checks the spend estimator.
 # `live anthropic KEYFILE` and then `live openai KEYFILE gpt-4.1-mini` are billed and need the user's approval.
 # PRICES in the script holds the per-token prices used (OpenAI's unverified against a bill); change them with the
-# model. `live openai` reuses the disk the Anthropic run left. The key file's first line (a UTF-8 BOM is dropped) must
-# start with sk-ant- or sk- and hold at least 40 of A-Z a-z 0-9 _ -; a refused file is left as it is. The key is
-# read once and typed into Ctrl+K from memory, so run.json records only the label `key`. The run scans every output
-# for the key, its hex, UTF-16 and base64 after each stage and wipes the key file at the end, also on failure.
-# Never publish target/runs or target/ad20live: a refused key's error can quote its last characters.
+# model. `live openai` reuses the disk the Anthropic run left. The key file holds one line (a UTF-8 BOM is dropped)
+# of 40 to 512 of A-Z a-z 0-9 _ -: sk-ant- for Anthropic, sk-proj-, sk-svcacct- or a plain sk- key for OpenAI. Any
+# other file is refused and left as it is. The key is read once and typed into Ctrl+K from memory, so run.json
+# records only the label `key`. The run scans every output for the key, its hex, UTF-16 and base64 after each stage.
+# Once the key was typed the key file is wiped at the end, also on failure; a run that fails earlier keeps it.
+# A refused key's error can quote its last four characters: the run masks them in the logs and fails the stage.
+# Never publish target/runs or target/ad20live. spend.json lives in target/ad20live, so cargo clean resets it.
+# If the harness is killed hard, QEMU keeps running with the key and can still bill: stop it with
+# `taskkill /F /IM qemu-system-x86_64.exe` after checking that no other owner's VM runs.
+# test_ad20_live.py checks the harness on the host: judge, ledger, scan, key file, ordering and service check.
+py -I tools/scripts/test_ad20_live.py
 # A billed run refuses to start while this project's bridges, fixtures, builders or proxies run, and fails when a
 # new TCP listener (IPv4 or IPv6) appears. QEMU networking is not restricted: the check that every exchange reached
 # the provider is post-hoc, from the host each exchange announced. A watcher stops QEMU after 25 exchanges in a stage
