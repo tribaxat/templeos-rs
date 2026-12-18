@@ -883,6 +883,16 @@ py -I tools/scripts/test_kernel.py --smoke
 # D37 ratchet (docs/Architecture.md): crate graph, kernel layers, hardware access and per-file clippy counts
 # against tools/arch/baseline.json. --no-lints skips clippy; --update shrinks the baseline and refuses growth.
 py -I tools/scripts/arch_check.py [--no-lints | --update | --test]
+# GT7 (docs/Gate-Speed-Plan.md). --prepare makes or copies what the selected gates need but the checkout does not
+# build: the SDK image, vm/ref-base.img and the AD26 downloads (copied by pinned hash from another worktree;
+# otherwise it names the --fetch command, which needs the network), and the release medium for
+# test_eve_preview.py. gate_run.py runs the --gates commands (or a trusted FILE of py -I tools/scripts/*.py and
+# cargo lines) on the lanes an owner holds: one worktree per lane at this head, each prepared once, longest first
+# from a shared queue, stdin closed, a --timeout per command (default 7200 s). A failed gate with a row in
+# docs/Gate-Flakes.md is rerun once alone in its own lane; exit 0 all passed, 2 passed only on such a rerun (the
+# reviewer matches the log to the row), 1 otherwise. Create a lane worktree: git worktree add --detach ../TempleOS-laneN HEAD
+py -I tools/scripts/gate_overlap.py --prepare [FILE]
+py -I tools/scripts/gate_run.py [--timeout S] [--commands FILE] ../TempleOS-lane1 ../TempleOS-lane2 [...]
 # AD17 preflight, no VM, a few seconds. --focus and --gates print it first when a listed test boots the volume.
 # It rebuilds a missing or stale volume from the compiler cached for the pins in target/sdk-cache/ of the main
 # checkout (the first use of a generation runs stage.sh in WSL, about 10 s). --manifest also rewrites

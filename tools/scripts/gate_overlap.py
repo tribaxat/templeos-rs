@@ -3,6 +3,8 @@
 Usage: py -I tools/scripts/gate_overlap.py            before starting a long gate
        py -I tools/scripts/gate_overlap.py --gated SHA after rebasing a branch whose gates ran at SHA
        py -I tools/scripts/gate_overlap.py --gates     the gates this branch's changed files need
+       py -I tools/scripts/gate_overlap.py --prepare [FILE]   make or copy the inputs those gates (or FILE's
+                                                              commands) need but do not build
        py -I tools/scripts/gate_overlap.py --focus [path ...]   development checks, never PR evidence alone
        py -I tools/scripts/gate_overlap.py --sdk [--manifest] [image]   AD17 preflight before the first boot
        py -I tools/scripts/gate_overlap.py --plan [path ...] [-- path ...]...   shared inputs before dispatch
@@ -205,7 +207,8 @@ def gates(paths, base=None, focus=False):
     # table does not know is taken to boot.
     boots = any((p.startswith(BOOTED) or not p.startswith('tools/'))
                 and ('/tests/' not in p or p.startswith('holyc/tests/diff/')) for p in paths)
-    selector = ['py -I tools/scripts/gate_overlap.py --test'] if 'tools/scripts/gate_overlap.py' in paths else []
+    selector = [f'py -I tools/scripts/{s}.py --test' for s in ('gate_overlap', 'gate_run')
+                if f'tools/scripts/{s}.py' in paths]
     # D37: the architecture and lint ratchet covers the workspace crates and their configuration.
     arch = []
     if 'tools/scripts/arch_check.py' in paths:
@@ -635,6 +638,7 @@ def test():
                                                          'py -I tools/scripts/test_kernel.py --smoke']
     assert gates(['tools/scripts/test_kernel.py'], focus=True) == ['py -I tools/scripts/test_kernel.py --smoke']
     assert gates(['tools/scripts/gate_overlap.py']) == ['py -I tools/scripts/gate_overlap.py --test']
+    assert gates(['tools/scripts/gate_run.py'], focus=True) == ['py -I tools/scripts/gate_run.py --test']
     arch = 'py -I tools/scripts/arch_check.py'
     assert arch in gates(['kernel/src/pci.rs'], focus=True) and arch in gates(['kernel/src/pci.rs'])
     assert gates(['tools/scripts/arch_check.py'], focus=True)[:2] == [arch + ' --test', arch]
@@ -712,8 +716,155 @@ def test():
     assert {'py -I tools/scripts/test_ad17_local.py', 'py -I tools/scripts/test_ad9_shell.py'} <= set(ad7)
     # test_ad14_build.py imports test_ad13_https.py, which imports test_ad13_net.py.
     assert 'tools/scripts/test_ad14_build.py' in importers('tools/scripts/test_ad13_net.py')
+    test_prepare(tempfile)
     print('ok')
     return 0
+
+
+def test_prepare(tempfile):
+    """--prepare copies a missing reference image and pinned downloads, refuses a wrong hash, builds a missing
+    release medium once, and leaves inputs that are already there alone."""
+    assert set(ad26_sources(ROOT)) >= {'lua.tar.gz', 'sql.zip'}   # the real table parses
+    pins = {'a.tar.gz': hashlib.sha256(b'A').hexdigest(), 'b.zip': hashlib.sha256(b'B').hexdigest()}
+    with tempfile.TemporaryDirectory() as tmp:
+        root, other = Path(tmp, 'lane'), Path(tmp, 'main')
+        (root / 'tools/scripts').mkdir(parents=True)
+        table = {n: (f'https://example.invalid/{n}', d) for n, d in pins.items()}
+        (root / 'tools/scripts/test_ad26_wasi.py').write_text(f'SOURCES = {table!r}\n', encoding='utf-8')
+        (other / 'vm').mkdir(parents=True)
+        (other / REF_BASE).write_bytes(b'base')
+        # Arguments after the script name must not hide it (test_ad25_repair.py --from x).
+        cmds = ['py -I tools/scripts/test_kernel_ref.py --quick', 'py -I tools/scripts/test_ad26_wasi.py',
+                'py -I tools/scripts/test_eve_preview.py --check']
+        built = []
+        run = lambda *a, **k: built.append(a[0][-1]) or (root / RELEASE).write_bytes(b'img')   # noqa: E731
+        try:
+            prepare(cmds, root, [other], run)
+            raise AssertionError('prepare accepted a missing download')
+        except SystemExit as e:
+            assert 'test_ad26_wasi.py --fetch' in str(e), e
+        assert (root / REF_BASE).read_bytes() == b'base'
+        # A copy with the wrong hash is not taken; the pinned one is.
+        (other / AD26_CACHE).mkdir(parents=True)
+        wrong = Path(tmp, 'wrong')
+        wrong.mkdir()
+        (wrong / AD26_CACHE).mkdir(parents=True)
+        for name in pins:
+            (wrong / AD26_CACHE / name).write_bytes(b'not it')
+        try:
+            prepare(cmds, root, [wrong], run)
+            raise AssertionError('prepare took a download with the wrong hash')
+        except SystemExit:
+            pass
+        (other / AD26_CACHE / 'a.tar.gz').write_bytes(b'A')
+        (other / AD26_CACHE / 'b.zip').write_bytes(b'B')
+        done = prepare(cmds, root, [wrong, other], run)
+        assert all(sha256(root / AD26_CACHE / n) == d for n, d in pins.items())
+        assert built == ['tools/scripts/mkrelease.py'] and any(RELEASE in line for line in done), done
+        assert prepare(cmds, root, [], run)[-1] == f'{AD26_CACHE}: pinned downloads present'
+        assert built == ['tools/scripts/mkrelease.py'], 'a present release medium was rebuilt'
+        assert prepare(['py -I tools/scripts/check_docs.py'], root, [], run) == []
+        assert not list(root.rglob('*.part')), 'a temporary copy was left behind'
+        try:
+            prepare([SDK_CHECK], root, [], run)
+            raise AssertionError('the SDK check ran against another checkout')
+        except SystemExit:
+            pass
+
+
+def branch_gates():
+    """What --gates prints: the commands this branch's changed files need, check_docs.py last."""
+    base = sh('git', 'merge-base', 'origin/main', 'HEAD')
+    return with_sdk(gates(sorted(changed(base)), base)) + ['py -I tools/scripts/check_docs.py']
+
+
+# Gate inputs that are not built from the checkout (GT7, docs/Gate-Speed-Plan.md).
+REF_BASE = 'vm/ref-base.img'
+# shortcut: the scripts that read vm/ref-base.img, listed by hand (grep ref-base tools/scripts/test_*.py); add a
+# new user here, or derive the list when a fifth one appears.
+REF_USERS = ('test_kernel_ref.py', 'test_debugkey.py', 'test_multicore.py', 'test_terminal_stall.py')
+AD26_CACHE = 'target/ad26'
+RELEASE = 'target/TempleOS.img'
+
+
+def ad26_sources(root):
+    """{file name: sha256} of the pinned AD26 downloads, read from test_ad26_wasi.py without importing it."""
+    tree = ast.parse(Path(root, 'tools/scripts/test_ad26_wasi.py').read_text(encoding='utf-8'))
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(getattr(t, 'id', None) == 'SOURCES' for t in node.targets):
+            return {name: digest for name, (_, digest) in ast.literal_eval(node.value).items()}
+    raise SystemExit('test_ad26_wasi.py has no SOURCES table')
+
+
+def sha256(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def checkouts(root):
+    """The other worktrees of this repository, main checkout first, to copy unbuilt inputs from."""
+    out = sh('git', '-C', str(root), 'worktree', 'list', '--porcelain')
+    return [Path(line[9:]) for line in out.splitlines()
+            if line.startswith('worktree ') and Path(line[9:]).resolve() != Path(root).resolve()]
+
+
+def copy_whole(source, target):
+    """Copies under a temporary name and renames, so an interrupted copy never looks like a present file."""
+    part = Path(f'{target}.{os.getpid()}.part')
+    try:
+        shutil.copyfile(source, part)
+        os.replace(part, target)
+    finally:
+        part.unlink(missing_ok=True)
+
+
+def prepare(commands, root=ROOT, others=None, run=subprocess.run):
+    """Creates or checks what the selected gate commands need but the checkout does not build. Returns a
+    list of lines that say what was done; raises SystemExit naming the input that cannot be made."""
+    root = Path(root)
+    others = checkouts(root) if others is None else others
+    # The script is the first token ending in .py: commands carry arguments (test_kernel.py --smoke).
+    names = {next((t.rsplit('/', 1)[-1] for t in c.split() if t.endswith('.py')), None) for c in commands}
+    done = []
+    if SDK_CHECK in commands:
+        # check_sdk reads this checkout's sources through ROOT; another root is only a self-test's.
+        if root.resolve() != Path(ROOT).resolve():
+            raise SystemExit('the SDK check prepares only the checkout gate_overlap.py runs from')
+        check_sdk(os.path.join(root, SDK_IMAGE), False)
+        done.append(f'{SDK_IMAGE}: ok')
+    if names & set(REF_USERS):
+        target = root / REF_BASE
+        if not target.exists():
+            source = next((o / REF_BASE for o in others if (o / REF_BASE).exists()), None)
+            if source is None:
+                raise SystemExit(f'{REF_BASE} is missing everywhere; run: py -I tools/scripts/tos_ref.py make-base')
+            target.parent.mkdir(parents=True, exist_ok=True)
+            copy_whole(source, target)
+            done.append(f'{REF_BASE}: copied from {source.parent.parent}')
+        else:
+            done.append(f'{REF_BASE}: present')
+    if 'test_ad26_wasi.py' in names:
+        cache = root / AD26_CACHE
+        cache.mkdir(parents=True, exist_ok=True)
+        for name, digest in ad26_sources(root).items():
+            path = cache / name
+            if path.exists() and sha256(path) == digest:
+                continue
+            source = next((o / AD26_CACHE / name for o in others
+                           if (o / AD26_CACHE / name).exists() and sha256(o / AD26_CACHE / name) == digest), None)
+            if source is None:
+                # Fetching needs the network, which the user grants per run.
+                raise SystemExit(f'{AD26_CACHE}/{name} is missing and no checkout has it with the pinned hash; '
+                                 'run: py -I tools/scripts/test_ad26_wasi.py --fetch')
+            copy_whole(source, path)
+            if sha256(path) != digest:
+                raise SystemExit(f'{AD26_CACHE}/{name}: the copy from {source} changed while copying')
+            done.append(f'{AD26_CACHE}/{name}: copied from {source.parents[2]}')
+        done.append(f'{AD26_CACHE}: pinned downloads present')
+    if 'test_eve_preview.py' in names and not (root / RELEASE).exists():
+        # shortcut: only a missing medium is rebuilt, not a stale one; test_eve_preview.py checks its hashes.
+        run([sys.executable, '-I', 'tools/scripts/mkrelease.py'], cwd=root, check=True, stdin=subprocess.DEVNULL)
+        done.append(f'{RELEASE}: built by mkrelease.py')
+    return done
 
 
 if __name__ == '__main__':
@@ -746,9 +897,12 @@ if __name__ == '__main__':
         sys.exit(0)
     if args == ['--gates']:
         # The documentation check takes a second and applies to every branch, ungated files included.
-        base = sh('git', 'merge-base', 'origin/main', 'HEAD')
-        commands = with_sdk(gates(sorted(changed(base)), base))
-        print('\n'.join(commands + ['py -I tools/scripts/check_docs.py']))
+        print('\n'.join(branch_gates()))
+        sys.exit(0)
+    if args[:1] == ['--prepare'] and len(args) <= 2:
+        # A file of commands (gate_run.py --commands) instead of this branch's own gates.
+        commands = Path(args[1]).read_text(encoding='utf-8').splitlines() if len(args) == 2 else branch_gates()
+        print('\n'.join(prepare([c.strip() for c in commands if c.strip()])) or 'nothing to prepare')
         sys.exit(0)
     if len(args) == 2 and args[0] == '--gated':
         sys.exit(after(args[1]))
