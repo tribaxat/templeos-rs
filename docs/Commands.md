@@ -874,7 +874,7 @@ Before requesting review, exercise a successful control and the most relevant re
 1. During edits, pass a repository-relative path to `--focus` or omit paths for the branch. The command prints suggestions. Pick the smallest check that exercises the change. For host code, narrow the suggested crate test by test name and check that it ran at least one test.
 2. Exercise the feature when it works. Use the relevant scenario from this guide. A WHPX smoke boot checks desktop startup, terminal input and the timer bounds. It omits the other machines, fault injections, jobs and debugger.
 3. In coordinated work, commit a stable snapshot and report the focused checkpoint of [Fast path item 21](Coordination-Policy.md). The independent review runs before any long gate.
-4. Before a PR, check merge order and use `--gates`. Run each selected command on stable inputs once. Keep feature evidence for an identical command on the same inputs. During long runs follow [review ownership](../.agents/skills/templeos-review-change/SKILL.md#independent-review). After a rebase use `--gated` as described below.
+4. Before a PR, check merge order and use `--gates`. For a changed `desktop`, `klib` or `kernel` file it also selects the scenario tests that exercise the module (GT6): tests named after a plan ID in the module's `//!` header, tests that name the module, and the tests of apps that include it by `#[path]`. Run each selected command on stable inputs once. Keep feature evidence for an identical command on the same inputs. During long runs follow [review ownership](../.agents/skills/templeos-review-change/SKILL.md#independent-review). After a rebase use `--gated` as described below.
 
 ```sh
 py -I tools/scripts/gate_overlap.py --focus [path ...]

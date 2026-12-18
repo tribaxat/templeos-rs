@@ -135,6 +135,63 @@ def fixture_sources(test, key):
         return set()
 
 
+MODULE = re.compile(r'(desktop|klib|kernel)/src/([a-z_0-9]+)(?:/[a-z_0-9/]+)?\.rs$')
+PLAN_ID = re.compile(r'\b(AD|GUI)(\d+)\b')
+
+
+def header_ids(path):
+    """The plan IDs (AD11, GUI56) in the leading //! comment of a source file."""
+    try:
+        lines = Path(ROOT, path).read_text(encoding='utf-8').splitlines()
+    except OSError:
+        return set()
+    head = []
+    for line in lines:
+        if not line.startswith('//!'):
+            break
+        head.append(line)
+    return {f'{a.lower()}{n}' for a, n in PLAN_ID.findall('\n'.join(head))}
+
+
+@functools.cache
+def path_includes():
+    """{repository path: the apps and fixtures that include it by #[path]}."""
+    out = {}
+    for base in ('tools/apps', 'tools/fixtures', 'tools/sdk'):
+        for src in Path(ROOT, base).rglob('*.rs'):
+            for target in re.findall(r'#\[path *= *"([^"]+)"', src.read_text(encoding='utf-8', errors='replace')):
+                try:
+                    rel = (src.parent / target).resolve().relative_to(Path(ROOT).resolve()).as_posix()
+                except ValueError:
+                    continue
+                out.setdefault(rel, set()).add(src.relative_to(ROOT).as_posix())
+    return out
+
+
+@functools.cache
+def test_texts():
+    d = Path(ROOT, 'tools/scripts')
+    return {f'tools/scripts/{p.name}': p.read_text(encoding='utf-8', errors='replace') for p in d.glob('test_*.py')}
+
+
+def module_users(path):
+    """GT6: the scenario tests that exercise a changed desktop, klib or kernel module, derived from source:
+    tests named after a plan ID in the module's //! header or its parent module's (test_gui56_*.py for GUI56),
+    tests that name the module (desktop::win, klib/src/sys), and the tests of apps and fixtures that include
+    the file by #[path]. Selection only grows; the cost is longer gates for widely used modules."""
+    m = MODULE.match(path)
+    if not m:
+        return []
+    crate, module = m.groups()
+    ids = header_ids(path) | header_ids(f'{crate}/src/{module}.rs')
+    found = {t for t in test_texts() if any(Path(t).name.startswith(f'test_{i}_') for i in ids)}
+    names = re.compile(rf'\b{crate}(?:::|/src/){module}\b')
+    found |= {t for t, text in test_texts().items() if names.search(text)}
+    for src in path_includes().get(path, ()):
+        found.update(users(src, True))
+    return sorted(found)
+
+
 def users(path, direct=False):
     """The tests that name the app or fixture directory `path` belongs to, and their importers."""
     key = '/'.join(path.split('/')[:3]) + '/' if path.startswith('tools/fixtures/') else path
@@ -203,6 +260,7 @@ def gates(paths, base=None, focus=False):
             if not focus and (p != test or not entry_only(test, base)):
                 tests += importers(test)
         tests += [t for prefixes, ts in RUNS.items() if p.startswith(prefixes) for t in ts] + users(p, focus)
+        tests += module_users(p)
     # A crate's tests/ directory is host-only, except the programs test_kernel_diff.py boots; a path this
     # table does not know is taken to boot.
     boots = any((p.startswith(BOOTED) or not p.startswith('tools/'))
@@ -643,7 +701,16 @@ def test():
     assert arch in gates(['kernel/src/pci.rs'], focus=True) and arch in gates(['kernel/src/pci.rs'])
     assert gates(['tools/scripts/arch_check.py'], focus=True)[:2] == [arch + ' --test', arch]
     assert arch in gates(['clippy.toml']) and arch not in gates(['tools/apps/term.rs'])
-    assert gates(['desktop/src/win.rs'], focus=True) == ['py -I tools/scripts/arch_check.py', 'cargo test -p desktop']
+    win = gates(['desktop/src/win.rs'], focus=True)
+    assert win[:2] == ['py -I tools/scripts/arch_check.py', 'cargo test -p desktop'], win
+    # GT6: a desktop module selects the scenario tests that exercise it (header IDs, names, #[path] includes).
+    panel = gates(['desktop/src/win/panel.rs'])
+    assert {'py -I tools/scripts/test_ad11_windows.py', 'py -I tools/scripts/test_ad12_shell.py'} <= set(panel)
+    assert 'py -I tools/scripts/test_ad12_editor.py' in gates(['desktop/src/edit.rs'])
+    assert 'py -I tools/scripts/test_gui56_pins.py' in gates(['desktop/src/pins.rs'])
+    assert 'py -I tools/scripts/test_gui55_keys.py' in gates(['desktop/src/keys.rs'])
+    assert 'py -I tools/scripts/test_ad7_services.py' in gates(['kernel/src/proc/files.rs'])
+    assert module_users('holyc/src/codegen.rs') == [] and module_users('docs/x.md') == []
     assert gates(['tools/fixtures/ad12/edit_sup.rs']) == ['cargo fmt', 'py -I tools/scripts/test_ad12_editor.py']
     assert len(gates(['tools/fixtures/ad6/common.rs'])) > 15
     assert gates(['tools/fixtures/ad6/unknown.rs']) == gates(['tools/fixtures/ad6/common.rs'])

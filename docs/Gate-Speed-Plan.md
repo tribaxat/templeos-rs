@@ -1,6 +1,6 @@
 # Faster and steadier gates
 
-Status: accepted 2026-12-18; issues #733 to #740 filed. GT1 measured and GT2 merged (#744); GT7 implemented on branch `gt7-gate-run`. Baseline `04d78c0b` (branch `ae-architecture-enforcement`, on `main` `ab6f9c85`), 2026-12-18.
+Status: accepted 2026-12-18; issues #733 to #740 filed. GT1 measured and GT2 merged (#744); GT7 merged (#747); GT6 implemented on branch `gt6-scenario-select`. Baseline `04d78c0b` (branch `ae-architecture-enforcement`, on `main` `ab6f9c85`), 2026-12-18.
 
 ## Goal and scope
 
@@ -108,6 +108,7 @@ Measured on 2026-12-18 on one lane (details in #733): the full set times out at 
 - Edge cases: a module that many apps include, such as `desktop/src/ui.rs`, selects all of their tests, and that is the expected cost; generated files keep their current rules; docs-only changes still select nothing.
 - Acceptance: the self-test asserts that `desktop/src/win/panel.rs` selects `test_ad11_windows.py` and `test_ad12_shell.py`, that `desktop/src/edit.rs` selects `test_ad12_editor.py`, and that the HS3 change set selects at least what it ran.
 - Waits for: nothing; lands best after GT3 and GT4, which pay for the added tests.
+- As built (`module_users()`): kernel boots did not map cleanly to features, so the kernel route uses the same three source routes as `desktop` and `klib`. A changed `desktop/src`, `klib/src` or `kernel/src` file selects (1) the tests named after a plan ID in the `//!` header of the file or of its parent module (`test_gui56_*.py` for GUI56; `desktop/src/win.rs` gives AD11, AD12 and AD15 to every `win/` file), (2) the tests that name the module (`desktop::win`, `klib/src/sys`), and (3) the tests of the apps and fixtures that include the file by `#[path]`. Measured: `win/panel.rs` 16 commands (was 8), `edit.rs` 14, `ui.rs` 22, `look.rs` 24, `keys.rs` 9, `proc/files.rs` 10 (was 6), `kernel/src/pci.rs` and `klib/src/date.rs` unchanged. The HS3 check, "selects at least what it ran", holds by construction, since selection only adds; the self-test does not replay git history.
 
 ### GT7: preparation and a lane runner
 
