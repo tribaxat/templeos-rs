@@ -51,6 +51,7 @@ impl Desk {
                 ui::pal().fg,
             );
         }
+        self.draw_indicators(c, at);
         if let Some(d) = self.clock {
             let label = alloc::format!(
                 "{:02}:{:02}  {}-{:02}-{:02}",

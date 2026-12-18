@@ -508,6 +508,7 @@ pub const LAUNCH_MAX: usize = 4;
 pub const NOTICE_MAX: usize = 64;
 pub const NOTICE_TITLE: usize = 32;
 const LIVE_WARNING: &[u8] = b"Live Eve: changes lost at power-off";
+const LIVE_SHORT: &[u8] = b"Live: changes lost";
 const TOAST_MS: u64 = 5000;
 const ALERT_ROW: i64 = LINE * 3 + 8;
 const ALERT_HEADER: i64 = 36;
@@ -556,7 +557,8 @@ pub const AGENT_TEXT: [&[u8]; 3] = [
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Chrome {
     Alerts,
-    /// Apps, tasks, optional Alerts and clock, then Agent.
+    /// Apps, tasks, optional Alerts, the status indicators (GUI18), the optional clock, then
+    /// Agent.
     Panel(usize),
     Calendar,
     More,
@@ -1227,6 +1229,8 @@ pub struct Desk {
     menu: Option<PanelMenu>,
     menu_list: List,
     attention: Vec<u32>,
+    /// The states of the status area as the kernel last reported them (GUI18).
+    status: Status,
 }
 
 /// Mouse motion scaled by a percentage (GUI37). The remainder of each axis carries to the
@@ -1297,6 +1301,7 @@ impl Desk {
             menu: None,
             menu_list: List::new(launcher_list(0), Vec::new()),
             attention: Vec::new(),
+            status: Status::default(),
             usb_accent_source: 0,
             usb_owners: Default::default(),
             workspace_presses: Vec::new(),
@@ -1447,6 +1452,9 @@ mod life;
 mod panel;
 mod pointer;
 mod shell;
+mod status;
+pub use status::{Agent, INDICATORS, Indicator, Net, Status, Update};
+use status::STATUS_W;
 
 /// Whether the logical rectangle `(x, y, w, h)` at scale `k` lies wholly outside `a`.
 fn misses(a: Area, (x, y, w, h): (i64, i64, i64, i64), k: i64) -> bool {
@@ -1605,3 +1613,7 @@ mod tests;
 /// GUI56: pins, recent projects, attention and the hover tip.
 #[cfg(test)]
 mod gui56_tests;
+
+/// GUI18: the status area.
+#[cfg(test)]
+mod gui18_tests;

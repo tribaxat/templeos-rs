@@ -1908,7 +1908,8 @@ fn task_presses_stay_in_the_shell() {
 
 #[test]
 fn overflow_rows_follow_live_tasks() {
-    let mut d = Desk::new(736, 480, 1);
+    // The status area (GUI18) takes its own room; the tasks keep 736 pixels' worth.
+    let mut d = Desk::new(736 + STATUS_W as usize, 480, 1);
     for i in 0..MAX_WINDOWS {
         d.create(i as u32, 40, 20).unwrap();
     }
@@ -1934,8 +1935,10 @@ fn overflow_rows_follow_live_tasks() {
     click(&mut d, x + 10, y + HEADER + 8, 1);
     assert_eq!(d.focus(), Some(8));
     d.key(u32::from(b'p'), ALT);
-    d.key(K_LEFT, 0);
-    d.key(K_LEFT, 0);
+    // Left wraps to Agent, then crosses the indicators to More.
+    for _ in 0..2 + INDICATORS.len() {
+        d.key(K_LEFT, 0);
+    }
     d.key(32, 0);
     assert_eq!(d.chrome(), Some(Chrome::More));
     d.key(K_DOWN, 0);
@@ -1954,7 +1957,7 @@ fn overflow_rows_follow_live_tasks() {
 
 #[test]
 fn notice_reflows_full_panel() {
-    let mut d = Desk::new(736, 480, 1);
+    let mut d = Desk::new(736 + STATUS_W as usize, 480, 1);
     for i in 0..MAX_WINDOWS {
         d.create(i as u32, 40, 20).unwrap();
     }
@@ -1976,8 +1979,11 @@ fn notice_reflows_full_panel() {
     assert_eq!(d.focus(), Some(visible));
     d.set_chrome(Some(Chrome::Panel(0)));
     d.key(K_LEFT, 0);
-    assert_eq!(d.chrome(), Some(Chrome::Panel(buttons + 2)));
-    d.key(K_LEFT, 0);
+    let agent = buttons + 2 + INDICATORS.len();
+    assert_eq!(d.chrome(), Some(Chrome::Panel(agent)));
+    for _ in 0..1 + INDICATORS.len() {
+        d.key(K_LEFT, 0);
+    }
     d.key(32, 0);
     assert_eq!(d.chrome(), Some(Chrome::Alerts));
     d.key(27, 0);
@@ -2015,9 +2021,11 @@ fn alert_preserves_panel_pointer_targets() {
 
 #[test]
 fn alert_reflow_keeps_clock_and_agent_clicks() {
-    // At 956 both layouts fit six buttons. Alerts shifts the clock and Agent indices.
-    for (x, expected) in [(936, Chrome::Agent), (816, Chrome::Calendar)] {
-        let mut d = Desk::new(956, 600, 1);
+    // At 956 and the status area both layouts fit six buttons. Alerts shifts the clock and
+    // Agent indices.
+    let w = 956 + STATUS_W;
+    for (x, expected) in [(w - 20, Chrome::Agent), (w - 140, Chrome::Calendar)] {
+        let mut d = Desk::new(w as usize, 600, 1);
         d.set_clock(Calendar::local(1_704_067_200, 0).unwrap());
         for i in 0..MAX_WINDOWS {
             d.create(i as u32, 40, 20).unwrap();
