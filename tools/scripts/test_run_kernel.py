@@ -29,6 +29,16 @@ def put(path, data=b''):
         f.write(data)
 
 
+class KeyTokens(unittest.TestCase):
+    def test_key_file_token_is_one_token_ending_at_its_line_feed(self):
+        keys = 'a\x06C:/k/key.txt\nb\x05proc 1: x\n'
+        self.assertEqual(list(run_kernel.key_tokens(keys)), ['a', '\x06C:/k/key.txt', 'b', '\x05proc 1: x'])
+
+    def test_key_file_token_without_line_feed_is_refused(self):
+        with self.assertRaises(SystemExit):
+            list(run_kernel.key_tokens('\x06C:/k/key.txt'))
+
+
 class Fixture(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp()

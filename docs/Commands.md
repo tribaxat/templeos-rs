@@ -330,11 +330,19 @@ py -I tools/scripts/test_ad20_release.py [partial|retained|refusal|create|launch
 # X3 separately checks the scripted model and remote builder in target/ad20x3 with the SDK detached.
 py -I tools/scripts/test_ad20_release.py x3
 # AD34.6 (#627) repeats the loop in target/ad20live with a direct provider and no host service. `live dry` is the
-# unbilled rehearsal: the fixture model answers the live prompts, then the production image takes a synthetic key
-# with the link down and a reboot must not restore it. It also checks the spend estimator against the served requests.
-# `live anthropic KEYFILE` and then `live openai KEYFILE MODEL` are billed and need the user's approval. Each types the
-# key file's first line into Ctrl+K and records only the path. A watcher stops QEMU before the next exchange could pass
-# an estimated 4 USD per provider. ledger.txt, services.txt and evidence.txt hold the record.
+# unbilled rehearsal. The fixture model answers the live prompts and the network is cut after the offline task's
+# second exchange. Then the production image takes a synthetic key with the link down, once for Anthropic and once
+# for OpenAI chosen in the panel, and a reboot must not restore it. It also checks the spend estimator.
+# `live anthropic KEYFILE` and then `live openai KEYFILE MODEL` are billed and need the user's approval. Set
+# PRICES['openai'] in the script from the provider's page for the chosen model first. `live openai` reuses the disk
+# the Anthropic run left. The key file's first line, only A-Z a-z 0-9 _ and -, is typed into Ctrl+K. The run scans
+# every output for the key, its hex and base64 after each stage and wipes the key file at the end, also on failure.
+# run.json records the key file's path, which holds the local user name: never publish target/runs or target/ad20live.
+# A billed run refuses to start while this project's bridges, fixtures, builders or proxies run, and fails when a
+# new TCP listener (IPv4 or IPv6) appears. QEMU networking is not restricted: the check that every exchange reached
+# the provider is post-hoc, from the host each exchange announced. A watcher stops QEMU after 25 exchanges in a stage
+# (3 for a ping) or before the next exchange could pass an estimated 4 USD for the provider. spend.json keeps the
+# estimates across runs. ledger.txt, services.txt and evidence.txt hold the record.
 py -I tools/scripts/test_ad20_release.py live dry
 # #641 uses WHPX, the extracted tree (TOS_TREE), openssl and one new target/preview directory.
 # Keep the release medium and SDK unchanged for the entire chain. Run from the checkout root.

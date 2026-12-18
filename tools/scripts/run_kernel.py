@@ -719,12 +719,15 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
                     if key[0] == '\x06':
                         if ps2_flow:
                             raise SystemExit('keys: a key file needs plain sendkey typing')
-                        with open(key[1:], encoding='ascii') as f:
-                            secret = f.readline().strip()
-                        # Only characters with a plain or shifted sendkey name: no other is ever sent.
-                        if not secret or not all(c.isalnum() or c in '-_' for c in secret):
+                        try:
+                            with open(key[1:], 'rb') as f:
+                                secret = f.readline().strip().decode('ascii')
+                        except (OSError, UnicodeError):
+                            secret = ''
+                        # Only ASCII letters, digits, - and _: no other key is ever sent. Errors name no byte.
+                        if not re.fullmatch(r'[A-Za-z0-9_-]+', secret):
                             stage = 'keys'
-                            raise SystemExit('keys: the key file holds an unexpected character')
+                            raise SystemExit('keys: key file invalid') from None
                         for c in secret:
                             name = KEYS.get(c, 'shift-' + c.lower() if c.isupper() else c)
                             p.stdin.write(f'sendkey {name}\n')
