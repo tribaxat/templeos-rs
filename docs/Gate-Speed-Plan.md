@@ -1,6 +1,6 @@
 # Faster and steadier gates
 
-Status: accepted 2026-12-18; issues #733 to #740 filed. GT1 measured; GT2 implemented on branch `gt2-diff-whpx`. Baseline `04d78c0b` (branch `ae-architecture-enforcement`, on `main` `ab6f9c85`), 2026-12-18.
+Status: accepted 2026-12-18; issues #733 to #740 filed. GT1 measured and GT2 merged (#744); GT7 implemented on branch `gt7-gate-run`. Baseline `04d78c0b` (branch `ae-architecture-enforcement`, on `main` `ab6f9c85`), 2026-12-18.
 
 ## Goal and scope
 
@@ -114,6 +114,7 @@ Measured on 2026-12-18 on one lane (details in #733): the full set times out at 
 - Files: `tools/scripts/gate_overlap.py` (a `--prepare` mode), new `tools/scripts/gate_run.py`, `docs/Commands.md`.
 - `--prepare` creates or checks, for the commands `--gates` selects: the SDK image, `vm/ref-base.img` (copied from the main checkout when absent), the AD26 download cache (reused by hash from any checkout that has it, else fetched with the user's network permission) and the release medium. It prints what it did.
 - `gate_run.py` runs `--gates` on the lanes the owner holds: one worktree per lane at the same head, preparation once per worktree, a fair split that keeps each test's own preparation with it, one summary of every command with its time, and the GT5 rerun rule. It replaces the hand-made runner used for HS3 and AE.
+- As built: preparation is done once per worktree by `--prepare` before any command runs, so no command carries its own preparation; workers take commands from one shared queue, longest first by `target/gate_run/times.json` of earlier runs, which balances the lanes without a fixed split; a failure is rerun once on the first lane after the queue is empty and only while no other QEMU runs, else it stays failed. On interrupt the running commands' process trees are stopped (`taskkill /T`).
 - Edge cases: every command runs with stdin closed, so a child that reads stdin (WSL does) cannot consume the runner's input; a lane process that ends without a result is reported as "did not run", never as a pass; orphan QEMU processes of a stopped run are found by their run directory and stopped; a dirty or different head on a lane worktree refuses to start.
 - Acceptance: the AE gate set runs from one command on six lanes with every command accounted for, and its total wall time is recorded in this plan.
 - Waits for: nothing. Blocks: nothing; GT2 to GT4 use it for their measurements once it exists.
