@@ -390,22 +390,31 @@ class _Out:
 def boots(cases, jobs=None, stop=None):
     """Run independent cases of a scenario test with at most jobs (TOS_KERNEL_JOBS) at once.
 
-    A case is (name, action). action() runs its boots in order on its own disk copy, run directories and output
-    paths, never changing os.environ (run_kernel.run takes qemu_args and build_env), and returns its result.
-    Results come back in case order. Each case's output is printed whole in case order, live with one job, then
-    a line with its time. After a failure no further case starts; running ones finish. The first failure in case
-    order is then raised after a line naming its case and run directories. On an interrupt stop() is called (for
-    example run_kernel.STOP.set) so running boots end, they are drained, and the interrupt is raised.
+    A case is (name, action) or (name, action, after). action() runs its boots in order on its own disk copy, run
+    directories and output paths, never changing os.environ (run_kernel.run takes qemu_args and build_env), and
+    returns its result. A case with after starts only once the earlier case of that name passed, for a disk
+    another case wrote; a fork copies its disk at the end of the case it follows. The earliest ready case starts
+    first, so one job runs them in list order. Results come back in case order. Each case's output is printed
+    whole in case order, live with one job, then a line with its time. After a failure no further case starts;
+    running ones finish. The first failure in case order is then raised after a line naming its case and run
+    directories. On an interrupt stop() is called (for example run_kernel.STOP.set) so running boots end, they
+    are drained, and the interrupt is raised.
     """
     jobs = kernel_jobs() if jobs is None else jobs
     live = jobs == 1
     local = threading.local()
     real = sys.stdout, sys.stderr
     n = len(cases)
+    names = [case[0] for case in cases]
+    after = [case[2] if len(case) > 2 else None for case in cases]
+    for i, name in enumerate(after):
+        if name is not None and name not in names[:i]:
+            raise ValueError(f'case {names[i]} follows {name}, which is not an earlier case')
     results, errors, texts = [None] * n, [None] * n, [None] * n
+    passed = set()
 
     def one(i):
-        name, action = cases[i]
+        name, action = cases[i][:2]
         local.buf = []
         start = time.monotonic()
         try:
@@ -423,23 +432,26 @@ def boots(cases, jobs=None, stop=None):
             done += 1
         return done
 
-    shown, pending, todo = 0, {}, iter(range(n))
+    shown, pending, todo = 0, {}, list(range(n))
     sys.stdout, sys.stderr = (_Out(r, local, live) for r in real)
     try:
         with ThreadPoolExecutor(max_workers=jobs) as pool:
             try:
                 while True:
-                    while len(pending) < jobs and all(e is None for e in errors):
-                        i = next(todo, None)
-                        if i is None:
+                    for i in list(todo):
+                        if len(pending) == jobs or any(e is not None for e in errors):
                             break
-                        pending[pool.submit(one, i)] = i
+                        if after[i] is None or after[i] in passed:
+                            todo.remove(i)
+                            pending[pool.submit(one, i)] = i
                     if not pending:
                         break
                     # A timeout keeps the wait interruptible on Windows.
                     done, _ = wait(pending, timeout=1, return_when=FIRST_COMPLETED)
                     for future in done:
-                        del pending[future]
+                        i = pending.pop(future)
+                        if errors[i] is None:
+                            passed.add(names[i])
                     shown = emit(shown)
             except BaseException:
                 if stop:

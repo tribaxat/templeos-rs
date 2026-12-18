@@ -453,6 +453,27 @@ class Pool(unittest.TestCase):
         self.assertIn('FAILED case bad: bad check failed; run directories: target/runs/bad', out)
         self.assertLess(out.index('slow line 2'), out.index('bad line 1'))
 
+    def test_a_follower_waits_for_its_disk_and_the_next_ready_case_runs_first(self):
+        cases = [self.boot('chain', 0.2), (*self.boot('fork', 0), 'chain'), self.boot('free', 0.05)]
+        results, out = self.run_pool(cases, 2)
+        self.assertEqual((results, self.started), (['CHAIN', 'FORK', 'FREE'], ['chain', 'free', 'fork']))
+        self.assertLess(out.index('chain line 2'), out.index('fork line 1'))
+        self.started.clear()
+        self.run_pool(cases, 1)
+        self.assertEqual(self.started, ['chain', 'fork', 'free'])
+
+    def test_a_follower_of_a_failed_case_never_starts(self):
+        cases = [self.boot('bad', 0, fail=True), (*self.boot('fork', 0), 'bad'), self.boot('slow', 0.1)]
+        with self.assertRaisesRegex(SystemExit, 'bad check failed'):
+            self.run_pool(cases, 2)
+        self.assertNotIn('fork', self.started)
+
+    def test_a_follower_must_follow_an_earlier_case(self):
+        for cases in ([(*self.boot('fork', 0), 'later'), self.boot('later', 0)], [(*self.boot('self', 0), 'self')]):
+            with self.assertRaisesRegex(ValueError, 'not an earlier case'):
+                self.run_pool(cases, 2)
+        self.assertEqual(self.started, [])
+
     def test_one_job_failure_stops_the_sequence(self):
         with self.assertRaises(SystemExit):
             self.run_pool([self.boot('bad', 0, fail=True), self.boot('next', 0)], 1)
