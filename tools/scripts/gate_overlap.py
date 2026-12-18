@@ -207,7 +207,8 @@ def gates(paths, base=None, focus=False):
     # table does not know is taken to boot.
     boots = any((p.startswith(BOOTED) or not p.startswith('tools/'))
                 and ('/tests/' not in p or p.startswith('holyc/tests/diff/')) for p in paths)
-    selector = ['py -I tools/scripts/gate_overlap.py --test'] if 'tools/scripts/gate_overlap.py' in paths else []
+    selector = [f'py -I tools/scripts/{s}.py --test' for s in ('gate_overlap', 'gate_run')
+                if f'tools/scripts/{s}.py' in paths]
     # D37: the architecture and lint ratchet covers the workspace crates and their configuration.
     arch = []
     if 'tools/scripts/arch_check.py' in paths:
@@ -637,6 +638,7 @@ def test():
                                                          'py -I tools/scripts/test_kernel.py --smoke']
     assert gates(['tools/scripts/test_kernel.py'], focus=True) == ['py -I tools/scripts/test_kernel.py --smoke']
     assert gates(['tools/scripts/gate_overlap.py']) == ['py -I tools/scripts/gate_overlap.py --test']
+    assert gates(['tools/scripts/gate_run.py'], focus=True) == ['py -I tools/scripts/gate_run.py --test']
     arch = 'py -I tools/scripts/arch_check.py'
     assert arch in gates(['kernel/src/pci.rs'], focus=True) and arch in gates(['kernel/src/pci.rs'])
     assert gates(['tools/scripts/arch_check.py'], focus=True)[:2] == [arch + ' --test', arch]
@@ -731,8 +733,9 @@ def test_prepare(tempfile):
         (root / 'tools/scripts/test_ad26_wasi.py').write_text(f'SOURCES = {table!r}\n', encoding='utf-8')
         (other / 'vm').mkdir(parents=True)
         (other / REF_BASE).write_bytes(b'base')
-        cmds = ['py -I tools/scripts/test_kernel_ref.py', 'py -I tools/scripts/test_ad26_wasi.py',
-                'py -I tools/scripts/test_eve_preview.py']
+        # Arguments after the script name must not hide it (test_ad25_repair.py --from x).
+        cmds = ['py -I tools/scripts/test_kernel_ref.py --quick', 'py -I tools/scripts/test_ad26_wasi.py',
+                'py -I tools/scripts/test_eve_preview.py --check']
         built = []
         run = lambda *a, **k: built.append(a[0][-1]) or (root / RELEASE).write_bytes(b'img')   # noqa: E731
         try:
@@ -761,6 +764,12 @@ def test_prepare(tempfile):
         assert prepare(cmds, root, [], run)[-1] == f'{AD26_CACHE}: pinned downloads present'
         assert built == ['tools/scripts/mkrelease.py'], 'a present release medium was rebuilt'
         assert prepare(['py -I tools/scripts/check_docs.py'], root, [], run) == []
+        assert not list(root.rglob('*.part')), 'a temporary copy was left behind'
+        try:
+            prepare([SDK_CHECK], root, [], run)
+            raise AssertionError('the SDK check ran against another checkout')
+        except SystemExit:
+            pass
 
 
 def branch_gates():
@@ -771,6 +780,8 @@ def branch_gates():
 
 # Gate inputs that are not built from the checkout (GT7, docs/Gate-Speed-Plan.md).
 REF_BASE = 'vm/ref-base.img'
+# shortcut: the scripts that read vm/ref-base.img, listed by hand (grep ref-base tools/scripts/test_*.py); add a
+# new user here, or derive the list when a fifth one appears.
 REF_USERS = ('test_kernel_ref.py', 'test_debugkey.py', 'test_multicore.py', 'test_terminal_stall.py')
 AD26_CACHE = 'target/ad26'
 RELEASE = 'target/TempleOS.img'
@@ -796,14 +807,28 @@ def checkouts(root):
             if line.startswith('worktree ') and Path(line[9:]).resolve() != Path(root).resolve()]
 
 
+def copy_whole(source, target):
+    """Copies under a temporary name and renames, so an interrupted copy never looks like a present file."""
+    part = Path(f'{target}.{os.getpid()}.part')
+    try:
+        shutil.copyfile(source, part)
+        os.replace(part, target)
+    finally:
+        part.unlink(missing_ok=True)
+
+
 def prepare(commands, root=ROOT, others=None, run=subprocess.run):
     """Creates or checks what the selected gate commands need but the checkout does not build. Returns a
     list of lines that say what was done; raises SystemExit naming the input that cannot be made."""
     root = Path(root)
     others = checkouts(root) if others is None else others
-    names = {c.split()[-1].rsplit('/', 1)[-1] for c in commands if c.startswith('py -I ')}
+    # The script is the first token ending in .py: commands carry arguments (test_kernel.py --smoke).
+    names = {next((t.rsplit('/', 1)[-1] for t in c.split() if t.endswith('.py')), None) for c in commands}
     done = []
     if SDK_CHECK in commands:
+        # check_sdk reads this checkout's sources through ROOT; another root is only a self-test's.
+        if root.resolve() != Path(ROOT).resolve():
+            raise SystemExit('the SDK check prepares only the checkout gate_overlap.py runs from')
         check_sdk(os.path.join(root, SDK_IMAGE), False)
         done.append(f'{SDK_IMAGE}: ok')
     if names & set(REF_USERS):
@@ -813,7 +838,7 @@ def prepare(commands, root=ROOT, others=None, run=subprocess.run):
             if source is None:
                 raise SystemExit(f'{REF_BASE} is missing everywhere; run: py -I tools/scripts/tos_ref.py make-base')
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source, target)
+            copy_whole(source, target)
             done.append(f'{REF_BASE}: copied from {source.parent.parent}')
         else:
             done.append(f'{REF_BASE}: present')
@@ -830,7 +855,9 @@ def prepare(commands, root=ROOT, others=None, run=subprocess.run):
                 # Fetching needs the network, which the user grants per run.
                 raise SystemExit(f'{AD26_CACHE}/{name} is missing and no checkout has it with the pinned hash; '
                                  'run: py -I tools/scripts/test_ad26_wasi.py --fetch')
-            shutil.copyfile(source, path)
+            copy_whole(source, path)
+            if sha256(path) != digest:
+                raise SystemExit(f'{AD26_CACHE}/{name}: the copy from {source} changed while copying')
             done.append(f'{AD26_CACHE}/{name}: copied from {source.parents[2]}')
         done.append(f'{AD26_CACHE}: pinned downloads present')
     if 'test_eve_preview.py' in names and not (root / RELEASE).exists():
