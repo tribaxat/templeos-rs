@@ -1,6 +1,6 @@
 # Faster and steadier gates
 
-Status: accepted 2026-12-18; issues #733 to #740 filed. Nothing is implemented yet. Baseline `04d78c0b` (branch `ae-architecture-enforcement`, on `main` `ab6f9c85`), 2026-12-18.
+Status: accepted 2026-12-18; issues #733 to #740 filed. GT1 measured; GT2 implemented on branch `gt2-diff-whpx`. Baseline `04d78c0b` (branch `ae-architecture-enforcement`, on `main` `ab6f9c85`), 2026-12-18.
 
 ## Goal and scope
 
@@ -44,7 +44,7 @@ Not verified:
 Decided on 2026-12-18:
 
 1. Slow scenario tests run their independent boots in parallel on the lanes their owner holds, as `test_kernel.py` does with `TOS_KERNEL_JOBS`. No boot or display size is dropped.
-2. `test_kernel_diff.py` is split into several boots that each stay well under 300 s, run in parallel. No timeout is raised.
+2. `test_kernel_diff.py` is split into several boots that each stay well under 300 s, run in parallel. No timeout is raised. (Superseded by GT1's result: the gate ran under TCG against policy; it now runs under WHPX in about a minute, see GT2.)
 3. A gate that fails gets one rerun with no other VM running. A pass then counts only when the rerun is recorded, and the gate goes into a flake register with an issue until it is fixed. There are no automatic or silent retries.
 4. `gate_overlap.py` selects the scenario tests whose code uses a changed `desktop`, `klib` or `kernel` module.
 
@@ -65,14 +65,16 @@ Ordered by risk and payoff: first measure and fix the shared runner pieces, then
 - Acceptance: the note states the split for GT2 (how many programs per boot) with each boot's measured time.
 - Blocks: GT2. A boot-time regression found here gets its own issue and owner.
 
-### GT2: split `test_kernel_diff.py`
+### GT1 result
 
-- Files: `tools/scripts/test_kernel_diff.py`, `docs/Commands.md`.
-- Change: group the programs into boots of at most about 120 s each (from GT1), run the groups with the `verification.py` pool (`TOS_KERNEL_JOBS`, 1 or 2), and report every program's result as today. `Name ...` arguments keep running only those programs.
-- Invariant: every program runs exactly once per invocation in a fresh task, with the same expected output file; the 300 s bound per boot stays.
-- Edge cases: a program that hangs fails its group only, and the report names the programs that did not run; with one lane the groups run one after another and the total is no longer than today; the reference outputs and `holyc/tests/diff/` are unchanged.
-- Acceptance: alone and under five other WHPX VMs, every group finishes under 200 s, and the run passes ten times in a row under load.
-- Waits for: GT1. Blocks: nothing.
+Measured on 2026-12-18 on one lane (details in #733): the full set times out at 300 s under the default accelerator even at `b9db947d`, the commit whose docstring says "about 40 seconds", so the code did not regress. The default accelerator is TCG: neither `test_kernel_diff.py` nor `run_kernel.run` adds one, and `--gates` prints the plain command. Under `-accel whpx` all 47 programs pass in 49 to 57 s. Coordination policy item 8 already requires this gate under WHPX.
+
+### GT2: run `test_kernel_diff.py` under WHPX by default
+
+- Changed by GT1's result: the split is no longer needed. `test_kernel_diff.py` passes `-accel whpx` unless `TOS_QEMU_ARGS` is set, so a TCG run (#233) stays possible with `TOS_QEMU_ARGS="-accel tcg"`.
+- Files: `tools/scripts/test_kernel_diff.py`, `docs/Commands.md`, `docs/AD3-Development-Recipe.md`, the kernel-gates skill.
+- Acceptance: the default run records `-accel whpx` and passes all programs in about a minute; `TOS_QEMU_ARGS="-accel tcg"` records TCG.
+- The split described in decision 2 is kept in reserve for when the WHPX time passes about 150 s.
 
 ### GT3: a shared boot pool for scenario tests
 
