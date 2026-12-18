@@ -72,9 +72,10 @@ fn narrow_desk_drops_the_area_and_keeps_its_tasks() {
         d.activate(d.agent_index() - 1);
         assert_eq!(d.chrome(), Some(Chrome::Calendar));
     }
-    // The control: the same desk 8 pixels wider than the threshold shows all three.
-    let d = Desk::new(724, 480, 1);
-    assert_eq!(d.status_count(), INDICATORS.len());
+    // The control: from the threshold up, all three show.
+    let at = (476 + 2 * TASK_MIN + STATUS_W) as usize;
+    assert_eq!(Desk::new(at - 1, 480, 1).status_count(), 0);
+    assert_eq!(Desk::new(at, 480, 1).status_count(), INDICATORS.len());
 }
 
 #[test]
@@ -97,7 +98,10 @@ fn each_indicator_opens_settings_by_pointer_and_keys() {
     let mut d = status_desk(1280);
     let clock = d.agent_index() - 1;
     press(&mut d, clock, 1);
-    assert_eq!((d.chrome(), d.take_launch()), (Some(Chrome::Calendar), None));
+    assert_eq!(
+        (d.chrome(), d.take_launch()),
+        (Some(Chrome::Calendar), None)
+    );
 }
 
 #[test]
@@ -136,7 +140,10 @@ fn agent_fault_stays_until_an_agent_runs() {
 
 #[test]
 fn no_volume_indicator_without_gui42() {
-    assert_eq!(INDICATORS, [Indicator::Net, Indicator::Update, Indicator::Agent]);
+    assert_eq!(
+        INDICATORS,
+        [Indicator::Net, Indicator::Update, Indicator::Agent]
+    );
     let s = Status::default();
     for i in INDICATORS {
         assert!(!s.describe(i).starts_with(b"Volume"));
@@ -176,7 +183,10 @@ fn drawn_at_both_scales() {
             let cells = (x as usize * k..(x + width) as usize * k)
                 .flat_map(|cx| (top..top + height as usize * k).map(move |cy| (cx, cy)));
             let colours: Vec<u32> = cells.map(|(cx, cy)| s.get(cx, cy)).collect();
-            assert!(colours.iter().any(|&c| c != colours[0]), "blank indicator {k2} at {k}");
+            assert!(
+                colours.iter().any(|&c| c != colours[0]),
+                "blank indicator {k2} at {k}"
+            );
         }
         d.set_status(|s| s.net = Net::Online);
         d.compose(&mut s).unwrap();

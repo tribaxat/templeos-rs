@@ -67,8 +67,9 @@ pub enum Indicator {
 }
 
 pub const INDICATORS: [Indicator; 3] = [Indicator::Net, Indicator::Update, Indicator::Agent];
-/// One indicator's step: a two-letter button of 24 pixels and the gap after it.
-const STATUS_STEP: i64 = 28;
+/// One indicator's step: a two-letter button of 30 pixels (`ui::button` keeps its padding)
+/// and the gap after it.
+const STATUS_STEP: i64 = 34;
 pub(super) const STATUS_W: i64 = INDICATORS.len() as i64 * STATUS_STEP;
 
 impl Status {

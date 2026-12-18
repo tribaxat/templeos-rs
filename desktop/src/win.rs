@@ -1453,8 +1453,9 @@ mod panel;
 mod pointer;
 mod shell;
 mod status;
-pub use status::{Agent, INDICATORS, Indicator, Net, Status, Update};
+#[cfg(test)]
 use status::STATUS_W;
+pub use status::{Agent, INDICATORS, Indicator, Net, Status, Update};
 
 /// Whether the logical rectangle `(x, y, w, h)` at scale `k` lies wholly outside `a`.
 fn misses(a: Area, (x, y, w, h): (i64, i64, i64, i64), k: i64) -> bool {

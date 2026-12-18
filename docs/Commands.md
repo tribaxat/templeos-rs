@@ -601,6 +601,11 @@ py -I tools/scripts/test_gui55_keys.py
 # launches from a pin, removes an application and clears the history (about 1 minute under WHPX).
 # Use --host for the klib rules alone. Output: target/gui56/.
 py -I tools/scripts/test_gui56_pins.py
+# GUI18 (#369). Two boots without a NIC at scales 1 and 2: the status area's first states, Settings
+# from each indicator by pointer and keys, and the agent indicator through a stand-in agent's run,
+# fault and exit (about 1 minute under WHPX). Use --host for the desktop rules alone.
+# Output: target/gui18/.
+py -I tools/scripts/test_gui18_status.py
 # GUI36 (#387). Use --host for the viewer and controlled window event tests alone.
 # The full run also installs a disposable desktop with a synthetic fault fixture,
 # launches Logs from Eve and the shell, and checks its initial filter and minimum

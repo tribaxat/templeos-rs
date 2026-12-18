@@ -325,7 +325,19 @@ pub(super) fn boot_slot(op: u64, slot: u64, ptr: u64, cap: u64) -> Result<i64, i
     use klib::update::{STATUS, STATUS_LEN};
     supervisor()?;
     if op != STATUS {
-        return on_load_stack(|| crate::update::boot_slot(op, slot));
+        let r = on_load_stack(|| crate::update::boot_slot(op, slot));
+        // The status area (GUI18): an activation waits for a restart; a confirmation ends
+        // this boot's trial.
+        if r.is_ok() {
+            use desktop::win::Update;
+            let update = if op == klib::update::ACTIVATE {
+                Update::Pending
+            } else {
+                Update::Current
+            };
+            super::window::set_status(|s| s.update = update);
+        }
+        return r;
     }
     if cap < STATUS_LEN as u64 {
         return Err(E_LIMIT);
