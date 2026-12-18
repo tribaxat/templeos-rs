@@ -196,8 +196,8 @@ impl Service {
         }
     }
 
-    /// Logs the status area's states (GUI18). Its own frame: `note` runs from window calls and
-    /// the supervisor's `screen` close to the end of a process's 16 KiB kernel stack.
+    /// Logs the status area's states (GUI18) on each change, from `set_status`. Its own frame,
+    /// called only on a change.
     #[inline(never)]
     fn note_status(&mut self) {
         let status = self.desk.status();
@@ -283,9 +283,6 @@ impl Service {
                 if list.is_empty() { " none" } else { &list }
             );
             self.attention = attention;
-        }
-        if self.status != Some(self.desk.status()) {
-            self.note_status();
         }
         if items != self.items {
             if pinned {
@@ -865,10 +862,14 @@ pub fn notify(title: u64, n: u64, body: u64, m: u64) -> Result<i64, i64> {
     Ok(0)
 }
 
-/// Changes the status area's states (GUI18): the scheduler's samples and `boot_slot`.
+/// Changes the status area's states (GUI18): the scheduler's samples and `boot_slot`. A change
+/// is logged at once: a supervisor may end before the next tick's `note`.
 pub fn set_status(f: impl FnOnce(&mut Status)) {
     if let Some(s) = svc() {
         s.desk.set_status(f);
+        if s.status != Some(s.desk.status()) {
+            s.note_status();
+        }
     }
 }
 
