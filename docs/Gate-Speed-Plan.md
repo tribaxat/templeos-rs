@@ -1,0 +1,162 @@
+# Faster and steadier gates
+
+Status: accepted 2026-12-18; issues #733 to #740 filed. GT1 measured; GT2 implemented on branch `gt2-diff-whpx`. Baseline `04d78c0b` (branch `ae-architecture-enforcement`, on `main` `ab6f9c85`), 2026-12-18.
+
+## Goal and scope
+
+An owner's final gates for a typical change finish in under 30 minutes of wall time on the lanes they hold. A gate that fails only under concurrent VM load is either fixed or listed in a flake register with an issue. A change to a desktop or kernel module runs the scenario tests that exercise it.
+
+- In scope: parallel boots inside the slowest scenario tests, a split `test_kernel_diff.py`, the flake rule and register, module-to-scenario gate selection, and preparation of a fresh worktree. All four approaches were chosen by the user on 2026-12-18.
+- Out of scope: fewer boots or display sizes per test (rejected for now: it lowers coverage); faster hardware or more lanes; the HolyC suite chunks (`tos_suite.py`, #177), which run on the reference machine and are not per-change gates; TCG timing runs (item 2 of the [coordination policy](Coordination-Policy.md)).
+
+## Evidence
+
+Durations are the average of the runs of 2026-12-17 and 2026-12-18 for HS3 (#730) and AE, measured with six WHPX VMs running at once unless noted. They come from the gate runner's per-command summaries, not from `run.json`.
+
+| Gate | Minutes | Runs | Failed | Notes |
+|---|---|---|---|---|
+| `test_ad12_editor.py` | 29 | 9 | 3 | 30 boots one after another: about 20 of 23–50 s, then two scenarios of about 6 min, at two display sizes |
+| `test_gui31_files.py` | 24 | 1 | 0 | |
+| `test_ad20_release.py` | 22 | 1 | 0 | |
+| `test_eve_preview.py` | 20 | 1 | 0 | needs `mkrelease.py` first |
+| `test_ad12_terminal.py` | 14 | 1 | 0 | |
+| `test_ad12_shell.py` | 12 | 1 | 0 | |
+| `test_kernel.py` | 9 | 1 | 0 | already boots in parallel with `TOS_KERNEL_JOBS` (`tools/scripts/verification.py:355`) |
+| `test_kernel_diff.py` | 4.5 | 4 | 1 | one boot, 300 s timeout (`tools/scripts/test_kernel_diff.py:30`) |
+| `test_ad15_agent.py` | 6.6 | 2 | 1 | failed under load, passed alone |
+
+- Gate selection is narrow for most changes. `gate_overlap.gates()` gives 8 commands for `desktop/src/win/panel.rs`, `desktop/src/term.rs` or `klib/src/date.rs`; 6 for `kernel/src/pci.rs`, `kernel/src/proc/files.rs` or `tls/src/lib.rs`; 11 for `klib/src/sys.rs`; 10 for `tools/apps/edit.rs`. HS3 needed about 60 commands only because it changed shared scripts, the SDK and many apps.
+- That narrowness is also a coverage gap. Those 8 commands for `desktop/src/win/panel.rs` are formatting, clippy, `cargo test` and the three kernel checks; no window or shell scenario such as `test_ad11_windows.py` or `test_ad12_shell.py`. `users()` (`tools/scripts/gate_overlap.py:136`) finds tests by the app or fixture paths they name, and the kernel's use of `desktop` is not one of them. The `klib::{look, ui}` import left in `tools/apps/logview.rs` by HS3 surfaced only in the full run.
+- `test_kernel_diff.py` takes 253 to 260 s alone against its 300 s timeout. Its docstring, written in `b9db947d` on 2026-12-07, says "about 40 seconds", and one ledger entry records 52 s. Under six VMs it timed out twice in two days (`No exit after 300 s`), each time partway through a program and not in the same one. The ledger's `gateFailureSignal` of 2026-12-14 records three owners timing out on it at once; #233 tracks a Carry stall of the same test under TCG.
+- Flake history: #521 (`test_ad17_local`, open), #693 (same test, closed), #673 (`test_gui26_procs` hash, closed), #214 (a typed key lost under TCG, in the ledger), #177 (suite chunk, out of scope). The race in `test_ad12_editor.py`'s project step, where the scan finished before Esc arrived, was fixed in #730 by a larger fixture.
+- A fresh worktree fails several gates at once on missing inputs, and `--gates` does not say what to prepare: `target/sdk/sdk.img` (`gate_overlap.py --sdk`), `target/TempleOS.img` (`mkrelease.py`, for `test_eve_preview.py`), the AD26 download cache under `target/ad26/` (`test_ad26_wasi.py --fetch`), and `vm/ref-base.img` (copied from the main checkout).
+- Running gates on several lanes is done by hand: one worktree per lane, a hand-split command list, and serialised preparation. In three runs a lane stopped right after `test_ad26_wasi.py --fetch` with no failure recorded. The cause was the hand-made runner: it read its command list from stdin in a `while read` loop, and WSL, started by `--fetch`, consumed the rest of that stdin. Running each command with `< /dev/null` fixed it.
+- The AE gate run (#732, 68 commands at `dc6cb7bf`) added two load failures that passed alone: `test_ad8_install.py` (`app install refused: image 1: manifest error -8`, 254 s alone) and `test_ad11_windows.py` (`no final frame after 'proc 1: test windows.children pass'`, 224 s alone).
+
+Not verified:
+
+- Why `test_kernel_diff.py` went from about 40 s to about 255 s alone: more programs (47 now), a slower boot or compile, or both.
+- Whether the boots of `test_gui31_files.py`, `test_ad20_release.py` and `test_ad12_terminal.py` are independent of each other the way the editor's are.
+- Why `test_ad8_install.py` returns `manifest error -8` under load: an error code, not a timeout, so possibly a real race.
+
+## Decisions for the user
+
+Decided on 2026-12-18:
+
+1. Slow scenario tests run their independent boots in parallel on the lanes their owner holds, as `test_kernel.py` does with `TOS_KERNEL_JOBS`. No boot or display size is dropped.
+2. `test_kernel_diff.py` is split into several boots that each stay well under 300 s, run in parallel. No timeout is raised. (Superseded by GT1's result: the gate ran under TCG against policy; it now runs under WHPX in about a minute, see GT2.)
+3. A gate that fails gets one rerun with no other VM running. A pass then counts only when the rerun is recorded, and the gate goes into a flake register with an issue until it is fixed. There are no automatic or silent retries.
+4. `gate_overlap.py` selects the scenario tests whose code uses a changed `desktop`, `klib` or `kernel` module.
+
+Decided on 2026-12-18, the recommendations accepted:
+
+5. A test's boots use as many lanes as the owner holds, up to the policy's per-task grant, following the existing `TOS_KERNEL_JOBS` and `TOS_SUITE_JOBS` rules and the coordinator's admission.
+6. The flake register is a table in `docs/Gate-Flakes.md`, one row per gate with its issue, symptom, first and last seen, so it is reviewed in pull requests and readable offline.
+
+## Steps
+
+Ordered by risk and payoff: first measure and fix the shared runner pieces, then the slowest tests.
+
+### GT1: measure `test_kernel_diff.py`
+
+- Files: none changed; a measurement note in this plan.
+- Work: boot it alone on `main` and at `b9db947d`, recording the time to the first program and per program from the serial events. Bisect only if the per-boot overhead, not the program count, explains the growth.
+- Invariant: no code change; a finding either names the commit or component that slowed the boot, or shows the growth is the added programs.
+- Acceptance: the note states the split for GT2 (how many programs per boot) with each boot's measured time.
+- Blocks: GT2. A boot-time regression found here gets its own issue and owner.
+
+### GT1 result
+
+Measured on 2026-12-18 on one lane (details in #733): the full set times out at 300 s under the default accelerator even at `b9db947d`, the commit whose docstring says "about 40 seconds", so the code did not regress. The default accelerator is TCG: neither `test_kernel_diff.py` nor `run_kernel.run` adds one, and `--gates` prints the plain command. Under `-accel whpx` all 47 programs pass in 49 to 57 s. Coordination policy item 8 already requires this gate under WHPX.
+
+### GT2: run `test_kernel_diff.py` under WHPX by default
+
+- Changed by GT1's result: the split is no longer needed. `test_kernel_diff.py` passes `-accel whpx` unless `TOS_QEMU_ARGS` is set, so a TCG run (#233) stays possible with `TOS_QEMU_ARGS="-accel tcg"`.
+- Files: `tools/scripts/test_kernel_diff.py`, `docs/Commands.md`, `docs/AD3-Development-Recipe.md`, the kernel-gates skill.
+- Acceptance: the default run records `-accel whpx` and passes all programs in about a minute; `TOS_QEMU_ARGS="-accel tcg"` records TCG.
+- The split described in decision 2 is kept in reserve for when the WHPX time passes about 150 s.
+
+### GT3: a shared boot pool for scenario tests
+
+- Files: `tools/scripts/verification.py` (the pool already used by `test_kernel.py`), `tools/scripts/test_ad12_editor.py`.
+- Change: expose the pool as a small helper that takes a list of independent boot functions and runs them with `TOS_KERNEL_JOBS` workers, each with its own run directory, disk copy and display output. Convert the editor's independent boots to it.
+- Invariant: each boot gets the same image, keys and checks as when run alone; results are reported in the original order; the test fails if any boot fails.
+- Edge cases: boots that share a disk file or a screenshot path are not run concurrently (each boot copies its disk first, as `run_kernel.run` does today); an interrupted test stops its running boots; `TOS_KERNEL_JOBS=1` gives today's order and output.
+- Acceptance: `test_ad12_editor.py` with two workers finishes in at most 60% of its one-worker time, passes three runs in a row, and its log lists the same checks.
+- Waits for: decision 5. Blocks: GT4.
+
+### GT4: convert the other slow tests
+
+- Files: `tools/scripts/test_gui31_files.py`, `test_ad20_release.py`, `test_ad12_terminal.py`, `test_ad12_shell.py`. `test_eve_preview.py` follows one disposable disk through a chain of boots and stays sequential.
+- Change: per test, confirm which boots are independent (a boot that reads the disk another wrote is not), then move those to the GT3 pool.
+- Acceptance: per test as in GT3, with the measured times recorded in this plan.
+- Waits for: GT3. Blocks: nothing.
+
+### GT5: the flake rule and register
+
+- Files: `docs/Gate-Flakes.md` (new, decision 6), `docs/Coordination-Policy.md` (one item), `.agents/skills/templeos-kernel-gates/SKILL.md`, `docs/README.md`.
+- Rule: a failing gate is rerun once with no other VM running. If the rerun passes, the owner records both run directories and adds or updates the gate's row, with an issue. A gate with an open row still needs a recorded pass for each change; fixing the cause closes the row. Two failures alone are a real failure.
+- Initial rows: `test_kernel_diff.py` under load (until GT2), `test_ad15_agent.py`, `test_ad8_install.py` and `test_ad11_windows.py` under load (new issues), `test_ad17_local.py` (#521).
+- Acceptance: `check_docs.py` passes; the kernel-gates skill names the rule; the next owner report that uses a rerun links its row.
+- Waits for: decision 6. Blocks: nothing.
+
+### GT6: module-to-scenario selection
+
+- Files: `tools/scripts/gate_overlap.py` and its self-test.
+- Change: build the map from source, not by hand: for each scenario test, the apps and fixtures it builds (already known to `users()`), the `#[path]` modules those include, and, for tests that boot the kernel, the kernel modules on the path of the feature (for example `proc/window.rs` and `desktop::win` for `test_ad11_windows.py`). A change to a module then selects the tests that include or exercise it.
+- Invariant: selection only grows. Every command `--gates` gives today, it still gives.
+- Edge cases: a module that many apps include, such as `desktop/src/ui.rs`, selects all of their tests, and that is the expected cost; generated files keep their current rules; docs-only changes still select nothing.
+- Acceptance: the self-test asserts that `desktop/src/win/panel.rs` selects `test_ad11_windows.py` and `test_ad12_shell.py`, that `desktop/src/edit.rs` selects `test_ad12_editor.py`, and that the HS3 change set selects at least what it ran.
+- Waits for: nothing; lands best after GT3 and GT4, which pay for the added tests.
+
+### GT7: preparation and a lane runner
+
+- Files: `tools/scripts/gate_overlap.py` (a `--prepare` mode), new `tools/scripts/gate_run.py`, `docs/Commands.md`.
+- `--prepare` creates or checks, for the commands `--gates` selects: the SDK image, `vm/ref-base.img` (copied from the main checkout when absent), the AD26 download cache (reused by hash from any checkout that has it, else fetched with the user's network permission) and the release medium. It prints what it did.
+- `gate_run.py` runs `--gates` on the lanes the owner holds: one worktree per lane at the same head, preparation once per worktree, a fair split that keeps each test's own preparation with it, one summary of every command with its time, and the GT5 rerun rule. It replaces the hand-made runner used for HS3 and AE.
+- Edge cases: every command runs with stdin closed, so a child that reads stdin (WSL does) cannot consume the runner's input; a lane process that ends without a result is reported as "did not run", never as a pass; orphan QEMU processes of a stopped run are found by their run directory and stopped; a dirty or different head on a lane worktree refuses to start.
+- Acceptance: the AE gate set runs from one command on six lanes with every command accounted for, and its total wall time is recorded in this plan.
+- Waits for: nothing. Blocks: nothing; GT2 to GT4 use it for their measurements once it exists.
+
+## Gates
+
+- GT1: none; measurements only.
+- GT2, GT3, GT4: the changed test itself, alone and under load as in each step's acceptance, plus `py -I tools/scripts/gate_overlap.py --test` when GT6 changes selection. These are host scripts; no kernel change, so the three kernel checks are not required unless `--gates` lists them.
+- GT5: `py -I tools/scripts/check_docs.py`.
+- GT6: `py -I tools/scripts/gate_overlap.py --test`; then the newly selected tests on one desktop change, to show they pass on `main`.
+- GT7: `gate_run.py --test` (a self-test with fake commands, no VM) and one real run of the AE gate set.
+- Telling an old failure from a new one: run the failing test on `main` with the same lanes and load; GT5's register records the result.
+- Security review: not due. No unsafe code, parser or JIT change. GT7 copies files between checkouts and may fetch from the network; it fetches only the four pinned URLs with their pinned SHA-256 already in `test_ad26_wasi.py`.
+
+## Parallel work
+
+- GT1 and GT7 can start at once; they touch different files.
+- GT2 waits for GT1. GT3 then GT4 are one owner's work on the scenario scripts.
+- GT5 is docs and policy only, any time.
+- GT6 edits `gate_overlap.py`, as GT7 does; one owner does both, or GT7 lands first.
+- Every step changes host scripts or docs only, so none needs a quiet window on kernel or desktop code. Each needs VM lanes for its measurements: GT2 and GT3 to GT4 hold two lanes each while measuring, GT7 all lanes for its acceptance run.
+
+## Documentation
+
+- GT2, GT3, GT7: `docs/Commands.md` (the split, `TOS_KERNEL_JOBS` for scenario tests, `--prepare`, `gate_run.py`), `tools/scripts/AGENTS.md` for the pool helper's rule (each boot owns its disk and output paths).
+- GT5: `docs/Gate-Flakes.md` (new, with its `docs/README.md` line), one item in `docs/Coordination-Policy.md`, the kernel-gates skill.
+- GT6: `docs/Commands.md` "Focused checks" notes that selection includes the scenario tests of a changed module.
+- Decisions 1 to 6 go into section 10 of `docs/RustPort-Plan.md` as D38 with the first GT pull request.
+
+## Issues
+
+Filed on 2026-12-18: #733 (GT1 and GT2), #734 (GT3 and GT4), #735 (GT5), #736 (GT6), #737 (GT7), and the load failures #738 (`test_ad15_agent.py`), #739 (`test_ad8_install.py`) and #740 (`test_ad11_windows.py`) under GT5.
+
+## Risks
+
+- Parallel boots overload the host and create new load flakes. Check: GT3 and GT4 acceptance runs under five other VMs, not only alone.
+- Splitting `test_kernel_diff.py` hides a boot-time regression that GT1 should have found. Check: GT1's note is a prerequisite, and its result stays in this plan.
+- Wider selection (GT6) raises gate time before GT3 and GT4 recover it. Check: record the selected minutes for three typical desktop changes before and after GT6.
+- The rerun rule becomes a habit that hides real failures. Check: the register's "last seen" dates; a gate with three recorded reruns in a week gets priority for a fix.
+- `gate_run.py` duplicates the coordinator's lane admission. Check: it only runs on lanes the owner already holds and never grants lanes itself.
+
+## Next actions for the user
+
+- The user said "go" on 2026-12-18, to start after the AE pull request merges: file the issues, then GT1 and GT7. The coordinator can dispatch the rest once it resumes.
+
+Not checked: the cause of `test_kernel_diff.py`'s slowdown, the independence of boots in the other slow tests, and the cause of `manifest error -8` under load.
