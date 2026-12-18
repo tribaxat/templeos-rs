@@ -329,6 +329,13 @@ py -I tools/scripts/test_ad20_product.py [--from create|reboot|update|fault|offl
 py -I tools/scripts/test_ad20_release.py [partial|retained|refusal|create|launch|restart|reboot|update|fault|offline]
 # X3 separately checks the scripted model and remote builder in target/ad20x3 with the SDK detached.
 py -I tools/scripts/test_ad20_release.py x3
+# AD34.6 (#627) repeats the loop in target/ad20live with a direct provider and no host service. `live dry` is the
+# unbilled rehearsal: the fixture model answers the live prompts, then the production image takes a synthetic key
+# with the link down and a reboot must not restore it. It also checks the spend estimator against the served requests.
+# `live anthropic KEYFILE` and then `live openai KEYFILE MODEL` are billed and need the user's approval. Each types the
+# key file's first line into Ctrl+K and records only the path. A watcher stops QEMU before the next exchange could pass
+# an estimated 4 USD per provider. ledger.txt, services.txt and evidence.txt hold the record.
+py -I tools/scripts/test_ad20_release.py live dry
 # #641 uses WHPX, the extracted tree (TOS_TREE), openssl and one new target/preview directory.
 # Keep the release medium and SDK unchanged for the entire chain. Run from the checkout root.
 py -I tools/scripts/test_eve_preview.py --check

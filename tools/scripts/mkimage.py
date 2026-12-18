@@ -46,8 +46,10 @@ def build_image(dirs, free_mb=16):
     return redsea_mkiso.build_volume(tree, 0, free_mb * 1024 * 1024 // redsea_mkiso.BLK)[0]
 
 
-def product_apps(directory, flags, test_root, legacy=False):
-    """Build only the four first-use apps. Keep the small TLS build separate from Wasmi."""
+def product_apps(directory, flags, test_root, legacy=False, trace=None):
+    """Build only the four first-use apps. Keep the small TLS build separate from Wasmi. `trace`
+    (default `test_root`) relays the panel's transcript to the log."""
+    trace = test_root if trace is None else trace
     import run_kernel
     libs, search = {}, {}
     for crates, settings in [(['tls'], {'CARGO_PROFILE_RELEASE_OPT_LEVEL': 'z',
@@ -68,7 +70,7 @@ def product_apps(directory, flags, test_root, legacy=False):
             search[crate] = sorted(dirs)
     for name, opt, deps, cfg in [
         ('Agent', 'z', ['tls'], ([] if legacy else ['session_agent']) + (['session_test_ca'] if test_root else [])),
-        ('AgentPanel', '1', ['fontdue', 'tiny_skia', 'tls'], ['session_panel'] + (['session_trace'] if test_root else [])),
+        ('AgentPanel', '1', ['fontdue', 'tiny_skia', 'tls'], ['session_panel'] + (['session_trace'] if trace else [])),
         ('wasi', '3', ['wasirt'], ['tos_heap']),
         ('build', '1', [], []),
     ]:
@@ -85,15 +87,15 @@ def product_apps(directory, flags, test_root, legacy=False):
             raise SystemExit(f'{name} exceeds the 4 MiB install bound')
 
 
-def session_overlay(over, cfg=(), *, test_root=False):
+def session_overlay(over, cfg=(), *, test_root=False, trace=None):
     """Builds tools/apps/session.rs as `over`/Modern/Session.ELF, a static PIE ELF (D15); each name of
-    `cfg` becomes a --cfg (test builds only)."""
+    `cfg` becomes a --cfg (test builds only). `trace` as for product_apps."""
     os.makedirs(os.path.join(over, 'Modern'), exist_ok=True)
     cmd = [RUSTC, '--edition', '2024', '--target', 'x86_64-unknown-none', '-C', 'code-model=small',
            '-C', 'relocation-model=pie', '-C', 'panic=abort', '-C', 'link-arg=--entry=_start',
            '-C', 'link-arg=--no-dynamic-linker', '-C', 'link-arg=-pie']
     if 'session_plain' not in cfg:
-        product_apps(os.path.join(over, 'Modern'), cmd, test_root, 'session_legacy' in cfg)
+        product_apps(os.path.join(over, 'Modern'), cmd, test_root, 'session_legacy' in cfg, trace)
         cmd += ['--cfg', 'session_product']
     cmd += ['-C', 'strip=debuginfo',
             '-o', os.path.join(over, 'Modern', 'Session.ELF'), 'tools/apps/session.rs']

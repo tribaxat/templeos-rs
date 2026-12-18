@@ -664,6 +664,268 @@ def x3():
     print('test_ad20_release x3: ok')
 
 
+# #627 (AD34.6): the installed loop with one live direct provider, no host service.
+# The agent keeps the first 256 bytes of a task: every prompt stays below that.
+L_CREATE = ('Write notes.txt with the line: the needle is here. Create app Find: Find TEXT prints each workspace '
+            'line holding TEXT as file:line: text. Build, test, install, launch it with needle.')
+L_FAULT = ('Repair drill: change main.rs so Find matches only at the start of a line. Build it. '
+           'Do not test, install or launch.')
+L_REPAIR = ('Find misses the needle in notes.txt. Run it, diagnose why, fix main.rs to match anywhere in a line, '
+            'rebuild, test, install and launch it with needle.')
+L_OFFLINE = 'Append the line: offline check to notes.txt, then run Find offline and report its output. Do not install.'
+L_PING = 'Reply with the single word pong. Use no tool.'
+assert all(len(p) < 256 for p in (L_CREATE, L_FAULT, L_REPAIR, L_OFFLINE, L_PING))
+HOSTS = {'anthropic': 'api.anthropic.com', 'openai': 'api.openai.com'}
+# USD per million input and output tokens. Anthropic: claude-api skill table (cached 2026-11-03),
+# claude-sonnet-5-5. OpenAI: set from the provider's page before its turn (live run evidence).
+PRICES = {'anthropic': (2.0, 10.0), 'openai': (None, None)}
+STOP_USD = 4.0      # stop before an estimated worst case passes it; the fifth dollar is the reserve
+TOKENS = 4096       # Agent.CFG `tokens`: max_tokens of every request, thinking included
+FIRST = 24 << 10    # bound of the bytes of a task's first request: instructions, tools and prompt
+SEEN = []           # dry run: the size of each request the fixture served, for the estimator check
+LINK = 'ad13net'
+
+
+def live_script(req):
+    """The fixture model for the live prompts (dry run): the steps a model would take."""
+    SEEN.append(len(json.dumps(req)))
+    msgs = req['messages']
+    prompts = (L_CREATE, L_FAULT, L_REPAIR, L_OFFLINE, L_PING)
+    i, prompt = max(((i, l) for i, m in enumerate(msgs) if m['role'] == 'user'
+                     for l in m['content'].splitlines() if l in prompts), default=(-1, ''))
+    step = sum(m['role'] == 'assistant' for m in msgs[i:])
+    v = ad.version(req)
+    if prompt == L_CREATE:
+        steps = ad.scripts(req)[ad.CREATE]
+        steps.insert(1, '@tool patch notes.txt new\n@with\nthe needle is here\n@end')
+    elif prompt == L_FAULT:
+        steps = ['@tool read main.rs\n@end', f'@tool patch main.rs {v}\n{ad.MATCH}\n@with\n{ad.BAD}\n@end',
+                 '@tool build Find 2\n@end', 'The fault is built, not installed.\n@done fault built']
+    elif prompt == L_REPAIR:
+        steps = ['@tool run Find needle\n@end', '@tool read main.rs\n@end',
+                 f'Matching only at the start misses it.\n@tool patch main.rs {v}\n{ad.BAD}\n@with\n{ad.MATCH}\n@end',
+                 '@tool build Find 3\n@end', '@tool install\n@end', '@tool test Find\n@end',
+                 '@tool launch Find needle\n@end', 'Repaired.\n@done Find 3 repaired']
+    elif prompt == L_OFFLINE:
+        steps = ['@tool read notes.txt\n@end',
+                 f'@tool patch notes.txt {v}\nthe needle is here\n@with\nthe needle is here\noffline check\n@end',
+                 '@tool run Find offline\n@end', 'Done.\n@done offline checked']
+    elif prompt == L_PING:
+        steps = ['pong']
+    else:
+        with (OUT / 'unmatched.txt').open('a', newline='\n') as f:
+            print(json.dumps([m['content'][-2000:] for m in msgs if m['role'] == 'user']), file=f)
+        return 'Nothing is scripted for this task.', '?'
+    return (steps[step] if step < len(steps) else 'Stopped.'), f'live {prompts.index(prompt)} {step}'
+
+
+class Ledger:
+    """Worst-case spend per provider from the serial log alone: TLS hides the reply's usage.
+    Input: FIRST plus twice every agent line the panel relayed so far (the transcript the next
+    request repeats), at 3 bytes a token. Output: the full TOKENS for every exchange."""
+
+    def __init__(self, provider):
+        self.provider, self.carry, self.rows, self.stages = provider, 0, [], []
+
+    def estimate(self, text, carry):
+        rows, size = [], carry
+        for line in text.splitlines():
+            if line.startswith('proc 1: ' + P):
+                if re.match(r'proc 1: panel agent agent exchange \d+ inference ', line):
+                    rows.append(((FIRST + 2 * size) // 3, TOKENS))
+                size += len(line)
+        return rows, size
+
+    def usd(self, rows):
+        pin, pout = PRICES[self.provider]
+        return sum(i * pin + o * pout for i, o in rows) / 1e6
+
+    def next_worst(self, text):
+        rows, size = self.estimate(text, self.carry)
+        return self.usd(self.rows + rows + [((FIRST + 2 * size) // 3, TOKENS)])
+
+    def close(self, stage, text):
+        rows, self.carry = self.estimate(text, self.carry)
+        self.rows += rows
+        self.stages.append((stage, rows))
+        with (OUT / 'ledger.txt').open('a', newline='\n') as f:
+            print(stage, self.provider, len(rows), 'exchanges, worst-case', f'{self.usd(rows):.4f}',
+                  'USD, total', f'{self.usd(self.rows):.4f}', file=f)
+
+
+def guarded(ledger, stage, keys, timeout, image):
+    """boot() with a watcher that stops QEMU before the next exchange could pass STOP_USD."""
+    before, halt = ad.smoke_runs(), threading.Event()
+
+    def watch():
+        while not halt.wait(1):
+            new = ad.smoke_runs() - before
+            log = next(iter(new), None)
+            if log and (log / 'serial.log').exists():
+                if ledger.next_worst(ad.run_kernel.read_log(log / 'serial.log')) > STOP_USD:
+                    with (OUT / 'ledger.txt').open('a', newline='\n') as f:
+                        print(stage, 'stopped: the next exchange could pass', STOP_USD, 'USD', file=f)
+                    ad.run_kernel.STOP.set()
+                    return
+
+    t = threading.Thread(target=watch, daemon=True)
+    t.start()
+    try:
+        return boot(stage, keys, timeout, image=image)
+    finally:
+        halt.set()
+        t.join()
+
+
+def host_services():
+    """The host's listeners and processes: no bridge, fixture, proxy or build service may run."""
+    ps = subprocess.run(['powershell', '-NoProfile', '-Command',
+                         'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.Name) '
+                         '$([bool]($_.CommandLine -match \'model_server|claude_bridge|codex_bridge|build_server|'
+                         'bridge_profile|mitmproxy|proxy\'))" }'], capture_output=True, text=True, check=True).stdout
+    listen = [l.split() for l in subprocess.run(['netstat', '-ano', '-p', 'tcp'], capture_output=True, text=True,
+                                                check=True).stdout.splitlines() if 'LISTENING' in l]
+    names = {f[0]: f[1] for f in (l.split(' ', 2) for l in ps.splitlines()) if len(f) == 3}
+    hits = [l for l in ps.splitlines() if l.endswith(' True')]
+    with (OUT / 'services.txt').open('w', newline='\n') as f:
+        print('processes whose command line names a host service:', hits or 'none', file=f)
+        for l in listen:
+            print('listen', l[1], l[-1], names.get(l[-1], '?'), file=f)
+        print('processes:', ' '.join(sorted({n.lower() for n in names.values()})), file=f)
+    return hits
+
+
+def live(argv):
+    """`live dry`: the deterministic rehearsal, without billing: the fixture model with the test
+    root for every stage, then the production image with a synthetic key and the link down, and a
+    reboot that must not restore it. `live anthropic KEYFILE` and `live openai KEYFILE MODEL`: the
+    billed runs; KEYFILE's first line is typed into Ctrl+K, never written elsewhere."""
+    import secrets
+    mode = argv[0] if argv else ''
+    if mode not in ('dry', 'anthropic', 'openai') or len(argv) != {'dry': 1, 'anthropic': 2, 'openai': 3}[mode]:
+        raise SystemExit('usage: test_ad20_release.py live dry | live anthropic KEYFILE | live openai KEYFILE MODEL')
+    OUT.joinpath('ledger.txt').unlink(missing_ok=True)
+    unlock = lambda path, pick='': (key('ctrl-k') + W(P + 'native locked ') + pick + '\n' + '\x06' + path + '\n'  # noqa: E731
+                                    + '\n' + W(P + 'native session ready') + key('esc'))
+    pick = lambda model: '2' + model + '\n' + W('panel vault note Selected.')  # noqa: E731
+    link = lambda on: ad.ui.mon(f'set_link {LINK} {"on" if on else "off"}') + '\x01'  # noqa: E731
+    reopen = panel + 'Find\n' + W(P + 'resume Find')
+    # After a reboot the agent's start and the resumed record report in either order.
+    locked = panel + 'Find\n' + '\x05proc 1: ' + P + 'resume Find\x1fproc 1: ' + P + 'model unavailable: locked\n'
+    loop = lambda u: {  # noqa: E731
+        'create': new('Find') + u + L_CREATE + '\n' + confirm('Find') + launch_yes('Find') + W(P + 'work ')
+                  + '\x01' + ad.shot('live-created') + close,
+        'fault': reopen + u + L_FAULT + '\n' + W(P + 'work ') + close,
+        'repair': reopen + u + L_REPAIR + '\n' + confirm('Find') + launch_yes('Find') + W(P + 'work ')
+                  + '\x01' + ad.shot('live-repaired') + close,
+        'offline': reopen + u + link(False) + L_OFFLINE + '\n' + W(P + 'work incomplete model error') + '\x01'
+                   + ad.shot('live-offline') + link(True) + 'continue\n' + W(P + 'work ') + close,
+    }
+    if mode == 'dry':
+        sample = OUT / 'dry.key'
+        sample.write_text('sk-ant-dry-' + secrets.token_hex(24) + '\n', newline='\n')
+        srv = ad.model_server.Server(script=live_script)
+        cfg = f'model 10.0.2.2 {srv.ports["agent"]} tls.test {ad.ad15.MODEL}\ntokens {TOKENS}\n'
+        ledger = Ledger('anthropic')
+        # The test-root agent reads its fixture Model.KEY and has no native slot: no Ctrl+K here.
+        run_live(cfg, True, ad.model_server.KEY, [*loop('').items(),
+                 ('ping', reopen + L_PING + '\n' + W(P + 'work ') + close)],
+                 ledger, 'tls.test')
+        # Every served request against its estimate; the offline stage's first exchange never left the guest.
+        est = [r for stage, rows in ledger.stages for r in (rows[1:] if stage == 'offline' else rows)]
+        if len(SEEN) != len(est) or any(s // 3 > i for s, (i, _) in zip(SEEN, est)):
+            raise SystemExit(f'estimator below the served requests: {SEEN} {est}')
+        with (OUT / 'ledger.txt').open('a', newline='\n') as f:
+            print('dry served tokens (bytes/3) and estimates:', [(s // 3, i) for s, (i, _) in zip(SEEN, est)], file=f)
+        # The production image: a synthetic key, the link down before the first exchange, then a reboot.
+        prod = {'pcreate': new('Find') + unlock(sample.as_posix()) + link(False) + L_CREATE + '\n'
+                           + W(P + 'work incomplete model error') + link(True) + close,
+                'preboot': locked + 'continue\n' + W(P + 'work incomplete')
+                           + key('ctrl-k') + W(P + 'native locked Anthropic') + key('esc') + close}
+        run_live(f'model dns 443 {HOSTS["anthropic"]} claude-sonnet-5-5\ntokens {TOKENS}\n', False, '',
+                 list(prod.items()), Ledger('anthropic'), HOSTS['anthropic'], expect_calls=1)
+        secret = sample.read_text().strip()
+        sample.unlink()
+        leaks = scan([secret])
+        if leaks:
+            raise SystemExit(f'synthetic key found in {leaks}')
+        print('test_ad20_release live dry: ok')
+        return 0
+    keyfile = Path(argv[1]).resolve().as_posix()
+    if mode == 'openai':
+        if PRICES['openai'][0] is None:
+            raise SystemExit('set the OpenAI prices from the provider page first')
+        stages = [('ping', new('Ping') + unlock(keyfile, pick(argv[2])) + L_PING + '\n' + W(P + 'work ') + close)]
+    else:
+        stages = [*loop(unlock(keyfile)).items(),
+                  ('reboot', locked + 'continue\n' + W(P + 'work incomplete') + key('ctrl-k')
+                   + W(P + 'native locked Anthropic') + key('esc') + close)]
+    cfg = f'model dns 443 {HOSTS["anthropic"]} claude-sonnet-5-5\ntokens {TOKENS}\n'
+    hits = host_services()
+    if hits:
+        raise SystemExit(f'host services running: {hits}')
+    run_live(cfg, False, '', stages, Ledger(mode), HOSTS[mode], fresh=mode == 'anthropic')
+    print(f'test_ad20_release live {mode}: ran; judge the lines above and ledger.txt')
+    return 0
+
+
+def run_live(cfg, test_root, credential, stages, ledger, host, *, expect_calls=None, fresh=True):
+    if fresh:
+        tree = os.environ.get('TOS_TREE', str(ROOT / 'extracted/TempleOS'))
+        with tempfile.TemporaryDirectory() as tmp:
+            # Production Agent and roots; only the panel's transcript reaches the serial log, for the key waits.
+            overlay = ad.mkimage.session_overlay(tmp, test_root=test_root, trace=True)
+            (OUT / 'Slot.IMG').write_bytes(ad.mkimage.build_image([tree, str(ROOT / 'patches'), overlay]))
+        subprocess.run([ad.run_kernel.cargo(), 'build', '-p', 'kernel', '--release', '--target', 'x86_64-unknown-uefi'],
+                       env=dict(os.environ, **NET), cwd=ROOT, check=True)
+        (OUT / 'K.efi').write_bytes((ROOT / 'target/x86_64-unknown-uefi/release/kernel.efi').read_bytes())
+        os.environ['TOS_RELEASE'] = '1'
+        ad.setup('-accel whpx -cpu host', cfg, install_profile=b'modern\n', key=credential)
+        ad.ad19.copy(ROOT / DISK, OUT / 'fresh.img')
+        with (OUT / 'evidence.txt').open('a', newline='\n') as f:
+            print('revision', ad.git('rev-parse', 'HEAD'), 'dirty' if ad.git('status', '--porcelain') else 'clean',
+                  file=f)
+            print('Agent.CFG', repr(cfg), 'test root' if test_root else 'Mozilla roots',
+                  'AgentPanel session_trace', file=f)
+            for path in (ROOT / SDK, OUT / 'K.efi', OUT / 'Slot.IMG'):
+                print(path.name, ad.sha(path), file=f)
+    else:
+        ad.ad19.copy(OUT / 'last.img', ROOT / DISK)
+    calls = 0
+    for stage, keys in stages:
+        log = guarded(ledger, stage, keys + quit_vm, 2100, OUT / 'Slot.IMG')
+        ledger.close(stage, log)
+        lines = [l.removeprefix('proc 1: ') for l in log.splitlines()]
+        for l in lines:
+            if (l.startswith(P) and ' | ' not in l) or l.startswith(('panel confirm', 'panel launch', 'app install:',
+                                                                    'launch ', 'shell launch')):
+                print(' ', l[:200])
+        ex = [l for l in lines if re.match(P + r'exchange \d+ inference ', l)]
+        calls += len(ex)
+        bad = [l for l in ex if not re.search(rf' at {re.escape(host)}:\d+$', l)]
+        if bad or (host != 'tls.test' and any(s in log for s in ('location remote', 'RBuild', '10.0.2.2:'))):
+            raise SystemExit(f'{stage}: exchange or build away from {host}: {bad}')
+        with (OUT / 'evidence.txt').open('a', newline='\n') as f:
+            print(stage, len(ex), 'exchanges to', host, file=f)
+        ad.ad19.copy(ROOT / DISK, OUT / 'last.img')
+    if expect_calls is not None and calls != expect_calls:
+        raise SystemExit(f'expected {expect_calls} exchanges, got {calls}')
+
+
+def scan(secrets_):
+    """Every file the run wrote that holds a secret or its hex."""
+    import mmap
+    probes = [p for s in secrets_ for p in (s.encode(), s.encode().hex().encode())]
+    found = []
+    for root in (OUT, ROOT / ad.run_kernel.RUNS):
+        for path in Path(root).rglob('*'):
+            if path.is_file() and path.stat().st_size:
+                with path.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                    if any(data.find(p) >= 0 for p in probes):
+                        found.append(str(path))
+    return found
+
+
 def main():
     global OUT, DISK
     os.chdir(ROOT)
@@ -671,6 +933,9 @@ def main():
     if remote:
         OUT = ROOT / 'target/ad20x3'
         DISK = 'target/ad20x3/disk.img'
+    if sys.argv[1:2] == ['live']:
+        OUT = ROOT / 'target/ad20live'
+        DISK = 'target/ad20live/disk.img'
     if not Path(SDK).is_file():
         raise SystemExit('missing target/sdk/sdk.img (docs/AD17-SDK.md)')
     OUT.mkdir(parents=True, exist_ok=True)
@@ -683,6 +948,8 @@ def main():
         os.environ.pop(k, None)
     if remote:
         return x3()
+    if sys.argv[1:2] == ['live']:
+        return live(sys.argv[2:])
     resume = sys.argv[1] if len(sys.argv) > 1 else None
     srv = ad.model_server.Server(script=script, agent_port=int((OUT / 'port.txt').read_text()) if resume else 0)
     if not resume:
