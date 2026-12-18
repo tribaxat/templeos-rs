@@ -14,6 +14,7 @@ sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
 import mkimage  # noqa: E402
 import check_install  # noqa: E402
 import run_kernel  # noqa: E402
+import verification  # noqa: E402
 import test_ad6_memory as ad6  # noqa: E402
 import test_ad7_services as ad7  # noqa: E402
 from test_ad12_shell import CASES, WAIT, click, key, mon, move  # noqa: E402
@@ -22,6 +23,7 @@ from tos_ref import ROOT  # noqa: E402
 
 OUT = os.path.join(ROOT, 'target', 'ad12edit')
 DISK = 'target/ad12edit/disk.img'
+DRAFTS = ('prepare', 'cut', 'absent', 'replay', 'fragment', 'seed', 'collision', 'orphans')
 PAUSE = WAIT[0]    # two seconds
 BUILDS = [('EditSup.ELF', 'tools/fixtures/ad12/edit_sup.rs'), ('Edit.ELF', 'tools/apps/edit.rs')]
 FG = b'\xe8\xea\xee'   # desktop::ui::FG
@@ -120,7 +122,7 @@ def image(app, scenario=''):
     return path
 
 
-def overwrite(img, display, size):
+def overwrite(img, display, size, qemu):
     """Trigger supervisor writes through the launcher while Replace owns focus."""
     save_as = key('ctrl-shift-s') + PAUSE
     confirm = keys('tab', 'ret') + PAUSE
@@ -140,7 +142,7 @@ def overwrite(img, display, size):
         key('esc'), PAUSE, keys('tab', 'ret'), '\x05proc 1: overwrite done\n', mon('quit'),
     ])
     log = run_kernel.run(timeout=150, keys=actions, ready=('overwrite', 1), image=img,
-                         boot_profile=b'modern\n', boot_display=display)
+                         boot_profile=b'modern\n', boot_display=display, qemu_args=qemu)
     for line in log.splitlines():
         if line.startswith(('proc 2:', 'proc 1:', 'win ')):
             print(line)
@@ -181,7 +183,7 @@ FIND_STEPS = [
 ]
 
 
-def finder(img, display, size):
+def finder(img, display, size, qemu):
     """Find, replace all, undo and redo, a typed tab and Save As over an existing file. Returns failures."""
     save_as = key('ctrl-shift-s') + PAUSE
     shot = os.path.join(OUT, f'{size[0]}x{size[1]}-find.ppm')
@@ -204,7 +206,7 @@ def finder(img, display, size):
         key('esc'), '\x05proc 1: find done\n', mon('quit'),
     ])
     log = run_kernel.run(timeout=150, keys=actions, ready=('find', 1), image=img,
-                         boot_profile=b'modern\n', boot_display=display)
+                         boot_profile=b'modern\n', boot_display=display, qemu_args=qemu)
     for line in log.splitlines():
         if re.match(r'proc 2: (open|find|replace|found|undo|redo|nothing|saved|bye)', line):
             print(f'  [find] {line}')
@@ -299,7 +301,7 @@ def judge(log, shot, size):
     return fails, None
 
 
-def project(img, display, size):
+def project(img, display, size, qemu):
     shots = [os.path.join(OUT, f'{size[0]}x{size[1]}-confined-{part}.ppm') for part in ('results', 'rust')]
     for path in shots:
         if os.path.exists(path):
@@ -328,7 +330,7 @@ def project(img, display, size):
         '\x05proc 1: project done\n', mon('quit'),
     ])
     log = run_kernel.run(timeout=150, keys=actions, ready=('project', 1), image=img,
-                         boot_profile=b'modern\n', boot_display=display)
+                         boot_profile=b'modern\n', boot_display=display, qemu_args=qemu)
     steps = ['2 results   ', 'Searching...', 'results   Up/Down', 'Project search cancelled',
              '2 results   ', 'open /w/src/main.rs line 3 col 9',
              'saved /w/src/main.rs 65536 bytes', '2 results', 'result shifted', 'Result changed, search again: /w/first.rs',
@@ -350,7 +352,7 @@ def project(img, display, size):
     print(f'ok   {size} project')
 
 
-def recover(img, display, size):
+def recover(img, display, size, qemu):
     """GUI71: autosave, crash, restore, discard, keep, an external change and a full drive."""
     shots = {part: os.path.join(OUT, f'{size[0]}x{size[1]}-recover-{part}.ppm')
              for part in ('prompt', 'changed', 'held', 'full', 'refused', 'again', 'missing', 'modal',
@@ -509,7 +511,7 @@ def recover(img, display, size):
         see('proc 1: recover done'), mon('quit'),
     ])
     log = run_kernel.run(timeout=600, keys=actions, ready=('recover', 1), image=img,
-                         boot_profile=b'modern\n', boot_display=display)
+                         boot_profile=b'modern\n', boot_display=display, qemu_args=qemu)
     for line in log.splitlines():
         if re.match(r'proc \d+: (open|draft|restored|discarded|kept|external|save|saved|undo|redo|bye|full|'
                     r'freed|autosave)|test\tedit\.recover', line):
@@ -587,21 +589,21 @@ def fragment(path):
         f.write(mask)
 
 
-def draft_cases(base, app, display, size):
+def nvme(base, disk):
+    """QEMU arguments of a boot on the NVMe disk image disk."""
+    return f'{base} -nic none -drive file={disk},format=raw,if=none,id=nv0 -device nvme,serial=tosdesk0,drive=nv0'
+
+
+def draft_cases(base, images, display, size):
+    """Nine boots in order on this size's own copies of the installed disk."""
     def see(line):
         return '\x05' + line + '\n'
 
     def run(mode, disk, actions, fault=None):
-        os.environ['TOS_QEMU_ARGS'] = (f'{base} -nic none -drive file={disk},format=raw,if=none,id=nv0 '
-                                       '-device nvme,serial=tosdesk0,drive=nv0')
-        if fault:
-            os.environ['KERNEL_JOURNAL_FAULT'] = fault
-        try:
-            script = None if fault else actions + see('proc 1: draft cases passed') + mon('quit')
-            log = run_kernel.run(timeout=180, keys=script, ready=('drafts', 1),
-                                 image=image(app, ' ' + mode), boot_profile=b'modern\n', boot_display=display)
-        finally:
-            os.environ.pop('KERNEL_JOURNAL_FAULT', None)
+        script = None if fault else actions + see('proc 1: draft cases passed') + mon('quit')
+        log = run_kernel.run(timeout=180, keys=script, ready=('drafts', 1), image=images[mode],
+                             boot_profile=b'modern\n', boot_display=display, qemu_args=nvme(base, disk),
+                             build_env={'KERNEL_JOURNAL_FAULT': fault})
         name = f'{mode}-{fault}' if fault else mode
         with open(os.path.join(OUT, f'{size[0]}-{name}.log'), 'w', newline='\n') as f:
             f.write(log)
@@ -615,7 +617,7 @@ def draft_cases(base, app, display, size):
         print(f'ok {size} {name}')
 
     disk = f'target/ad12edit/store-{size[0]}.img'
-    tight = 'target/ad12edit/tight-nvme.img'
+    tight = f'target/ad12edit/tight-{size[0]}.img'
     shutil.copyfile(DISK, disk)
     run('prepare', disk, '')
     scratch = f'target/ad12edit/control-{size[0]}.img'
@@ -661,79 +663,82 @@ def draft_cases(base, app, display, size):
         raise SystemExit('wrong orphan capture size')
 
 
+def sizes(base, imgs, name, display, size, k):
+    """One display size's boots in order on its own copy of the installed disk; they read what the earlier wrote.
+    Returns True when a check failed."""
+    disk = f'target/ad12edit/nvme-{size[0]}.img'
+    shutil.copyfile(DISK, disk)
+    qemu = nvme(base, disk)
+    if sys.argv[1:] == ['--project']:
+        project(imgs['project'], display, size, qemu)
+        return False
+    failed = False
+    found = recover(imgs['recover'], display, size, qemu)
+    if found:
+        failed = True
+        print(f'FAILED [{name} recover]: ' + '; '.join(found))
+    else:
+        print(f'ok   {name} recover')
+    if sys.argv[1:] == ['--recover']:
+        overwrite(imgs['overwrite'], display, size, qemu)
+        print(f'ok   {name} Save As conflicts')
+        return failed
+    found = finder(imgs['find'], display, size, qemu)
+    if found:
+        failed = True
+        print(f'FAILED [{name} find]: ' + '; '.join(found))
+    else:
+        print(f'ok   {name} find')
+    overwrite(imgs['overwrite'], display, size, qemu)
+    shot, asked = (os.path.join(OUT, f'{size[0]}x{size[1]}{s}.ppm') for s in ('', '-asks'))
+    opened = asked.replace('-asks', '-open')
+    for p in (shot, asked, opened):
+        if os.path.exists(p):
+            os.remove(p)
+    log = run_kernel.run(timeout=150, shot=shot, keys=inputs(asked, size, k), ready=('editor', 1), image=imgs[''],
+                         boot_profile=b'modern\n', boot_display=display, qemu_args=qemu)
+    fails, not_run = judge(log, shot, size)
+    for capture in (asked, opened):
+        if not not_run and (not os.path.exists(capture) or ppm(capture)[:2] != size):
+            fails.append(f'missing or wrong-sized dialog capture {capture}')
+    if not_run:
+        print(f'not run: {not_run}')
+        sys.exit(2)
+    for line in log.splitlines():
+        if re.match(r'(proc \d+: (open|saved|unsaved|no location|cannot|copy|paste|undo|bye|launched|edit)|'
+                    r'test\tedit)', line):
+            print(f'  [{name}] {line}')
+    if fails:
+        failed = True
+        sys.stdout.write(log[-4000:])
+        print(f'FAILED [{name}]: ' + '; '.join(fails))
+    else:
+        print(f'ok   {name}')
+    project(imgs['project'], display, size, qemu)
+    return failed
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
     ad7.OUT, ad7.DISK = OUT, DISK
     ad7.install(base)
     app = build()
-    img = image(app)
-    race = image(app, ' overwrite')
-    find = image(app, ' find')
-    tree = image(app, ' project')
-    rec = image(app, ' recover')
+    imgs = {scenario: image(app, f' {scenario}' if scenario else '')
+            for scenario in ('', 'overwrite', 'find', 'project', 'recover')}
     for k in ('KERNEL_AHCI', 'KERNEL_NVME_FAULT', 'KERNEL_INSTALL_FAULT', 'KERNEL_JOURNAL_FAULT', 'KERNEL_USB',
               'KERNEL_AD5'):
         os.environ.pop(k, None)
     os.environ['KERNEL_NVME'] = 'qemu'
-    os.environ['TOS_QEMU_ARGS'] = (f'{base} -nic none -drive file={DISK},format=raw,if=none,id=nv0 '
-                                   '-device nvme,serial=tosdesk0,drive=nv0')
-    failed = False
+    cases = []
     if sys.argv[1:] in ([], ['--drafts']):
-        for _, display, size, _ in CASES:
-            draft_cases(base, app, display, size)
-        if sys.argv[1:] == ['--drafts']:
-            return
-        os.environ['TOS_QEMU_ARGS'] = (f'{base} -nic none -drive file={DISK},format=raw,if=none,id=nv0 '
-                                      '-device nvme,serial=tosdesk0,drive=nv0')
-    for name, display, size, k in CASES:
-        if sys.argv[1:] == ['--project']:
-            project(tree, display, size)
-            continue
-        found = recover(rec, display, size)
-        if found:
-            failed = True
-            print(f'FAILED [{name} recover]: ' + '; '.join(found))
-        else:
-            print(f'ok   {name} recover')
-        if sys.argv[1:] == ['--recover']:
-            overwrite(race, display, size)
-            print(f'ok   {name} Save As conflicts')
-            continue
-        found = finder(find, display, size)
-        if found:
-            failed = True
-            print(f'FAILED [{name} find]: ' + '; '.join(found))
-        else:
-            print(f'ok   {name} find')
-        overwrite(race, display, size)
-        shot, asked = (os.path.join(OUT, f'{size[0]}x{size[1]}{s}.ppm') for s in ('', '-asks'))
-        opened = asked.replace('-asks', '-open')
-        for p in (shot, asked, opened):
-            if os.path.exists(p):
-                os.remove(p)
-        log = run_kernel.run(timeout=150, shot=shot, keys=inputs(asked, size, k), ready=('editor', 1), image=img,
-                             boot_profile=b'modern\n', boot_display=display)
-        fails, not_run = judge(log, shot, size)
-        for capture in (asked, opened):
-            if not not_run and (not os.path.exists(capture) or ppm(capture)[:2] != size):
-                fails.append(f'missing or wrong-sized dialog capture {capture}')
-        if not_run:
-            print(f'not run: {not_run}')
-            sys.exit(2)
-        for line in log.splitlines():
-            if re.match(r'(proc \d+: (open|saved|unsaved|no location|cannot|copy|paste|undo|bye|launched|edit)|'
-                        r'test\tedit)', line):
-                print(f'  [{name}] {line}')
-        if fails:
-            failed = True
-            sys.stdout.write(log[-4000:])
-            print(f'FAILED [{name}]: ' + '; '.join(fails))
-        else:
-            print(f'ok   {name}')
-        project(tree, display, size)
-    sys.exit(1 if failed else 0)
-
+        drafts = {mode: image(app, ' ' + mode) for mode in DRAFTS}
+        cases += [(f'{name} drafts', lambda display=display, size=size: draft_cases(base, drafts, display, size))
+                  for name, display, size, _ in CASES]
+    if sys.argv[1:] != ['--drafts']:
+        cases += [(c[0], lambda c=c: sizes(base, imgs, *c)) for c in CASES]
+    failed = verification.boots(cases, stop=run_kernel.STOP.set)
+    sys.exit(1 if any(failed) else 0)
 
 if __name__ == '__main__':
     main()

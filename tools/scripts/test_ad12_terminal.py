@@ -10,7 +10,7 @@ Usage: py -I tools/scripts/test_ad12_terminal.py
    tools/apps/term.rs, tools/apps/text.rs, tools/fixtures/ad9/tool.rs, tools/fixtures/ad12/notes.rs and tools/apps/edit.rs
    as static PIE ELF images (D15).
 2. For each of two scales, at the firmware's 1280x800 (scale 1) and with Display.TXT asking for
-   1920x1080 (scale 2): makes target/ad12term/disk.img afresh and installs onto it with a
+   1920x1080 (scale 2): makes target/ad12term/disk-<width>.img afresh and installs onto it with a
    compatibility boot (as test_ad7_services.py does), then boots the modern profile under
    TOS_QEMU_ARGS_BASE (default "-accel whpx -cpu host"), with no network device. The supervisor
    installs the images and reports "ready ad12term"; the runner then types keys and moves and clicks
@@ -52,6 +52,8 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
+from unittest import mock
 import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -59,13 +61,15 @@ sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
 import distribution  # noqa: E402
 import mkimage  # noqa: E402
 import run_kernel  # noqa: E402
+import verification  # noqa: E402
 import test_ad6_memory as ad6  # noqa: E402
 import test_ad7_services as ad7  # noqa: E402
 from test_display import TITLE, BORDER, PANEL, fnv, placed, ppm  # noqa: E402
 from tos_ref import ROOT  # noqa: E402
 
 OUT = os.path.join(ROOT, 'target', 'ad12term')
-DISK = 'target/ad12term/disk.img'
+# ad7.install uses that module's globals and os.environ, so one install at a time.
+INSTALL = threading.Lock()
 IMAGES = [('TermSup.ELF', 'tools/fixtures/ad12/term_sup.rs'), ('Shell.ELF', 'tools/apps/shell.rs'),
           ('Term.ELF', 'tools/apps/term.rs'), ('Text.ELF', 'tools/apps/text.rs'),
           ('Tool.ELF', 'tools/fixtures/ad9/tool.rs'), ('Notes.ELF', 'tools/fixtures/ad12/notes.rs'),
@@ -510,7 +514,7 @@ def help_scrolled(initial, up, restored):
             and initial != up and initial[:-1] == up[1:])
 
 
-def offline_help(img, display, tag, size, scale):
+def offline_help(img, display, tag, size, scale, qemu):
     paths = [Path(OUT) / f'{tag}-help{suffix}.ppm' for suffix in ('', '-up', '-back')]
     bindings = Path(OUT) / f'{tag}-bindings.ppm'
     full = Path(OUT) / f'{tag}-input-full.ppm'
@@ -558,7 +562,7 @@ def offline_help(img, display, tag, size, scale):
         key('alt-spc'), key('ret'), '\x05proc 9: term shell ended with 0\n', key('ctrl-q'),
     ])
     log = run_kernel.run(timeout=100, keys=keys, ready=('termhelp', 1), image=img,
-                         boot_profile=b'modern\n', boot_display=display)
+                         boot_profile=b'modern\n', boot_display=display, qemu_args=qemu)
     log = log.replace('\r\n', '\n')
     (Path(OUT) / f'{tag}-help.log').write_text(log, encoding='utf-8', newline='\n')
     if 'help draft and history intact' not in log or re.search(r'^fault 0x|panic|halted|draw failed', log, re.M):
@@ -587,7 +591,7 @@ def offline_help(img, display, tag, size, scale):
     return []
 
 
-def reboot(img, display, tag, size, scale):
+def reboot(img, display, tag, size, scale, qemu):
     """Same drive C. Change the installed set while the first terminal stays open."""
     capture = os.path.join(OUT, tag + '-completion.ppm')
     commands = os.path.join(OUT, tag + '-commands.ppm')
@@ -648,7 +652,7 @@ def reboot(img, display, tag, size, scale):
         'ps\n', 'kill 1\n', '\x01', key('ctrl-q'),
     ])
     log = run_kernel.run(timeout=100, keys=keys, ready=('termreboot', 1), image=img,
-                         boot_profile=b'modern\n', boot_display=display)
+                         boot_profile=b'modern\n', boot_display=display, qemu_args=qemu)
     with open(os.path.join(OUT, tag + '-reboot.log'), 'w', newline='\n') as f:
         f.write(log)
     expected = [
@@ -726,6 +730,65 @@ def reboot(img, display, tag, size, scale):
     return []
 
 
+def latest_run():
+    """ad7.latest_run, skipping a run directory that the other size's boot pruned meanwhile. The result is
+    unused here; the other size's run can be the latest."""
+    runs = os.path.join(ROOT, run_kernel.RUNS)
+    found = []
+    for name in os.listdir(runs):
+        try:
+            if os.path.exists(os.path.join(runs, name, 'run.json')):
+                found.append((os.path.getmtime(os.path.join(runs, name)), name))
+        except OSError:
+            continue
+    return os.path.join(runs, max(found)[1])
+
+
+def display_boots(base, img, name, display, size, scale):
+    """One display size's boots in order on its own installed drive C; each reads what the earlier wrote.
+    Returns True when a check failed."""
+    disk = f'target/ad12term/disk-{size[0]}.img'
+    # ad7.install sets os.environ for its own two boots; the other size's boots pass qemu_args and the
+    # KERNEL_* variables it removes were removed in main, so they are unaffected.
+    with INSTALL, mock.patch.object(ad7, 'latest_run', latest_run):
+        ad7.OUT, ad7.DISK = OUT, disk
+        ad7.install(base)   # a fresh drive C, so the supervisor's installs start from nothing
+    qemu = (f'{base} -nic none -drive file={disk},format=raw,if=none,id=nv0 '
+            '-drive file=target/sdk/sdk.img,format=raw,if=none,id=sdk,readonly=on '
+            '-device nvme,serial=tosterm0,id=nvme0,drive=nv0 '
+            '-device nvme-ns,drive=sdk,bus=nvme0,nsid=2')
+    tag = f'{size[0]}x{size[1]}'
+    shot, session, resized, wheeled, maxshot, closing, *mins = (
+        os.path.join(OUT, f'{tag}{s}.ppm')
+        for s in ('', '-session', '-resized', '-wheel', '-max', '-close', '-shown', '-hidden', '-back',
+                  '-minhover'))
+    for p in (shot, session, resized, wheeled, maxshot, closing, *mins):
+        if os.path.exists(p):
+            os.remove(p)
+    keys = inputs(session, resized, wheeled, maxshot, mins, closing, content(size, scale), size, scale)
+    log = run_kernel.run(timeout=200, shot=shot, keys=keys,
+                         ready=('ad12term', 1),
+                         image=img, boot_profile=b'modern\n', boot_display=display, qemu_args=qemu)
+    with open(os.path.join(OUT, f'{tag}.log'), 'w', newline='\n') as f:
+        f.write(log)
+    fails, not_run = judge(log, shot, size, scale, session, resized, wheeled, maxshot, mins, closing)
+    if not_run:
+        print(f'not run: {not_run}')
+        sys.exit(2)
+    if not fails:
+        fails += reboot(img, display, tag, size, scale, qemu)
+    if not fails:
+        fails += offline_help(img, display, tag, size, scale, qemu)
+    for line in log.splitlines():
+        if re.match(r'proc \d+: (term |text |paste |bye|launched|ended)', line) or line.startswith('win focus'):
+            print(f'  [{name}] {line}')
+    if fails:
+        print(f'FAILED [{name}]: ' + '; '.join(fails))
+        return True
+    print(f'ok   {name}')
+    return False
+
+
 def main():
     source = (Path(ROOT) / 'klib/src/shell/mod.rs').read_text(encoding='utf-8')
     check_help(source)
@@ -743,50 +806,14 @@ def main():
         for elf, src in IMAGES:
             data = (Path(OUT) / elf).read_bytes()
             print(elf, src, len(data), f'{zlib.crc32(data):08x}', hashlib.sha256(data).hexdigest(), file=f)
-    failed = False
-    for name, display, size, scale in CASES:
-        ad7.OUT, ad7.DISK = OUT, DISK
-        ad7.install(base)   # a fresh drive C, so the supervisor's installs start from nothing
-        img = image(remap=True)
-        for k in ('KERNEL_AHCI', 'KERNEL_NVME_FAULT', 'KERNEL_INSTALL_FAULT', 'KERNEL_JOURNAL_FAULT', 'KERNEL_USB',
-                  'KERNEL_AD5'):
-            os.environ.pop(k, None)
-        os.environ['KERNEL_NVME'] = 'qemu'
-        os.environ['TOS_QEMU_ARGS'] = (f'{base} -nic none -drive file={DISK},format=raw,if=none,id=nv0 '
-                                       '-drive file=target/sdk/sdk.img,format=raw,if=none,id=sdk,readonly=on '
-                                       '-device nvme,serial=tosterm0,id=nvme0,drive=nv0 '
-                                       '-device nvme-ns,drive=sdk,bus=nvme0,nsid=2')
-        tag = f'{size[0]}x{size[1]}'
-        shot, session, resized, wheeled, maxshot, closing, *mins = (
-            os.path.join(OUT, f'{tag}{s}.ppm')
-            for s in ('', '-session', '-resized', '-wheel', '-max', '-close', '-shown', '-hidden', '-back',
-                      '-minhover'))
-        for p in (shot, session, resized, wheeled, maxshot, closing, *mins):
-            if os.path.exists(p):
-                os.remove(p)
-        keys = inputs(session, resized, wheeled, maxshot, mins, closing, content(size, scale), size, scale)
-        log = run_kernel.run(timeout=200, shot=shot, keys=keys,
-                             ready=('ad12term', 1),
-                             image=img, boot_profile=b'modern\n', boot_display=display)
-        with open(os.path.join(OUT, f'{tag}.log'), 'w', newline='\n') as f:
-            f.write(log)
-        fails, not_run = judge(log, shot, size, scale, session, resized, wheeled, maxshot, mins, closing)
-        if not_run:
-            print(f'not run: {not_run}')
-            sys.exit(2)
-        if not fails:
-            fails += reboot(img, display, tag, size, scale)
-        if not fails:
-            fails += offline_help(img, display, tag, size, scale)
-        for line in log.splitlines():
-            if re.match(r'proc \d+: (term |text |paste |bye|launched|ended)', line) or line.startswith('win focus'):
-                print(f'  [{name}] {line}')
-        if fails:
-            failed = True
-            print(f'FAILED [{name}]: ' + '; '.join(fails))
-        else:
-            print(f'ok   {name}')
-    if failed:
+    for k in ('KERNEL_AHCI', 'KERNEL_NVME_FAULT', 'KERNEL_INSTALL_FAULT', 'KERNEL_JOURNAL_FAULT', 'KERNEL_USB',
+              'KERNEL_AD5'):
+        os.environ.pop(k, None)
+    os.environ['KERNEL_NVME'] = 'qemu'
+    img = image(remap=True)
+    cases = [(c[0], lambda c=c: display_boots(base, img, *c)) for c in CASES]
+    failed = verification.boots(cases, stop=run_kernel.STOP.set)
+    if any(failed):
         sys.exit(1)
     print('test_ad12_terminal: ok')
 

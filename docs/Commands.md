@@ -510,7 +510,7 @@ py -I tools/scripts/test_gui24_session.py
 # TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host".
 py -I tools/scripts/test_ad12_editor.py
 # AD12 desktop terminal (#51, #485, docs/AD12-Terminal.md): three modern-profile boots per scale of a KERNEL_NVME=qemu kernel,
-# at 1280x800 and 1920x1080, without a network device, each on target/ad12term/disk.img installed afresh: the
+# at 1280x800 and 1920x1080, without a network device, each on target/ad12term/disk-<width>.img installed afresh: the
 # host starts the terminal from the launcher, runs the reference pipeline, cancels a runaway command while Notes
 # answers, runs the pipeline from /t/src (GUI30), copies and pastes, cancels a queued command that writes prompt and control bytes (GUI48),
 # forces a shell restart, recalls a line, types input to sort, resizes, maximises
@@ -863,7 +863,9 @@ py -I tools/scripts/verification.py reap [--ledger PATH] [--database PATH]
 
 A secondary paired with a granted lane of another thread, in either direction, is a stale grant and keeps both lanes. An owner that resumes after a reap requests a new grant.
 
-Pass `TOS_KERNEL_JOBS=2` and `TOS_SUITE_JOBS=2` for a double grant, otherwise set both to 1. Keep `CARGO_BUILD_JOBS=4`. Run the selected commands separately. The full kernel gate serializes six fault builds, then schedules machine, jobs and debugger boots with isolated arguments and run directories. Cargo and shared artifact preparation stay serialized. NVMe selector builds stay single lane. Smoke and typing diagnostics stay serial. After failure let admitted boots finish and inspect the failed case's own record.
+Pass `TOS_KERNEL_JOBS=2` and `TOS_SUITE_JOBS=2` for a double grant, otherwise set both to 1. Keep `CARGO_BUILD_JOBS=4`. Run the selected commands separately. The full kernel gate serializes six fault builds, then schedules machine, jobs and debugger boots with isolated arguments and run directories. Cargo and shared artifact preparation stay serialized. In `test_kernel.py`, a `KERNEL_NVME=qemu` run stays single lane. Smoke and typing diagnostics stay serial. After failure let admitted boots finish and inspect the failed case's own record.
+
+`test_ad12_editor.py`, `test_ad12_terminal.py` and `test_gui31_files.py` run their boots through `verification.boots` with `TOS_KERNEL_JOBS` workers. A case is a run of boots that share one disk image, in order, on its own copy. A case that starts from a disk another case wrote waits for that case. With 1 the boots run in today's order and print live. With 2 each case's output, stdout and stderr merged, is printed whole in case order, followed by a line with its time. After a failure no further case starts and the running ones finish. Every failed case is then reported with its failing boot's run directory, and the first one fails the test. On Ctrl-C the running boots stop their QEMU and record the stop. A case waiting for an installation lock still runs that installation. Each boot passes its disk in `qemu_args` and its fault build in `build_env`, never through `os.environ`. The exception is `ad7.install` in `test_ad12_terminal.py`: it sets `os.environ` for its own two boots while holding a lock, and the other size's boots do not read those variables. `run_kernel.py` builds the kernel and the NVMe selector, and copies them, under one lock. `test_ad12_shell.py`, `test_ad20_release.py` and `test_eve_preview.py` stay sequential: each boot reads the disk the previous one wrote (see [GT4](Gate-Speed-Plan.md#gt4-convert-the-other-slow-tests)).
 
 Each full run prints a fresh `target/verification/kernel-*.jsonl` path. Each completed case records its name, UTC start, seconds waiting from matrix submission (including prerequisites), elapsed seconds including preparation, result and run directory when available. Missing rows after interruption are unverified. Overlapping durations do not add up to wall time. Run `py -I tools/scripts/test_verification.py` for host coverage.
 

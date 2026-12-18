@@ -88,7 +88,7 @@ class Recovery(fixtures.Fixture):
                 ('git', 'rev-parse', 'HEAD'): 'fixture-head',
                 ('git', 'rev-parse', '--abbrev-ref', 'HEAD'): 'fixture-branch'}[cmd]
 
-    def build(self, args, cwd, stdout):
+    def build(self, args, cwd, stdout, env):
         self.assertEqual(args, ['fixture-cargo', 'build', '-p', 'kernel', '--target', 'x86_64-unknown-uefi',
                                 '--features', 'dev-guest-events'])
         self.assertEqual(cwd, self.root)
@@ -269,7 +269,7 @@ class SetupCleanup(unittest.TestCase):
         saved = {k: getattr(run_kernel, k) for k in ('ROOT', 'IMAGE', 'QEMU_DIR', 'toolchain')}
 
         class BrokenBaseline(Recovery):
-            def build(self, args, cwd, stdout):
+            def build(self, args, cwd, stdout, env):
                 raise RuntimeError('deliberate setup failure')
 
         case = BrokenBaseline('test_build_error_preserves_baseline_and_replays_without_building')

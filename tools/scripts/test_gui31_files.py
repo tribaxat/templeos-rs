@@ -19,6 +19,7 @@ import redsea_mkiso
 import run_kernel
 import test_ad7_services as services
 import test_distribution as images
+import verification
 from test_display import ppm
 from test_gui27_tasks import key, capture
 from test_install import need
@@ -142,31 +143,39 @@ def check_tree(disk, moved, continued=False):
         return target
 
 
-def rollback():
-    """Cut a wide move before or after the durable header on independent copies."""
-    disk = OUT / 'rollback.img'
-    # Only the development kernel accepts the AD7 fixture's Run.TXT.
-    os.environ['TOS_RELEASE'] = '0'
-    with tempfile.TemporaryDirectory(dir=OUT) as tmp:
-        services.OUT = tmp
-        services.SRC = 'tools/fixtures/gui31/'
-        services.IMAGES = [('Controls.ELF', 'controls.rs', '')]
-        services.DISK = disk.as_posix()
-        services.build()
+def rollback(tmp, after):
+    """Cut a wide move before or after the durable header on independent copies of scale 2's final disk.
 
-        def boot(label, mode='', fault=None):
-            record = {}
-            log = services.boot('-accel whpx -cpu host -nic none', fault=fault, timeout=180, record=record,
-                                image=services.image(mode), boot_profile=b'modern\n', ready=('modern', 1))
-            keep_run(label, record, log)
-            (OUT / f'{label}.log').write_text(log, encoding='utf-8', newline='\n')
-            need(log, 'nvme: 1 of 6 partitions mounted')
-            return log
+    Returns two pool cases that follow `after`: the trash moves and the wide moves, each on its own disk."""
+    services.OUT = tmp
+    services.SRC = 'tools/fixtures/gui31/'
+    services.IMAGES = [('Controls.ELF', 'controls.rs', '')]
+    services.build()
+    modes = {}
+    for i, mode in enumerate(('prepare-trash', TRASH, 'replay', 'setup', '')):
+        modes[mode] = Path(tmp) / f'mode{i}.IMG'
+        shutil.copyfile(services.image(mode), modes[mode])
 
+    def boot(disk, label, mode='', fault=None):
+        record = {}
+        # As services.boot, with this boot's disk and fault, without changing os.environ. Only the development
+        # kernel accepts the AD7 fixture's Run.TXT.
+        env = dict.fromkeys(('KERNEL_AHCI', 'KERNEL_NVME_FAULT', 'KERNEL_INSTALL_FAULT', 'KERNEL_USB', 'KERNEL_AD5'))
+        env.update(KERNEL_NVME='qemu', KERNEL_JOURNAL_FAULT=fault, TOS_RELEASE='0')
+        drive = f' -drive file={disk.as_posix()},format=raw,if=none,id=nv0 -device nvme,serial=ad7svc0,drive=nv0'
+        log = run_kernel.run(keys=None, timeout=180, record=record, image=str(modes[mode]),
+                             boot_profile=b'modern\n', ready=('modern', 1),
+                             qemu_args='-accel whpx -cpu host -nic none' + drive, build_env=env)
+        keep_run(label, record, log)
+        (OUT / f'{label}.log').write_text(log, encoding='utf-8', newline='\n')
+        need(log, 'nvme: 1 of 6 partitions mounted')
+        return log
+
+    def trash():
+        disk, baseline = OUT / 'rollback-trash.img', Path(tmp) / 'baseline-trash.img'
         shutil.copyfile(OUT / 'files2.img', disk)
-        need(boot('prepare-trash', 'prepare-trash'), 'gui68 ready', 'proc 1 exit 0')
+        need(boot(disk, 'prepare-trash', 'prepare-trash'), 'gui68 ready', 'proc 1 exit 0')
         check_trash(disk, None, SOURCE)
-        baseline = Path(tmp) / 'baseline.img'
         shutil.copyfile(disk, baseline)
         # Exhaust the RedSea allocation bitmap on this stopped disposable copy only.
         with disk.open('r+b') as f:
@@ -176,30 +185,32 @@ def rollback():
             assert ci.journal_header(f, journal) == bytes(512)
             f.seek((start + 1) * 512)
             f.write(bytes([255]) * (bitmap * 512))
-        need(boot('trash-full', TRASH), 'drive C has no run of', 'gui68 commit refused', 'proc 1 exit 0')
+        need(boot(disk, 'trash-full', TRASH), 'drive C has no run of', 'gui68 commit refused', 'proc 1 exit 0')
         check_trash(disk, None, SOURCE)
         for fault in ('io', 'data', 'commit'):
             shutil.copyfile(baseline, disk)
-            log = boot(f'trash-{fault}', TRASH, fault)
+            log = boot(disk, f'trash-{fault}', TRASH, fault)
             need(log, 'gui68 guarded move')
             if fault == 'io':
                 need(log, 'gui68 commit refused', 'drive read-only for this boot', 'proc 1 exit 0')
             else:
                 need(log, f'journal: fault {fault} stops the machine')
-            replay = boot(f'trash-replay-{fault}', 'replay')
+            replay = boot(disk, f'trash-replay-{fault}', 'replay')
             need(replay, 'gui31 mounted', 'proc 1 exit 0')
             committed = fault == 'commit'
             check_trash(disk, SOURCE if committed else None, None if committed else SOURCE)
             print(f'ok trash {fault}: exactly one copy after restart')
 
+    def moves():
+        disk, baseline = OUT / 'rollback.img', Path(tmp) / 'baseline.img'
         shutil.copyfile(OUT / 'files2.img', disk)
-        need(boot('setup', 'setup'), 'gui31 missing parents and short listing passed',
+        need(boot(disk, 'setup', 'setup'), 'gui31 missing parents and short listing passed',
              'gui31 wide copy and limit passed', 'proc 1 exit 0')
         old = check_tree(disk, False)
         shutil.copyfile(disk, baseline)
         for fault in (None, 'io', 'data', 'commit'):
             shutil.copyfile(baseline, disk)
-            log = boot(fault or 'success', fault=fault)
+            log = boot(disk, fault or 'success', fault=fault)
             need(log, 'gui31 requests passed')
             if fault is None:
                 need(log, 'gui31 moved and wrote through relocated parent', 'proc 1 exit 0')
@@ -208,7 +219,7 @@ def rollback():
                      'gui31 commit refused', 'proc 1 exit 0')
             else:
                 need(log, f'journal: fault {fault} stops the machine')
-                replay = boot(f'replay-{fault}', 'replay')
+                replay = boot(disk, f'replay-{fault}', 'replay')
                 need(replay, 'gui31 mounted', 'proc 1 exit 0')
                 counts = re.findall(r'replayed (\d+) blocks', replay)
                 assert len(counts) == 1 and (int(counts[0]) > 0) == (fault == 'commit')
@@ -216,6 +227,8 @@ def rollback():
             assert (check_tree(disk, moved, continued=fault is None) != old) == moved
             check_disk(disk, True)
             print(f'ok {fault}: source, destination, parent links and bytes')
+
+    return [('rollback trash', trash, after), ('rollback moves', moves, after)]
 
 
 def capacity_disk(disk):
@@ -246,6 +259,9 @@ def capacity_disk(disk):
 
 
 def scenario(directory):
+    """The Files boots at both scales as pool cases, in the order they ran one after another. The boots of one
+    scale share its disk, so each case follows the one that left the disk it starts from; a fork onto another
+    disk copies it at the end of the case it follows."""
     OUT.mkdir(parents=True, exist_ok=True)
     names = sorted(p.stem for p in (directory / 'packages').glob('*.XFILE')
                    if p.stem != 'Tasks' and p.stem not in ' '.join(images.dist.OPTIONAL.values()).split())
@@ -253,28 +269,41 @@ def scenario(directory):
               + key('ret') + '\x05proc 1: launch Files\n\x01' + key('ret') + '\x01')
     base = 'target/install/distribution.img'
     args = os.environ['TOS_QEMU_ARGS']
+    cases = []
     for scale, size in [(1, (1280, 800)), (2, (1920, 1080))]:
-        disk = OUT / f'files{scale}.img'
+        cases += scale_cases(scale, size, launch, base, args)
+    return cases
+
+
+def scale_cases(scale, size, launch, base, args):
+    disk = OUT / f'files{scale}.img'
+    full = OUT / 'capacity.img'
+    fork = OUT / f'competitor{scale}.img'
+    table = OUT / f'browse{scale}.ppm'
+    confirm = OUT / f'confirm{scale}.ppm'
+    trash = OUT / f'trash{scale}.ppm'
+    purge = OUT / f'purge{scale}.ppm'
+    nested = launch + key('down') + key('ret') + '\x01'
+    accept = 'd\x01' + key('shift-tab') + key('ret') + '\x01'
+    name = f'{size[0]}x{size[1]}'
+
+    def boot(stage, keys, on=disk):
+        record = {}
+        log = run_kernel.run(timeout=180, esp=False, ready=('proc 1: ready session', 1), record=record,
+                             keys='\x01' + keys + '\x01\x02quit\n', qemu_args=args.replace(base, on.as_posix()))
+        keep_run(f'{stage}{scale}', record, log)
+        (OUT / f'{stage}{scale}.log').write_text(log, encoding='utf-8', newline='\n')
+        need(log, 'select: starting slot A', f'scale {scale},', 'proc 1: launch Files',
+             'files list /A ')
+        assert not any(s in log for s in ('app install:', 'panic', 'halted', ' fault ', 'draw failed'))
+        return log
+
+    def first():
         shutil.copyfile(base, disk)
         if scale == 2:
             images.scale_two(disk)
-        os.environ['TOS_QEMU_ARGS'] = args.replace(base, disk.as_posix())
-        table = OUT / f'browse{scale}.ppm'
-        confirm = OUT / f'confirm{scale}.ppm'
         for shot in (table, confirm):
             shot.unlink(missing_ok=True)
-
-        def boot(stage, keys):
-            record = {}
-            log = run_kernel.run(timeout=180, esp=False, ready=('proc 1: ready session', 1), record=record,
-                                 keys='\x01' + keys + '\x01\x02quit\n')
-            keep_run(f'{stage}{scale}', record, log)
-            (OUT / f'{stage}{scale}.log').write_text(log, encoding='utf-8', newline='\n')
-            need(log, 'select: starting slot A', f'scale {scale},', 'proc 1: launch Files',
-                 'files list /A ')
-            assert not any(s in log for s in ('app install:', 'panic', 'halted', ' fault ', 'draw failed'))
-            return log
-
         # The selected new directory cannot be copied or moved inside itself.
         # Cut power with an unsubmitted rename after cancelling deletion.
         log = boot('cancel', 'mkdir A\n\x01echo old > A/main.rs\n\x01' + launch
@@ -296,10 +325,6 @@ def scenario(directory):
         for shot in (table, confirm):
             assert ppm(shot)[:2] == size
         check_disk(disk, False)
-        nested = launch + key('down') + key('ret') + '\x01'
-        accept = 'd\x01' + key('shift-tab') + key('ret') + '\x01'
-        trash = OUT / f'trash{scale}.ppm'
-        purge = OUT / f'purge{scale}.ppm'
         for shot in (trash, purge):
             shot.unlink(missing_ok=True)
         log = boot('trash', launch + 'nempty\nd\x01' + key('ret') + '\x01' + accept
@@ -309,36 +334,38 @@ def scenario(directory):
              f'files list /{STORE} 0', f'files d A/src/temp.rs -> {TRASH} 0', f'files list /{STORE} 1')
         check_trash(disk, SOURCE, None)
         if scale == 1:
-            full = OUT / 'capacity.img'
             shutil.copyfile(disk, full)
             capacity_disk(full)
-            os.environ['TOS_QEMU_ARGS'] = args.replace(base, full.as_posix())
-            last = f'{zlib.crc32(b"A/main.rs"):08x}'
-            select_old = key('down') if last < TOKEN else ''
-            log = boot('capacity', launch + accept + accept + 't\x01' + select_old + key('ret'))
-            need(log, f'files d A/main.rs -> {STORE}/T{last} 0', 'files error -5',
-                 f'files list /{STORE} 2', f'files o {TRASH} -> A/src/temp.rs 0')
-            with tempfile.TemporaryDirectory(dir=OUT) as tmp:
-                app_export.extract(full, tmp)
-                root = Path(tmp) / 'Modern/Files'
-                assert (root / 'A/src/temp.rs').read_bytes() == SOURCE
-                assert (root / 'A/next').read_bytes() == b'keep'
-                assert (root / STORE / f'T{last}').read_bytes() == SOURCE
-                assert not (root / TRASH).exists() and not (root / 'A/main.rs').exists()
-            os.environ['TOS_QEMU_ARGS'] = args.replace(base, disk.as_posix())
+
+    def capacity():
+        last = f'{zlib.crc32(b"A/main.rs"):08x}'
+        select_old = key('down') if last < TOKEN else ''
+        log = boot('capacity', launch + accept + accept + 't\x01' + select_old + key('ret'), on=full)
+        need(log, f'files d A/main.rs -> {STORE}/T{last} 0', 'files error -5',
+             f'files list /{STORE} 2', f'files o {TRASH} -> A/src/temp.rs 0')
+        with tempfile.TemporaryDirectory(dir=OUT) as tmp:
+            app_export.extract(full, tmp)
+            root = Path(tmp) / 'Modern/Files'
+            assert (root / 'A/src/temp.rs').read_bytes() == SOURCE
+            assert (root / 'A/next').read_bytes() == b'keep'
+            assert (root / STORE / f'T{last}').read_bytes() == SOURCE
+            assert not (root / TRASH).exists() and not (root / 'A/main.rs').exists()
+
+    def conflict():
         log = boot('conflict', 'echo occupied > A/src/temp.rs\n\x01' + nested + 't\x01'
                    + key('ret') + '\x01d' + capture(purge) + key('ret'))
         need(log, f'files o {TRASH} -> A/src/temp.rs -11', f'files cancel {TRASH}')
         check_trash(disk, SOURCE, b'occupied\n')
         for shot in (trash, purge):
             assert ppm(shot)[:2] == size
-        fork = OUT / 'competitor.img'
         shutil.copyfile(disk, fork)
-        os.environ['TOS_QEMU_ARGS'] = args.replace(base, fork.as_posix())
-        log = boot('purge', nested + 't\x01' + accept)
+
+    def purged():
+        log = boot('purge', nested + 't\x01' + accept, on=fork)
         need(log, f'files d {TRASH} ->  0')
         check_trash(fork, None, b'occupied\n')
-        os.environ['TOS_QEMU_ARGS'] = args.replace(base, disk.as_posix())
+
+    def rest():
         log = boot('restore', nested + key('down') + 'rkept.rs\nt\x01' + key('ret'))
         need(log, f'files o {TRASH} -> A/src/temp.rs 0')
         check_trash(disk, None, SOURCE)
@@ -385,29 +412,41 @@ def scenario(directory):
                 root = Path(tmp) / 'Modern/Files'
                 assert (root / TRASH).read_bytes() == b'keep\n'
                 assert not (root / 'A/src/temp.rs').exists()
+        else:
+            print(f'ok {size}: Files, cancel, delete, registered open, save, reboot and retained bytes')
 
-            shutil.copyfile(base, fork)
-            os.environ['TOS_QEMU_ARGS'] = args.replace(base, fork.as_posix())
-            with tempfile.TemporaryDirectory(dir=OUT) as tmp:
-                app_export.extract(fork, tmp)
-                names_in_root = [p.name for p in (Path(tmp) / 'Modern/Files').iterdir()]
-                position = sorted(names_in_root + ['A', 'EveTrash']).index('EveTrash')
-            log = boot('collision', 'mkdir A\n\x01echo original > A/item\n\x01mkdir EveTrash\n\x01'
-                       + 'mkdir EveTrash/GUI68\n\x01echo private > EveTrash/GUI68/notes.txt\n\x01'
-                       + launch + 't\x01' + accept + key('backspace') + key('down') * position
-                       + 'rdisplaced\nm/moved\n' + key('ret') + '\x01' + key('ret')
-                       + '\x01p\x01' + key('esc') + '\x01c/A/notes.txt\n' + key('ret'))
-            assert log.count('files error -100') == 4, log[-1600:]
-            need(log, f'files properties {STORE}/notes.txt', f'files c {STORE}/notes.txt -> A/notes.txt 0',
-                 f'shell open Edit {STORE}/notes.txt')
-            with tempfile.TemporaryDirectory(dir=OUT) as tmp:
-                app_export.extract(fork, tmp)
-                root = Path(tmp) / 'Modern/Files'
-                assert (root / 'A/item').read_bytes() == b'original\n'
-                assert (root / STORE / 'notes.txt').read_bytes() == b'private\n'
-                assert (root / 'A/notes.txt').read_bytes() == b'private\n'
-                assert not (root / STORE / 'Format').exists()
+    def collision():
+        other = OUT / 'collision.img'
+        shutil.copyfile(base, other)
+        with tempfile.TemporaryDirectory(dir=OUT) as tmp:
+            app_export.extract(other, tmp)
+            names_in_root = [p.name for p in (Path(tmp) / 'Modern/Files').iterdir()]
+            position = sorted(names_in_root + ['A', 'EveTrash']).index('EveTrash')
+        log = boot('collision', 'mkdir A\n\x01echo original > A/item\n\x01mkdir EveTrash\n\x01'
+                   + 'mkdir EveTrash/GUI68\n\x01echo private > EveTrash/GUI68/notes.txt\n\x01'
+                   + launch + 't\x01' + accept + key('backspace') + key('down') * position
+                   + 'rdisplaced\nm/moved\n' + key('ret') + '\x01' + key('ret')
+                   + '\x01p\x01' + key('esc') + '\x01c/A/notes.txt\n' + key('ret'), on=other)
+        assert log.count('files error -100') == 4, log[-1600:]
+        need(log, f'files properties {STORE}/notes.txt', f'files c {STORE}/notes.txt -> A/notes.txt 0',
+             f'shell open Edit {STORE}/notes.txt')
+        with tempfile.TemporaryDirectory(dir=OUT) as tmp:
+            app_export.extract(other, tmp)
+            root = Path(tmp) / 'Modern/Files'
+            assert (root / 'A/item').read_bytes() == b'original\n'
+            assert (root / STORE / 'notes.txt').read_bytes() == b'private\n'
+            assert (root / 'A/notes.txt').read_bytes() == b'private\n'
+            assert not (root / STORE / 'Format').exists()
         print(f'ok {size}: Files, cancel, delete, registered open, save, reboot and retained bytes')
+
+    cases = [(f'{name} first', first)]
+    if scale == 1:
+        cases.append((f'{name} capacity', capacity, f'{name} first'))
+    cases += [(f'{name} conflict', conflict, f'{name} first'), (f'{name} purge', purged, f'{name} conflict'),
+              (f'{name} rest', rest, f'{name} conflict')]
+    if scale == 1:
+        cases.append((f'{name} collision', collision))
+    return cases
 
 
 if __name__ == '__main__':
@@ -424,5 +463,6 @@ if __name__ == '__main__':
         else:
             directory = Path(sys.argv[1]).resolve()
         images.boot(directory)
-        scenario(directory)
-        rollback()
+        with tempfile.TemporaryDirectory(dir=OUT) as fixture:
+            cases = scenario(directory)
+            verification.boots(cases + rollback(fixture, cases[-1][0]), stop=run_kernel.STOP.set)

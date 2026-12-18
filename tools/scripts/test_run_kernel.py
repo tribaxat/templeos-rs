@@ -117,7 +117,7 @@ class BuildFeatures(Fixture):
                         run_kernel.run()
                 command = ['build', '-p', 'kernel', '--target', 'x86_64-unknown-uefi',
                            '--features', features]
-                build.assert_called_once_with(['fake-cargo', *command], cwd=self.root, stdout=sys.stderr)
+                build.assert_called_once_with(['fake-cargo', *command], cwd=self.root, stdout=sys.stderr, env=env)
                 launch.assert_not_called()
                 record = self.manifest(next(n for n in os.listdir(self.runs) if n != '.lock'))
                 self.assertEqual(record['build']['command'], command)
@@ -137,11 +137,52 @@ class BuildFeatures(Fixture):
                         run_kernel.run()
                 command = ['build', '-p', 'kernel', '--target', 'x86_64-unknown-uefi',
                            '--features', 'dev-guest-events'] + (['--release'] if profile == 'release' else [])
-                build.assert_called_once_with(['fake-cargo', *command], cwd=self.root, stdout=sys.stderr)
+                build.assert_called_once_with(['fake-cargo', *command], cwd=self.root, stdout=sys.stderr, env=env)
                 record = self.manifest(next(n for n in os.listdir(self.runs) if n != '.lock'))
                 self.assertEqual(record['build']['command'], command)
                 self.assertEqual(record['build']['profile'], profile)
                 shutil.rmtree(self.runs)
+
+    def test_build_env_overrides_one_boot_only(self):
+        with mock.patch.dict(os.environ, {'KERNEL_NVME': 'qemu', 'KEEP': '1'}, clear=True), \
+             mock.patch.object(run_kernel, 'source', return_value={}), \
+             mock.patch.object(run_kernel, 'cargo', return_value='fake-cargo'), \
+             mock.patch.object(run_kernel.subprocess, 'run', return_value=mock.Mock(returncode=1)) as build:
+            with self.assertRaisesRegex(SystemExit, 'cargo build failed with 1'):
+                run_kernel.run(build_env={'KERNEL_JOURNAL_FAULT': 'data', 'KERNEL_NVME': None})
+            self.assertEqual(dict(os.environ), {'KERNEL_NVME': 'qemu', 'KEEP': '1'})
+        self.assertEqual(build.call_args.kwargs['env'], {'KEEP': '1', 'KERNEL_JOURNAL_FAULT': 'data'})
+        env = self.manifest(next(n for n in os.listdir(self.runs) if n != '.lock'))['build']['env']
+        self.assertEqual((env['KERNEL_JOURNAL_FAULT'], env['KERNEL_NVME']), ('data', None))
+
+    def test_selector_is_built_and_copied_under_the_prepare_lock(self):
+        for name in ('kernel', 'select'):
+            put(os.path.join(self.root, f'target/x86_64-unknown-uefi/debug/{name}.efi'), name.encode())
+        put(run_kernel.IMAGE, b'image')
+        held = []
+        copy = shutil.copyfile
+
+        def build(cmd, **kw):
+            held.append((cmd[3], run_kernel._prepare.locked(), kw['env'].get('KERNEL_NVME')))
+            return mock.Mock(returncode=0)
+
+        def copied(src, dst):
+            if 'x86_64-unknown-uefi' in str(src) and os.path.basename(src) == 'select.efi':
+                held.append(('copy', run_kernel._prepare.locked(), None))
+            return copy(src, dst)
+
+        with mock.patch.dict(os.environ, {'KERNEL_NVME': 'qemu'}, clear=True), \
+             mock.patch.object(run_kernel, 'source', return_value={}), \
+             mock.patch.object(run_kernel, 'cargo', return_value='fake-cargo'), \
+             mock.patch.object(run_kernel.subprocess, 'run', side_effect=build), \
+             mock.patch.object(run_kernel.shutil, 'copyfile', side_effect=copied), \
+             mock.patch.object(run_kernel.subprocess, 'Popen', side_effect=FileNotFoundError('no qemu')):
+            with self.assertRaises(FileNotFoundError):
+                run_kernel.run()
+        self.assertEqual(held, [('kernel', True, 'qemu'), ('select', True, 'qemu'), ('copy', True, None)])
+        run = os.path.join(self.runs, next(n for n in os.listdir(self.runs) if n != '.lock'))
+        with open(os.path.join(run, 'esp/EFI/TOS/SELECT.EFI'), 'rb') as f:
+            self.assertEqual(f.read(), b'select')
 
 
 class Retention(Fixture):
@@ -799,6 +840,14 @@ class SerialEvidence(Fixture):
         self.assert_raw_result(self.READY, timed_out=True)
         self.assertEqual(self.process.stdin.getvalue(), 'quit\n')
         self.assertEqual(len(evidence['events']), 1)
+
+    def test_pool_stop_kills_the_running_boot_and_records_it(self):
+        run_kernel.STOP.set()
+        self.addCleanup(run_kernel.STOP.clear)
+        with self.assertRaisesRegex(KeyboardInterrupt, 'stopped by the boot pool'):
+            self.run_record(b'boot\n', mode='keys')
+        self.assertTrue(self.process.killed)
+        self.assertEqual(self.record['result']['failed_stage'], 'run')
 
     def test_control_error_still_kills_and_preserves_original_error(self):
         with self.assertRaisesRegex(BrokenPipeError, 'fixture monitor failed'):
