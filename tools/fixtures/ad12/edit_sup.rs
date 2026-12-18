@@ -145,7 +145,10 @@ fn project() -> u32 {
         return 1;
     }
     let child = |i| alloc::format!("w/wide/item{i}");
-    if !(0..129).all(|i| put(child(i).as_bytes(), b"x")) {
+    // 16 KiB each, so reading and searching them outlasts the delivery of the key that must find the
+    // scan still active; one-byte files let the scan finish first on a fast run.
+    let filler = alloc::vec![b'x'; 16 << 10];
+    if !(0..129).all(|i| put(child(i).as_bytes(), &filler)) {
         return 1;
     }
     debug(b"wide ready");
