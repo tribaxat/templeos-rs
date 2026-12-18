@@ -221,7 +221,17 @@ enum Stage {
 const MODEL_MAX: usize = 64;
 
 fn model_name_ok(name: &[u8]) -> bool {
-    (1..=MODEL_MAX).contains(&name.len()) && name.iter().all(|&c| c.is_ascii_alphanumeric() || b"._-:".contains(&c))
+    // `sk-` refuses a pasted API key in the cleartext model field.
+    (1..=MODEL_MAX).contains(&name.len()) && !name.starts_with(b"sk-")
+        && name.iter().all(|&c| c.is_ascii_alphanumeric() || b"._-:".contains(&c))
+}
+
+/// Connection test generations for the panel's whole life, so a new account page never
+/// reuses the number of a test still running in Agent.
+static TESTS: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+fn next_test() -> u8 {
+    TESTS.fetch_add(1, core::sync::atomic::Ordering::Relaxed).wrapping_add(1)
 }
 
 fn host(slot: Slot) -> &'static [u8] {
@@ -252,7 +262,6 @@ struct Vault {
     build: &'static [u8],
     /// The last outcome shown on the account page: never a secret.
     note: Vec<u8>,
-    tests: u8,
     packet: [u8; model::KEY_MAX + 2],
     len: usize,
     code: [u8; 32],
@@ -292,7 +301,7 @@ impl Vault {
     fn new(stage: Stage, slot: Option<Slot>) -> Vault {
         Vault {
             stage, slot, model: [0; MODEL_MAX], model_len: 0, prev: (None, [0; MODEL_MAX], 0),
-            build: b"none", note: Vec::new(), tests: 0,
+            build: b"none", note: Vec::new(),
             packet: [0; model::KEY_MAX + 2], len: 0, code: [0; 32], typed: [0; 64],
             typed_len: 0, #[cfg(vault_fixture)] withheld: false,
         }
@@ -346,14 +355,16 @@ impl Vault {
         }
     }
 
-    /// Focus loss: secret entry ends; a model entry or a test is dropped, unsubmitted.
-    fn blur(&mut self) {
+    /// Focus loss: secret entry ends; a model entry is dropped, unsubmitted; a test is
+    /// cancelled in Agent (`to`).
+    fn blur(&mut self, to: u64) {
         if matches!(self.stage, Stage::Session | Stage::Save | Stage::Confirm | Stage::Record
                     | Stage::Unlock | Stage::Forget) {
             self.finish(b"Entry cancelled on focus loss.");
         } else if self.stage == Stage::Model {
             self.restore(b"Entry cancelled on focus loss.");
         } else if matches!(self.stage, Stage::Testing(_)) {
+            send(to, b"cancel\n");
             self.stage = Stage::Choose;
             self.say(b"Test cancelled on focus loss.");
         }
@@ -433,10 +444,9 @@ impl Vault {
                 self.stage = Model;
             }
             (Choose, 99) if self.slot.is_some() => {
-                let slot = self.slot.map_or(0, |s| s as u8);
-                self.tests = self.tests.wrapping_add(1);
-                if send(to, &[0xfd, self.tests, slot]) == 0 {
-                    self.stage = Testing(self.tests);
+                let (slot, g) = (self.slot.map_or(0, |s| s as u8), next_test());
+                if send(to, &[0xfd, g, slot]) == 0 {
+                    self.stage = Testing(g);
                 } else {
                     self.say(b"Agent unavailable.");
                 }
@@ -578,10 +588,11 @@ impl Vault {
     fn draw_account(&self, c: &mut Canvas<'_>) {
         use Stage::*;
         let model: &[u8] = if self.model_len > 0 { &self.model[..self.model_len] } else { b"-" };
-        let (billing, inference) = match self.slot {
+        let (billing, inference, sent) = match self.slot {
             Some(s) => ([b"API key: usage billed by ", provider(s), b". Not a subscription."].concat(),
-                        [b"Remote at ", host(s), b":443. Tools and files stay in Eve."].concat()),
-            None => (b"none: signed out".to_vec(), b"none".to_vec()),
+                        [b"Remote at ", host(s), b":443"].concat(),
+                        [b"Prompts and tool results go to ", provider(s), b". Tools run in Eve."].concat()),
+            None => (b"none: signed out".to_vec(), b"none".to_vec(), b"nothing".to_vec()),
         };
         let build: &[u8] = match self.build {
             b"local" => b"Local in Eve (SDK volume)",
@@ -589,29 +600,29 @@ impl Vault {
             _ => b"Unavailable",
         };
         for (i, (label, value)) in [(b"Model".as_slice(), model), (b"Billing", &billing), (b"Inference", &inference),
-                                    (b"Builds", build)].into_iter().enumerate() {
+                                    (b"Sent", &sent), (b"Builds", build)].into_iter().enumerate() {
             let y = 32 + 20 * i as i64;
             c.text(8, y, label, 10, ui::pal().dim);
             c.text(96, y, value, 56, ui::pal().fg);
         }
         let prompt: &[u8] = match self.stage {
-            Model => b"Model name. Enter selects it, Esc keeps the previous one.",
+            Model => b"Model name, not the key. Enter selects it, Esc keeps the old one.",
             Testing(_) => b"Testing DNS and TLS. No key is sent. Any key cancels.",
             _ => &self.note,
         };
-        c.text(8, 120, prompt, 64, ui::pal().focus);
+        c.text(8, 140, prompt, 64, ui::pal().focus);
         if self.stage == Model {
-            c.text(8, 142, &self.model[..self.model_len], 64, ui::pal().fg);
+            c.text(8, 162, &self.model[..self.model_len], 64, ui::pal().fg);
             return;
         }
-        c.text(8, 142, b"1 Anthropic API  2 OpenAI API  3 Claude  4 ChatGPT  m Model", 64, ui::pal().fg);
+        c.text(8, 162, b"1 Anthropic API  2 OpenAI API  3 Claude  4 ChatGPT  m Model", 64, ui::pal().fg);
         let keys: &[u8] = if cfg!(vault_fixture) {
             b"c Test  Enter Session  t Fixture save  u Unlock  f Forget"
         } else {
             b"c Test  Enter Session  s Save  u Unlock  f Forget"
         };
-        c.text(8, 162, keys, 64, ui::pal().fg);
-        c.text(8, 182, b"Esc Stay signed out", 64, ui::pal().dim);
+        c.text(8, 182, keys, 64, ui::pal().fg);
+        c.text(8, 202, b"Esc Stay signed out", 64, ui::pal().dim);
     }
 }
 
@@ -1020,7 +1031,7 @@ impl App {
                 EV_FOCUS => {
                     self.active = ev[1] == 1;
                     if !self.active && let Some(v) = &mut self.vault {
-                        v.blur();
+                        v.blur(self.agent.as_ref().map_or(0, |a| a.to));
                         repaint = true;
                     }
                 }
@@ -1361,7 +1372,7 @@ impl App {
         if let Some(v) = &self.vault {
             v.draw(&mut c);
             if let Some(notice) = self.settlements.first() {
-                c.text(8, 210, notice, w.saturating_sub(16) / 8, ui::pal().focus);
+                c.text(8, 226, notice, w.saturating_sub(16) / 8, ui::pal().focus);
             }
             let r = window_draw(self.h, 0, 0, w as u32, &px);
             px.fill(0);
@@ -1460,7 +1471,7 @@ fn main() -> u32 {
                         EV_FOCUS => {
                             app.active = ev[1] == 1;
                             if !app.active && let Some(v) = &mut app.vault {
-                                v.blur();
+                                v.blur(app.agent.as_ref().map_or(0, |a| a.to));
                             }
                         }
                         EV_RESIZE => app.resize(ev[1] as usize, ev[2] as usize),

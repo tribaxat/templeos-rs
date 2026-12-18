@@ -98,18 +98,18 @@ pub fn focus_checks() -> bool {
     for entry in [Stage::Record, Stage::Confirm] {
         (v.stage, v.packet, v.len, v.code) = (entry, [1; super::model::KEY_MAX + 2], 1, [1; 32]);
         (v.typed, v.typed_len) = ([1; 64], 1);
-        v.blur();
+        v.blur(0);
         if v.len != 0 || v.typed_len != 0 || v.code != [0; 32] || v.typed != [0; 64]
             || v.packet.iter().any(|b| *b != 0) { return false; }
     }
     // The protected modal, not the panel's focus, ends the display.
     v.stage = Stage::Show;
-    v.blur();
+    v.blur(0);
     if v.stage != Stage::Show { return false; }
     for pending in [Stage::Locking, Stage::Activating(false), Stage::Activating(true),
                     Stage::Result(b"Saved encrypted. Session ready.")] {
         v.stage = pending;
-        v.blur();
+        v.blur(0);
         if v.stage != pending { return false; }
     }
     true
@@ -240,17 +240,31 @@ fn accounts(app: &mut super::App) -> bool {
     app.key(27, 0);
     if selection(app) != openai { return false; }
     typed(app, b"1x");
-    if let Some(v) = &mut app.vault { v.blur(); }
+    if let Some(v) = &mut app.vault { v.blur(0); }
     if selection(app) != openai || app.vault.is_none() { return false; }
     typed(app, b"1"); // another provider starts with an empty name
     typed(app, &[b'm'; 65]);
     if selection(app) != openai || !note(app, b"Model name too long") { return false; }
     // Subscriptions are unavailable and never select API billing.
-    for k in [b'3', b'4'] {
+    for (k, want) in [(b'3', b"Claude subscription unavailable".as_slice()),
+                      (b'4', b"ChatGPT subscription unavailable")] {
         app.key(u32::from(k), 0);
-        if selection(app) != openai || !note(app, b"Claude subscription unavailable")
-            && !note(app, b"ChatGPT subscription unavailable") { return false; }
+        if selection(app) != openai || !note(app, want) { return false; }
     }
+    // A pasted key is no model name.
+    typed(app, b"1sk-proj1\n"); // another provider starts with an empty name
+    if selection(app) != openai || !note(app, b"Invalid model name") { return false; }
+    // A new account page never reuses a generation: a test still running in Agent
+    // from the page before cannot match (R1), while its own current one does.
+    let old = super::next_test();
+    let mut fresh = Vault::new(Stage::Locking, None);
+    fresh.locked(b"OpenAI fixture-o build none");
+    fresh.stage = Stage::Testing(super::next_test());
+    fresh.tested(alloc::format!("{old} ok").as_bytes());
+    let Stage::Testing(g) = fresh.stage else { return false };
+    if g == old { return false; }
+    fresh.tested(alloc::format!("{g} ok").as_bytes());
+    if fresh.stage != Stage::Choose || !fresh.note.starts_with(b"Connection verified") { return false; }
     // Only the current test's result is taken; any key cancels a test.
     if let Some(v) = &mut app.vault { v.stage = Stage::Testing(5); }
     app.line(b"agent native test 4 ok");

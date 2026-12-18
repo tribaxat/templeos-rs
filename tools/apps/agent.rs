@@ -461,7 +461,9 @@ enum Change {
 const MODEL_MAX: usize = 64;
 
 fn model_name_ok(name: &[u8]) -> bool {
-    (1..=MODEL_MAX).contains(&name.len()) && name.iter().all(|&c| c.is_ascii_alphanumeric() || b"._-:".contains(&c))
+    // `sk-` refuses a pasted API key in the cleartext model field.
+    (1..=MODEL_MAX).contains(&name.len()) && !name.starts_with(b"sk-")
+        && name.iter().all(|&c| c.is_ascii_alphanumeric() || b"._-:".contains(&c))
 }
 
 fn slot_of(id: u8) -> Option<Slot> {
@@ -531,6 +533,8 @@ impl Input {
             // `FD <generation> <provider>` tests the connection only; it carries no secret.
             if n == 3 && m[0] == 0xfd {
                 self.test = slot_of(m[2]).map(|s| (m[1], s));
+                // A cancel sent before this test was for an earlier one.
+                self.lines.retain(|l| l != "cancel");
                 continue;
             }
             if n > 0 && m[0] == 0xff {
@@ -538,6 +542,8 @@ impl Input {
                     Change::Activate(..) if self.expired() => Change::Expired,
                     change => change,
                 });
+                // A lock or switch drops a queued test: its result would reach the next account page.
+                self.test = None;
                 model::wipe(&mut m);
                 self.lines.retain(|l| l == "quit" || (self.installing && l.starts_with("install ")));
                 self.held.clear();

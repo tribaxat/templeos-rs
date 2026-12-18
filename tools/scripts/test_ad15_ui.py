@@ -894,7 +894,7 @@ def vault(accounts_only=False):
     check('vault', start + unlock + absent + second + ready + forget + wait('panel vault Saved slot forgotten') + close)
     check('vault', start + mismatch + second + absent + close)
     accounts(check, start, sample, ready, close)
-    enter =key('ctrl-k') + wait('panel agent agent native locked OpenAI') + '\n' + sample + '\n'
+    enter = key('ctrl-k') + wait('panel agent agent native locked OpenAI') + '\n' + sample + '\n'
     check('expiry', start + enter + ready + wait('panel agent agent native expired') +
           enter + wait('panel agent agent native refused: session expired') + close)
     return 0
@@ -907,11 +907,12 @@ def accounts(check, start, sample, ready, close):
     def locked(provider):
         return key('ctrl-k') + wait(f'panel agent agent native locked {provider} build none')
     note = lambda text: wait('panel vault note ' + text)  # noqa: E731
+    # Test generations count for the panel's life; its startup self-check uses 1 and 2.
     check('vault', start + locked('Anthropic fixture') + '\x01' + shot('native-accounts') +
           '3' + note('Claude subscription unavailable') + '4' + note('ChatGPT subscription unavailable') +
           '1bad model\n' + note('Invalid model name. Previous selection kept.') +
           'c' + note('Offline or unreachable') + '\x01' + shot('native-offline') +
-          'c\x01' + key('esc') + note('Test cancelled.') + wait('panel agent agent native test 2 ') +
+          'c\x01' + key('esc') + note('Test cancelled.') + wait('panel agent agent native test 4 cancelled') +
           '2fixture-o\n' + note('Selected.') + '\n' + sample + '\x01' + shot('native-openai-masked') + '\n' +
           ready + locked('OpenAI fixture-o') + '1fixture-a\n\n' + sample + '\n' + ready +
           locked('Anthropic fixture-a') + '2fixture-o\nt' + sample + '\n' + sample + '\n\x01y' +

@@ -808,16 +808,26 @@ fn main() -> u32 {
         // network request is made.
         let Some(h) = start(&[b"Agent", b"Demo"]) else { return 1 };
         let mut buf = [0; CHUNK];
-        for (message, want) in [
-            (b"\xff\x02wrong-slot".as_slice(), b"agent native refused".as_slice()),
-            (b"\xff", b"agent native locked Anthropic fixture build "),
-            (b"\xff\x02\x09fixture-bsynthetic-openai", b"agent native session ready"),
-            (b"\xff", b"agent native locked OpenAI fixture-b build "),
-            (b"\xff\x01\x03a/bsynthetic-anthropic", b"agent native refused"),
-            (b"\xff\x03\x01xsynthetic", b"agent native refused"),
-            (b"\xff", b"agent native locked OpenAI fixture-b build "),
-        ] {
-            send(h[1], message);
+        // Messages of one step are sent back to back, so Agent reads them in one pump.
+        // The tests run on the restricted network, so each fails or is cancelled.
+        let steps: [(&[&[u8]], &[u8]); 12] = [
+            (&[b"\xff\x02wrong-slot"], b"agent native refused"),
+            (&[b"\xff"], b"agent native locked Anthropic fixture build "),
+            (&[b"\xff\x02\x09fixture-bsynthetic-openai"], b"agent native session ready"),
+            (&[b"\xff"], b"agent native locked OpenAI fixture-b build "),
+            (&[b"\xff\x01\x03a/bsynthetic-anthropic"], b"agent native refused"),
+            (&[b"\xff\x03\x01xsynthetic"], b"agent native refused"),
+            (&[b"\xff\x01\x05sk-absynthetic"], b"agent native refused"),
+            (&[b"\xff"], b"agent native locked OpenAI fixture-b build "),
+            // A cancel sent before a test belongs to an earlier one; one sent after stops it.
+            (&[b"cancel\n", b"\xfd\x07\x01"], b"agent native test 7 failed"),
+            (&[b"\xfd\x08\x01", b"cancel\n"], b"agent native test 8 cancelled"),
+            // A lock drops a queued test: the next test line is the next test's own.
+            (&[b"\xfd\x09\x01", b"\xff"], b"agent native locked OpenAI fixture-b build "),
+            (&[b"\xfd\x0a\x02"], b"agent native test 10 failed"),
+        ];
+        for (messages, want) in steps {
+            for message in messages { send(h[1], message); }
             loop {
                 let n = recv(h[2], &mut buf);
                 if n < 0 { return 1; }
