@@ -211,15 +211,57 @@ struct Agent {
 enum Stage {
     // Save: key entry. Show: the new code in the protected modal. Confirm: the user
     // types the code back. Record: possession proved, `y` replaces the slot.
-    Locking, Choose, Session, Save, Show, Confirm, Record, Unlock, Forget, Activating(bool),
-    Result(&'static [u8]),
+    // Model: the model name is typed (not secret). Testing: a connection test of this
+    // generation runs; only its own result is taken (AD34.4).
+    Locking, Choose, Model, Testing(u8), Session, Save, Show, Confirm, Record, Unlock, Forget,
+    Activating(bool), Result(&'static [u8]),
+}
+
+/// A model name: 1 to 64 of A-Z a-z 0-9 . _ - : (the agent applies the same rule).
+const MODEL_MAX: usize = 64;
+
+fn model_name_ok(name: &[u8]) -> bool {
+    // `sk-` refuses a pasted API key in the cleartext model field.
+    (1..=MODEL_MAX).contains(&name.len()) && !name.starts_with(b"sk-")
+        && name.iter().all(|&c| c.is_ascii_alphanumeric() || b"._-:".contains(&c))
+}
+
+/// Connection test generations for the panel's whole life, so a new account page never
+/// reuses the number of a test still running in Agent.
+static TESTS: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+fn next_test() -> u8 {
+    TESTS.fetch_add(1, core::sync::atomic::Ordering::Relaxed).wrapping_add(1)
+}
+
+fn host(slot: Slot) -> &'static [u8] {
+    match slot {
+        Slot::Anthropic => b"api.anthropic.com",
+        Slot::OpenAi => b"api.openai.com",
+    }
+}
+
+fn provider(slot: Slot) -> &'static [u8] {
+    match slot {
+        Slot::Anthropic => b"Anthropic",
+        Slot::OpenAi => b"OpenAI",
+    }
 }
 
 // No TextField, clipboard, history, formatting of secrets or command strings.
 // The only outgoing secret is one bounded channel message to our own child.
 struct Vault {
     stage: Stage,
-    slot: Slot,
+    /// The provider chosen for the next activation; the agent switches only when one succeeds.
+    slot: Option<Slot>,
+    model: [u8; MODEL_MAX],
+    model_len: usize,
+    /// The selection before a model entry, restored by Esc, focus loss or an invalid name.
+    prev: (Option<Slot>, [u8; MODEL_MAX], usize),
+    /// Where builds run, as the agent reports it: local, remote or none.
+    build: &'static [u8],
+    /// The last outcome shown on the account page: never a secret.
+    note: Vec<u8>,
     packet: [u8; model::KEY_MAX + 2],
     len: usize,
     code: [u8; 32],
@@ -256,17 +298,75 @@ fn entry(buf: &mut [u8], len: &mut usize, k: u32) -> bool {
 }
 
 impl Vault {
-    fn new(stage: Stage, slot: Slot) -> Vault {
+    fn new(stage: Stage, slot: Option<Slot>) -> Vault {
         Vault {
-            stage, slot, packet: [0; model::KEY_MAX + 2], len: 0, code: [0; 32], typed: [0; 64],
+            stage, slot, model: [0; MODEL_MAX], model_len: 0, prev: (None, [0; MODEL_MAX], 0),
+            build: b"none", note: Vec::new(),
+            packet: [0; model::KEY_MAX + 2], len: 0, code: [0; 32], typed: [0; 64],
             typed_len: 0, #[cfg(vault_fixture)] withheld: false,
         }
     }
 
-    fn blur(&mut self) {
+    fn say(&mut self, note: &[u8]) {
+        self.note = clean(note);
+        #[cfg(vault_fixture)]
+        report(&[b"panel vault note ", &self.note]);
+    }
+
+    /// Back to the account page with the selection from before the model entry.
+    fn restore(&mut self, note: &[u8]) {
+        (self.slot, self.model, self.model_len) = self.prev;
+        self.stage = Stage::Choose;
+        self.say(note);
+    }
+
+    /// The agent's `native locked <Anthropic|OpenAI|none> [model] build <where>`.
+    fn locked(&mut self, rest: &[u8]) {
+        let mut w = rest.split(|&c| c == b' ');
+        self.slot = match w.next() {
+            Some(b"Anthropic") => Some(Slot::Anthropic),
+            Some(b"OpenAI") => Some(Slot::OpenAi),
+            _ => None,
+        };
+        self.model_len = 0;
+        if self.slot.is_some() && let Some(m) = w.next().filter(|m| model_name_ok(m)) {
+            self.model[..m.len()].copy_from_slice(m);
+            self.model_len = m.len();
+        }
+        self.build = if rest.ends_with(b" build local") { b"local" }
+            else if rest.ends_with(b" build remote") { b"remote" } else { b"none" };
+        self.stage = Stage::Choose;
+    }
+
+    /// The agent's `native test <generation> <outcome>`; a result of any other test is stale.
+    fn tested(&mut self, r: &[u8]) {
+        let Stage::Testing(g) = self.stage else { return };
+        let Some(i) = r.iter().position(|&c| c == b' ') else { return };
+        let outcome = &r[i + 1..];
+        if number(&r[..i]) != Some(u64::from(g)) { return; }
+        self.stage = Stage::Choose;
+        if outcome == b"ok" {
+            self.say(b"Connection verified (DNS, TLS). The key is checked on first use.");
+        } else if outcome == b"cancelled" {
+            self.say(b"Test cancelled.");
+        } else {
+            let why = outcome.strip_prefix(b"failed: ").unwrap_or(b"failed");
+            self.say(&[b"Offline or unreachable: ", &why[..why.len().min(28)], b". c retries."].concat());
+        }
+    }
+
+    /// Focus loss: secret entry ends; a model entry is dropped, unsubmitted; a test is
+    /// cancelled in Agent (`to`).
+    fn blur(&mut self, to: u64) {
         if matches!(self.stage, Stage::Session | Stage::Save | Stage::Confirm | Stage::Record
                     | Stage::Unlock | Stage::Forget) {
             self.finish(b"Entry cancelled on focus loss.");
+        } else if self.stage == Stage::Model {
+            self.restore(b"Entry cancelled on focus loss.");
+        } else if matches!(self.stage, Stage::Testing(_)) {
+            send(to, b"cancel\n");
+            self.stage = Stage::Choose;
+            self.say(b"Test cancelled on focus loss.");
         }
     }
 
@@ -294,15 +394,23 @@ impl Vault {
 
     fn file(&self) -> &'static [u8] {
         match self.slot {
-            Slot::Anthropic => b"Anthropic.EVEKEY",
-            Slot::OpenAi => b"OpenAI.EVEKEY",
+            Some(Slot::Anthropic) => b"Anthropic.EVEKEY",
+            Some(Slot::OpenAi) => b"OpenAI.EVEKEY",
+            None => b"",
         }
     }
 
+    /// Sends `FF <provider> <n> <model> <key>`: the agent switches to this provider and
+    /// model only if it accepts the key.
     fn activate(&mut self, to: u64) {
-        self.packet[0] = 0xff;
-        self.packet[1] = self.slot as u8;
-        let sent = send(to, &self.packet[..2 + self.len]) == 0;
+        let Some(slot) = self.slot else { return self.finish(b"No provider chosen. Locked.") };
+        let (n, k) = (self.model_len, self.len);
+        let mut m = [0u8; 3 + MODEL_MAX + model::KEY_MAX];
+        m[..3].copy_from_slice(&[0xff, slot as u8, n as u8]);
+        m[3..3 + n].copy_from_slice(&self.model[..n]);
+        m[3 + n..3 + n + k].copy_from_slice(&self.packet[2..2 + k]);
+        let sent = send(to, &m[..3 + n + k]) == 0;
+        model::wipe(&mut m);
         let saved = self.stage == Stage::Record;
         self.finish(if saved { b"Saved. Session unavailable." } else { b"Session unavailable." });
         if sent { self.stage = Stage::Activating(saved); }
@@ -310,7 +418,50 @@ impl Vault {
 
     fn key(&mut self, to: u64, k: u32) {
         use Stage::*;
+        let ready = self.slot.is_some() && self.model_len > 0;
         match (self.stage, k) {
+            // Any key ends a running test; its late result is then ignored.
+            (Testing(_), _) => {
+                send(to, b"cancel\n");
+                self.stage = Choose;
+                self.say(b"Test cancelled.");
+                if k != 27 { self.key(to, k); }
+            }
+            (Choose, 49 | 50) => {
+                let slot = if k == 49 { Slot::Anthropic } else { Slot::OpenAi };
+                self.prev = (self.slot, self.model, self.model_len);
+                if self.slot != Some(slot) {
+                    self.model_len = 0;
+                }
+                self.slot = Some(slot);
+                self.stage = Model;
+            }
+            // AD34.5: no subscription is available in Eve; never fall back to API billing.
+            (Choose, 51) => self.say(b"Claude subscription unavailable in Eve. Selection unchanged."),
+            (Choose, 52) => self.say(b"ChatGPT subscription unavailable in Eve. Selection unchanged."),
+            (Choose, 109) if self.slot.is_some() => {
+                self.prev = (self.slot, self.model, self.model_len);
+                self.stage = Model;
+            }
+            (Choose, 99) if self.slot.is_some() => {
+                let (slot, g) = (self.slot.map_or(0, |s| s as u8), next_test());
+                if send(to, &[0xfd, g, slot]) == 0 {
+                    self.stage = Testing(g);
+                } else {
+                    self.say(b"Agent unavailable.");
+                }
+            }
+            (Choose, 10 | 99 | 102 | 109 | 115 | 116 | 117) if !ready =>
+                self.say(b"Choose 1 Anthropic or 2 OpenAI and a model first."),
+            (Model, 27) => self.restore(b"Selection unchanged."),
+            (Model, 10) if model_name_ok(&self.model[..self.model_len]) => {
+                self.stage = Choose;
+                self.say(b"Selected. Enter, s or u signs in; only then does Agent switch.");
+            }
+            (Model, 10) => self.restore(b"Invalid model name. Previous selection kept."),
+            (Model, 8 | 32..=126) => if !entry(&mut self.model, &mut self.model_len, k) {
+                self.restore(b"Model name too long. Previous selection kept.");
+            }
             (Choose, 10) => self.stage = Session,
             // Storage fixtures use an externally known dummy code.
             #[cfg(vault_fixture)]
@@ -326,7 +477,8 @@ impl Vault {
             (Forget, 121) => self.commit(to, &[]),
             (Record, 121) => {
                 let mut buf = [0; credentials::MAX];
-                if let Some(n) = credentials::seal(self.slot, &self.code, &self.packet[2..2+self.len], &mut buf) {
+                if let Some(slot) = self.slot
+                    && let Some(n) = credentials::seal(slot, &self.code, &self.packet[2..2+self.len], &mut buf) {
                     self.commit(to, &buf[..n]);
                 } else {
                     self.finish(b"Encryption failed. Nothing saved.");
@@ -366,8 +518,9 @@ impl Vault {
             }
             (Unlock, 10) => {
                 let mut record = read_file(self.file(), credentials::MAX).unwrap_or_default();
-                if credentials::decode(&self.packet[2..2+self.len], &mut self.code)
-                    && let Some(key) = credentials::open(self.slot, &self.code, &mut record)
+                if let Some(slot) = self.slot
+                    && credentials::decode(&self.packet[2..2+self.len], &mut self.code)
+                    && let Some(key) = credentials::open(slot, &self.code, &mut record)
                     && model::Credential::new(key).is_ok() {
                     self.len = key.len();
                     self.packet[2..2+self.len].copy_from_slice(key);
@@ -399,17 +552,18 @@ impl Vault {
 
     fn draw(&self, c: &mut Canvas<'_>) {
         use Stage::*;
-        let title: &[u8] = match self.stage {
-            Locking | Result(_) => b"Native API credentials",
-            _ if self.slot == Slot::OpenAi => b"OpenAI  /  api.openai.com  /  account 1",
-            _ => b"Anthropic  /  api.anthropic.com  /  account 1",
+        let title = match (self.stage, self.slot) {
+            (Locking | Result(_), _) | (_, None) => b"Native API accounts  /  signed out".to_vec(),
+            (_, Some(s)) => [provider(s), b"  /  ", host(s), b"  /  account 1"].concat(),
         };
-        c.text(8, 8, title, 64, ui::pal().focus);
+        c.text(8, 8, &title, 64, ui::pal().focus);
+        if matches!(self.stage, Choose | Model | Testing(_)) {
+            return self.draw_account(c);
+        }
         let prompt: &[u8] = match self.stage {
             Locking => b"Waiting for Agent to lock...",
             Activating(_) => b"Waiting for Agent...",
-            Choose if cfg!(vault_fixture) => b"Locked. Enter session only   t Fixture save   u Unlock",
-            Choose => b"Locked. Enter session only   s Save   u Unlock",
+            Choose | Model | Testing(_) => b"",
             Session => b"Session API key. Enter to use until locked or closed.",
             Save => b"New API key. Enter to show a new external unlock code.",
             Show => b"Unlock code shown in a protected window.",
@@ -422,13 +576,53 @@ impl Vault {
         c.text(8, 36, prompt, 64, ui::pal().fg);
         if self.stage == Record {
             c.text(8, 108, b"y I have the code. Replace the saved slot.", 64, ui::pal().focus);
-        } else if self.stage == Choose {
-            c.text(8, 62, b"f Forget saved key   Esc Stay signed out", 64, ui::pal().fg);
         } else {
             let n = if self.stage == Confirm { self.typed_len } else { self.len };
             c.text(8, 62, &[b'*'; 48][..n.min(48)], 48, ui::pal().fg);
         }
         c.text(8, 136, b"Esc Close credentials", 64, ui::pal().dim);
+    }
+
+    /// The account page: what the next sign-in selects, how it is billed, where inference
+    /// and builds run, the last outcome and the keys.
+    fn draw_account(&self, c: &mut Canvas<'_>) {
+        use Stage::*;
+        let model: &[u8] = if self.model_len > 0 { &self.model[..self.model_len] } else { b"-" };
+        let (billing, inference, sent) = match self.slot {
+            Some(s) => ([b"API key: usage billed by ", provider(s), b". Not a subscription."].concat(),
+                        [b"Remote at ", host(s), b":443"].concat(),
+                        [b"Prompts and tool results go to ", provider(s), b". Tools run in Eve."].concat()),
+            None => (b"none: signed out".to_vec(), b"none".to_vec(), b"nothing".to_vec()),
+        };
+        let build: &[u8] = match self.build {
+            b"local" => b"Local in Eve (SDK volume)",
+            b"remote" => b"Remote build service from Agent.CFG",
+            _ => b"Unavailable",
+        };
+        for (i, (label, value)) in [(b"Model".as_slice(), model), (b"Billing", &billing), (b"Inference", &inference),
+                                    (b"Sent", &sent), (b"Builds", build)].into_iter().enumerate() {
+            let y = 32 + 20 * i as i64;
+            c.text(8, y, label, 10, ui::pal().dim);
+            c.text(96, y, value, 56, ui::pal().fg);
+        }
+        let prompt: &[u8] = match self.stage {
+            Model => b"Model name, not the key. Enter selects it, Esc keeps the old one.",
+            Testing(_) => b"Testing DNS and TLS. No key is sent. Any key cancels.",
+            _ => &self.note,
+        };
+        c.text(8, 140, prompt, 64, ui::pal().focus);
+        if self.stage == Model {
+            c.text(8, 162, &self.model[..self.model_len], 64, ui::pal().fg);
+            return;
+        }
+        c.text(8, 162, b"1 Anthropic API  2 OpenAI API  3 Claude  4 ChatGPT  m Model", 64, ui::pal().fg);
+        let keys: &[u8] = if cfg!(vault_fixture) {
+            b"c Test  Enter Session  t Fixture save  u Unlock  f Forget"
+        } else {
+            b"c Test  Enter Session  s Save  u Unlock  f Forget"
+        };
+        c.text(8, 182, keys, 64, ui::pal().fg);
+        c.text(8, 202, b"Esc Stay signed out", 64, ui::pal().dim);
     }
 }
 
@@ -720,13 +914,17 @@ impl App {
     fn key(&mut self, code: u32, mods: u32) {
         let ctrl = mods & (MOD_CTRL | MOD_ALT) == MOD_CTRL;
         if ctrl && code | 32 == 0x71 {
+            // No exit leaves a test running in Agent.
+            if let (Some(Vault { stage: Stage::Testing(_), .. }), Some(a)) = (&self.vault, &self.agent) {
+                send(a.to, b"cancel\n");
+            }
             self.vault = None;
         } else if let Some(v) = &mut self.vault {
             #[cfg(vault_fixture)]
             if ctrl && matches!(code | 32, 0x6a | 0x6c) && let Some(a) = &self.agent {
                 return fixture::type_sample(v, a.to, code | 32 == 0x6c);
             }
-            if code == 27 && !matches!(v.stage, Stage::Locking | Stage::Activating(_)) {
+            if code == 27 && !matches!(v.stage, Stage::Locking | Stage::Activating(_) | Stage::Model | Stage::Testing(_)) {
                 self.vault = None;
             } else if self.active && mods & !MOD_SHIFT == 0 && let Some(a) = &self.agent {
                 if matches!(v.stage, Stage::Record | Stage::Forget) && !self.armed { return; }
@@ -743,7 +941,7 @@ impl App {
             let ok = send(a.to, &[0xff]) == 0;
             self.vault = Some(Vault::new(
                 if ok { Stage::Locking } else { Stage::Result(b"Agent unavailable.") },
-                Slot::Anthropic,
+                None,
             ));
             self.confirm = false;
             self.asked = false;
@@ -837,7 +1035,7 @@ impl App {
                 EV_FOCUS => {
                     self.active = ev[1] == 1;
                     if !self.active && let Some(v) = &mut self.vault {
-                        v.blur();
+                        v.blur(self.agent.as_ref().map_or(0, |a| a.to));
                         repaint = true;
                     }
                 }
@@ -881,10 +1079,13 @@ impl App {
             }
         }
         if let Some(v) = &mut self.vault && raw.starts_with(b"agent native ") && raw != b"agent native expired" {
+            let locked = raw.strip_prefix(b"agent native locked ");
             match (v.stage, raw) {
-                (Stage::Locking, b"agent native locked Anthropic") => { v.slot = Slot::Anthropic; v.stage = Stage::Choose; }
-                (Stage::Locking, b"agent native locked OpenAI") => { v.slot = Slot::OpenAi; v.stage = Stage::Choose; }
-                (Stage::Locking, _) => v.finish(b"Check native provider, DNS and port 443 in Agent.CFG."),
+                (Stage::Testing(_), _) if let Some(r) = raw.strip_prefix(b"agent native test ") => v.tested(r),
+                // A late test result answers no lock or sign-in.
+                _ if raw.starts_with(b"agent native test ") => {}
+                (Stage::Locking, _) if let Some(rest) = locked => v.locked(rest),
+                (Stage::Locking, _) => v.finish(b"Agent.CFG selects a bridge. Native accounts unavailable."),
                 (Stage::Activating(true), b"agent native session ready") => v.finish(b"Saved encrypted. Session ready."),
                 (Stage::Activating(false), b"agent native session ready") => v.finish(b"Session ready."),
                 (Stage::Activating(true), _) => v.finish(b"Saved encrypted. Session refused."),
@@ -1177,7 +1378,7 @@ impl App {
         if let Some(v) = &self.vault {
             v.draw(&mut c);
             if let Some(notice) = self.settlements.first() {
-                c.text(8, 164, notice, w.saturating_sub(16) / 8, ui::pal().focus);
+                c.text(8, 226, notice, w.saturating_sub(16) / 8, ui::pal().focus);
             }
             let r = window_draw(self.h, 0, 0, w as u32, &px);
             px.fill(0);
@@ -1276,7 +1477,7 @@ fn main() -> u32 {
                         EV_FOCUS => {
                             app.active = ev[1] == 1;
                             if !app.active && let Some(v) = &mut app.vault {
-                                v.blur();
+                                v.blur(app.agent.as_ref().map_or(0, |a| a.to));
                             }
                         }
                         EV_RESIZE => app.resize(ev[1] as usize, ev[2] as usize),
