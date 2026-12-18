@@ -1,6 +1,6 @@
 # Decision index by area
 
-The full text and the reasons of every decision are in section 10 of [RustPort-Plan.md](RustPort-Plan.md): D1 to D37 are the user's decisions, and the I entries are choices made during implementation, which are open to review. Before working in one of these areas, read its entries and its document.
+The full text and the reasons of every decision are in section 10 of [RustPort-Plan.md](RustPort-Plan.md): D1 to D38 are the user's decisions, and the I entries are choices made during implementation, which are open to review. Before working in one of these areas, read its entries and its document.
 
 | Area | Decisions | Document |
 |---|---|---|

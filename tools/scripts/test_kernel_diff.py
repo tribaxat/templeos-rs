@@ -5,7 +5,9 @@ Usage: py -I tools/scripts/test_kernel_diff.py [Name ...]
 Every holyc/tests/diff/Name.HC goes into one Test.HC, each behind a byte 1 and its name.
 The kernel runs each program in a task of its own and logs "=== Name" before it; what
 the program prints must equal Name.txt, the output of the original on the reference
-machine. One boot, about 40 seconds. TOS_QEMU_ARGS adds QEMU arguments.
+machine. One boot under WHPX, as coordination policy item 8 requires: about 60 seconds.
+TOS_QEMU_ARGS replaces the default "-accel whpx", for example "-accel tcg" for a TCG run
+(#233), which takes over 300 seconds for all programs and times out.
 """
 import os
 import re
@@ -27,7 +29,8 @@ def main():
             with open(os.path.join(DIFF, name + '.HC'), 'rb') as f:
                 out.write(b'\x01' + name.encode() + b'\n' + f.read().split(b'\0')[0])
     try:
-        log = run_kernel.run(timeout=300, test=bundle, keys=None)
+        log = run_kernel.run(timeout=300, test=bundle, keys=None,
+                             qemu_args=os.environ.get('TOS_QEMU_ARGS', '-accel whpx'))
     finally:
         os.remove(bundle)
     log = guest_events.legacy_text(log).replace('\r\n', '\n')   # preserve original program bytes

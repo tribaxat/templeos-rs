@@ -975,7 +975,8 @@ py -I tools/scripts/mkimage.py [--free MB] [--session|--live] <out.img> <tree> [
 
 ```sh
 # HolyC inside the kernel: TOS_TEST_HC names a file the kernel compiles and runs instead of StartOS.HC.
-# test_kernel_diff.py runs the differential programs that way and compares (one boot, about 40 seconds).
+# test_kernel_diff.py runs the differential programs that way and compares (one WHPX boot, about 60 seconds;
+# TOS_QEMU_ARGS="-accel tcg" for a TCG run, which exceeds its 300-second bound with all programs, #233).
 # Compile errors reach the serial log only in this mode; on the desktop they appear only on screen, so
 # code that needs Adam (GetI64 and the like) is checked with a screenshot instead.
 TOS_TEST_HC=Prog.HC py -I tools/scripts/run_kernel.py [timeout-seconds]

@@ -40,7 +40,7 @@ In a worktree without `extracted/`, set `TOS_TREE` to a read-only extracted tree
 | `cargo clippy -p kernel --target x86_64-unknown-uefi` | a minute | The kernel lint |
 | `py -I tools/scripts/test_kernel.py` | allow 10 minutes, fifteen boots | Faults, machine set-ups, the desktop, the debugger |
 | `py -I tools/scripts/test_kernel_ref.py` | about 40 seconds | Kernel state against the reference machine |
-| `py -I tools/scripts/test_kernel_diff.py` | about 40 seconds, one boot | The differential HolyC programs in the kernel |
+| `py -I tools/scripts/test_kernel_diff.py` | about 60 seconds, one WHPX boot (TCG with `TOS_QEMU_ARGS="-accel tcg"` exceeds 300 s, #233) | The differential HolyC programs in the kernel |
 | `py -I tools/scripts/test_kernel_suite.py` | up to two hours | The OS test suite, only when the change needs it |
 
 Start a long gate in the background and continue with the review or the documentation meanwhile. Concurrent boots in one checkout are safe: each has its own directory under `target/runs/`. Concurrent builds share `target/x86_64-unknown-uefi`, so a build with other `KERNEL_FAULT` or `KERNEL_TRACE` settings belongs in its own worktree.
