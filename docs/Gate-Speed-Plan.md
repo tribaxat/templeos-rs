@@ -1,6 +1,6 @@
 # Faster and steadier gates
 
-Status: accepted 2026-12-18; issues #733 to #740 filed. GT1 measured and GT2 merged (#744); GT7 merged (#747); GT6 merged (#748); GT3 and GT4 implemented on branch `gt3-parallel-boots` for three of the five tests, timings pending. Baseline `04d78c0b` (branch `ae-architecture-enforcement`, on `main` `ab6f9c85`), 2026-12-18.
+Status: accepted 2026-12-18; issues #733 to #740 filed. GT1 measured and GT2 merged (#744); GT7 merged (#747); GT6 merged (#748); GT3 and GT4 implemented on branch `gt3-parallel-boots` for three of the five tests (follow-ups #745, #746), measured at 54 to 57% with two workers. Baseline `04d78c0b` (branch `ae-architecture-enforcement`, on `main` `ab6f9c85`), 2026-12-18.
 
 ## Goal and scope
 
@@ -103,7 +103,15 @@ Implemented on branch `gt3-parallel-boots` (#734). `verification.boots` runs cas
 | `test_ad12_shell.py` | 19 | One chain, not converted. The second display size checks that the first size's captures survived the reboot. The fault and replay boots continue on that disk. Only the nine SDK namespace boots are separable, and they share a writable scratch disk. |
 | `test_ad20_release.py` | 27 after installation | Not converted. The main stages form one chain. The branches (partial, retained, launches, approvals) copy a stage's disk, but they write the slot through `test_ad19_update.py` helpers that keep the disk as a module global. They find their run through a per-process run directory listing, and they write variant images under shared names. The X4 publication kernel is rebuilt outside `run_kernel.py`'s build lock. All guests share one scripted model server that serves one connection at a time. Converting it needs changes to `test_ad20_product.py` and `test_ad19_update.py`. |
 
-Timings, one worker against two (GT4 acceptance): not measured yet.
+Timings on 2026-12-18 at `0df6e93b`, WHPX, one test at a time with no other VM on the host (QEMU processes sampled every 10 s: never more than the test's workers). Wall seconds of the whole command, including builds and installation:
+
+| Test | `TOS_KERNEL_JOBS=1` | `TOS_KERNEL_JOBS=2`, three runs | Ratio |
+|---|---|---|---|
+| `test_ad12_terminal.py` | 859 | 480, 481, 481 | 56% |
+| `test_ad12_editor.py` | 1965 | 1057, 1053, 1056 (failed), then 1046, 1058, 1049 | 54% |
+| `test_gui31_files.py` | 1509 | 861, 852, 866 | 57% |
+
+Each run reports the same checks as the one-worker run. The editor's third two-worker run failed one check: `screen 1920x1080 hash 9c242fbf71b3c7ca, logged (1920, 1080) 6419aab11d0fe790`. Its fixture `tools/fixtures/ad12/edit_sup.rs` logs the screen hash repeatedly until the run ends. The test compares the dump taken at the timeout with the last hash logged. That run logged `9c242fbf…` 23 times, then one new frame in the two seconds between the dump and QEMU's exit. The race is in the oracle, not the pool. The next three two-worker runs passed.
 
 ### GT5: the flake rule and register
 
