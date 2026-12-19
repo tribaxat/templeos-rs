@@ -6,7 +6,7 @@ The original installs onto MBR partitions with a BIOS boot loader (`Misc/OSInsta
 
 ## Scope and safety
 
-On the [live medium](Commands.md#nvme-and-install), choose Install from the Eve launcher or run `NVMeInstall()` in the Adam session enabled by the Install menu. Each row shows a one-based number, Identify model, size in MiB and blank status. The list covers namespace 1 of up to five admitted QEMU controllers in PCI order, the [DMA limit](P7-DMA-Integration.md). Namespace 2 remains reserved for the SDK. Select a blank row, choose Adam (`compatibility`) or Eve (`modern`) and confirm with Y. Esc cancels. Neither profile mounts these targets.
+On the [live medium](Commands.md#nvme-and-install), choose Install at the live menu or Try Eve, then Install from the Eve launcher. `NVMeInstall()` in Adam exists only in a `KERNEL_ADAM=dev` build (#775). Each row shows a one-based number, Identify model, size in MiB and blank status. The list covers namespace 1 of up to five admitted QEMU controllers in PCI order, the [DMA limit](P7-DMA-Integration.md). Namespace 2 remains reserved for the SDK. Select a blank row, choose Eve (`modern`) and confirm with Y. Only `NVMeInstall()` of the dev build also offers Adam (`compatibility`). Esc cancels. Neither profile mounts these targets.
 
 The live supervisor sends the list to the Install package it launches and accepts one disk index and profile on that child's private output channel. Only the supervisor may use [call 54](AD6-Process-Contract.md). The kernel validates the index and profile, checks the entire first sector again under the disk lock and holds that lock through the final flush. Adam prompts outside the lock and enters the same writer. Direct development boots keep the unattended source profile.
 
@@ -89,7 +89,7 @@ Evidence of the accepted run is under "Evidence" below.
 * A release kernel installed with the profile `modern` boots only if that image holds `/Modern/Session.ELF`, which only `mkimage.py --session` puts there; the cached `target/esp/TempleOS.IMG` of `run_kernel.py` lacks it, and the modern profile then refuses ([AD12-Shell.md](AD12-Shell.md)).
 * Crash consistency is per disk operation, through the journal; its limits are in [AD8-Durability.md](AD8-Durability.md).
 * A kernel over 15 MiB or a RAM disk image over 112 MiB does not fit slot A and is refused.
-* An installed slot and Try Adam are never install sources. Direct kernel boots provide `EFI/BOOT/BOOTX64.EFI` as the kernel and `EFI/TOS/SELECT.EFI` as the selector. Try Eve or a [confirmed live Adam boot](AD19-Update.md#hand-over-to-the-kernel) provides `EFI/TOS/KERNEL.EFI` as the kernel and `EFI/BOOT/BOOTX64.EFI` as the selector. It never mounts the target or replays a journal. The user still runs `NVMeInstall()` in Adam.
+* An installed slot and Try Adam (`KERNEL_ADAM=dev` only) are never install sources. Direct kernel boots provide `EFI/BOOT/BOOTX64.EFI` as the kernel and `EFI/TOS/SELECT.EFI` as the selector. Try Eve or a [confirmed live Install boot](AD19-Update.md#hand-over-to-the-kernel), live Eve since #775, provides `EFI/TOS/KERNEL.EFI` as the kernel and `EFI/BOOT/BOOTX64.EFI` as the selector. It never mounts the target or replays a journal. The user installs from the Eve launcher; `NVMeInstall()` in Adam remains only in the dev build.
 
 ## Evidence
 

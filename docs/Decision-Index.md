@@ -16,7 +16,7 @@ The full text and the reasons of every decision are in section 10 of [RustPort-P
 | HD Audio | I39, I50 | `docs/P7-Audio-Host.md`, `docs/P7-Audio-Runtime.md` |
 | NVMe installer (I52, replaced by I85's layout) | I85 | `docs/P7-Install.md` |
 | AD5 runner | I51 | `docs/AD5-Prototype.md` |
-| Boot profile and the protected-process contract, the installed profile choice on C (GUI20) | I54, I135 | `docs/AD6-Process-Contract.md` |
+| Boot profile, Eve as the default and Adam only in `KERNEL_ADAM=dev` (#775), the protected-process contract, the installed profile file on C | I54, I135 | `docs/AD6-Process-Contract.md` |
 | Application loader and ABI note (AD7) | I62 | `docs/AD6-Process-Contract.md` |
 | Process and resource calls, ending another process (GUI26), task manager (GUI27) | I111, I131 | `docs/AD6-Process-Contract.md` |
 | Agent's system context, system log and source records (AD25) | I113, D26 | `docs/AD15-Agent.md`, `docs/AD6-Process-Contract.md` |
