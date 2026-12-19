@@ -340,12 +340,13 @@ def boots(files, tmp):
         + ' -device ich9-ahci,id=ahci'
         + f' -drive file={sata.relative_to(media.ROOT).as_posix()},format=raw,if=none,id=sata'
         + ' -device ide-hd,drive=sata,bus=ahci.0,serial=ad28sata')
-    for keys, installer in [('e', 'false'), (confirm + 'y', 'true')]:
+    # Live Eve always has the install source; the modern profile attaches no AHCI controller (#775).
+    for keys in ('e', confirm + 'y'):
         log = boot(keys + eve)
-        require(f'hand-over: live, installer={installer}' in log and 'ahci: skipped for live session' in log
+        require('hand-over: live, installer=true' in log and 'boot profile: modern' in log
                 and 'ahci: admitted' not in log, log[-2000:])
         require(run_kernel.sha256(sata) == before, 'live boot changed the AHCI disk')
-        print('live AHCI skipped, installer', installer, 'unchanged SHA-256', before)
+        print('live AHCI untouched, keys', repr(keys[0]), 'unchanged SHA-256', before)
 
     # A debug-only Run.TXT can exercise the raw call as both supervisor and child.
     # Use the same occupied disk. Even a supervisor bypassing the UI cannot write it.
