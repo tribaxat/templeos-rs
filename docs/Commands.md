@@ -340,6 +340,7 @@ py -I tools/scripts/test_ad20_release.py x3
 # other file is refused and left as it is. The key is read once and typed into Ctrl+K from memory, so run.json
 # records only the label `key`. The run scans every output for the key, its hex, UTF-16 and base64 after each stage.
 # Once the key was typed the key file is wiped at the end, also on failure; a run that fails earlier keeps it.
+# --keep-key (the user's choice for capped keys) only skips that wipe and says so; the scan and every other rule stay.
 # A refused key's error can quote its last four characters: the run masks them in the logs and fails the stage.
 # Never publish target/runs or target/ad20live. spend.json lives in target/ad20live, so cargo clean resets it.
 # If the harness is killed hard, QEMU keeps running with the key and can still bill: stop it with

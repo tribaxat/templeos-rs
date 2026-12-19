@@ -244,6 +244,21 @@ class LiveOrder(Out):
         self.assertFalse(path.exists())
         self.assertEqual(t.ad.run_kernel.SECRETS, {})
 
+    def test_keep_key_keeps_a_typed_key_file(self):
+        def body(*a, **k):
+            t.ad.run_kernel.secret_keys('key')
+        path = Path(self.keys.name) / 'k.txt'
+        path.write_bytes(KEY.encode())
+        quiet = ([], [], set())
+        with mock.patch.object(t, 'host_services', return_value=quiet), \
+                mock.patch.object(t, 'run_live', side_effect=body), \
+                mock.patch.object(t.ad, 'smoke_runs', return_value=set()):
+            t.live(['anthropic', str(path), '--keep-key'])
+            self.assertTrue(path.exists())
+            self.assertIn('key file kept on user instruction', (t.OUT / 'evidence.txt').read_text())
+            t.live(['anthropic', str(path)])
+            self.assertFalse(path.exists())
+
     def test_services_refusal_keeps_the_file(self):
         path = Path(self.keys.name) / 'k.txt'
         path.write_bytes(KEY.encode())
@@ -256,12 +271,69 @@ class LiveOrder(Out):
 class Resume(Out):
     H = 'api.anthropic.com'
 
-    def evidence(self, *lines, rev=None):
+    def evidence(self, *lines, rev=None, state='clean', host=None):
         rev = rev or t.ad.git('rev-parse', 'HEAD')
-        ok = lambda s: f'{s} 3 exchanges to {self.H} (post-hoc: from the announced host) ok'  # noqa: E731
-        text = [f'revision {rev} clean'] + [ok(l) if ' ' not in l else l for l in lines]
+        ok = lambda s: f'{s} 3 exchanges to {host or self.H} (post-hoc: from the announced host) ok'  # noqa: E731
+        for name in ('K.efi', 'Slot.IMG', 'last.img'):
+            (t.OUT / name).write_bytes(name.encode())
+        for s in ('create', 'fault'):
+            (t.OUT / f'{s}.log').write_text(log(exchange(1), f'{P}| {s} ' + 'y' * 100), newline='\n')
+        text = [f'revision {rev} {state}', f"K.efi {t.ad.sha(t.OUT / 'K.efi')}",
+                f"Slot.IMG {t.ad.sha(t.OUT / 'Slot.IMG')}"] + [ok(l) if ' ' not in l else l for l in lines]
         (t.OUT / 'evidence.txt').write_text('\n'.join(text) + '\n', newline='\n')
-        (t.OUT / 'last.img').write_bytes(b'disk')
+
+    def test_state_host_files_and_extra_stages(self):
+        parent = t.ad.git('rev-parse', 'HEAD~1')
+        self.evidence('create', 'fault', rev=parent, state='untracked')
+        t.resume_check('repair', self.H)                 # untracked-only from an ancestor
+        self.evidence('create', 'fault', state='dirty')
+        t.resume_check('repair', self.H)                 # dirty, same head
+        self.evidence('create', 'fault', rev=parent, state='dirty')
+        self.refused()                                   # dirty from another head
+        self.evidence('create', 'fault', host='tls.test')
+        self.refused()                                   # judged against another host
+        self.evidence('create', 'fault', 'ping 1 exchanges to api.openai.com (post-hoc: from the announced host) ok')
+        self.refused()                                   # another stage may have written last.img
+        self.evidence('create', 'fault')
+        (t.OUT / 'K.efi').write_bytes(b'other')
+        self.refused()                                   # kernel replaced
+        self.evidence('create', 'fault')
+        (t.OUT / 'fault.log').unlink()
+        self.refused()                                   # history for the ledger missing
+
+    def test_resumed_ledger_carries_the_earlier_stages(self):
+        self.evidence('create', 'fault')
+        history = t.resume_check('repair', self.H)
+        nxt = log(exchange(30), f'{P}| repair ' + 'z' * 50)
+        full = t.Ledger('dry', reset=True)
+        for s, text in zip(('create', 'fault'), history):
+            full.close(s, text)
+        resumed = t.Ledger('dry').seed(history)
+        self.assertEqual(resumed.carry, full.carry)
+        self.assertEqual(resumed.estimate(nxt, resumed.carry)[0], full.estimate(nxt, full.carry)[0])
+        cold = t.Ledger('dry')
+        self.assertNotEqual(cold.estimate(nxt, cold.carry)[0], full.estimate(nxt, full.carry)[0])
+
+    def test_billed_resume_skips_rebuild_and_earlier_stages(self):
+        self.evidence('create', 'fault')
+        keys = tempfile.TemporaryDirectory()
+        self.addCleanup(keys.cleanup)
+        path = Path(keys.name) / 'k.txt'
+        path.write_bytes(KEY.encode())
+        listen = {('127.0.0.1:1', 1)}
+        seen = {}
+
+        def body(cfg, test_root, credential, stages, ledger, secret, runs_before, **kw):
+            seen.update(kw, stages=[s[0] for s in stages], carry=ledger.carry)
+        with mock.patch.object(t, 'host_services', return_value=([], [], listen)), \
+                mock.patch.object(t, 'run_live', side_effect=body), \
+                mock.patch.object(t.ad, 'smoke_runs', return_value=set()):
+            t.live(['anthropic', str(path), '--resume', 'repair'])
+        self.assertEqual(seen['stages'], ['repair', 'offline', 'reboot'])
+        self.assertFalse(seen['fresh'])
+        self.assertIs(seen['services'], listen)
+        self.assertGreater(seen['carry'], 0)
+        self.assertTrue(path.exists())                   # never typed: kept
 
     def refused(self, stage='repair'):
         with self.assertRaises(SystemExit):

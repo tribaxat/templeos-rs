@@ -802,6 +802,13 @@ class Ledger:
         pin, pout = PRICES[self.provider]
         return sum(i * pin + o * pout for i, o in rows) / 1e6
 
+    def seed(self, texts):
+        """A resumed run's carry: the transcript the earlier stages' logs leave for the next request, as
+        a full run would have accumulated it. Their spend is already in spend.json."""
+        for text in texts:
+            _, self.carry = self.estimate(text, self.carry)
+        return self
+
     def next_worst(self, text):
         rows, size = self.estimate(text, self.carry)
         return self.total + self.usd(rows + [((FIRST + 2 * size) // 3, TOKENS)])
@@ -1046,13 +1053,16 @@ def live(argv):
     failure; a key file that is refused, or a run refused before reading it, leaves the file alone."""
     import secrets
     argv, resume = list(argv), None
+    # --keep-key (user instruction, 2026-12-19): the key file stays after typing; every other key rule holds.
+    keep = '--keep-key' in argv
+    argv = [a for a in argv if a != '--keep-key']
     if argv[-2:-1] == ['--resume']:
         argv, resume = argv[:-2], argv[-1]
     mode = argv[0] if argv else ''
     if (mode not in ('dry', 'anthropic', 'openai') or len(argv) != {'dry': 1, 'anthropic': 2, 'openai': 3}[mode]
             or (resume and (mode == 'openai' or resume not in RESUME))):
         raise SystemExit('usage: test_ad20_release.py live dry [--resume repair] | live anthropic KEYFILE '
-                         '[--resume repair] | live openai KEYFILE MODEL')
+                         '[--keep-key] [--resume repair] | live openai KEYFILE MODEL [--keep-key]')
     if mode == 'openai' and PRICES['openai'][0] is None:
         raise SystemExit("set PRICES['openai'] from the provider's page for the chosen model first")
     if mode == 'openai' and not re.fullmatch(r'[a-z0-9][a-z0-9._:-]{0,63}', argv[2]):
@@ -1100,10 +1110,10 @@ def live(argv):
                 fixture = loop('', 'tls.test')
                 run_live(cfg, True, ad.model_server.KEY, [s for s in fixture if s[0] in RESUME[resume]],
                          Ledger('dry', reset=True), secret, runs_before)
-                resume_check(resume, 'tls.test')
+                history = resume_check(resume, 'tls.test')
                 stages = [s for s in fixture if s[0] not in RESUME[resume]]
                 run_live('', True, '', [*stages, ('ping', reopen + L_PING + '\n' + end + close, 'tls.test', 600)],
-                         Ledger('dry'), secret, runs_before, fresh=False)
+                         Ledger('dry').seed(history), secret, runs_before, fresh=False)
             else:
                 full_dry(secret, runs_before, loop, unlock, pick, link, reopen, end, reboot)
         finally:
@@ -1119,8 +1129,7 @@ def live(argv):
     # Each refusal before the key is read leaves the key file for the next attempt.
     if base[0]:
         raise SystemExit(f'host services running: {base[0]}')
-    if resume:
-        resume_check(resume, HOSTS[mode])
+    history = resume_check(resume, HOSTS[mode]) if resume else []
     secret = read_key(keyfile, mode)
     ad.run_kernel.SECRETS['key'] = secret
     ad.run_kernel.SECRETS_USED.discard('key')
@@ -1133,18 +1142,22 @@ def live(argv):
             stages = [s for s in loop(unlock(), HOSTS['anthropic']) if not resume or s[0] not in RESUME[resume]]
             stages.append(('reboot', reboot, HOSTS['anthropic'], 600))
         cfg = f'model dns 443 {HOSTS["anthropic"]} claude-sonnet-5-5\ntokens {TOKENS}\n'
-        run_live(cfg, False, '', stages, Ledger(mode), secret, runs_before, fresh=mode == 'anthropic' and not resume,
-                 services=base[2])
+        run_live(cfg, False, '', stages, Ledger(mode).seed(history), secret, runs_before,
+                 fresh=mode == 'anthropic' and not resume, services=base[2])
     finally:
         ad.run_kernel.SECRETS.clear()
         # Only a key that was typed is wiped: a run that failed before (a build, a missing disk) keeps the file.
         typed = 'key' in ad.run_kernel.SECRETS_USED
-        if typed:
+        if typed and keep:
+            print('key file kept on user instruction')
+        elif typed:
             wipe(keyfile, secret)
         leaks = scan(secret, ad.smoke_runs() - runs_before)
         with (OUT / 'evidence.txt').open('a', newline='\n') as f:
-            print(mode, '--resume ' + resume if resume else '', 'key scan:', 'clean' if not leaks else
-                  f'{len(leaks)} files', 'key file wiped' if typed else 'key never typed, key file kept', file=f)
+            print(' '.join([mode, *(['--resume', resume] if resume else []), 'key scan:',
+                            'clean' if not leaks else f'{len(leaks)} files',
+                            'key file kept on user instruction' if typed and keep else
+                            'key file wiped' if typed else 'key never typed, key file kept']), file=f)
         if leaks:
             print('the key appears in', leaks, ': do not publish target/ad20live or target/runs')
     if leaks:
@@ -1196,13 +1209,16 @@ def run_live(cfg, test_root, credential, stages, ledger, secret, runs_before, *,
         ad.setup('-accel whpx -cpu host', cfg, install_profile=b'modern\n', key=credential)
         ad.ad19.copy(ROOT / DISK, OUT / 'fresh.img')
         with (OUT / 'evidence.txt').open('a', newline='\n') as f:
-            print('revision', ad.git('rev-parse', 'HEAD'), 'dirty' if ad.git('status', '--porcelain') else 'clean',
-                  file=f)
+            # untracked: only files git does not track differ, so the tracked sources are the revision's.
+            state = ('dirty' if ad.git('status', '--porcelain', '--untracked-files=no')
+                     else 'untracked' if ad.git('status', '--porcelain') else 'clean')
+            print('revision', ad.git('rev-parse', 'HEAD'), state, file=f)
             print('Agent.CFG', repr(cfg), 'test root' if test_root else 'Mozilla roots',
                   'AgentPanel session_trace', file=f)
             for path in (ROOT / SDK, OUT / 'K.efi', OUT / 'Slot.IMG'):
                 print(path.name, ad.sha(path), file=f)
     else:
+        os.environ['TOS_RELEASE'] = '1'   # set here too: a resumed run inherits nothing from the first
         ad.ad19.copy(OUT / 'last.img', ROOT / DISK)
     for stage, keys, host, timeout, *model in stages:
         before = ad.smoke_runs()
@@ -1243,11 +1259,14 @@ def resume_check(stage, host):
     if not (ev.is_file() and last.is_file()):
         raise SystemExit('resume: no previous run in ' + OUT.name)
     text = ev.read_text(encoding='utf-8', errors='replace')
-    revs = re.findall(r'^revision ([0-9a-f]{40}) ', text, re.M)
-    if not revs or subprocess.run(['git', 'merge-base', '--is-ancestor', revs[-1], 'HEAD'], cwd=ROOT,
+    revs = re.findall(r'^revision ([0-9a-f]{40}) (clean|untracked|dirty)$', text, re.M)
+    if not revs or subprocess.run(['git', 'merge-base', '--is-ancestor', revs[-1][0], 'HEAD'], cwd=ROOT,
                                   capture_output=True).returncode:
         raise SystemExit('resume: the previous run is not from this head or an ancestor')
-    run = text[text.rindex('revision ' + revs[-1]):]
+    # A dirty run's sources are not those of its revision: only the same head, itself dirty-checked, can resume it.
+    if revs[-1][1] == 'dirty' and revs[-1][0] != ad.git('rev-parse', 'HEAD'):
+        raise SystemExit('resume: the previous run was dirty and from another head')
+    run = text[text.rindex('revision ' + revs[-1][0]):]
     ok = lambda s: re.search(rf'^{s} \d+ exchanges to {re.escape(host)} \(post-hoc: from the announced host\) ok$',  # noqa: E731
                              run, re.M)
     before = RESUME[stage]
@@ -1257,6 +1276,18 @@ def resume_check(stage, host):
     saved = re.findall(r'^saved last\.img after (\S+) ([0-9a-f]{64})$', run, re.M)
     if saved and saved[-1] != (before[-1], ad.sha(last)):
         raise SystemExit('resume: last.img is not the disk saved after ' + before[-1])
+    # Without a recorded digest, the run must have judged nothing but the stages last.img came from.
+    stages = re.findall(r'^\S+ \d+ exchanges to .*$', run, re.M)
+    if not saved and any(not any(ok(s) and l == ok(s)[0] for s in before) for l in stages):
+        raise SystemExit('resume: the previous run judged other stages; last.img may come from them')
+    for name in ('K.efi', 'Slot.IMG'):
+        recorded = re.findall(rf'^{re.escape(name)} ([0-9a-f]{{64}})$', run, re.M)
+        if not recorded or not (OUT / name).is_file() or ad.sha(OUT / name) != recorded[-1]:
+            raise SystemExit(f'resume: {name} differs from the one the previous run recorded')
+    logs = [OUT / f'{s}.log' for s in before]
+    if not all(p.is_file() for p in logs):
+        raise SystemExit('resume: the previous stages\' logs are missing; the ledger cannot carry their history')
+    return [p.read_bytes().decode('latin-1') for p in logs]
 
 
 def main():
