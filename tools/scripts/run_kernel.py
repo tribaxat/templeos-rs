@@ -527,8 +527,11 @@ def stopped():
 
 
 def slot_dir():
-    """Where the VM slots live: the main checkout's .git, which every worktree of this repository shares."""
+    """Where the VM slots live: the main checkout's .git, which every worktree of this repository shares.
+    None outside a git checkout: there is nothing to share the limit with."""
     git = os.path.join(ROOT, '.git')
+    if not os.path.exists(git):
+        return None
     if os.path.isfile(git):   # a worktree: .git names its own directory, whose commondir names the shared one
         with open(git, encoding='utf-8') as f:
             own = os.path.join(ROOT, f.read().split('gitdir:', 1)[1].strip())
@@ -545,10 +548,10 @@ class Slot:
     A slot directory that cannot be used is reported and the boot runs without a slot."""
     def __init__(self):
         value = os.environ.get('TOS_VM_SLOTS', '8')
-        if not value.isdigit():
+        if not (value.isascii() and value.isdigit()):
             raise SystemExit('TOS_VM_SLOTS must be a number; 0 turns the limit off')
         self.f, self.name, start, told = None, None, time.monotonic(), False
-        while int(value):
+        while int(value) and slot_dir():
             try:
                 os.makedirs(slot_dir(), exist_ok=True)
                 for n in range(int(value)):

@@ -1,7 +1,8 @@
 """Runs this branch's gate commands on the VM lanes an owner holds (GT7, docs/Gate-Speed-Plan.md).
 
 Usage: py -I tools/scripts/gate_run.py [--detach] [--resume] [--timeout S] [--commands FILE] WORKTREE...
-       py -I tools/scripts/gate_run.py --status [DIR]   progress of the newest run (or DIR); exit 3 while it runs
+       py -I tools/scripts/gate_run.py --status [DIR]   progress of the newest run (or DIR); exit 3 while it runs,
+                                                        4 when its runner is gone without a summary
        py -I tools/scripts/gate_run.py --stop [DIR]     stop a detached run and every process it started
        py -I tools/scripts/gate_run.py --test   self-test with fake commands, no git or VM
 
@@ -78,14 +79,20 @@ def check_worktrees(trees, head):
 
 
 def flake_rows(path=FLAKES):
-    """The script names with a row in the flake register, from the first column of its table."""
+    """The gates with a row in the flake register, from the first column of its table: a script name, or a
+    script name with its arguments when the row is only about that command."""
     if not Path(path).exists():
         return set()
-    return set(re.findall(r'^\| `(?:tools/scripts/)?([\w-]+\.py)(?: [^`|]*)?` \|', Path(path).read_text(encoding='utf-8'), re.M))
+    return set(re.findall(r'^\| `(?:tools/scripts/)?([\w-]+\.py(?: [^`|]*)?)` \|', Path(path).read_text(encoding='utf-8'), re.M))
 
 
 def script(cmd):
     return next((t.rsplit('/', 1)[-1] for t in cmd.split() if t.endswith('.py')), None)
+
+
+def has_row(cmd, rows):
+    """A row names the script, for every command of it, or the script with exactly this command's arguments."""
+    return script(cmd) in rows or cmd.split('tools/scripts/', 1)[-1] in rows
 
 
 def qemu_list():
@@ -134,7 +141,7 @@ class Runner:
         with self.lock:
             self.seq += 1
             log = self.out / f'{self.seq:03d}-{tree.name}.log'
-        start, rc, reason = time.monotonic(), None, None
+        start, rc, reason, proc = time.monotonic(), None, None, None
         try:
             flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == 'nt' else 0
             with open(log, 'wb') as f:
@@ -154,6 +161,10 @@ class Runner:
                     with self.lock:
                         if not self.stopping.is_set():   # interrupt() stops what is still in running
                             self.running.discard(proc)
+        except KeyboardInterrupt:   # in the main thread, during a quick check: run() stops the rest
+            if proc:
+                stop(proc)
+            raise
         except BaseException as e:   # a lost command must not vanish from the summary
             rc, reason = -1, reason or f'{type(e).__name__}: {e}'
         if self.stopping.is_set() and rc != 0 and not reason:
@@ -199,8 +210,7 @@ class Runner:
                 self.running.discard(proc)
 
     def rerun(self, failed):
-        name = script(failed['command'])
-        if name not in self.rows:
+        if not has_row(failed['command'], self.rows):
             failed['rerun'] = 'none: no row in docs/Gate-Flakes.md (a real failure, or add a row with an issue)'
             return
         others = self.others()
@@ -216,15 +226,18 @@ class Runner:
             for cmd in self.quick:
                 if self.stopping.is_set():
                     break
-                if self.run_one(self.trees[0], cmd, 'first')['rc'] != 0:
-                    self.unrun = f'did not run: the quick check failed: {cmd}'
-                    return self.summary()
+                failed = self.run_one(self.trees[0], cmd, 'first')
+                if failed['rc'] != 0:
+                    self.rerun(failed)
+                    if failed.get('rerun') != 'pass':
+                        self.unrun = f'did not run: the quick check failed: {cmd}'
+                        return self.summary()
             for t in threads:
                 t.start()
             for t in threads:
                 while t.is_alive():
                     t.join(0.5)
-            for failed in [r for r in self.results if r['rc'] != 0 and r['run'] == 'first']:
+            for failed in [r for r in self.results if r['rc'] != 0 and r['run'] == 'first' and 'rerun' not in r]:
                 if self.stopping.is_set():
                     break
                 self.rerun(failed)
@@ -286,14 +299,24 @@ def passed_before(head, commands):
 
 
 def alive(pid):
+    """Whether process `pid` runs this script: Windows reuses the id of a runner that was killed."""
     if os.name == 'nt':
-        out = subprocess.run(['tasklist', '/FO', 'CSV', '/NH', '/FI', f'PID eq {pid}'], capture_output=True, text=True)
-        return f'"{pid}"' in out.stdout
+        out = subprocess.run(['powershell', '-NoProfile', '-Command',
+                              f'(Get-CimInstance Win32_Process -Filter "ProcessId={int(pid)}").CommandLine'],
+                             capture_output=True, text=True).stdout
+    else:
+        try:
+            out = Path(f'/proc/{int(pid)}/cmdline').read_bytes().decode(errors='replace')
+        except OSError:
+            out = ''
+    return 'gate_run.py' in out
+
+
+def read_times(path):
     try:
-        os.kill(pid, 0)
-        return True
-    except OSError:
-        return False
+        return json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):   # missing, or another run is replacing it
+        return {}
 
 
 def pick(args):
@@ -305,7 +328,7 @@ def pick(args):
 
 
 def status(out):
-    """Prints a run's progress. Exit: its summary's status when finished, 3 while its runner lives, 1 when
+    """Prints a run's progress. Exit: its summary's status when finished, 3 while its runner lives, 4 when
     the runner is gone without a summary (killed; continue it with --resume)."""
     results = lines(out / 'results.jsonl')
     listed = out / 'commands.txt'
@@ -325,7 +348,7 @@ def status(out):
         return 3
     print('stopped without a summary: the runner was killed or failed to start (see runner.log); '
           'run again with --resume')
-    return 1
+    return 4
 
 
 def halt(out):
@@ -345,17 +368,16 @@ def detach(out, args):
     """Starts this script again as a process that outlives the caller, with its output in runner.log."""
     cmd = [sys.executable, '-I', str(Path(__file__).resolve()), '--out', str(out), *args]
     with open(out / 'runner.log', 'wb') as log:
+        io = dict(cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
         if os.name == 'nt':
             flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
             try:   # leave the caller's job object when it allows that: a job may end its members with the caller
-                subprocess.Popen(cmd, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                                 creationflags=flags | subprocess.CREATE_BREAKAWAY_FROM_JOB)
+                child = subprocess.Popen(cmd, creationflags=flags | subprocess.CREATE_BREAKAWAY_FROM_JOB, **io)
             except OSError:
-                subprocess.Popen(cmd, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                                 creationflags=flags)
+                child = subprocess.Popen(cmd, creationflags=flags, **io)
         else:
-            subprocess.Popen(cmd, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                             start_new_session=True)
+            child = subprocess.Popen(cmd, start_new_session=True, **io)
+    (out / 'runner.pid').write_text(str(child.pid), encoding='utf-8')   # --status is right from the first moment
     print(f'started detached, logs in {out}\npoll: py -I tools/scripts/gate_run.py --status {out}')
     return 0
 
@@ -367,18 +389,21 @@ def main(args):
         return status(pick(args[1:]))
     if args[:1] == ['--stop']:
         return halt(pick(args[1:]))
-    given, timeout, commands, out, detached, resume = list(args), 7200, None, None, False, False
+    timeout, commands, out, detached, resume, forward = 7200, None, None, False, False, []
     while args and args[0].startswith('--'):
         flag, args = args[0], args[1:]
         if flag == '--detach':
             detached = True
         elif flag == '--resume':
             resume = True
+            forward += [flag]
         elif flag == '--timeout' and args and args[0].isdigit():
+            forward += [flag, args[0]]
             timeout, args = int(args[0]), args[1:]
         elif flag == '--commands' and args:
             commands = [c.strip() for c in Path(args[0]).read_text(encoding='utf-8').splitlines() if c.strip()]
             check_commands(commands)
+            forward += [flag, str(Path(args[0]).resolve())]   # the detached process starts in another directory
             args = args[1:]
         elif flag == '--out' and args:   # set by --detach for the process it starts
             out, args = Path(args[0]), args[1:]
@@ -401,7 +426,7 @@ def main(args):
         out = ROOT / 'target/gate_run' / f'{datetime.datetime.now():%Y%m%d-%H%M%S}-{os.getpid()}'
         out.mkdir(parents=True)
         if detached:
-            return detach(out, [a for a in given if a != '--detach'])
+            return detach(out, forward + [str(Path(a).resolve()) for a in args])
     (out / 'runner.pid').write_text(str(os.getpid()), encoding='utf-8')
     (out / 'head.txt').write_text(head + '\n', encoding='utf-8', newline='\n')
     if commands is None:
@@ -416,15 +441,17 @@ def main(args):
         subprocess.run([sys.executable, '-I', 'tools/scripts/gate_overlap.py', '--prepare', str(listed)], cwd=t,
                        stdin=subprocess.DEVNULL, check=True)
     shared = main_checkout / 'target/gate_run/times.json'   # one file for every worktree: a fresh one has none
-    times = json.loads(shared.read_text(encoding='utf-8')) if shared.exists() else {}
+    times = read_times(shared)
     print(f'{len(commands)} commands ({len(done)} passed earlier) on {len(args)} lanes at {head[:8]}, logs in {out}',
           flush=True)
     s = Runner(args, commands, out, times, rows=flake_rows(), timeout=timeout,
                quick=[c for c in commands if QUICK.match(c)], done=done).run()
-    times = json.loads(shared.read_text(encoding='utf-8')) if shared.exists() else {}   # another run may have written
+    times = read_times(shared)   # another run may have written
     times.update({r['command']: r['seconds'] for r in s['results'] if r['run'] == 'first' and r['rc'] == 0})
     shared.parent.mkdir(parents=True, exist_ok=True)
-    shared.write_text(json.dumps(times, indent=1, sort_keys=True), encoding='utf-8', newline='\n')
+    fresh = shared.with_name(f'times.{os.getpid()}.tmp')
+    fresh.write_text(json.dumps(times, indent=1, sort_keys=True), encoding='utf-8', newline='\n')
+    os.replace(fresh, shared)
     (out / 'summary.json').write_text(json.dumps(dict(head=head, **s), indent=1), encoding='utf-8', newline='\n')
     print(f'{s["passed"]} passed, {len(s["needs_review"])} passed only on a rerun (needs review against '
           f'docs/Gate-Flakes.md), {len(s["failed"])} failed, of {s["commands"]}')
@@ -445,7 +472,10 @@ def test():
         except SystemExit:
             pass
     assert script('py -I tools/scripts/test_ad25_repair.py --from x') == 'test_ad25_repair.py'
-    assert {'test_kernel.py', 'test_ad8_install.py'} <= flake_rows(), flake_rows()   # a row may carry arguments
+    assert {'test_kernel.py --smoke', 'test_ad8_install.py'} <= flake_rows(), flake_rows()
+    smoke = 'py -I tools/scripts/test_kernel.py --smoke'
+    assert has_row(smoke, flake_rows()) and not has_row(smoke[:-8], flake_rows()), 'a row with arguments is one command'
+    assert has_row('py -I tools/scripts/test_ad8_install.py --from x', flake_rows())
     with tempfile.TemporaryDirectory() as tmp:
         trees = [Path(tmp, f'lane{i}') for i in (1, 2)]
         for t in trees:
@@ -512,7 +542,7 @@ def test():
         out6 = Path(tmp, 'out6')
         out6.mkdir()
         slow, lint = f'{py} "import time; time.sleep(0.2)" #slow', f'{py} "import sys; sys.exit(1)" #lint'
-        s = Runner(trees, [slow, lint], out6, quick=[lint]).run()
+        s = Runner(trees, [slow, lint], out6, quick=[lint], others=lambda: []).run()
         assert [r['command'] for r in s['results'] if r.get('rc') is not None] == [lint], s
         assert 'quick check failed' in [f for f in s['failed'] if f['command'] == slow][0]['reason'], s
         assert [r['command'] for r in lines(out6 / 'results.jsonl')] == [lint]
@@ -540,9 +570,9 @@ def test():
             # A finished run reports its summary's status; one without a summary or a live runner is stopped.
             d = runs()[0]
             (d / 'commands.txt').write_text('a\n')
-            assert status(d) == 1
+            assert status(d) == 4
             (d / 'runner.pid').write_text(str(os.getpid()))
-            assert status(d) == 3
+            assert status(d) == (3 if 'gate_run.py' in ' '.join(sys.argv) else 4)
             (d / 'summary.json').write_text(json.dumps(dict(needs_review=[], failed=[])))
             assert status(d) == 0
         finally:

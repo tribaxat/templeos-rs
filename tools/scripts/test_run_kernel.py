@@ -362,6 +362,9 @@ class VmSlots(Fixture):
             run_kernel.Slot()
 
     def test_a_failed_launch_frees_its_slot_and_records_it(self):
+        self.assertIsNone(run_kernel.Slot().name)   # no git checkout: no limit, and nothing is created
+        self.assertEqual(os.listdir(self.root), [])
+        os.mkdir(os.path.join(self.root, '.git'))
         with mock.patch.dict(os.environ, {'TOS_VM_SLOTS': '1'}):
             for _ in range(2):   # the second replay would wait for ever on a slot the first kept
                 with self.assertRaises(FileNotFoundError), mock.patch.object(sys, 'stderr', io.StringIO()):

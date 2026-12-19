@@ -969,7 +969,7 @@ py -I tools/scripts/arch_check.py [--no-lints | --update | --test]
 # the canary boot test_kernel_diff.py. The rest runs longest first from a shared queue (times in
 # target/gate_run/times.json of the main checkout), stdin closed, a --timeout per command (default 7200 s).
 # --detach starts the run as its own process and returns, so an agent's two-hour command limit cannot end it;
-# --status prints progress from results.jsonl (exit 3 running, else the run's status); --stop ends a detached
+# --status prints progress from results.jsonl (exit 3 running, 4 runner gone without a summary, else the run's status); --stop ends a detached
 # run with its process tree; --resume skips the commands that already passed at this head in an earlier run. A failed gate with a row in
 # docs/Gate-Flakes.md is rerun once alone in its own lane; exit 0 all passed, 2 passed only on such a rerun (the
 # reviewer matches the log to the row), 1 otherwise. Create a lane worktree: git worktree add --detach ../TempleOS-laneN HEAD
