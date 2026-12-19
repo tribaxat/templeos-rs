@@ -44,6 +44,7 @@ pub mod profile;
 pub mod qsort;
 pub mod que;
 pub mod rbuild;
+pub mod rtl8139;
 pub mod scan;
 pub mod sdk;
 pub mod shell;

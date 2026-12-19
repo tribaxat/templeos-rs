@@ -1,6 +1,6 @@
 # Isolated drivers and agent-written drivers: feasibility and plan (phase 14)
 
-Status: accepted as phase 14 (AD22 to AD24 in [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md)), decision D22. The AD22 first version runs in QEMU ([implementation](#implementation-642)); the AD23 workbench's first version runs in QEMU ([AD23-Workbench.md](AD23-Workbench.md)); AD24 is not implemented. The user proposed it on 2026-12-10 and set its goal, order and first scope on 2026-12-11.
+Status: accepted as phase 14 (AD22 to AD24 in [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md)), decision D22. The AD22 first version runs in QEMU ([implementation](#implementation-642)); the AD23 workbench's first version runs in QEMU ([AD23-Workbench.md](AD23-Workbench.md)); AD24's host-agent driver, QEMU's RTL8139C+, runs in QEMU and its guest-agent repeat is open ([AD24-First-Driver.md](AD24-First-Driver.md)). The user proposed it on 2026-12-10 and set its goal, order and first scope on 2026-12-11.
 
 ## Goal
 
@@ -107,7 +107,7 @@ For [AD23](https://github.com/AMisljenovic/templeos-rs/issues/643), keep a proto
 
 ## AD24: the first new driver
 
-The first proof, a driver for a device the kernel lacks, is written by a host agent, as the phase 7 drivers were. The guest agent repeats it later: who writes the code proves nothing about the driver model. For [AD24](https://github.com/AMisljenovic/templeos-rs/issues/644), record the unsupported baseline and a device-specific test. Restore that baseline before the guest attempt and withhold the finished implementation. Record both agents' sources, builds and QEMU results. Physical validation follows AD21.
+The first proof, a driver for a device the kernel lacks, is written by a host agent, as the phase 7 drivers were. The guest agent repeats it later: who writes the code proves nothing about the driver model. For [AD24](https://github.com/AMisljenovic/templeos-rs/issues/644), record the unsupported baseline and a device-specific test. Restore that baseline before the guest attempt and withhold the finished implementation. Record both agents' sources, builds and QEMU results. Physical validation follows AD21. The host agent's driver for QEMU's RTL8139C+, with its baseline, sources and results, is in [AD24-First-Driver.md](AD24-First-Driver.md); `kernel/src/rtl8139.rs` is the second grantable device, served through the same `proc::device` path.
 
 ## Can it cover every device?
 

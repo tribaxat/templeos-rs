@@ -508,7 +508,8 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
     if (crate::nvme::INSTALL
         || crate::net::ENABLED
         || crate::usb::admitted_build()
-        || crate::hda::grant::enabled())
+        || crate::hda::grant::enabled()
+        || crate::rtl8139::enabled())
         && let Err(e) = crate::dma::init(&mut boot)
     {
         refuse("profile.modern", e);
@@ -552,6 +553,9 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
     // A `KERNEL_HDA=qemu KERNEL_IOMMU=qemu` debug build: HD Audio behind VT-d for a driver
     // process (AD22); the controller stays reset until a grant.
     crate::hda::grant::attach(&boot, top);
+    // A `KERNEL_NIC=qemu KERNEL_IOMMU=qemu` debug build: QEMU's RTL8139C+ behind VT-d for a
+    // driver process (AD24); the kernel has no driver for it.
+    crate::rtl8139::attach(&boot, top);
     if crate::usb::admitted_build() {
         crate::usb::attach(&boot); // QEMU's xHCI keyboards and mice reach the desk (GUI41)
         crate::usb::modern_start();
