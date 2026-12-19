@@ -622,11 +622,8 @@ fn main() -> u32 {
         if let Some(kind) = power_request(&name[..n as usize]) {
             let e = power(kind);
             debug(format!("sup power {kind} {e}").as_bytes());
-            shell_notice(if kind == POWER_COMPAT && e == E_IO {
-                b"Compatibility restart needs an installed system"
-            } else {
-                b"Power off failed"
-            });
+            // The code names the cause: E_IO also covers a full or failing drive C.
+            shell_notice(format!("Power request {kind} failed: error {e}").as_bytes());
             continue;
         }
         #[cfg(session_live)]

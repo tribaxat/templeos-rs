@@ -221,9 +221,9 @@ fn save_c(
 }
 
 /// Call 64 (GUI20): the supervisor turns the machine off or restarts it. Each disk call commits
-/// drive C's journal and flushes the device when it ends, and none runs now, so an empty disk
-/// call is the flush the power-off waits for; it refuses with `E_IO` when drive C cannot be
-/// committed. `POWER_COMPAT` first saves `PROFILE_PATH` on an installed QEMU disk, under the
+/// drive C's journal and flushes the device synchronously before it returns, and none runs
+/// during this call, so nothing is pending by construction: the empty disk call only takes the
+/// disk lock and checks the journal's state (`E_IO` there is not expected). `POWER_COMPAT` first saves `PROFILE_PATH` on an installed QEMU disk, under the
 /// display save's checks (I133): `E_IO` on a live or direct boot. Returns only on failure.
 pub(super) fn power(kind: u64) -> Result<i64, i64> {
     let kind = power_kind(kind, supervisor().is_ok())?;

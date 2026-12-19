@@ -90,8 +90,9 @@ fn unsaved_work_asks_first_and_cancel_keeps_the_session() {
     );
     assert_eq!(d.power_title(), b"Unsaved work in Notes");
     assert_eq!(d.take_launch(), None);
-    // Cancel: the menu closes, both windows stay and the focus returns.
-    d.key(K_DOWN, 0);
+    // The question starts on Cancel: Enter closes the menu, both windows stay and the focus
+    // returns.
+    assert_eq!(d.power_list.selected(), Some(1));
     d.key(u32::from(b'\n'), 0);
     assert_eq!(
         (d.chrome(), d.focus(), d.take_launch()),
@@ -112,6 +113,17 @@ fn unsaved_work_asks_first_and_cancel_keeps_the_session() {
         (None, b"Power".to_vec())
     );
     d.key(u32::from(b'\n'), 0);
+    // The declarer closes while the question is open: the title says so, Up and Enter go on.
+    let (mut e, n2, _) = two();
+    e.set_unsaved(n2, 1).unwrap();
+    e.key(0x1B, SUPER);
+    e.key(u32::from(b'\n'), 0);
+    e.close(n2);
+    assert_eq!(e.power_title(), b"No unsaved work now");
+    e.key(K_UP, 0);
+    e.key(u32::from(b'\n'), 0);
+    assert_eq!(e.take_launch(), Some(power_entry(POWER_OFF).to_vec()));
+    d.key(K_UP, 0);
     d.key(u32::from(b'\n'), 0);
     assert_eq!(d.take_launch(), Some(power_entry(POWER_OFF).to_vec()));
     // A declaration withdrawn (saved) means no question; closed windows are not asked about.

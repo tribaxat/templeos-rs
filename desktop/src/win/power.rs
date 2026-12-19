@@ -64,12 +64,15 @@ impl Desk {
         self.power_ask = ask;
         self.power_list.r = list(rows.len());
         self.power_list.set_items(rows);
-        self.power_list.select(0);
+        // The question starts on Cancel, as the shared confirmations do (GUI15).
+        self.power_list.select(usize::from(ask.is_some()));
         self.damage_shell();
     }
 
     /// Does row `i`: a choice asks first while a window holds unsaved work, else queues the
-    /// request and closes the menu; `Cancel` only closes it.
+    /// request and closes the menu; `Cancel` only closes it. The question is advisory: it
+    /// reflects the declarations when the choice was made, and `anyway` goes on even when a
+    /// window declares unsaved work after it (the power call does not ask applications).
     pub(super) fn power_do(&mut self, i: usize) {
         let kind = match self.power_ask {
             None => KINDS.get(i).copied(),
@@ -101,11 +104,14 @@ impl Desk {
         self.damage_shell();
     }
 
-    /// The menu's title: `Power`, or which windows hold unsaved work.
+    /// The menu's title: `Power`, or which windows hold unsaved work, or, when they have
+    /// saved or closed since the question opened, that none does now.
     pub(super) fn power_title(&self) -> Vec<u8> {
+        let names = self.unsaved();
         match self.power_ask {
             None => b"Power".to_vec(),
-            Some(_) => [&b"Unsaved work in "[..], &self.unsaved().join(&b", "[..])].concat(),
+            Some(_) if names.is_empty() => b"No unsaved work now".to_vec(),
+            Some(_) => [&b"Unsaved work in "[..], &names.join(&b", "[..])].concat(),
         }
     }
 

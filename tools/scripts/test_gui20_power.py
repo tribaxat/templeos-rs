@@ -63,9 +63,9 @@ def inputs(mode, scale):
             wait('proc 1: gui20 ready'),
             key('meta_l-esc'), wait('shell focus power'), dump(f'menu{scale}.ppm'),
             key('ret'), wait('shell focus power ask'), dump(f'ask{scale}.ppm'),
-            key('down'), key('ret'), wait('shell focus none'), '\x01',
+            key('ret'), wait('shell focus none'), '\x01',          # the question starts on Cancel
             key('meta_l-esc'), wait('shell focus power'), key('ret'), wait('shell focus power ask'),
-            key('ret'),
+            key('up'), key('ret'),                                   # Shut down anyway
         ])
     return ''.join([
         wait('proc 1: gui20 ready'),

@@ -373,6 +373,13 @@ mod tests {
 
     #[test]
     fn power_rule() {
+        // The SDK spells both numbers as literals; #643's `pci_list` holds 63.
+        let sdk = include_str!("../../tools/sdk/tos.rs");
+        assert_eq!((POWER, WS_UNSAVED), (64, 6));
+        assert!(
+            sdk.contains("sc(64, kind, 0, 0, 0)")
+                && sdk.contains("sc(50, h, 6, u64::from(unsaved), 0)")
+        );
         // The caller is checked before the kind: a culprit learns nothing from a bad kind.
         for k in [POWER_OFF, POWER_RESTART, POWER_COMPAT, 3, u64::MAX] {
             assert_eq!(power_kind(k, false), Err(E_RIGHTS));
