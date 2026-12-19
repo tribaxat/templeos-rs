@@ -659,7 +659,7 @@ pub const POWER_COMPAT: u64 = 2;
 /// Supervisor only (GUI20): commits drive C, then turns the machine off or restarts it. Returns
 /// only on failure: `E_RIGHTS` for any other caller, `E_INVAL` for another kind, `E_IO`.
 pub fn power(kind: u64) -> i64 {
-    sc(63, kind, 0, 0, 0)
+    sc(64, kind, 0, 0, 0)
 }
 
 /// The kind a [`shell_take`] entry from the desk's power menu asks for, `None` for a launch.

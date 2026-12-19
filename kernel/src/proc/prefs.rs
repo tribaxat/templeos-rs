@@ -220,7 +220,7 @@ fn save_c(
     })?
 }
 
-/// Call 63 (GUI20): the supervisor turns the machine off or restarts it. Each disk call commits
+/// Call 64 (GUI20): the supervisor turns the machine off or restarts it. Each disk call commits
 /// drive C's journal and flushes the device when it ends, and none runs now, so an empty disk
 /// call is the flush the power-off waits for; it refuses with `E_IO` when drive C cannot be
 /// committed. `POWER_COMPAT` first saves `PROFILE_PATH` on an installed QEMU disk, under the

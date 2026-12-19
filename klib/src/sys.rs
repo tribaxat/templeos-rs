@@ -134,7 +134,8 @@ pub const GRANT_DEVICE: u64 = 8;
 /// `power(kind)`, the supervisor only. It commits drive C's journal, then turns the machine
 /// off or restarts it through ACPI; `POWER_COMPAT` first saves `PROFILE_PATH`. It returns only
 /// on failure.
-pub const POWER: u64 = 63;
+/// 64: call 63 is AD23's `pci_list` (#643).
+pub const POWER: u64 = 64;
 pub const POWER_OFF: u64 = 0;
 pub const POWER_RESTART: u64 = 1;
 pub const POWER_COMPAT: u64 = 2;
