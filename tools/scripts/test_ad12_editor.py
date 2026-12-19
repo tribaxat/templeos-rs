@@ -27,6 +27,7 @@ DRAFTS = ('prepare', 'cut', 'absent', 'replay', 'fragment', 'seed', 'collision',
 PAUSE = WAIT[0]    # two seconds
 BUILDS = [('EditSup.ELF', 'tools/fixtures/ad12/edit_sup.rs'), ('Edit.ELF', 'tools/apps/edit.rs')]
 FG = b'\xe8\xea\xee'   # desktop::ui::FG
+RECENT = 4   # logged frames the final dump may match; one followed it in #749's failure
 
 
 def keys(*names):
@@ -229,6 +230,21 @@ def finder(img, display, size, qemu):
     return fails
 
 
+def screen_mismatch(size, dumped_size, digest, logged):
+    """Why the final dump fails against the fixture's logged hashes, or None.
+
+    edit_sup logs the hash until QEMU quits, so frames can follow the dump taken at the
+    timeout (#749). The dump must equal one of the last RECENT logged hashes.
+    """
+    if not logged:
+        return 'no screen hash logged'
+    recent = logged[-RECENT:]
+    if dumped_size != size or digest not in recent:
+        return (f'screen {dumped_size[0]}x{dumped_size[1]} hash {digest}, '
+                f'logged {size} last {len(recent)}: {" ".join(recent)}')
+    return None
+
+
 def judge(log, shot, size):
     """(failures, not_run)."""
     if 'refused: CPU lacks' in log:
@@ -288,8 +304,9 @@ def judge(log, shot, size):
         fails.append('no screen dump')
     else:
         w, h, px = ppm(shot)
-        if (w, h) != size or f'{fnv(px):016x}' != m[-1]:
-            fails.append(f'screen {w}x{h} hash {fnv(px):016x}, logged {size} {m[-1]}')
+        bad = screen_mismatch(size, (w, h), f'{fnv(px):016x}', m)
+        if bad:
+            fails.append(bad)
         # The second editor shows anti-aliased text in its full-width text area.
         k = 1 if size[0] <= 1280 else 2
         x0, y0 = placed(size, k, 640, 400, pids['second'])
