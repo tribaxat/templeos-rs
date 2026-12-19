@@ -328,11 +328,29 @@ def replay_inputs(replay, abs_dir, manifest):
     return old
 
 
+# Secrets typed by the 0x06 token, by label: set in this process only, never written to a run record.
+# SECRETS_USED holds the labels whose keys were produced for typing.
+SECRETS = {}
+SECRETS_USED = set()
+
+
+def secret_keys(label, ps2_flow=False):
+    """The sendkey names that type SECRETS[label]. Only ASCII letters, digits, - and _ have one; a
+    refusal names neither the label's value nor a position in it."""
+    if ps2_flow:
+        raise SystemExit('keys: a secret needs plain sendkey typing')
+    secret = SECRETS.get(label, '')
+    if not re.fullmatch(r'[A-Za-z0-9_-]+', secret):
+        raise SystemExit('keys: secret invalid or not set')
+    SECRETS_USED.add(label)
+    return [KEYS.get(c, 'shift-' + c.lower() if c.isupper() else c) for c in secret]
+
+
 def key_tokens(keys):
-    """The characters of `keys`, except that byte 0x02 or 0x05 and the text up to the next line feed make one."""
+    """The characters of `keys`, except that byte 0x02, 0x05 or 0x06 and the text up to the next line feed make one."""
     i = 0
     while i < len(keys):
-        j = keys.find('\n', i) if keys[i] in '\x02\x05' else i
+        j = keys.find('\n', i) if keys[i] in '\x02\x05\x06' else i
         if j < 0:
             raise SystemExit(f'keys: monitor command or wait {keys[i + 1:]!r} has no line feed')
         yield keys[i:j] if j > i else keys[i]
@@ -518,7 +536,8 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
     runs to the next line feed, such as "sendkey alt-tab" or "mouse_move 10 -5", and byte 0x05 waits
     until a line of the log starts with the text up to the next line feed, after the line the previous
     0x05 found; texts joined by byte 0x1F must each start such a line, in any order, and the next 0x05
-    searches after the last of them. ps2_flow waits for the previous sendkey's PS/2 reads before sending another
+    searches after the last of them. Byte 0x06 types SECRETS[label], the label running to the next line
+    feed: run.json keeps only the label, and a failure names neither the secret nor its keys. ps2_flow waits for the previous sendkey's PS/2 reads before sending another
     key. Only for the compatibility matrix's single-byte scan codes.
     `test` is a HolyC file the kernel runs instead of StartOS.HC, or several, each behind a byte 1
     and a name line: it becomes Test.HC of the boot volume, and the kernel halts after it.
@@ -714,6 +733,14 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
                                 stopped()
                             ends.append(at + 1 + len(want))
                         found = max(ends)
+                        continue
+                    if key[0] == '\x06':
+                        stage = 'keys'
+                        for name in secret_keys(key[1:], ps2_flow):
+                            p.stdin.write(f'sendkey {name}\n')
+                            p.stdin.flush()
+                            time.sleep(0.15)
+                        stage = 'run'
                         continue
                     # #214: a busy guest can fall behind QEMU's finite PS/2 queue.
                     # Gate the next chord, not the final Return that reboots.

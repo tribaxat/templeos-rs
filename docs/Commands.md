@@ -329,6 +329,35 @@ py -I tools/scripts/test_ad20_product.py [--from create|reboot|update|fault|offl
 py -I tools/scripts/test_ad20_release.py [partial|retained|refusal|create|launch|restart|reboot|update|fault|offline]
 # X3 separately checks the scripted model and remote builder in target/ad20x3 with the SDK detached.
 py -I tools/scripts/test_ad20_release.py x3
+# AD34.6 (#627) repeats the loop in target/ad20live with a direct provider and no host service. `live dry` is the
+# unbilled rehearsal. The fixture model answers the live prompts and the network is cut after the offline task's
+# second exchange. Then the production image takes a synthetic key with the link down, once for Anthropic and once
+# for OpenAI chosen in the panel, and a reboot must not restore it. It also checks the spend estimator.
+# `live anthropic KEYFILE` and then `live openai KEYFILE gpt-4.1-mini` are billed and need the user's approval.
+# PRICES in the script holds the per-token prices used (OpenAI's unverified against a bill); change them with the
+# model. `live openai` reuses the disk the Anthropic run left. The key file holds one line (a UTF-8 BOM is dropped)
+# of 40 to 512 of A-Z a-z 0-9 _ -: sk-ant- for Anthropic, sk-proj-, sk-svcacct- or a plain sk- key for OpenAI. Any
+# other file is refused and left as it is. The key is read once and typed into Ctrl+K from memory, so run.json
+# records only the label `key`. The run scans every output for the key, its hex, UTF-16 and base64 after each stage.
+# Once the key was typed the key file is wiped at the end, also on failure; a run that fails earlier keeps it.
+# --keep-key (the user's choice for capped keys) only skips that wipe and says so; the scan and every other rule stay.
+# A refused key's error can quote its last four characters: the run masks them in the logs and fails the stage.
+# Never publish target/runs or target/ad20live. spend.json lives in target/ad20live, so cargo clean resets it.
+# If the harness is killed hard, QEMU keeps running with the key and can still bill: stop it with
+# `taskkill /F /IM qemu-system-x86_64.exe` after checking that no other owner's VM runs.
+# test_ad20_live.py checks the harness on the host: judge, ledger, scan, key file, ordering and service check.
+py -I tools/scripts/test_ad20_live.py
+# A billed run refuses to start while this project's bridges, fixtures, builders or proxies run, and fails when a
+# new TCP listener (IPv4 or IPv6) appears. QEMU networking is not restricted: the check that every exchange reached
+# the provider is post-hoc, from the host each exchange announced. A watcher stops QEMU after 25 exchanges in a stage
+# (3 for a ping) or before the next exchange could pass an estimated 5 USD for the provider (the hard cap is 5 USD at the provider). spend.json keeps the
+# estimates across runs. ledger.txt, services.txt and evidence.txt hold the record.
+py -I tools/scripts/test_ad20_release.py live dry
+# `--resume repair` after `live anthropic KEYFILE` or `live dry` runs repair, offline and the last stage from the
+# last.img the previous run saved after fault. It refuses unless evidence.txt's last run started at this head or an
+# ancestor, judged create and fault ok and no later stage, and saved that last.img. The dry rehearsal lives in
+# target/ad20live-dry: there `--resume repair` first runs create and fault on the fixture, then resumes.
+py -I tools/scripts/test_ad20_release.py live dry --resume repair
 # #641 uses WHPX, the extracted tree (TOS_TREE), openssl and one new target/preview directory.
 # Keep the release medium and SDK unchanged for the entire chain. Run from the checkout root.
 py -I tools/scripts/test_eve_preview.py --check

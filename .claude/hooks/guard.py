@@ -127,6 +127,8 @@ def bash(data):
 
 SECRETS = {
     "Anthropic API key": re.compile(r"sk-ant-[A-Za-z0-9_-]{20,}"),
+    # Project keys, and legacy keys of 48 alphanumerics; the repository's fixture keys hold hyphens.
+    "OpenAI API key": re.compile(r"sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|\bsk-[A-Za-z0-9]{40,}"),
     "GitHub token": re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{40,})"),
     "AWS access key": re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
     "private key": re.compile(r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY(?: BLOCK)?-----"),

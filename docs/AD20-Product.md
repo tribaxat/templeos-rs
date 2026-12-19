@@ -213,6 +213,24 @@ The four boots at `1d78242fcedaf676c3f86104520926da5760ca95` used the same insta
 
 The staged ELF had SHA-256 `14f282e4e680efa96e67e42584cb3f2c8cc31764ad8095c94b4937881f988d25`. The 48-byte manifest had SHA-256 `1accd2f375fc88a5e998775e771b20179a175ccc9a29d63a43db5335d6132e41`.
 
+## Direct providers without host services (#627)
+
+AD34.6 repeats the loop on a fresh installed release image with the SDK volume and live direct inference: `test_ad20_release.py live` ([commands](Commands.md#distributions-and-the-host-sdk)). No host bridge, model fixture, provider proxy or build service runs. The harness refuses to start while this project's bridges, fixtures or builders run, and fails a stage when a new TCP listener appears. QEMU networking is ordinary user-mode networking. The check that every exchange reached the provider is post-hoc, from the host the agent announces before each request. The image keeps the production Agent and Mozilla roots. Only AgentPanel is built with `session_trace`, so the harness can wait on its lines. The key is typed into Ctrl+K from memory, never written to a run record, and every output is scanned for it after each stage.
+
+Revision `2f4a6f5b` ran create and fault on 19 December 2026; the resumed run at `b02f0ebf` ran repair and offline from the disk saved after fault. Anthropic used `claude-sonnet-5-5`. The requests sent no thinking parameter, so the model ran at its default effort. OpenAI used `gpt-4.1-mini` through the Responses adapter, which sends no reasoning parameter. Every build ran locally on the SDK volume.
+
+| Stage | Provider | Exchanges | Outcome |
+|---|---|---|---|
+| create | Anthropic | 18 | Judged ok: built, tested, installed and launched; Find printed `notes.txt:1: the needle is here` |
+| fault | Anthropic | 3 | Judged ok: main.rs changed to match at line starts and built; nothing installed or launched |
+| repair (first attempt) | Anthropic | 6 | Stopped by the spend estimate after diagnosis, patch, build, install and test; not judged |
+| repair (resumed) | Anthropic | 7 | Judged ok: diagnosed, patched, rebuilt, tested, installed and relaunched; the needle line again |
+| offline | Anthropic | 4 | Observed, not judged: the edit survived the cut, the task ended `work incomplete model error Transport("deadline")`, the explicit `continue` retried and `Find offline` printed `notes.txt:2: offline check` once; no host fallback; the harness stopped at the estimated 5 USD before the closing reply was judged |
+| reboot | Anthropic | 0 | Not run live. Only the unbilled rehearsal (`live dry`) shows that a reboot reopens the workspace locked without restoring the credential |
+| ping | OpenAI | 1 | Judged ok: one exchange to `api.openai.com:443` with `gpt-4.1-mini`; the reply was `pong` |
+
+The spend ledger records estimated worst cases, because TLS hides each reply's usage: every exchange counts its full `tokens 4096` output and the transcript it repeats. Anthropic was estimated at 4.79 USD after a floor of 1.00 USD set on the user's instruction, when the provider console showed no charge for the first 4.41 USD of estimate. OpenAI was estimated at 0.01 USD. The provider consoles hold the billed amounts. Every key scan was clean. The deterministic rehearsal and its resume (`live dry`, `live dry --resume repair`) pass without billing.
+
 ## Real model
 
 This historical debug fixture result is outside AD20 acceptance. At `5ac318eb`, the Claude subscription bridge handled the `create` stage for the request “Create an application Find that searches the files of this workspace for a text.” The harness confirmed installation once, checked the local build and package export, and launched Find from the desktop. The last bridge change at that revision was `067e9887`.

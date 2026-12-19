@@ -11,6 +11,7 @@ GUARD = Path(__file__).with_name("guard.py")
 FAKE = {
     "Anthropic API key": "sk-" + "ant-" + "a1" * 15,
     "GitHub token": "gh" + "p_" + "B2" * 18,
+    "OpenAI API key": "sk-" + "proj-" + "Q9" * 12,
     "AWS access key": "AK" + "IA" + "C3D4" * 4,
     "private key": "-----BEGIN " + "RSA PRIVATE" + " KEY-----",
 }
@@ -76,7 +77,8 @@ def main():
     check(failed, "scan PGP", (code, "private key" in out), (0, True))
     https_server =(GUARD.parents[2] / "tools/scripts/https_server.py").read_text(encoding="utf-8")
     for label, response in (("empty", ""), ("label only", https_server), ("own source", GUARD.read_text(encoding="utf-8")),
-                            ("short", "sk-" + "ant-x"), ("non-string", {"file": {"content": None}})):
+                            ("short", "sk-" + "ant-x"), ("non-string", {"file": {"content": None}}),
+                            ("fixture key", "sk-" + "fixture-ad14-0f3c9a27d1e84b56")):
         check(failed, f"scan quiet {label}", run("scan", {"tool_name": "Read", "tool_response": response}), (0, ""))
     code, out = run("scan", {"tool_name": "Read", "tool_response": "x" * (1 << 20) + FAKE["AWS access key"]})
     check(failed, "scan cap", (code, out), (0, ""))

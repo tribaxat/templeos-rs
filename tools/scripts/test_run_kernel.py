@@ -29,6 +29,30 @@ def put(path, data=b''):
         f.write(data)
 
 
+class KeyTokens(unittest.TestCase):
+    def test_key_file_token_is_one_token_ending_at_its_line_feed(self):
+        keys = 'a\x06C:/k/key.txt\nb\x05proc 1: x\n'
+        self.assertEqual(list(run_kernel.key_tokens(keys)), ['a', '\x06C:/k/key.txt', 'b', '\x05proc 1: x'])
+
+    def test_key_file_token_without_line_feed_is_refused(self):
+        with self.assertRaises(SystemExit):
+            list(run_kernel.key_tokens('\x06C:/k/key.txt'))
+
+    def test_secret_keys_types_only_its_charset(self):
+        with mock.patch.dict(run_kernel.SECRETS, {'k': 'aZ9-_'}):
+            self.assertEqual(run_kernel.secret_keys('k'), ['a', 'shift-z', '9', 'minus', 'shift-minus'])
+        for bad in ('', 'a b', 'a\nb', 'é', 'a/b'):
+            with mock.patch.dict(run_kernel.SECRETS, {'k': bad}), self.assertRaises(SystemExit) as e:
+                run_kernel.secret_keys('k')
+            self.assertEqual(str(e.exception), 'keys: secret invalid or not set')
+        with self.assertRaises(SystemExit):
+            run_kernel.secret_keys('unset')
+
+    def test_secret_keys_refuses_ps2_flow(self):
+        with mock.patch.dict(run_kernel.SECRETS, {'k': 'abc'}), self.assertRaises(SystemExit):
+            run_kernel.secret_keys('k', ps2_flow=True)
+
+
 class Fixture(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp()
