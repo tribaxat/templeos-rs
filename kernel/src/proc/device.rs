@@ -1,0 +1,246 @@
+//! AD22 device grants (#642, docs/AD22-Driver-Agent.md): `device_grant`, `dma_alloc`, the
+//! teardown when a grant's handle is released for any reason, and the scheduler's IOMMU fault
+//! poll. The device side (stop, domain leaves, invalidation) is `hda::grant`'s.
+use super::*;
+use crate::dma;
+use crate::hda::grant as dev;
+use core::sync::atomic::{AtomicU32, Ordering};
+use klib::grant::{BAR_MAX, Buf, Holder, WINDOW};
+
+pub(super) type DeviceGrant = klib::grant::Grant<dma::Region>;
+
+/// `device_grant(bdf, out)`: the HD Audio function 00:06.0 to a process the supervisor granted
+/// `GRANT_DEVICE`, only while VT-d enforces its domain and nobody else holds it.
+pub(super) fn device_grant(bdf: u64, out: u64) -> Result<i64, i64> {
+    let k = state();
+    writable(k, out, 24)?;
+    let p = cur(k);
+    let pid = p.pid;
+    if let Err(e) = klib::grant::may_ask(p.may_drive, p.confine.is_some()) {
+        log!("proc {pid} device grant refused: no GRANT_DEVICE right or confined");
+        return Err(e);
+    }
+    if bdf != u64::from(dev::SID) {
+        return Err(E_NOENT);
+    }
+    if p.handles.free() == 0 {
+        return Err(E_LIMIT);
+    }
+    let info = dev::isolation();
+    let isolated = info.as_ref().map(|_| ()).map_err(|e| *e);
+    let holder = Holder {
+        slot: k.current,
+        pid,
+    };
+    let token = match k.grant.grant(holder, isolated) {
+        Ok(t) => t,
+        Err(r) => {
+            log!("proc {pid} device grant refused: {r:?}");
+            return Err(r.code());
+        }
+    };
+    let Ok(info) = info else {
+        return Err(E_NOENT); // `grant` refused it above
+    };
+    let mapped = cur(k).space.as_mut().ok_or(E_INVAL).and_then(|s| {
+        for off in (0..info.bar_bytes).step_by(4096) {
+            s.map_borrowed(WINDOW + off, info.bar + off, true)?;
+        }
+        Ok(())
+    });
+    let opened = mapped.and_then(|()| {
+        dev::open().map_err(|e| {
+            log!("proc {pid} device grant refused: {e}");
+            E_IO
+        })
+    });
+    let entry = Entry {
+        kind: Kind::Device,
+        rights: handle::READ | handle::WRITE,
+        obj: token,
+    };
+    let h = match opened.and_then(|()| cur(k).handles.insert(entry)) {
+        Ok(h) => h,
+        Err(e) => {
+            release_grant(k, token);
+            return Err(e);
+        }
+    };
+    log!("proc {pid} device grant 00:06.0 token {token} bar {WINDOW:#x}");
+    if let Err(e) = copy_out(out, &words(&[WINDOW, info.bar_bytes, info.sentinel])) {
+        if let Ok(e) = cur(k).handles.close(h) {
+            release_grant(k, e.obj);
+        }
+        return Err(e);
+    }
+    i64::try_from(h).map_err(|_| E_LIMIT)
+}
+
+/// `dma_alloc(handle, pages, out)`: zeroed pages the holder maps at the next address of its
+/// window and the device reaches at their identity address, nothing else.
+pub(super) fn dma_alloc(h: u64, pages: u64, out: u64) -> Result<i64, i64> {
+    let k = state();
+    writable(k, out, 16)?;
+    let token = cur(k).handles.get(h, Kind::Device, handle::WRITE)?.obj;
+    let va = k.grant.next_va(token, pages)?;
+    let n = usize::try_from(pages).map_err(|_| E_LIMIT)?;
+    let region = dma::alloc(klib::dma::Owner::Hda, n).map_err(|_| E_LIMIT)?;
+    let iova = region.phys();
+    let Some(space) = cur(k).space.as_mut() else {
+        return Err(E_INVAL);
+    };
+    for i in 0..pages {
+        if let Err(e) = space.map_borrowed(va + i * PAGE, iova + i * PAGE, false) {
+            for j in 0..i {
+                space.unmap(va + j * PAGE);
+            }
+            // SAFETY: no leaf of the domain and no other space ever mapped these pages.
+            unsafe { region.free() };
+            return Err(e);
+        }
+    }
+    if let Err(e) = dev::map(iova, pages) {
+        for i in 0..pages {
+            space.unmap(va + i * PAGE);
+        }
+        log!("dma_alloc: {e}; {n} pages quarantined");
+        region.quarantine(); // a leaf may still be cached
+        return Err(E_IO);
+    }
+    let buf = Buf {
+        va,
+        iova,
+        pages,
+        region,
+    };
+    if let Err((e, buf)) = k.grant.add(token, buf) {
+        // Cannot fail: `next_va` admitted this address and size and nothing ran since.
+        // Handled anyway: kept unreachable from the holder.
+        if let Some(space) = cur(k).space.as_mut() {
+            for i in 0..pages {
+                space.unmap(va + i * PAGE);
+            }
+        }
+        buf.region.quarantine();
+        return Err(e);
+    }
+    copy_out(out, &words(&[va, iova]))?;
+    Ok(0)
+}
+
+/// Ends the grant `token` names, whatever released its handle: the holder loses its window,
+/// the controller stops with bus mastering off, the domain loses every leaf and the IOTLB is
+/// invalidated. Only after all of that are the pages reused; a failure quarantines them and
+/// the device for the rest of the boot.
+pub(super) fn release_grant(k: &mut Kernel, token: u32) {
+    let Ok((h, bufs)) = k.grant.revoke(token) else {
+        return;
+    };
+    let holder = k.procs[h.slot].as_deref_mut().filter(|p| p.pid == h.pid);
+    if let Some(space) = holder.and_then(|p| p.space.as_mut()) {
+        for va in (WINDOW..WINDOW + BAR_MAX).step_by(4096) {
+            space.unmap(va);
+        }
+        for b in bufs.iter().flatten() {
+            for i in 0..b.pages {
+                space.unmap(b.va + i * PAGE);
+            }
+        }
+    }
+    let mut list = [(0, 0); klib::grant::BUFS];
+    let mut n = 0;
+    for b in bufs.iter().flatten() {
+        list[n] = (b.iova, b.pages);
+        n += 1;
+    }
+    let stopped = dev::close(&list[..n]);
+    k.grant.finish(stopped.is_ok());
+    let pages: u64 = bufs.iter().flatten().map(|b| b.pages).sum();
+    for b in bufs.into_iter().flatten() {
+        if stopped.is_ok() {
+            dev::poison(&b.region); // a stale write to a freed page then shows
+            // SAFETY: `close` cleared bus mastering, stopped every engine with positions
+            // stable, reset the controller, cleared each leaf and completed an IOTLB
+            // invalidation; the holder's window no longer maps the pages.
+            unsafe { b.region.free() };
+        } else {
+            b.region.quarantine();
+        }
+    }
+    match stopped {
+        Ok(()) => log!("proc {} device grant released: {pages} pages freed", h.pid),
+        Err(e) => log!(
+            "proc {} device grant quarantined: {e}; {pages} pages kept",
+            h.pid
+        ),
+    }
+}
+
+/// Fault lines logged per boot; a device that keeps faulting must not flood the log.
+static FAULT_LINES: AtomicU32 = AtomicU32::new(0);
+const FAULT_LINES_MAX: u32 = 64;
+
+/// Between slices: a recorded IOMMU fault of the granted function ends its holder, whose
+/// release stops the device; the faulted page is then checked for the poison pattern.
+pub(super) fn poll(k: &mut Kernel) {
+    let Some(f) = dev::fault() else {
+        return;
+    };
+    let lines = FAULT_LINES
+        .fetch_add(1, Ordering::Relaxed)
+        .saturating_add(1);
+    if lines > FAULT_LINES_MAX {
+        if lines == FAULT_LINES_MAX + 1 {
+            log!("iommu: further faults not logged");
+        }
+    } else {
+        log_fault(&f);
+    }
+    let Some((_, h)) = k.grant.current() else {
+        return;
+    };
+    if !f.pending() || f.sid() != dev::SID {
+        return;
+    }
+    let live = k.procs[h.slot]
+        .as_deref()
+        .is_some_and(|p| p.pid == h.pid && p.state != State::Ended);
+    if !live {
+        return;
+    }
+    // As `force_end`: no process is on the CPU, and `terminate` must spare none.
+    let ran = core::mem::replace(&mut k.current, usize::MAX);
+    terminate(
+        k,
+        h.slot,
+        Cause::Device {
+            reason: f.reason(),
+            page: f.page(),
+        },
+    );
+    k.current = ran;
+    free_space(k, h.slot);
+    if k.procs[h.slot].as_deref().is_some_and(|p| p.refs == 0) {
+        k.procs[h.slot] = None;
+    }
+    match dev::page_intact(f.page()) {
+        Ok(()) => log!(
+            "iommu: faulted page unchanged bytes=4096 page={:#x}",
+            f.page()
+        ),
+        Err(e) => log!("iommu: faulted page {:#x}: {e}", f.page()),
+    }
+}
+
+fn log_fault(f: &klib::vtd::Fault) {
+    let line = format!(
+        "iommu: fault sid={:04x} reason={} {} page={:#x} record={:#x}/{:#x}",
+        f.sid(),
+        f.reason(),
+        if f.write() { "write" } else { "read" },
+        f.page(),
+        f.high,
+        f.low
+    );
+    log!("{line}");
+}

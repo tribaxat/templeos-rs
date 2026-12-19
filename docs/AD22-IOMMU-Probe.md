@@ -6,8 +6,8 @@ both WHPX and TCG. The mapped response succeeded, the unmapped write
 produced a VT-d fault for the expected device and page, and all 4,096
 bytes on that page retained their initial value. This answers
 [#315](https://github.com/AMisljenovic/templeos-rs/issues/315).
-[Driver processes and isolation](AD22-Driver-Agent.md) remain work for
-[#642](https://github.com/AMisljenovic/templeos-rs/issues/642).
+The [driver process](AD22-Driver-Agent.md#implementation-642) of
+[#642](https://github.com/AMisljenovic/templeos-rs/issues/642) reuses this fixture in the modern profile.
 
 ## Reproduce
 
@@ -38,7 +38,7 @@ The added arguments for WHPX follow. Replace `whpx` with `tcg` for TCG.
 The [initial startup observations](https://github.com/AMisljenovic/templeos-rs/issues/315)
 also covered AMD and virtio models with the CPUs paused. Only Intel VT-d
 was tested for enforcement. WHPX refused the split irqchip configuration.
-Interrupt remapping, other controllers, domain reuse and physical hardware
+Before physical validation (Phase 8, D16, D31), the device grant still needs: write-buffer flushing for units that set CAP.RWBF (refused today), queued invalidation, caching-mode units (CM, refused today), more than one domain, handling of fault overflow beyond the record that FSTS.FRI names, and exercising the context-cache invalidation, CLFLUSH and FRI paths on a unit where they matter (QEMU has ECAP.C clear but reads memory directly, and one fault record). Interrupt remapping, other controllers, domain reuse and physical hardware
 remain untested.
 
 ## Guest evidence
@@ -116,4 +116,5 @@ Shutdown stops the rings, checks bus mastering and stable positions, resets
 the controller and disables translation before freeing the two data pages.
 The five table pages stay reserved until VM reset because the root remains
 latched. Failure to prove shutdown halts the guest with pages quarantined.
-This one-shot fixture provides no general device grant or revocation API.
+This one-shot compatibility fixture provides no device grant or revocation; the modern profile's
+[device grant](AD22-Driver-Agent.md#implementation-642) does.

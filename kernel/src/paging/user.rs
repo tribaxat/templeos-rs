@@ -36,6 +36,9 @@ const KSTACKS: u64 = uaccess::START - MB2;
 const MMIO: u64 = KSTACKS - MB2;
 /// PWT and PCD: PAT index 3, uncached.
 const UC: u64 = 0x18;
+/// An available bit: a user leaf whose frame the pool never gave, a device's register or DMA
+/// page (AD22). Unmapping it never returns the frame, and it counts against no bound.
+const BORROWED: u64 = 1 << 9;
 /// The next free page of the MMIO window.
 static MMIO_NEXT: AtomicU64 = AtomicU64::new(MMIO);
 /// Each slot: an unmapped guard page, then the 16 KiB stack.
@@ -358,6 +361,40 @@ impl Space {
         Ok(f)
     }
 
+    /// Maps the borrowed page `phys` at `va`, writable and no-execute, uncached when `uc`: a
+    /// granted device's registers or DMA page, which its owner frees only after `unmap`.
+    /// `va` is a free user page; its page tables count against the bound as `map`'s do.
+    pub fn map_borrowed(&mut self, va: u64, phys: u64, uc: bool) -> Result<(), i64> {
+        if !va.is_multiple_of(PAGE) || !phys.is_multiple_of(PAGE) || phys & !ADDR != 0 {
+            return Err(E_INVAL);
+        }
+        if uaccess::check(va, PAGE).is_err() {
+            return Err(E_INVAL);
+        }
+        let mut t = self.root;
+        for shift in [39, 30, 21] {
+            let i = (va >> shift & 511) as usize;
+            // SAFETY: `t` is a table of this space.
+            let e = unsafe { table(t)[i] };
+            t = if e & P != 0 {
+                e & ADDR
+            } else {
+                let n = self.take()?;
+                // SAFETY: as above.
+                unsafe { table(t)[i] = n | P | W | U };
+                n
+            };
+        }
+        let i = (va >> 12 & 511) as usize;
+        // SAFETY: `t` is the page table of `va` in this space.
+        let e = unsafe { &mut table(t)[i] };
+        if *e != 0 {
+            return Err(E_INVAL);
+        }
+        *e = phys | P | U | W | NX | BORROWED | if uc { UC } else { 0 };
+        Ok(())
+    }
+
     /// Unmaps the user page at `va`, if mapped, and returns its frame to the pool. Its page
     /// tables stay, still counted. The caller passes a page-aligned user address (PML4 entries
     /// 1 to 255, never the shared kernel half), and the space is active or `va` was never used
@@ -377,8 +414,10 @@ impl Space {
         let e = unsafe { core::mem::take(&mut table(t)[(va >> 12 & 511) as usize]) };
         if e & P != 0 {
             tlb::flush(VirtAddr::new(va));
-            free_frame(e & ADDR);
-            self.frames -= 1;
+            if e & BORROWED == 0 {
+                free_frame(e & ADDR);
+                self.frames -= 1;
+            }
         }
     }
 
@@ -424,6 +463,8 @@ impl Space {
             for &e in unsafe { table(t) }.iter().filter(|&&e| e & P != 0) {
                 if level > 0 {
                     walk(e & ADDR, level - 1);
+                } else if e & BORROWED != 0 {
+                    continue; // a device's page: its owner frees it
                 }
                 free_frame(e & ADDR);
             }

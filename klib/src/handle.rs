@@ -20,6 +20,8 @@ pub enum Kind {
     File,
     /// A window of the AD11 window service: drawing needs the write right, events the read.
     Window,
+    /// An AD22 device grant (`device_grant`); closing it stops the device and revokes its DMA.
+    Device,
 }
 
 pub const SEND: u8 = 1;

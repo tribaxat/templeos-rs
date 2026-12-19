@@ -16,6 +16,12 @@ const CASE: &str = match option_env!("KERNEL_HDA_CASE") {
     None => "square",
 };
 static mut ATTACHED: Option<Hda> = None;
+#[cfg(debug_assertions)]
+pub mod grant;
+/// Release builds have no VT-d fixture: no device is grantable.
+#[cfg(not(debug_assertions))]
+#[path = "hda/grant_off.rs"]
+pub mod grant;
 
 struct Hda {
     #[cfg(debug_assertions)]
@@ -35,7 +41,22 @@ pub fn attach(boot: &crate::boot::BootInfo, _top: u64) {
     if !cfg!(debug_assertions) || option_env!("KERNEL_HDA") != Some("qemu") {
         return;
     }
-    let result = (|| {
+    match admit(boot, _top, probe) {
+        Ok((d, _)) => {
+            log!("hda: admitted QEMU 8086:2668");
+            // SAFETY: sole boot-core writer, consumed once on Adam.
+            unsafe {
+                (&raw mut ATTACHED).write(Some(d));
+            }
+        }
+        Err(e) => log!("hda: refused {e}"),
+    }
+}
+
+/// Claims QEMU's controller, with the VT-d unit when `probe`, maps BAR0 and enables decode
+/// with bus mastering off. Returns the controller and BAR0's physical address.
+fn admit(boot: &crate::boot::BootInfo, _top: u64, probe: bool) -> Result<(Hda, u64)> {
+    {
         let functions = pci::scan().map_err(|_| "PCI scan")?;
         let f = functions
             .iter()
@@ -78,13 +99,14 @@ pub fn attach(boot: &crate::boot::BootInfo, _top: u64) {
         if bar.kind != BarKind::Memory32 || bar.prefetchable || bar.size != 0x4000 {
             return Err("BAR0 shape");
         }
+        let base = bar.base;
         // SAFETY: QEMU PCI bus addresses are physical; the validated BAR belongs
         // to this stopped function. Called before APs share these mappings.
         let regs = unsafe { dev.map_bar(0, boot) }.map_err(|_| "BAR map")?;
         // SAFETY: mapped exclusive, stopped function; fixture requests msi=off,
         // and controller interrupts will be masked before any engine is enabled.
         unsafe { dev.enable_decode() }.map_err(|_| "PCI decode")?;
-        Ok(Hda {
+        let hda = Hda {
             #[cfg(debug_assertions)]
             probe,
             dev,
@@ -93,17 +115,8 @@ pub fn attach(boot: &crate::boot::BootInfo, _top: u64) {
             wp: 0,
             rp: 0,
             ran: false,
-        })
-    })();
-    match result {
-        Ok(d) => {
-            log!("hda: admitted QEMU 8086:2668");
-            // SAFETY: sole boot-core writer, consumed once on Adam.
-            unsafe {
-                (&raw mut ATTACHED).write(Some(d));
-            }
-        }
-        Err(e) => log!("hda: refused {e}"),
+        };
+        Ok((hda, base))
     }
 }
 
