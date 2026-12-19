@@ -43,7 +43,7 @@ In a worktree without `extracted/`, set `TOS_TREE` to a read-only extracted tree
 
 - The coordinator hands out VM lanes ([coordination policy](../../../docs/Coordination-Policy.md) item 2). Boot only on lanes granted to you.
 - Never run two sessions' VMs at the same time on lanes nobody granted. Concurrent load is what triggers the known flaky gates.
-- Run the full set with `gate_run.py` across your lanes. Never run the gates one by one by hand or from a hand-written script: one at a time, a set of 55 gates takes 5 to 6 hours, against about 80 minutes on six lanes.
+- Run the full set with `gate_run.py` across your lanes. Never run the gates one by one by hand or from a hand-written script: the AE set of 67 commands took about 2.5 hours by hand and 82 minutes with `gate_run.py` on six lanes ([GT7](../../../docs/Gate-Speed-Plan.md#gt7-preparation-and-a-lane-runner)).
 
 ## The usual gates
 
