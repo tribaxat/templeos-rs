@@ -1,10 +1,13 @@
 //! AD22 (#642, docs/AD22-Driver-Agent.md): QEMU's controller granted to a driver process of
 //! the modern profile, behind the VT-d domain. The kernel keeps BAR0 mapped only to stop the
-//! controller, owns the domain's tables and a sentinel page, and never runs an engine itself.
-//! Debug builds with `KERNEL_HDA=qemu` and `KERNEL_IOMMU=qemu` only (`grant_off.rs` otherwise);
-//! `proc::device` decides who holds the grant and owns its DMA pages.
+//! controller, gives it its own VT-d domain on the unit's shared root, owns a sentinel page and
+//! never runs an engine itself. With `KERNEL_IOMMU_EDU=qemu` QEMU's edu device holds a second
+//! domain whose leaves include the sentinel (#759). Debug builds with `KERNEL_HDA=qemu` and
+//! `KERNEL_IOMMU=qemu` only (`grant_off.rs` otherwise); `proc::device` decides who holds the
+//! grant and owns its DMA pages.
 use super::{Hda, Result};
-use crate::iommu_probe::Unit;
+use crate::iommu_probe::{Unit, edu};
+use alloc::collections::VecDeque;
 use crate::{dma, log, timer};
 use klib::dma::Owner;
 use klib::vtd::{self, Fault};
@@ -35,6 +38,11 @@ struct Granted {
     domain: vtd::Domain,
     bar: u64,
     sentinel: dma::Region,
+    /// A page the holder holds, for the edu fixture's cross-domain write.
+    granted: Option<u64>,
+    edu: Option<edu::Edu>,
+    /// Faults drained from the unit and not yet handed to the scheduler's poll.
+    faults: VecDeque<Fault>,
 }
 
 /// Set once at boot, before any process exists: the device, or why there is none.
@@ -51,7 +59,8 @@ fn with<T>(f: impl FnOnce(&mut Granted) -> Result<T>) -> Result<T> {
 }
 
 /// Claims the controller and the VT-d unit, resets the controller with bus mastering off,
-/// builds the empty domain over the DMA reservation and turns translation on.
+/// turns translation on with an empty root and gives the controller an empty domain over the
+/// DMA reservation.
 pub fn attach(boot: &crate::boot::BootInfo, top: u64) {
     if !enabled() {
         return;
@@ -59,9 +68,10 @@ pub fn attach(boot: &crate::boot::BootInfo, top: u64) {
     let r = admit(boot, top);
     match &r {
         Ok(g) => log!(
-            "hda grant: ready bar={:#x} root={:#x} sentinel={:#x}",
+            "hda grant: ready bar={:#x} domain={} tables={:#x} sentinel={:#x}",
             g.bar,
-            g.domain.root(),
+            g.domain.did(),
+            g.domain.tables(),
             g.sentinel.phys()
         ),
         Err(e) => log!("hda grant: refused {e}"),
@@ -75,18 +85,24 @@ fn admit(boot: &crate::boot::BootInfo, top: u64) -> Result<Granted> {
     let mut unit = hda.probe.take().ok_or("no VT-d unit")?;
     hda.quiesce()?;
     let (base, end) = dma::range();
-    let tables = dma::alloc(Owner::Hda, vtd::TABLES).map_err(|_| "VT-d allocation")?;
-    let domain = vtd::Domain::new(tables.phys(), base, end, DEVFN, 1)
-        .map_err(|_| "DMA reservation outside the domain")?;
-    unit.enable_domain(tables, &domain)?;
+    unit.enable_root()?;
+    let domain = unit.add_domain(DEVFN, base, end)?;
     let sentinel = dma::alloc(Owner::Hda, 1).map_err(|_| "sentinel allocation")?;
     poison(&sentinel);
+    let edu = if edu::enabled() {
+        Some(edu::attach(boot, &mut unit, sentinel.phys())?)
+    } else {
+        None
+    };
     Ok(Granted {
         hda,
         unit,
         domain,
         bar,
         sentinel,
+        granted: None,
+        edu,
+        faults: VecDeque::new(),
     })
 }
 
@@ -113,7 +129,8 @@ pub fn open() -> Result<()> {
     })
 }
 
-/// Maps `pages` pages from `iova` to themselves in the domain; all or nothing.
+/// Maps `pages` pages from `iova` to themselves in the domain and makes them visible to the
+/// unit before the holder learns of them; all or nothing.
 pub fn map(iova: u64, pages: u64) -> Result<()> {
     with(|g| {
         for i in 0..pages {
@@ -121,16 +138,18 @@ pub fn map(iova: u64, pages: u64) -> Result<()> {
                 for j in 0..i {
                     let _ = g.unit.set_leaf(&g.domain, iova + j * 4096, false);
                 }
-                g.unit.invalidate()?;
+                g.unit.commit(&g.domain, false)?;
                 return Err(e);
             }
         }
+        g.unit.commit(&g.domain, true)?;
+        g.granted = Some(iova);
         Ok(())
     })
 }
 
 /// Stops the controller (bus mastering first), clears the leaves of `bufs` (address, pages)
-/// and invalidates the IOTLB. `Ok` only when every step succeeded: only then may the pages
+/// and invalidates the domain's IOTLB entries. `Ok` only when every step succeeded: only then may the pages
 /// be reused. On failure the leaves are still cleared where possible.
 pub fn close(bufs: &[(u64, u64)]) -> Result<()> {
     with(|g| {
@@ -142,13 +161,19 @@ pub fn close(bufs: &[(u64, u64)]) -> Result<()> {
         } else {
             g.hda.quiesce()
         };
+        // `KERNEL_GRANT_FAULT=wait`: the invalidation of every release that holds buffers
+        // never completes, so the first such release quarantines (edge case 5 of #759).
+        if option_env!("KERNEL_GRANT_FAULT") == Some("wait") && !bufs.is_empty() {
+            g.unit.drop_next_wait();
+        }
+        g.granted = None;
         let mut leaves = Ok(());
         for &(iova, pages) in bufs {
             for i in 0..pages {
                 leaves = leaves.and(g.unit.set_leaf(&g.domain, iova + i * 4096, false));
             }
         }
-        let flush = g.unit.invalidate();
+        let flush = g.unit.commit(&g.domain, false);
         log!(
             "hda grant: closed stop={stop:?} leaves={leaves:?} iotlb={flush:?} buffers={}",
             bufs.len()
@@ -157,9 +182,24 @@ pub fn close(bufs: &[(u64, u64)]) -> Result<()> {
     })
 }
 
-/// A pending IOMMU fault, cleared so the next is recorded.
+/// The next pending IOMMU fault. Once the last one drained is handed out, every record the
+/// unit holds is read and cleared at once, and an overflow is logged. The edu fixture takes
+/// its next step here too, since the scheduler calls this between slices.
 pub fn fault() -> Option<Fault> {
-    with(|g| Ok(g.unit.take_fault())).ok().flatten()
+    with(|g| {
+        if let Some(e) = g.edu.as_mut() {
+            e.step(g.granted);
+        }
+        if g.faults.is_empty() {
+            let q = &mut g.faults;
+            if g.unit.take_faults(|f| q.push_back(f)) {
+                log!("iommu: fault overflow: records were lost");
+            }
+        }
+        Ok(g.faults.pop_front())
+    })
+    .ok()
+    .flatten()
 }
 
 /// The pattern of the sentinel page and of every page a release frees: a write the domain
