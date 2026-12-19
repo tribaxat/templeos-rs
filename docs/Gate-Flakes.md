@@ -23,7 +23,6 @@ Each row names the gate, its issue, the symptom under load, the known or suspect
 
 | Gate | Issue | Symptom under load | Cause | Evidence for a rerun pass | First seen | Last seen |
 |---|---|---|---|---|---|---|
-| `test_kernel_diff.py` | #733 | `No exit after 300 s`, partway through a program, not always the same one | One boot takes 253 to 260 s alone against its 300 s timeout (`tools/scripts/test_kernel_diff.py:30`), so other VMs push it over; the row ends when GT2 splits the boot | Both run directories, and the rerun alone finishes every program | 2026-12-14 | 2026-12-18 |
 | `test_ad15_agent.py` | #738 | `FAIL first: missing: agent say @done stale` and `agent work unverified` | Not known; it passed alone in 387 s | Both run directories, and the rerun alone shows the `@done stale` message | 2026-12-17 | 2026-12-17 |
 | `test_ad8_install.py` | #739 | `app install refused: image 1: manifest error -8`, then `FAIL setup: test ad8.manifest: fail` | Not known. An error code, not a timeout, so possibly a real race; #739 investigates it before it is treated as load only | Both run directories, the same error code and nothing else in the failed run, and the rerun alone installs the app. Because #739 may be a real race, the pull request also quotes the failed run's log lines around the error | 2026-12-18 | 2026-12-18 |
 | `test_ad11_windows.py` | #740 | `no final frame after 'proc 1: test windows.children pass'` | Not known; it passed alone in 224 s | Both run directories, and the rerun alone records the final frame | 2026-12-18 | 2026-12-18 |
