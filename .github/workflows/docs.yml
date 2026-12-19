@@ -1,9 +1,9 @@
 # Check the documentation index, Claude and Codex skill links, local instructions and merge hooks.
-# Advisory like ci.yml. The merge
+# Started only by hand, like ci.yml. The merge
 # hook of .claude/hooks/guard.py is what refuses a merge.
 name: docs
 on:
-  pull_request:
+  workflow_dispatch:
 concurrency:
   group: docs-${{ github.ref }}
   cancel-in-progress: true
