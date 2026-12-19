@@ -763,8 +763,10 @@ def test():
         (1, 'a', ['kernel/src/cpu.rs'], ['docs/x.md']), (2, 'b', [], ['docs/x.md'])]
     kernel = [f'py -I tools/scripts/{g}.py' for g in ('test_kernel', 'test_kernel_ref', 'test_kernel_diff')]
     assert gates(['docs/x.md', 'tools/prototypes/ad5/run.py']) == []
-    # An import inside a function counts: test_ahci.py imports test_usb.py in main().
-    assert gates(['tools/scripts/test_usb.py']) == ['py -I tools/scripts/test_usb.py', 'py -I tools/scripts/test_ahci.py']
+    # An import inside a function counts: test_ahci.py imports test_usb.py in main(), and
+    # test_storage_iommu.py imports test_ahci.py (#760), so both follow test_usb.py.
+    assert gates(['tools/scripts/test_usb.py']) == ['py -I tools/scripts/test_usb.py', 'py -I tools/scripts/test_ahci.py',
+                                                    'py -I tools/scripts/test_storage_iommu.py']
     assert gates(['kernel/src/cpu.rs']) == ['cargo fmt', 'py -I tools/scripts/arch_check.py',
                                             'cargo clippy -p kernel --target x86_64-unknown-uefi'] + kernel
     sys_tests = {f'py -I tools/scripts/test_{t}.py' for t in ('gui27_tasks', 'gui36_log', 'gui31_files')}

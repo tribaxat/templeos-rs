@@ -18,7 +18,7 @@
 //! middle of a disk function would let another task into it. A failure takes the
 //! controller offline for the boot, clears bus mastering, and keeps every page it could
 //! reach owned, never reused: quarantine.
-use crate::{dma, log, pci, ramdisk, timer};
+use crate::{dma, iommu_probe, log, pci, ramdisk, timer};
 use core::sync::atomic::{AtomicBool, Ordering};
 use klib::blk;
 use klib::dma::Owner;
@@ -55,6 +55,9 @@ struct Nvme {
     /// Namespace [`SDK_NSID`], the AD17 SDK volume (docs/AD17-SDK.md), when present.
     sdk: Option<Ns>,
     offline: bool,
+    /// Its own VT-d domain in a confined build (#760): the queue pages stay mapped, every
+    /// other page only while its command runs.
+    dma: Option<iommu_probe::Storage>,
 }
 
 /// A mapped controller between `attach` and `start`.
@@ -598,8 +601,8 @@ const FAULT: Option<&str> = if cfg!(debug_assertions) {
 } else {
     None
 };
-const FAULTS: [&str; 7] = [
-    "timeout", "frozen", "slow", "cid", "status", "offline", "sdkwrite",
+const FAULTS: [&str; 8] = [
+    "timeout", "frozen", "slow", "cid", "status", "offline", "sdkwrite", "forge",
 ];
 
 pub const fn same(a: &str, b: &str) -> bool {
@@ -625,11 +628,12 @@ static ARMED: AtomicBool = AtomicBool::new(false);
 /// Set while an injected `frozen` fault makes `wait` read a stopped clock.
 static FREEZE: AtomicBool = AtomicBool::new(false);
 
-/// The fault for this command, once.
-fn fault(admin: bool) -> Option<&'static str> {
+/// The fault for this command, once. `forge` waits for a read, so no forged write reaches
+/// the disk.
+fn fault(admin: bool, read: bool) -> Option<&'static str> {
     // Constant-folded away without a fault, so release builds never touch ARMED.
     let f = FAULT?;
-    (!admin && ARMED.swap(false, Ordering::Relaxed)).then_some(f)
+    (!admin && (read || !same(f, "forge")) && ARMED.swap(false, Ordering::Relaxed)).then_some(f)
 }
 
 /// The error of a completion with a non-success status: the queues stay consistent.
@@ -760,6 +764,20 @@ fn init(dev: pci::Device, bdf: Bdf, regs: *mut u8, len: usize, pages: usize) -> 
     };
     let base = mem.phys();
     let page = move |i: usize| base + (i * n::PAGE) as u64;
+    // #760: the controller's own domain, holding only the queues, before it may master.
+    let confined = iommu_probe::Storage::attach("nvme", bdf).and_then(|c| {
+        if let Some(c) = &c {
+            c.map(&[page(ASQ), page(ACQ), page(IOSQ), page(IOCQ)])?;
+        }
+        Ok(c)
+    });
+    let dma = match confined {
+        Ok(c) => c,
+        Err(e) => {
+            log!("nvme: refused without its IOMMU domain: {e}");
+            return fail(dev, "storage unconfined");
+        }
+    };
     w32(regs, n::REG_AQA, aqa);
     w64(regs, n::REG_ASQ, page(ASQ));
     w64(regs, n::REG_ACQ, page(ACQ));
@@ -800,15 +818,18 @@ fn init(dev: pci::Device, bdf: Bdf, regs: *mut u8, len: usize, pages: usize) -> 
         },
         sdk: None,
         offline: false,
+        dma,
     };
     let ident = page(IDENT);
     let steps = (|| {
-        d.cmd(true, |cid| Sqe::identify(cid, 0, n::CNS_CONTROLLER, ident))?;
+        d.cmd(true, false, &[ident], |cid| {
+            Sqe::identify(cid, 0, n::CNS_CONTROLLER, ident)
+        })?;
         d.ctrl =
             n::identify_ctrl(d.page_bytes(IDENT)).map_err(|_| "Identify Controller refused")?;
         if d.ctrl.namespaces >= SDK_NSID {
             // An inactive namespace reads as zeros, which `identify_ns` refuses.
-            match d.cmd(true, |cid| {
+            match d.cmd(true, false, &[ident], |cid| {
                 Sqe::identify(cid, SDK_NSID, n::CNS_NAMESPACE, ident)
             }) {
                 Ok(_) => d.sdk = n::identify_ns(d.page_bytes(IDENT)).ok(),
@@ -816,13 +837,15 @@ fn init(dev: pci::Device, bdf: Bdf, regs: *mut u8, len: usize, pages: usize) -> 
                 Err(e) => return Err(e),
             }
         }
-        d.cmd(true, |cid| {
+        d.cmd(true, false, &[ident], |cid| {
             Sqe::identify(cid, DATA_NSID, n::CNS_NAMESPACE, ident)
         })?;
         d.ns = n::identify_ns(d.page_bytes(IDENT)).map_err(|_| "Identify Namespace refused")?;
         let (cq, sq) = (page(IOCQ), page(IOSQ));
-        d.cmd(true, |cid| Sqe::create_cq(cid, 1, entries, cq))?;
-        d.cmd(true, |cid| Sqe::create_sq(cid, 1, entries, 1, sq))?;
+        d.cmd(true, false, &[], |cid| Sqe::create_cq(cid, 1, entries, cq))?;
+        d.cmd(true, false, &[], |cid| {
+            Sqe::create_sq(cid, 1, entries, 1, sq)
+        })?;
         Ok(())
     })();
     match steps {
@@ -842,16 +865,21 @@ impl Nvme {
     }
 
     /// Runs one command to completion. A timeout or a protocol failure takes the controller
-    /// offline; an error status leaves it consistent and only fails the command.
+    /// offline; an error status leaves it consistent and only fails the command. In a
+    /// confined build (#760) `pages`, every page the command names besides the queues, are
+    /// mapped before the doorbell and cleared and invalidated after the completion, or after
+    /// bus mastering went off; a fault of the controller in between fails the command.
     fn cmd(
         &mut self,
         admin: bool,
+        read: bool,
+        pages: &[u64],
         sqe: impl FnOnce(u16) -> Result<Sqe, n::Error>,
     ) -> Result<Cqe, &'static str> {
         if self.offline {
             return Err("offline");
         }
-        let fault = fault(admin);
+        let fault = fault(admin, read);
         if let Some(f) = fault {
             log!("nvme: injecting fault {f}");
         }
@@ -859,9 +887,34 @@ impl Nvme {
             self.go_offline();
             return Err("offline");
         }
-        let r = self.cmd_once(admin, sqe, fault);
-        if r.is_err_and(|e| e != STATUS) {
+        if let Some(Err(e)) = self.dma.as_ref().map(|c| c.map(pages)) {
+            log!("nvme: IOMMU map: {e}");
             self.go_offline();
+            return Err(e);
+        }
+        // `forge`: the read's first PRP names the Identify page, which no command maps now.
+        let forged = (fault == Some("forge")).then(|| self.page(IDENT) as u64);
+        if let Some(p) = forged {
+            let _ = iommu_probe::poison(p, n::PAGE); // a refusal shows in the check below
+        }
+        let r = self.cmd_once(admin, sqe, fault, forged);
+        if r.is_err_and(|e| e != STATUS) {
+            self.go_offline(); // bus mastering off before the leaves go
+        }
+        let r = match self.dma.as_ref().map(|c| c.release(pages)) {
+            None | Some(Ok(())) => r,
+            Some(Err(iommu_probe::FAULTED)) => r.and(Err(iommu_probe::FAULTED)),
+            Some(Err(e)) => {
+                log!("nvme: IOMMU release: {e}");
+                self.go_offline();
+                Err(e)
+            }
+        };
+        if let Some(p) = forged {
+            match iommu_probe::page_intact(p) {
+                Ok(()) => log!("nvme: forged page unchanged bytes=4096 page={p:#x}"),
+                Err(e) => log!("nvme: forged page {p:#x}: {e}"),
+            }
         }
         r
     }
@@ -871,6 +924,7 @@ impl Nvme {
         admin: bool,
         sqe: impl FnOnce(u16) -> Result<Sqe, n::Error>,
         fault: Option<&str>,
+        forged: Option<u64>,
     ) -> Result<Cqe, &'static str> {
         let (q, sqp, cqp, qid) = if admin {
             (&mut self.admin, ASQ, ACQ, 0)
@@ -881,6 +935,12 @@ impl Nvme {
         let mut sqe = sqe(s.cid).map_err(|_| "command refused")?;
         if fault == Some("status") {
             sqe.0[1] = 0xFFFF; // a namespace ID the controller does not have
+        }
+        if let Some(p) = forged {
+            // PRP1, dwords 6 and 7: after the driver mapped the pages it named.
+            let b = p.to_le_bytes();
+            sqe.0[6] = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+            sqe.0[7] = u32::from_le_bytes([b[4], b[5], b[6], b[7]]);
         }
         let sq = (self.mem.phys() + (sqp * n::PAGE) as u64) as *mut u32;
         let cq = (self.mem.phys() + (cqp * n::PAGE) as u64) as *const u32;
@@ -1030,14 +1090,16 @@ impl Nvme {
                 // SAFETY: at most PAGE / 8 entries, in the owned PRP list page.
                 unsafe { (prp_page as *mut u64).add(i).write_volatile(*e) };
             }
-            self.cmd(false, |cid| Sqe::rw(write, cid, nsid, at, k, &p))
-                .map_err(|e| {
-                    log!(
-                        "nvme: {} lba {at} x{k}: {e}",
-                        if write { "write" } else { "read" }
-                    );
-                    Throw::BlkDev
-                })?;
+            self.cmd(false, !write, &p.pages(), |cid| {
+                Sqe::rw(write, cid, nsid, at, k, &p)
+            })
+            .map_err(|e| {
+                log!(
+                    "nvme: {} lba {at} x{k}: {e}",
+                    if write { "write" } else { "read" }
+                );
+                Throw::BlkDev
+            })?;
             if !write {
                 crate::api::MemCpy(user, bounce, bytes as i64);
             }
@@ -1049,10 +1111,11 @@ impl Nvme {
 
     fn flush(&mut self) -> Result<(), Throw> {
         if self.ctrl.volatile_cache {
-            self.cmd(false, |cid| Ok(Sqe::flush(cid, 1))).map_err(|e| {
-                log!("nvme: flush: {e}");
-                Throw::BlkDev
-            })?;
+            self.cmd(false, false, &[], |cid| Ok(Sqe::flush(cid, 1)))
+                .map_err(|e| {
+                    log!("nvme: flush: {e}");
+                    Throw::BlkDev
+                })?;
         }
         Ok(())
     }

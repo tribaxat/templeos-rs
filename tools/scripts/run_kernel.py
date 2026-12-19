@@ -563,6 +563,10 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
     qemu_args overrides TOS_QEMU_ARGS for one boot. record receives the run directory. build_env overrides
     variables of the build environment, such as KERNEL_JOURNAL_FAULT, for one boot; a value None removes one.
     Concurrent boots in one process pass both instead of changing os.environ (verification.boots).
+    Rule: when the QEMU arguments hold the literal `-M q35`, the run's ESP is port 0 of q35's own SATA
+    (bus ide.0, 00:1f.2) with bootindex 0, because that controller enumerates after any added disk controller
+    and OVMF would boot an installed disk first (#760). OVMF then connects only controllers in the boot order,
+    so an added disk the kernel must find set up needs its own bootindex. `-machine q35` is not matched.
     A failure at any stage is recorded in run.json before it is raised."""
     # Paths are relative to the repository root: QEMU's fat: drive mishandles a drive-letter colon.
     started = time.time()
@@ -684,6 +688,10 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
                 '-drive', f'if=pflash,format=raw,file={run_dir}/ovmf-vars.fd',
                 *(['-drive', f'if=none,id=esp,format=raw,file=fat:rw:{run_dir}/esp',
                    '-device', 'ide-hd,drive=esp,bootindex=0'] if esp and selector else
+                  # q35's own SATA (00:1f.2, bus ide.0, where the plain form puts the ESP too) enumerates
+                  # after any added disk controller, so OVMF would boot an installed disk's ESP first.
+                  ['-drive', f'if=none,id=esp,format=raw,file=fat:rw:{run_dir}/esp',
+                   '-device', 'ide-hd,drive=esp,bus=ide.0,bootindex=0'] if esp and '-M q35' in ' '.join(extra) else
                   ['-drive', f'format=raw,file=fat:rw:{run_dir}/esp'] if esp else []),
                 '-serial', f'file:{run_dir}/serial.log', '-display', 'none']
         if ps2_flow:

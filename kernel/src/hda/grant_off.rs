@@ -1,7 +1,6 @@
 //! `hda::grant` of a release build: the VT-d fixture is a debug build's, so nothing is
 //! grantable and `device_grant` is refused with the reason below.
 use super::Result;
-use klib::vtd::Fault;
 
 pub const SID: u16 = 6 << 3;
 
@@ -35,9 +34,7 @@ pub fn close(_: &[(u64, u64)]) -> Result<()> {
     Err(OFF)
 }
 
-pub fn fault() -> Option<Fault> {
-    None
-}
+pub fn step() {}
 
 pub fn poison(_: &crate::dma::Region) {}
 

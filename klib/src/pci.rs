@@ -54,6 +54,11 @@ impl Bdf {
         self.bus
     }
 
+    /// Device and function as one byte: a bus-0 function's VT-d requester ID (#760).
+    pub fn devfn(self) -> u8 {
+        self.device << 3 | self.function
+    }
+
     /// CF8 selector for an aligned DWORD below 0x100. Does not access CF8/CFC.
     pub fn config_address(self, offset: u16) -> Result<u32, Error> {
         if offset > 0xfc || !offset.is_multiple_of(4) {

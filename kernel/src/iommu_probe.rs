@@ -1,11 +1,14 @@
-//! The q35 legacy VT-d fixture: the one-shot compatibility probe (#315) and the AD22 device
-//! grants' unit (#642, #759): a shared root with one domain per granted function, whose
-//! leaves change live. Each change runs the invalidations `vtd::Caps::plan` names (write
-//! buffer, context cache, domain IOTLB), through the invalidation queue when the unit offers
-//! one and the register interface otherwise, with bounded waits. No interrupt remapping.
+//! The q35 legacy VT-d fixture: the one-shot compatibility probe (#315) and the unit the AD22
+//! device grants (#642, #759) and the confined NVMe and AHCI drivers (#760) share through
+//! [`share`]: a shared root with one domain per function, whose leaves change live. Each
+//! change runs the invalidations `vtd::Caps::plan` names (write buffer, context cache, domain
+//! IOTLB), through the invalidation queue when the unit offers one and the register interface
+//! otherwise, with bounded waits. No interrupt remapping.
 use crate::{acpi, boot::BootInfo, dma, log, paging};
-use core::sync::atomic::{Ordering, fence};
+use alloc::collections::VecDeque;
+use core::sync::atomic::{AtomicBool, Ordering, fence};
 use klib::dma::Owner;
+use klib::pci::Bdf;
 use klib::vtd;
 
 type Result<T> = core::result::Result<T, &'static str>;
@@ -43,15 +46,25 @@ fn check_dmar(t: &[u8]) -> Result<()> {
     {
         return Err("unsupported DMAR");
     }
-    // Only the fresh q35 fixture: host bridge, VGA, HDA, LPC, SATA and SMBus, and the
-    // second domain's `edu` at 00:08.0 when that build asks for it. No hotplug, no
-    // additional requester or subordinate bridge.
-    let expected = [[0, 0], [1, 0], [6, 0], [31, 0], [31, 2], [31, 3], [8, 0]];
+    // Only the fresh q35 fixture: host bridge, VGA, LPC, SATA and SMBus; HDA when the build
+    // enables it, the second domain's `edu` at 00:08.0, and the confined storage
+    // controllers at their fixed addresses (#760): NVMe at 00:04.0, the AHCI disk's
+    // controller at 00:05.0. No hotplug, no additional requester or subordinate bridge.
+    let hda = option_env!("KERNEL_HDA") == Some("qemu");
     // As `hda::grant::edu::enabled`, which this layer cannot call: edu needs the HDA grant.
-    let edu = option_env!("KERNEL_IOMMU_EDU") == Some("qemu")
-        && option_env!("KERNEL_HDA") == Some("qemu");
-    let wanted = if edu { 7 } else { 6 };
-    let mut seen = [false; 7];
+    let edu = option_env!("KERNEL_IOMMU_EDU") == Some("qemu") && hda;
+    let expected = [
+        ([0, 0], true),
+        ([1, 0], true),
+        ([6, 0], hda),
+        ([31, 0], true),
+        ([31, 2], true),
+        ([31, 3], true),
+        ([8, 0], edu),
+        ([NVME_DEVFN >> 3, NVME_DEVFN & 7], STORAGE && NVME),
+        ([AHCI_DEVFN >> 3, AHCI_DEVFN & 7], STORAGE && AHCI),
+    ];
+    let mut seen = [false; 9];
     for scope in t[64..].chunks_exact(8) {
         if scope == [3, 8, 0, 0, 0, 255, 0, 0] {
             continue;
@@ -59,19 +72,39 @@ fn check_dmar(t: &[u8]) -> Result<()> {
         if scope[..6] != [1, 8, 0, 0, 0, 0] || scope[6] > 31 || scope[7] > 7 {
             return Err("invalid DMAR scope");
         }
-        let index = expected[..wanted]
+        let index = expected
             .iter()
-            .position(|e| scope[6..] == *e)
+            .position(|(e, wanted)| *wanted && scope[6..] == *e)
             .ok_or("unexpected DMA endpoint")?;
         if core::mem::replace(&mut seen[index], true) {
             return Err("duplicate controller scope");
         }
     }
-    if !seen[..wanted].iter().all(|present| *present) {
+    if expected
+        .iter()
+        .zip(seen)
+        .any(|((_, wanted), s)| *wanted && !s)
+    {
         return Err("incomplete fixture scopes");
     }
     Ok(())
 }
+
+/// A build setting of `qemu`, in a constant (`str` has no const `==`).
+const fn qemu(v: Option<&str>) -> bool {
+    match v {
+        Some(v) => matches!(v.as_bytes(), b"qemu"),
+        None => false,
+    }
+}
+const NVME: bool = qemu(option_env!("KERNEL_NVME"));
+const AHCI: bool = qemu(option_env!("KERNEL_AHCI"));
+/// The build confines the kernel's NVMe or AHCI driver to its own domain on the shared unit
+/// (#760). Debug builds only, as this module.
+pub const STORAGE: bool = qemu(option_env!("KERNEL_IOMMU")) && (NVME || AHCI);
+/// Where a confined build expects QEMU's NVMe controller and the AHCI disk's controller.
+pub const NVME_DEVFN: u8 = 4 << 3;
+pub const AHCI_DEVFN: u8 = 5 << 3;
 
 /// The invalidation queue: its descriptor page, then the page the wait descriptors' status
 /// is written to.
@@ -103,17 +136,16 @@ pub struct Unit {
 }
 
 impl Unit {
-    pub fn new(boot: &BootInfo, top: u64) -> Result<Self> {
-        // The temporary root covers the entire unit, including drivers which attach later
-        // but can be active by the time Adam runs. None of these drivers has a domain yet
-        // (#760, #761): a build that enables one is refused.
-        if [
-            option_env!("KERNEL_NVME"),
-            option_env!("KERNEL_AHCI"),
-            option_env!("KERNEL_USB"),
-            option_env!("KERNEL_NET"),
-        ]
-        .contains(&Some("qemu"))
+    /// `shared`: the unit the grants and the storage drivers share ([`share`]), where NVMe and
+    /// AHCI get their own domains (#760); otherwise the one-shot probe, whose root covers
+    /// only HD Audio.
+    pub fn new(boot: &BootInfo, top: u64, shared: bool) -> Result<Self> {
+        // The root covers the entire unit, including drivers which attach later but can be
+        // active by the time Adam runs. USB and the network have no domain yet (#761): a
+        // build that enables one is refused, and so is storage beside the one-shot probe.
+        let storage = [option_env!("KERNEL_NVME"), option_env!("KERNEL_AHCI")];
+        if [option_env!("KERNEL_USB"), option_env!("KERNEL_NET")].contains(&Some("qemu"))
+            || (!shared && storage.contains(&Some("qemu")))
         {
             return Err("competing DMA driver");
         }
@@ -285,10 +317,12 @@ impl Unit {
     /// AD22: publishes a root whose bus-0 context table is empty, so every request of every
     /// function faults, sets up queued invalidation where the unit offers it (unless the
     /// build sets `KERNEL_IOMMU_QI=off`) and turns translation on. The tables stay pinned
-    /// for the boot; `add_domain` gives a function its own domain.
+    /// for the boot; `add_domain` gives a function its own domain. The second and later calls
+    /// on a shared unit (the grant after a storage driver, #760) only check that translation
+    /// still enforces the root.
     pub fn enable_root(&mut self) -> Result<()> {
         if self.tables.is_some() {
-            return Err("VT-d already enabled");
+            return self.enforced();
         }
         let tables = dma::alloc(Owner::Hda, vtd::ROOT_TABLES).map_err(|_| "VT-d allocation")?;
         let root = tables.phys();
@@ -433,24 +467,30 @@ impl Unit {
     }
 
     /// Runs the plan's steps in `Plan::steps` order. With the queue, the invalidations are
-    /// queued in that order and submitted together with one wait.
+    /// queued in that order and submitted together with one wait; a fenced wait between the
+    /// context and the IOTLB invalidation keeps a unit that processes descriptors out of
+    /// order from refilling the IOTLB through a stale context entry.
     fn run(&mut self, d: &vtd::Domain, plan: vtd::Plan) -> Result<()> {
-        let queued = self.queue.is_some();
-        let mut descs = [[0; 2]; 2];
+        let fence = self.queue.as_ref().map(|q| q.region.phys() + 4096 + 4);
+        let mut descs = [[0; 2]; 3];
         let mut n = 0;
         for step in plan.steps() {
-            match step {
-                vtd::Step::WriteBuffer => self.flush_write_buffer()?,
-                vtd::Step::Context if queued => {
+            match (step, fence) {
+                (vtd::Step::WriteBuffer, _) => self.flush_write_buffer()?,
+                (vtd::Step::Context, Some(_)) => {
                     descs[n] = vtd::qi::context_device(d.sid());
                     n += 1;
                 }
-                vtd::Step::Iotlb if queued => {
+                (vtd::Step::Iotlb, Some(status)) => {
+                    if n > 0 {
+                        descs[n] = vtd::qi::fence(status);
+                        n += 1;
+                    }
                     descs[n] = vtd::qi::iotlb_domain(d.did());
                     n += 1;
                 }
-                vtd::Step::Context => self.flush_context(vtd::ccmd_device(d.sid()))?,
-                vtd::Step::Iotlb => self.flush_iotlb(vtd::iotlb_domain(d.did()))?,
+                (vtd::Step::Context, None) => self.flush_context(vtd::ccmd_device(d.sid()))?,
+                (vtd::Step::Iotlb, None) => self.flush_iotlb(vtd::iotlb_domain(d.did()))?,
             }
         }
         if n == 0 {
@@ -604,5 +644,247 @@ impl Unit {
             log!("iommu: TE=0 tables pinned until reset");
         }
         Ok(())
+    }
+}
+
+/// The unit for the boot, shared by the AD22 device grants and the confined storage drivers
+/// (#760), with the faults drained from it and not yet taken.
+struct Shared {
+    unit: core::result::Result<Unit, &'static str>,
+    /// The modern profile: a storage driver without its domain is refused, never unconfined.
+    required: bool,
+    faults: VecDeque<vtd::Fault>,
+}
+
+/// Set once by the first [`share`], before any process or AP exists; then reached only under
+/// `BUSY`.
+static mut SHARED: Option<Shared> = None;
+static BUSY: AtomicBool = AtomicBool::new(false);
+
+/// `f` on the shared state; `None` before [`share`] and while another caller holds it. The
+/// compatibility profile's storage runs on CPU0 with interrupts off; the modern profile's
+/// grants and storage run in system calls and the scheduler on its one CPU; no interrupt
+/// handler reaches here. `BUSY` turns a nested or concurrent call into a refusal.
+fn state<T>(f: impl FnOnce(&mut Shared) -> T) -> Option<T> {
+    if BUSY.swap(true, Ordering::Acquire) {
+        return None;
+    }
+    // SAFETY: `BUSY` is held, so this is the only reference; none outlives `f`.
+    let r = unsafe { (&raw mut SHARED).as_mut_unchecked() }
+        .as_mut()
+        .map(f);
+    BUSY.store(false, Ordering::Release);
+    r
+}
+
+/// Claims the unit for the boot on the first call and returns whether it was admitted; later
+/// calls return the first result. Maps its registers, so the first call runs on the boot CPU
+/// before the APs start. Translation goes on at the first [`Unit::enable_root`].
+pub fn share(boot: &BootInfo, top: u64, required: bool) -> Result<()> {
+    // SAFETY: the boot CPU before any AP, process or interrupt handler; the only writer.
+    let s = unsafe { (&raw mut SHARED).as_mut_unchecked() };
+    let s = s.get_or_insert_with(|| Shared {
+        unit: Unit::new(boot, top, true),
+        required,
+        faults: VecDeque::new(),
+    });
+    s.unit.as_ref().map(|_| ()).map_err(|e| *e)
+}
+
+/// `f` on the shared unit, or why there is none.
+pub fn with<T>(f: impl FnOnce(&mut Unit) -> Result<T>) -> Result<T> {
+    state(|s| match &mut s.unit {
+        Ok(u) => f(u),
+        Err(e) => Err(*e),
+    })
+    .unwrap_or(Err("VT-d unit busy or absent"))
+}
+
+/// The next drained fault, of any requester. Once the last one drained is handed out, every
+/// record the unit holds is read and cleared at once, and an overflow is logged.
+pub fn next_fault() -> Option<vtd::Fault> {
+    state(|s| {
+        if s.faults.is_empty() {
+            drain(s);
+        }
+        s.faults.pop_front()
+    })
+    .flatten()
+}
+
+/// Moves every pending record into the queue and clears it; returns whether the unit lost
+/// records (PFO), which it logs.
+fn drain(s: &mut Shared) -> bool {
+    let Ok(u) = &s.unit else {
+        return false;
+    };
+    let q = &mut s.faults;
+    let overflow = u.take_faults(|f| q.push_back(f));
+    if overflow {
+        log!("iommu: fault overflow: records were lost");
+    }
+    overflow
+}
+
+/// Faults kept for [`next_fault`]. The compatibility profile has no scheduler poll, so the
+/// faults of a requester without a storage domain would otherwise pile up there.
+const FAULTS_KEPT: usize = 64;
+
+/// Drains every record, then removes the faults of requester `sid`, oldest first, into
+/// `each`. Faults of other requesters stay for [`next_fault`], at most [`FAULTS_KEPT`].
+/// Returns whether the command fails: `sid` faulted, or records were lost (`vtd::take_of`).
+fn take_faults_of(sid: u16, mut each: impl FnMut(vtd::Fault)) -> bool {
+    state(|s| {
+        let overflow = drain(s);
+        let t = vtd::take_of(&mut s.faults, sid, FAULTS_KEPT, overflow);
+        t.mine.into_iter().for_each(&mut each);
+        if t.dropped > 0 && STORAGE_LINES.fetch_add(1, Ordering::Relaxed) < 64 {
+            log!(
+                "iommu: {} older faults of other requesters dropped",
+                t.dropped
+            );
+        }
+        t.faulted
+    })
+    .unwrap_or(true)
+}
+
+/// The pattern of a page no domain maps and the CPU wrote last: a write the domain should
+/// have refused shows up as a changed byte.
+pub const POISON: u8 = 0xa5;
+
+/// Fills whole pages of the DMA reservation from `phys` with [`POISON`]; refuses anything
+/// else. The caller owns those pages and no leaf of any domain maps them.
+pub fn poison(phys: u64, bytes: usize) -> Result<()> {
+    let (base, end) = dma::range();
+    let last = phys.checked_add(bytes as u64);
+    if !phys.is_multiple_of(4096) || phys < base || last.is_none_or(|l| l > end) {
+        return Err("pages outside the reservation");
+    }
+    // SAFETY: checked above to lie in the identity-mapped reservation, which the dma module
+    // keeps out of every heap; as the caller states, neither a device nor a process reaches
+    // these pages, so the CPU write races nothing.
+    unsafe { (phys as *mut u8).write_bytes(POISON, bytes) };
+    Ok(())
+}
+
+/// Whether every byte of the reservation page `page` still holds [`POISON`].
+pub fn page_intact(page: u64) -> Result<()> {
+    let (base, end) = dma::range();
+    if !page.is_multiple_of(4096) || page < base || page >= end {
+        return Err("page outside the reservation");
+    }
+    let p = page as *const u8;
+    for i in 0..4096 {
+        // SAFETY: within an identity-mapped page of the reservation, which the dma module
+        // keeps out of every heap; a read has no effect on its owner.
+        if unsafe { p.wrapping_add(i).read_volatile() } != POISON {
+            return Err("page changed");
+        }
+    }
+    Ok(())
+}
+
+/// The error of a storage command whose controller faulted: the command fails, the
+/// controller stays online.
+pub const FAULTED: &str = "DMA fault";
+/// Pages one storage command maps at most: NVMe's 32 bounce pages and its PRP list.
+pub const COMMAND_PAGES: usize = 33;
+/// Storage fault lines logged per boot.
+static STORAGE_LINES: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// A kernel storage driver's own domain on the shared unit (#760). Its queue pages stay
+/// mapped while the controller runs; every other page is mapped only while a command that
+/// names it is in flight, and cleared and invalidated before the driver reuses it.
+pub struct Storage {
+    domain: vtd::Domain,
+}
+
+impl Storage {
+    /// The domain of the bus-0 function `bdf` over the DMA reservation, with no leaf. `None`
+    /// in a build that does not confine storage, and in the compatibility profile when the
+    /// unit was not admitted: translation is then off, and the driver runs unconfined, which
+    /// is logged. Refused when the unit was not admitted in the modern profile, and whenever
+    /// translation is on but the function cannot get its domain.
+    pub fn attach(name: &str, bdf: Bdf) -> Result<Option<Storage>> {
+        if !STORAGE {
+            log!("{name}: storage unconfined: build has no KERNEL_IOMMU=qemu");
+            return Ok(None);
+        }
+        let admitted = state(|s| (s.required, s.unit.as_ref().map(|_| ()).map_err(|e| *e)));
+        let (required, admitted) = admitted.unwrap_or((true, Err("no VT-d unit")));
+        if let Err(e) = admitted {
+            if required {
+                return Err(e);
+            }
+            log!("{name}: storage unconfined: {e}");
+            return Ok(None);
+        }
+        let devfn = bdf.devfn();
+        let fixed = match name {
+            "nvme" => NVME_DEVFN,
+            _ => AHCI_DEVFN,
+        };
+        if bdf.bus() != 0 || devfn != fixed {
+            return Err("storage controller outside the DMAR fixture");
+        }
+        let (base, end) = dma::range();
+        let domain = with(|u| {
+            u.enable_root()?;
+            u.add_domain(devfn, base, end)
+        })?;
+        Ok(Some(Storage { domain }))
+    }
+
+    /// Makes `pages` translate to themselves before the controller learns of them; all or
+    /// nothing. First drains the unit, so a stale record of another requester does not hold
+    /// the record register this command's fault would need (QEMU has one). Nothing may yield
+    /// or drain the unit between `map` and `release`, or a fault of this command would be lost.
+    pub fn map(&self, pages: &[u64]) -> Result<()> {
+        if pages.len() > COMMAND_PAGES {
+            return Err("command maps too many pages");
+        }
+        state(drain);
+        with(|u| {
+            for (i, &p) in pages.iter().enumerate() {
+                if let Err(e) = u.set_leaf(&self.domain, p, true) {
+                    for &q in &pages[..i] {
+                        let _ = u.set_leaf(&self.domain, q, false);
+                    }
+                    u.commit(&self.domain, false)?;
+                    return Err(e);
+                }
+            }
+            u.commit(&self.domain, true)
+        })
+    }
+
+    /// Clears the leaves of `pages` and invalidates the domain, then fails with [`FAULTED`]
+    /// when the controller faulted since the last release, or the unit lost fault records. Any other error means the unit no
+    /// longer proves what the controller reaches: the driver takes it offline and keeps its
+    /// pages. Runs after the command completed, or after bus mastering was turned off.
+    pub fn release(&self, pages: &[u64]) -> Result<()> {
+        with(|u| {
+            let mut leaves = Ok(());
+            for &p in pages {
+                leaves = leaves.and(u.set_leaf(&self.domain, p, false));
+            }
+            leaves.and(u.commit(&self.domain, false))
+        })?;
+        let faulted = take_faults_of(self.domain.sid(), |f| {
+            let n = STORAGE_LINES.fetch_add(1, Ordering::Relaxed);
+            if n < 64 {
+                log!(
+                    "iommu: fault sid={:04x} reason={} {} page={:#x} record={:#x}/{:#x}",
+                    f.sid(),
+                    f.reason(),
+                    if f.write() { "write" } else { "read" },
+                    f.page(),
+                    f.high,
+                    f.low
+                );
+            }
+        });
+        if faulted { Err(FAULTED) } else { Ok(()) }
     }
 }

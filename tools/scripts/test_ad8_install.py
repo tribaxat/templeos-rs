@@ -28,6 +28,9 @@ Usage: py -I tools/scripts/test_ad8_install.py
    no halt or fault dump.
 4. check_install.py reads the disk on the host: the journal header is clear; Modern/Files holds
    the project's last files, Modern/History its three checkpoints, and Modern/Apps nothing.
+With TOS_STORAGE_IOMMU=1 every boot runs a KERNEL_IOMMU=qemu kernel on q35 with QEMU's intel-iommu and
+the NVMe controller at 00:04.0 in its own VT-d domain (#760); each modern boot then also needs that
+domain and no fault.
 A CPU without SMEP, SMAP, NX or syscall is reported as "not run" (exit 2). Exit 1 on failure.
 Needs TOS_TREE or extracted/TempleOS, QEMU and rustc with the x86_64-unknown-none target.
 """
@@ -150,7 +153,9 @@ def boot(base, phase, fault, hello):
     os.environ['KERNEL_NVME'] = 'qemu'
     if fault:
         os.environ['KERNEL_JOURNAL_FAULT'] = fault
-    os.environ['TOS_QEMU_ARGS'] = f'{base} -drive file={DISK},format=raw,if=none,id=nv0 -device nvme,serial=ad8inst0,drive=nv0'
+    base, at, _ = test_durable.confine(base)   # TOS_STORAGE_IOMMU=1: confined NVMe (#760)
+    os.environ['TOS_QEMU_ARGS'] = (f'{base} -drive file={DISK},format=raw,if=none,id=nv0 '
+                                   f'-device nvme,serial=ad8inst0,drive=nv0{at}')
     try:
         return run_kernel.run(keys=None, timeout=240, image=image(phase, hello), boot_profile=b'modern',
                               ready=('modern', 1))
@@ -163,8 +168,11 @@ def judge(log, tests, fault):
     lines = log.splitlines()
     if 'refused: CPU lacks' in log:
         return [], next((l for l in lines if l.startswith('modern CPU:')), 'CPU check refused')
-    fails = [f'missing: {need}' for need in ('nvme: 1 of 6 partitions mounted', 'journal: partition')
-             if not any(need in l for l in lines)]
+    wanted = ('nvme: 1 of 6 partitions mounted', 'journal: partition') + \
+        (('iommu: domain=1 sid=0020 ',) if test_durable.CONFINED else ())
+    fails = [f'missing: {need}' for need in wanted if not any(need in l for l in lines)]
+    if test_durable.CONFINED and 'iommu: fault sid=' in log:
+        fails.append('a confined storage boot faulted')
     events = [l.split('\t')[2:] for l in lines if l.startswith('@TOS-EVENT\t1\t')]
     verdicts = {}
     for e in events:

@@ -1,0 +1,180 @@
+"""AD22.2a (#760, docs/AD22-Driver-Agent.md#storage-domains-760): QEMU's NVMe and AHCI controllers in
+their own VT-d domains, image files only.
+
+Usage: py -I tools/scripts/test_storage_iommu.py [CASE...]
+
+Every kernel is a debug build with KERNEL_IOMMU=qemu and KERNEL_NVME=qemu or KERNEL_AHCI=qemu. Every
+boot but noiommu runs on q35 with QEMU's intel-iommu, no NIC, the NVMe controller at 00:04.0 or an
+ich9-ahci controller at 00:05.0 holding the test_nvme fixture image. Cases (all by default):
+  nvme      compatibility profile: the fixture's write, persist and past-end runs of test_nvme pass
+            confined, then a KERNEL_NVME_FAULT=forge kernel's first read names the Identify page,
+            which no command maps any more: the VT-d unit records a fault of requester 0020, the
+            read throws BlkDev, the page keeps its poison and the second read succeeds
+  ahci      the same with test_ahci's normal runs (300 KiB file, so the whole bounce buffer was
+            mapped once) and KERNEL_AHCI_FAULT=forge naming the second bounce page (requester 0028)
+  tcg       the nvme forge case under TCG
+  teardown  KERNEL_NVME_FAULT=timeout and KERNEL_AHCI_FAULT=timeout: the command never completes, the
+            controller goes offline, the release after it reports no error and nothing faults, and the
+            next read throws BlkDev. A clean release logs nothing, so the order (offline, then release)
+            rests on the code (`Nvme::cmd`, `Ahci::execute_once`), not on this case
+  noiommu   without intel-iommu: the compatibility profile logs that storage is unconfined and
+            reads; the modern profile refuses the controller
+Each case also requires the domain line of its requester and that no other requester faults.
+The unconfined control is test_nvme.py and test_ahci.py. Exits 1 on the first failed oracle.
+"""
+import os
+import re
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
+import run_kernel   # noqa: E402
+import test_ahci   # noqa: E402
+import test_nvme   # noqa: E402
+
+ROOT = os.path.dirname(os.path.dirname(HERE))
+IMG = 'target/storage-iommu/disk.img'
+IOMMU = '-M q35 -nic none -device intel-iommu,intremap=off,aw-bits=39'
+BLKDEV = test_nvme.BLKDEV
+need = test_nvme.need
+
+
+def args(accel, ahci, iommu=True, modern=False):
+    disk = IMG
+    if ahci:
+        dev = ('-device ich9-ahci,id=ahci,addr=05.0 '
+               f'-drive file={disk},format=raw,if=none,id=ahcidisk,cache=writeback '
+               # In the boot order after the run's ESP, so OVMF connects the controller as on pc.
+               '-device ide-hd,drive=ahcidisk,bus=ahci.0,serial=p7ahci0,write-cache=on,bootindex=1')
+    else:
+        dev = f'-drive file={disk},format=raw,if=none,id=nv0 -device nvme,serial=p7nvme0,drive=nv0,addr=04.0'
+    base = IOMMU if iommu else '-M q35 -nic none'
+    # The modern profile needs SMEP and SMAP, which WHPX passes through only with -cpu host.
+    cpu = ' -cpu host' if modern and accel == 'whpx' else ''
+    return f'-accel {accel}{cpu} {base} {dev}'
+
+
+def boot(test, ahci=False, fault=None, accel='whpx', iommu=True, profile=None, timeout=180):
+    kind = 'AHCI' if ahci else 'NVME'
+    env = {k: None for k in ('KERNEL_NVME', 'KERNEL_AHCI', 'KERNEL_NVME_FAULT', 'KERNEL_AHCI_FAULT', 'KERNEL_USB',
+                             'KERNEL_HDA', 'KERNEL_NET', 'KERNEL_JOURNAL_FAULT')}
+    env.update({f'KERNEL_{kind}': 'qemu', 'KERNEL_IOMMU': 'qemu', f'KERNEL_{kind}_FAULT': fault})
+    path = None
+    if test:
+        path = os.path.join(ROOT, 'target/storage-iommu/Test.HC')
+        with open(path, 'w', newline='\n') as f:
+            f.write(test)
+    return run_kernel.run(timeout=timeout, test=path, keys=None if test else run_kernel.REBOOT,
+                          qemu_args=args(accel, ahci, iommu, profile == b'modern'), build_env=env,
+                          boot_profile=profile)
+
+
+def confined(log, sid):
+    """The domain line of `sid` and no fault of any other requester."""
+    if not re.search(rf'^iommu: domain=\d+ sid={sid} ', log, re.M):
+        sys.stdout.write(log[-3000:])
+        raise SystemExit(f'missing: domain of {sid}')
+    print(f'ok   domain of requester {sid}')
+    others = [m for m in re.findall(r'^iommu: fault sid=(\w+) ', log, re.M) if m != sid]
+    if others:
+        raise SystemExit(f'faults of other requesters: {others}')
+
+
+def forged(log, sid, name):
+    """The forged read faulted once with `sid` on the page it named, which kept its poison."""
+    m = re.search(rf'^{name}: forged page unchanged bytes=4096 page=(0x[0-9a-f]+)\r?$', log, re.M)
+    if not m:
+        sys.stdout.write(log[-3000:])
+        raise SystemExit(f'missing: {name}: forged page unchanged')
+    page = m.group(1)
+    faults = re.findall(rf'^iommu: fault sid={sid} reason=\d+ write page={page} ', log, re.M)
+    if len(faults) != 1:
+        sys.stdout.write(log[-3000:])
+        raise SystemExit(f'want one write fault of {sid} on {page}, got {len(faults)}')
+    print(f'ok   one write fault of {sid} on the forged page {page}, which is unchanged')
+    need(log, 'first throws ' + BLKDEV, 'second ok', '=== end')
+    if f'{name}: offline' in log:
+        raise SystemExit('the forged read took the controller offline')
+
+
+def fresh():
+    os.makedirs(os.path.join(ROOT, 'target/storage-iommu'), exist_ok=True)
+    subprocess.run([sys.executable, '-I', os.path.join(HERE, 'mknvme_fixture.py'), 'make', IMG], check=True)
+
+
+def nvme(accel='whpx'):
+    fresh()
+    if accel == 'whpx':
+        log = boot(test_nvme.WRITE)
+        need(log, 'nvme: 1 of 2 partitions mounted', 'fixture=P7 NVMe fixture: read from partition 2', 'written',
+             'past end throws 767244', '=== end')
+        confined(log, '0020')
+        subprocess.run([sys.executable, '-I', os.path.join(HERE, 'mknvme_fixture.py'), 'check', IMG,
+                        test_nvme.TEXT], check=True)
+        log = boot(test_nvme.READ)
+        need(log, f'persist={test_nvme.TEXT}', '=== end')
+        confined(log, '0020')
+    log = boot(test_nvme.TWICE, fault='forge', accel=accel)
+    need(log, 'nvme: injecting fault forge')
+    confined(log, '0020')
+    forged(log, '0020', 'nvme')
+
+
+def ahci():
+    fresh()
+    write = test_nvme.WRITE.replace(test_nvme.TEXT, test_ahci.TEXT).replace(
+        f',{len(test_nvme.TEXT)});', f',{len(test_ahci.TEXT)});')
+    log = boot(write + test_ahci.LARGE, ahci=True)
+    need(log, 'ahci: 1 of 2 partitions mounted', 'written', 'past end throws 767244', 'large=1',
+         'ahci: FLUSH CACHE EXT completed', '=== end')
+    confined(log, '0028')
+    log = boot(test_nvme.READ.replace(test_nvme.TEXT, test_ahci.TEXT) + test_ahci.VERIFY_LARGE, ahci=True)
+    need(log, f'persist={test_ahci.TEXT}', 'large reboot=1', '=== end')
+    confined(log, '0028')
+    log = boot(test_nvme.TWICE, ahci=True, fault='forge')
+    need(log, 'ahci: injecting fault forge')
+    m = re.search(r'^ahci: forging page=0x[0-9a-f]+ widest=(\d+)\r?$', log, re.M)
+    if not m or int(m.group(1)) < 2:
+        raise SystemExit('the forged page was never mapped by an earlier command')
+    confined(log, '0028')
+    forged(log, '0028', 'ahci')
+
+
+def teardown():
+    """Edge case 2: a command that never completes takes the controller offline; the release reports no
+    error and nothing faults. The offline-before-release order is the code's, not observed here."""
+    fresh()
+    for ahci, name, sid in ((False, 'nvme', '0020'), (True, 'ahci', '0028')):
+        log = boot(test_nvme.TWICE, ahci=ahci, fault='timeout')
+        need(log, f'{name}: injecting fault timeout', 'first throws ' + BLKDEV, f'{name}: offline',
+             *(['ahci: offline reason=timeout'] if ahci else []),
+             'second throws ' + BLKDEV, '=== end')
+        confined(log, sid)
+        if f'{name}: IOMMU release' in log or 'iommu: fault sid=' in log:
+            raise SystemExit(f'{name}: the release after the timeout failed or faulted')
+        print(f'ok   {name}: offline, release clean')
+
+
+def noiommu():
+    fresh()
+    log = boot(test_nvme.TWICE, iommu=False)
+    need(log, 'nvme: storage unconfined: absent DMAR', 'first ok', 'second ok', '=== end')
+    log = boot(None, iommu=False, profile=b'modern', timeout=90)
+    need(log, 'nvme: refused without its IOMMU domain: absent DMAR')
+    if 'nvme: 1 of 2 partitions mounted' in log:
+        raise SystemExit('the modern profile mounted unconfined storage')
+
+
+CASES = {'nvme': nvme, 'ahci': ahci, 'tcg': lambda: nvme('tcg'), 'teardown': teardown, 'noiommu': noiommu}
+
+if __name__ == '__main__':
+    os.environ.setdefault('CARGO_BUILD_JOBS', '4')
+    chosen = sys.argv[1:] or list(CASES)
+    for c in chosen:
+        if c not in CASES:
+            raise SystemExit(__doc__)
+    for c in chosen:
+        print(f'== {c}')
+        CASES[c]()
+    print('storage iommu runs ok')

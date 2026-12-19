@@ -41,7 +41,7 @@ pub fn attach(boot: &crate::boot::BootInfo, _top: u64) {
     if !cfg!(debug_assertions) || option_env!("KERNEL_HDA") != Some("qemu") {
         return;
     }
-    match admit(boot, _top, probe) {
+    match admit(boot, _top, probe, false) {
         Ok((d, _)) => {
             log!("hda: admitted QEMU 8086:2668");
             // SAFETY: sole boot-core writer, consumed once on Adam.
@@ -53,9 +53,10 @@ pub fn attach(boot: &crate::boot::BootInfo, _top: u64) {
     }
 }
 
-/// Claims QEMU's controller, with the VT-d unit when `probe`, maps BAR0 and enables decode
-/// with bus mastering off. Returns the controller and BAR0's physical address.
-fn admit(boot: &crate::boot::BootInfo, _top: u64, probe: bool) -> Result<(Hda, u64)> {
+/// Claims QEMU's controller, with the VT-d unit when `probe` (the one-shot probe's own, or the
+/// shared unit of `iommu_probe::share` when `shared`), maps BAR0 and enables decode with bus
+/// mastering off. Returns the controller and BAR0's physical address.
+fn admit(boot: &crate::boot::BootInfo, _top: u64, probe: bool, shared: bool) -> Result<(Hda, u64)> {
     {
         let functions = pci::scan().map_err(|_| "PCI scan")?;
         let f = functions
@@ -89,10 +90,17 @@ fn admit(boot: &crate::boot::BootInfo, _top: u64, probe: bool) -> Result<(Hda, u
         #[cfg(debug_assertions)]
         let probe = if probe {
             log!("iommu: claimed 00:06.0 bme=0");
-            Some(crate::iommu_probe::Unit::new(boot, _top)?)
+            if shared {
+                crate::iommu_probe::share(boot, _top, true)?;
+                None
+            } else {
+                Some(crate::iommu_probe::Unit::new(boot, _top, false)?)
+            }
         } else {
             None
         };
+        #[cfg(not(debug_assertions))]
+        let _ = shared;
         // SAFETY: same exclusive, quiescent development admission as claim.
         let bars = unsafe { dev.probe_bars() }.map_err(|_| "BAR probe")?;
         let bar = bars.iter().find(|b| b.index == 0).ok_or("BAR0 missing")?;
