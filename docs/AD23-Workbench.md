@@ -25,7 +25,7 @@ A description is at most 4 KiB of ASCII lines. `#` starts a comment. Every keywo
 | `step write NAME VALUE SOURCE` | Write once. |
 | `step poll NAME MASK WANT TRIES SOURCE` | Read until the masked value matches, at most `TRIES` times (at most 256). |
 
-Limits: 8 sources, 24 registers, 48 steps, names of 1 to 12 letters, digits or underscores. Every register and step names a declared source.
+Limits: 8 sources, 24 registers, 48 steps, names of 1 to 12 letters, digits, underscores or hyphens. Every register and step names a declared source. Two registers may not share a byte: an `r` alias over an `rx` register would otherwise expose a side-effecting read, so an overlapping declaration is refused like a duplicate one.
 
 ## Access mediation
 
@@ -34,9 +34,9 @@ Before the first access of an attempt the workbench checks, in this order, and r
 1. **Identity.** The live vendor, device, revision and class, which the kernel reports through `pci_list` (call 63), equal the description's `device` line. A mismatch is a stale match.
 2. **Grant.** Every register lies inside both the description's `bar` and the BAR the grant mapped, aligned to its width.
 3. **Steps.** Every step names a declared register; a read or poll needs `r` or `rw`; a write needs `w` or `rw` and a value inside the write mask. A step that reads an `rx` register is refused: even a read can change a device, and that needs the user's approval, which this version never grants automatically.
-4. **Session.** A session allows at most four attempts. A fifth is refused.
+4. **Session.** A session allows at most four attempts. A fifth is refused. The count belongs to one `Session` in one driver process, so a restarted process starts a new session. The cap bounds retries within a run, not across runs; between processes the AD22 release resets the controller.
 
-During an attempt it stops at the first of: an `expect` mismatch, a poll that runs out of tries, the access budget, a full trace (64 entries), or the caller's stop signal (cancellation or the deadline). A stopped attempt makes no further access. In particular it never repeats a write; a later attempt starts from the first step.
+During an attempt it stops at the first of: an `expect` mismatch, a poll that runs out of tries, the access budget, a full trace (64 entries), or the caller's stop signal (cancellation or the deadline). A stopped attempt makes no further access. In particular it never repeats a write within that attempt; a later attempt starts from the first step and performs its writes again.
 
 On a timeout, a cancellation or any stop in QEMU, the driver process closes the grant's handle. The kernel's AD22 release then clears bus mastering, stops and resets the controller and drops the domain. A cancelled process is released by the kernel without its help.
 
@@ -54,7 +54,7 @@ Two traces are compared by operation, offset, width and value in order; steps an
 
 A hypothesis is tested against the simulator `workbench::Sim` before any device. The simulator models the controller registers HD Audio bring-up uses, as the specification describes them: GCAP, VMIN, VMAJ, GCTL's reset bit with a delay, STATESTS after the reset ends and the immediate command interface (IC, IR, ICS) with QEMU's codec answer.
 
-A **correction** changes a description by inserting at most two steps, each naming a source, and may declare the registers they use. Any other change, such as a removed or altered step or a different device line, is refused as unbounded. **Evidence** records the description's name, version and FNV-1a digest, the device identity, the result and the trace. A saved record is read back as the known-good trace for the next comparison.
+A **correction** changes a description by inserting at most two steps, each naming a source, and may declare the registers they use. Any other change, such as a removed or altered step or a different device line, is refused as unbounded. **Evidence** records the description's name, version and FNV-1a digest, the device identity, the result and the trace. A saved record is read back as the known-good trace for the next comparison only when it names the same description and exactly the live device, and records `result ok`. Any version of the description qualifies, so a correction's rerun compares with its predecessor's evidence. The digest names the version that produced the record, so it is checked for form only. Trace lines are read only in the exact form the workbench writes, with widths 1, 2 or 4.
 
 ## Fixtures and tests
 
@@ -67,7 +67,7 @@ A **correction** changes a description by inserting at most two steps, each nami
 | `tools/fixtures/ad23/candidate.rs` | The candidate generated from `good.txt`. A host test fails when it differs from the generator's output; `AD23_REGEN=1` rewrites it and `good.evidence`. |
 | `tools/fixtures/ad23/sup.rs`, `drv.rs` | The QEMU supervisor and the workbench driver process. |
 
-`cargo test -p klib workbench` runs the parser, mediation, trace, correction, evidence and generator tests against the simulator: the incomplete description stops at its poll after both GCTL writes, once each, and diverges from the known-good trace at entry 8; the two-step correction is accepted and its rerun matches; three or more inserted steps, a changed step or a different device line are refused; a stale match, an `rx` read, an undeclared register, a read of a write-only register, a write to a read-only register and a value outside the write mask are refused with no access; a 12-access budget stops each of four attempts after the same two writes and the fifth attempt is refused; a stop signal ends an attempt at once; the trace refuses a 65th entry; and the candidate's trace equals the interpreted one, while a description without GCTL write access refuses the candidate's first write.
+`cargo test -p klib workbench` runs the parser, mediation, trace, correction, evidence and generator tests against the simulator: the incomplete description stops at its poll after both GCTL writes, once each, and diverges from the known-good trace at entry 8; the two-step correction is accepted and its rerun matches; three or more inserted steps, a removed step, a changed step or a different device line are refused, while one inserted step is accepted; evidence naming another description or device is not reused, while the fixture's is; overlapping registers are refused, while adjacent ones are accepted; a stale match, an `rx` read, an undeclared register, a read of a write-only register, a write to a read-only register and a value outside the write mask are refused with no access; a 12-access budget stops each of four attempts after the same two writes and the fifth attempt is refused; a stop signal ends an attempt at once; the trace refuses a 65th entry; and the candidate's trace equals the interpreted one, while a description without GCTL write access refuses the candidate's first write.
 
 `py -I tools/scripts/test_ad23_workbench.py` boots the modern profile with the AD22 build on QEMU's q35 fixture ([commands](Commands.md#durability-ahci-usb-audio-and-the-network-device)). The supervisor runs one driver process per case, with the AD6 peer answering between cases:
 
@@ -92,3 +92,5 @@ QEMU 11.1's controller differs from the specification in ways a description must
 - `pci_list` reports identity, not BARs or capabilities. A side-effecting read is refused, not offered for approval: no approval path exists yet.
 - The candidate is generated by trusted code. An agent that edits it, or writes a driver by hand, leaves this boundary; AD24 covers such drivers.
 - `tools/sdk/tos.rs` has no wrappers for calls 61 to 63 yet: the fixtures call them directly.
+- Access classes (`r`, `rx`, `w`, `rw`), write masks and sources are the agent's own assertions. The workbench enforces them consistently but cannot verify them: a description that calls a side-effecting register `r` is believed. On QEMU's fixture the AD22 reset and the IOMMU bound the damage. A real device needs a trusted per-device register table, or the user's approval of the description itself, before anything runs (D31, AD24). That table is a follow-up and does not exist yet.
+- `pci_list`'s argument checks are not exercised by the QEMU fixture: `max` 0, `max` above 256 (clamped), an unmapped or short output buffer (`E_FAULT`) and a confined caller (`E_RIGHTS`). Only the missing right and the full listing are.

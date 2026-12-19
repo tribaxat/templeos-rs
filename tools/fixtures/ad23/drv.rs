@@ -170,11 +170,12 @@ fn print_evidence(desc: &Desc<'_>, id: Id, r: Result<(), Stop>, t: &Trace) {
     let _ = evidence(&mut o, desc, id, r, t.entries());
 }
 
-/// The first divergence from the known-good trace, printed; None when they agree.
-fn compare(t: &Trace) -> Option<usize> {
+/// The first divergence from the known-good trace of `desc` on `id`, printed; None when they
+/// agree.
+fn compare(desc: &Desc<'_>, id: Id, t: &Trace) -> Option<usize> {
     let mut known = Trace::default();
-    if known_good(EVIDENCE, &mut known).is_err() {
-        explain("known-good evidence unreadable");
+    if let Err(e) = known_good(EVIDENCE, desc, id, &mut known) {
+        explain(e);
         return Some(0);
     }
     let at = diverge(known.entries(), t.entries());
@@ -297,13 +298,13 @@ fn case(mode: u64, to: u64, from: u64) -> [u64; 4] {
     let now = tsc();
     let res = match mode {
         2 => attempt(&good, id, &bar, now + LONG, true).map_or([2, 0, 0, 0], |(r, t)| {
-            let ok = r.is_ok() && compare(&t).is_none();
+            let ok = r.is_ok() && compare(&good, id, &t).is_none();
             [2, u64::from(ok), t.entries().len() as u64, 0]
         }),
         4 => {
             let first = attempt(&inc, id, &bar, now + LONG, false);
             let stopped = first.as_ref().is_some_and(|(r, t)| {
-                matches!(r, Err(Stop::Timeout { step: 9, .. })) && compare(t) == Some(8)
+                matches!(r, Err(Stop::Timeout { step: 9, .. })) && compare(&inc, id, t) == Some(8)
             });
             let fixed = correct(&inc, &good);
             if let Ok(n) = fixed {
@@ -311,7 +312,7 @@ fn case(mode: u64, to: u64, from: u64) -> [u64; 4] {
             }
             let rerun = fixed == Ok(2)
                 && attempt(&good, id, &bar, tsc() + LONG, false)
-                    .is_some_and(|(r, t)| r.is_ok() && compare(&t).is_none());
+                    .is_some_and(|(r, t)| r.is_ok() && compare(&good, id, &t).is_none());
             [4, u64::from(stopped && rerun), 0, 0]
         }
         5 => attempt(&good, id, &bar, 0, false).map_or([5, 0, 0, 0], |(r, t)| {

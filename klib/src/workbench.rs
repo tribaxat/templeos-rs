@@ -142,7 +142,7 @@ impl fmt::Display for Refusal {
         let what = match self.why {
             Why::Syntax => "not a valid line",
             Why::Limit => "beyond a limit",
-            Why::Duplicate => "declared twice",
+            Why::Duplicate => "declared twice, or a register overlapping an earlier one",
             Why::Missing => "a required line is missing",
             Why::Unsourced => "names no declared source",
             Why::Alignment => "register not aligned to its width or outside the description's bar",
@@ -229,6 +229,35 @@ fn hex(t: &str, digits: usize) -> Result<u32, Why> {
         return Err(Why::Syntax);
     }
     u32::from_str_radix(t, 16).map_err(|_| Why::Syntax)
+}
+
+/// The identity of a `device VVVV:DDDD rev RR class CCCCCC` line, as `Id`'s `Display` writes it.
+fn id_of(ids: &str, rev: &str, class: &str) -> Result<Id, Why> {
+    let (v, dv) = ids.split_once(':').ok_or(Why::Syntax)?;
+    Ok(Id {
+        vendor: u16::try_from(hex(v, 4)?).map_err(|_| Why::Syntax)?,
+        device: u16::try_from(hex(dv, 4)?).map_err(|_| Why::Syntax)?,
+        rev: u8::try_from(hex(rev, 2)?).map_err(|_| Why::Syntax)?,
+        class: hex(class, 6)?,
+    })
+}
+
+/// Exactly `N` space-separated words of `line`.
+fn words<const N: usize>(line: &str) -> Option<[&str; N]> {
+    let mut it = line.split(' ');
+    let mut w = [""; N];
+    for slot in &mut w {
+        *slot = it.next()?;
+    }
+    it.next().is_none().then_some(w)
+}
+
+/// A decimal count without sign or leading `+`, as `Display` writes it.
+fn dec<T: core::str::FromStr>(t: &str) -> Option<T> {
+    if t.is_empty() || !t.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    t.parse().ok()
 }
 
 fn width_mask(width: u8) -> u32 {
@@ -368,13 +397,7 @@ impl<'a> Desc<'a> {
             }
             ["device", ids, "rev", rev, "class", class] => {
                 once(device)?;
-                let (v, dv) = ids.split_once(':').ok_or(Why::Syntax)?;
-                self.id = Id {
-                    vendor: u16::try_from(hex(v, 4)?).map_err(|_| Why::Syntax)?,
-                    device: u16::try_from(hex(dv, 4)?).map_err(|_| Why::Syntax)?,
-                    rev: u8::try_from(hex(rev, 2)?).map_err(|_| Why::Syntax)?,
-                    class: hex(class, 6)?,
-                };
+                self.id = id_of(ids, rev, class)?;
             }
             ["bar", bytes] => {
                 once(bar)?;
@@ -420,6 +443,14 @@ impl<'a> Desc<'a> {
                 let off = u16::try_from(number(off)?).map_err(|_| Why::Alignment)?;
                 if off % u16::from(width) != 0 || u32::from(off) + u32::from(width) > self.bar {
                     return Err(Why::Alignment);
+                }
+                // Two names for overlapping bytes would let a step read an `rx` register's
+                // bytes through an `r` alias.
+                let end = u32::from(off) + u32::from(width);
+                if self.regs().iter().any(|r| {
+                    u32::from(r.off) < end && u32::from(off) < u32::from(r.off) + u32::from(r.width)
+                }) {
+                    return Err(Why::Duplicate);
                 }
                 let access = match access {
                     "r" => Access::R,
@@ -540,18 +571,23 @@ impl Entry {
         if w.next()? != "t" {
             return None;
         }
-        let step = w.next()?.parse().ok()?;
+        let step = dec(w.next()?)?;
         let op = match w.next()? {
             "r" => b'r',
             "w" => b'w',
             "p" => b'p',
             _ => return None,
         };
-        let off = u16::from_str_radix(w.next()?, 16).ok()?;
-        let width = w.next()?.parse().ok()?;
-        let value = u32::from_str_radix(w.next()?, 16).ok()?;
+        let off = u16::try_from(hex(w.next()?, 4).ok()?).ok()?;
+        let width = match w.next()? {
+            "1" => 1,
+            "2" => 2,
+            "4" => 4,
+            _ => return None,
+        };
+        let value = hex(w.next()?, 8).ok()?;
         let reads = match (op, w.next()) {
-            (b'p', Some(n)) => n.strip_prefix("n=")?.parse().ok()?,
+            (b'p', Some(n)) => dec(n.strip_prefix("n=")?)?,
             (b'r' | b'w', None) => 1,
             _ => return None,
         };
@@ -705,7 +741,7 @@ impl<'d, 'a> Session<'d, 'a> {
 /// so no write is ever repeated within it.
 pub struct Attempt<'d, 'a, B, C> {
     desc: &'d Desc<'a>,
-    pub bus: B,
+    bus: B,
     ctl: C,
     pub trace: Trace,
     used: u32,
@@ -873,11 +909,11 @@ pub fn correct(base: &Desc<'_>, revised: &Desc<'_>) -> Result<usize, Refusal> {
             i += 1;
         }
     }
-    let inserted = revised.nsteps - base.nsteps;
-    if i != base.nsteps || revised.nsteps <= base.nsteps || inserted > FIX_MAX {
-        return Err(unbounded);
+    // A removed step leaves `revised` shorter: no insertion, and no subtraction to overflow.
+    match revised.nsteps.checked_sub(base.nsteps) {
+        Some(n @ 1..=FIX_MAX) if i == base.nsteps => Ok(n),
+        _ => Err(unbounded),
     }
-    Ok(inserted)
 }
 
 /// Writes the evidence record of one attempt.
@@ -904,14 +940,23 @@ pub fn evidence(
     writeln!(out, "end")
 }
 
-/// The trace of a saved successful evidence record, for comparison with a new attempt.
-pub fn known_good(text: &str, out: &mut Trace) -> Result<(), Refusal> {
+/// The trace of a saved successful evidence record, for comparison with a new attempt of
+/// `desc` on `live`. The record must name the same description (any version: a correction's
+/// rerun compares with its predecessor's evidence) and exactly the live device. Its digest
+/// names the description version that produced it, so it is checked for form only.
+pub fn known_good(text: &str, desc: &Desc<'_>, live: Id, out: &mut Trace) -> Result<(), Refusal> {
     let mut lines = text.split('\n');
     let bad = refuse(0, Why::NotKnownGood);
-    if !lines.next().is_some_and(|l| l.starts_with("evidence "))
-        || !lines.next().is_some_and(|l| l.starts_with("device "))
-        || lines.next() != Some("result ok")
-    {
+    let named = matches!(lines.next().and_then(words::<5>), Some(["evidence", name, v, "fnv", d])
+        if name == desc.name
+            && dec::<u32>(v).is_some()
+            && d.len() == 16
+            && d.bytes().all(|b| b.is_ascii_hexdigit()));
+    let device = match lines.next().and_then(words::<6>) {
+        Some(["device", ids, "rev", rev, "class", class]) => id_of(ids, rev, class).ok(),
+        _ => None,
+    };
+    if !named || device != Some(live) || lines.next() != Some("result ok") {
         return Err(bad);
     }
     *out = Trace::default();
@@ -1140,7 +1185,7 @@ mod tests {
     fn incomplete_corrected_to_known_good() {
         let (good, inc) = (good(), Desc::parse(INCOMPLETE).unwrap());
         let mut known = Trace::default();
-        known_good(EVIDENCE, &mut known).unwrap();
+        known_good(EVIDENCE, &inc, QEMU_HDA, &mut known).unwrap();
 
         let mut sim = Sim::new(QEMU_HDA);
         let (r, t) = run_on(&inc, &mut sim);
@@ -1164,7 +1209,7 @@ mod tests {
         let mut ev = String::new();
         evidence(&mut ev, &good, QEMU_HDA, r, t.entries()).unwrap();
         let mut back = Trace::default();
-        known_good(&ev, &mut back).unwrap();
+        known_good(&ev, &good, QEMU_HDA, &mut back).unwrap();
         assert_eq!(back.entries(), t.entries());
         assert!(ev.starts_with(&std::format!(
             "evidence hda-bringup 2 fnv {:016x}\ndevice 8086:2668 rev 01 class 040300\nresult ok\n",
@@ -1176,16 +1221,49 @@ mod tests {
 
     #[test]
     fn known_good_needs_success() {
-        let mut t = Trace::default();
+        let (d, mut t) = (good(), Trace::default());
+        let kg = |text: &str, t: &mut Trace| known_good(text, &d, QEMU_HDA, t).map_err(|e| e.why);
+        assert_eq!(kg(EVIDENCE, &mut t), Ok(()));
+        assert_eq!(t.entries().len(), 13);
         let failed = EVIDENCE.replacen("result ok", "result stop budget step 3", 1);
-        assert_eq!(
-            known_good(&failed, &mut t).unwrap_err().why,
-            Why::NotKnownGood
-        );
+        assert_eq!(kg(&failed, &mut t), Err(Why::NotKnownGood));
         let cut = EVIDENCE.replace("end\n", "");
-        assert_eq!(known_good(&cut, &mut t).unwrap_err().why, Why::NotKnownGood);
+        assert_eq!(kg(&cut, &mut t), Err(Why::NotKnownGood));
         let bad = EVIDENCE.replacen("t 1 r", "t 1 x", 1);
-        assert_eq!(known_good(&bad, &mut t).unwrap_err().why, Why::Syntax);
+        assert_eq!(kg(&bad, &mut t), Err(Why::Syntax));
+    }
+
+    /// Saved evidence is reused only for the same description on the same live device.
+    #[test]
+    fn known_good_tied_to_device_and_description() {
+        let (d, mut t) = (good(), Trace::default());
+        let kg =
+            |text: &str, live: Id, t: &mut Trace| known_good(text, &d, live, t).map_err(|e| e.why);
+        // Control: the fixture on its device, and the same record read for an earlier version.
+        assert_eq!(kg(EVIDENCE, QEMU_HDA, &mut t), Ok(()));
+        let inc = Desc::parse(INCOMPLETE).unwrap();
+        assert_eq!(known_good(EVIDENCE, &inc, QEMU_HDA, &mut t), Ok(()));
+        let other = EVIDENCE.replacen(
+            "8086:2668 rev 01 class 040300",
+            "10de:0001 rev 09 class 030000",
+            1,
+        );
+        assert_eq!(kg(&other, QEMU_HDA, &mut t), Err(Why::NotKnownGood));
+        let rev2 = Id { rev: 2, ..QEMU_HDA };
+        assert_eq!(kg(EVIDENCE, rev2, &mut t), Err(Why::NotKnownGood));
+        let named = EVIDENCE.replacen("evidence hda-bringup", "evidence other", 1);
+        assert_eq!(kg(&named, QEMU_HDA, &mut t), Err(Why::NotKnownGood));
+        let short = EVIDENCE.replacen(" fnv ", " ", 1);
+        assert_eq!(kg(&short, QEMU_HDA, &mut t), Err(Why::NotKnownGood));
+        // Trace lines are read only in the form `Display` writes.
+        for (from, to) in [
+            ("t 1 r 0000 2", "t 1 r 0000 3"),
+            ("t 1 r", "t +1 r"),
+            ("t 1 r 0000", "t 1 r +000"),
+        ] {
+            let e = EVIDENCE.replacen(from, to, 1);
+            assert_eq!(kg(&e, QEMU_HDA, &mut t), Err(Why::Syntax), "{to}");
+        }
     }
 
     #[test]
@@ -1199,6 +1277,18 @@ mod tests {
         let changed = GOOD.replacen("step write ICS 2 2", "step write ICS 3 2", 1);
         let changed = Desc::parse(&changed).unwrap();
         assert_eq!(correct(&inc, &changed).unwrap_err().why, Why::Unbounded);
+        // A newer version that removes a step is refused, not an overflow; one inserted step
+        // is the control.
+        let removed = GOOD
+            .replacen("desc hda-bringup 2", "desc hda-bringup 3", 1)
+            .replacen("step write ICS 2 2", "", 1);
+        let removed = Desc::parse(&removed).unwrap();
+        assert_eq!(removed.steps().len() + 1, good.steps().len());
+        assert_eq!(correct(&good, &removed).unwrap_err().why, Why::Unbounded);
+        let one = GOOD
+            .replacen("desc hda-bringup 2", "desc hda-bringup 3", 1)
+            .replacen("step write IC", "step read VMIN 1\nstep write IC", 1);
+        assert_eq!(correct(&good, &Desc::parse(&one).unwrap()), Ok(1));
         let other = GOOD.replacen("rev 01", "rev 02", 1);
         assert_eq!(
             correct(&inc, &Desc::parse(&other).unwrap())
@@ -1416,6 +1506,32 @@ mod tests {
             })
         );
         assert_eq!(sim.writes, 0);
+    }
+
+    /// An `r` alias over an `rx` register's bytes would expose a side-effecting read.
+    #[test]
+    fn overlapping_registers_refused() {
+        let alias = "reg FIFO 0x20 4 rx 1\nreg FIFOB 0x20 1 r 1\nreg ICS";
+        let e = Desc::parse(&GOOD.replacen("reg ICS", alias, 1)).unwrap_err();
+        assert_eq!((e.line, e.why), (17, Why::Duplicate));
+        let inner = "reg FIFO 0x20 4 rx 1\nreg FIFOB 0x23 1 r 1\nreg ICS";
+        assert_eq!(
+            Desc::parse(&GOOD.replacen("reg ICS", inner, 1))
+                .unwrap_err()
+                .why,
+            Why::Duplicate
+        );
+        let wide = "reg FIFOB 0x22 1 r 1\nreg FIFO 0x20 4 rx 1\nreg ICS";
+        assert_eq!(
+            Desc::parse(&GOOD.replacen("reg ICS", wide, 1))
+                .unwrap_err()
+                .why,
+            Why::Duplicate
+        );
+        // Control: adjacent registers do not overlap.
+        let next = "reg FIFO 0x20 4 rx 1\nreg FIFOB 0x24 1 r 1\nreg ICS";
+        let next = GOOD.replacen("reg ICS", next, 1);
+        assert!(Desc::parse(&next).unwrap().find(0x24, 1).is_some());
     }
 
     #[test]

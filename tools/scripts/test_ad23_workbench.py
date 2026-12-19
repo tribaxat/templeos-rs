@@ -10,8 +10,8 @@ Usage: py -I tools/scripts/test_ad23_workbench.py [--host] [whpx] [tcg]
 3. The oracle is the serial log: the supervisor's test events right, list, stale, good,
    hypothesis, deadline, cancel, after and peer pass; pci_list names 8086:2668 rev 01 at 00:06.0;
    the stale description is refused and never asks for the grant; the incomplete description
-   stops at its poll's bound after one write and diverges from the known-good trace where the
-   correction inserts its two steps; three successful evidence records match
+   stops at its poll's bound after its two writes and diverges from the known-good trace where
+   the correction inserts its two steps; three successful evidence records match
    tools/fixtures/ad23/good.evidence; five grants, each released with a proven stop; no
    refusal, quarantine or IOMMU fault; equal counts at the start and the end. The first QEMU
    evidence record is saved to target/ad23/qemu-good.evidence for reuse.
@@ -147,7 +147,7 @@ def judge(log, want_trace):
     want_failed = want_trace[:8] + [('p', '0068', '2', '00000000')]
     if len(failed) != 1 or failed[0][2] != 'result stop timeout step 9 last 00000000' \
             or [key(l) for l in failed[0] if l.startswith('t ')] != want_failed:
-        bad.append(f'expected one bounded stop of the incomplete description with one write: {failed}')
+        bad.append(f'expected one bounded stop of the incomplete description with two writes: {failed}')
     deadline = [r for r in recs if r[2] == 'result stop cancelled step 1']
     if len(deadline) != 1 or any(l.startswith('t ') for l in deadline[0]):
         bad.append(f'expected one deadline stop before any access: {deadline}')
