@@ -64,8 +64,10 @@ def inputs(w, h):
         move(-4000, -4000), move(first, y), '\x01', dump(f'tip-{w}.ppm'),
         *(move(STEP * (k > 0), 0) + mon('mouse_button 1') + mon('mouse_button 0') + wait(LAUNCH)
           for k in range(3)),
-        # The keys: Left from Apps wraps to Agent, then the clock, then the agent indicator.
-        key('alt-p'), wait('shell focus panel'), key('left'), key('left'), key('left'), key('ret'),
+        # The keys: Left from Apps wraps to Agent, then Power (GUI20), the clock and the agent
+        # indicator.
+        key('alt-p'), wait('shell focus panel'), key('left'), key('left'), key('left'), key('left'),
+        key('ret'),
         wait('shell focus none', LAUNCH),
         key('a'), wait(status(agent='A~')),
         key('f'), wait('proc 1: gui18 agent ended', status(agent='A!')),

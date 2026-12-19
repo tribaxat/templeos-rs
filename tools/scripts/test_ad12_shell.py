@@ -166,11 +166,11 @@ def inputs(w, h):
         key('meta_l-spc'), 'go', key('ret'),                               # Gone, removed meanwhile
         '\x05shell notice launch Gone failed\n\x05win screen hash\n',
         mon(f'screendump {toast_shot(w)}'),
-        key('alt-p'), key('left'), key('left'), key('ret'),
+        key('alt-p'), key('left'), key('left'), key('left'), key('ret'),             # Agent, Power, clock
         '\x05shell focus calendar\n\x05win screen hash\n',
         mon(f'screendump {toast_shot(w, calendar=True)}'), key('esc'), '\x05shell focus none\n',
-        # Agent, clock, the three status indicators (GUI18), Alerts.
-        key('alt-p'), *(key('left') for _ in range(6)), key('ret'),
+        # Agent, Power (GUI20), clock, the three status indicators (GUI18), Alerts.
+        key('alt-p'), *(key('left') for _ in range(7)), key('ret'),
     ])
 
 
@@ -534,8 +534,9 @@ def calendar_pixels(path, size, scale):
     # Fingerprint the foreground masks of the verified GUI16 gallery crops.
     # Sample one pixel per logical point and exclude minutes, which advance during boot.
     for (left, top, right, bottom), control, local in [
-        ((-224, -22, -207, -6), ('12', 0x560baea9dc2a49b0), ('01', 0xf9d690f3cea20cdf)),
-        ((-181, -22, -96, -6), ('2024-02-29', 0xa8b6d0c3896e1b9e), ('2024-03-01', 0x8764484c5c8e1b87)),
+        # The clock sits 28 logical pixels further left since the Power button (GUI20).
+        ((-252, -22, -235, -6), ('12', 0x560baea9dc2a49b0), ('01', 0xf9d690f3cea20cdf)),
+        ((-209, -22, -124, -6), ('2024-02-29', 0xa8b6d0c3896e1b9e), ('2024-03-01', 0x8764484c5c8e1b87)),
         ((-232, -222, -120, -202), ('February 2024', 0x01c879743ec2a21d), ('March 2024', 0x6f2e7c866da166e6)),
     ]:
         label, want = control if scale == 1 else local
@@ -708,8 +709,8 @@ STEPS = [
     'shell focus more', 'win focus 0', 'shell focus none', 'win focus {hidden}',
     'proc {p}: close requested', 'win 1 closed',
     'shell tasks 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21',
-    'shell launcher: Gone Notes Pad', 'shell drawer search= shown=6 Notes',
-    'shell drawer search=gox shown=0 No applications match', 'shell drawer search= shown=6 Notes',
+    'shell launcher: Gone Notes Pad', 'shell drawer search= shown=7 Notes',
+    'shell drawer search=gox shown=0 No applications match', 'shell drawer search= shown=7 Notes',
     'shell focus none', 'shell focus launcher', 'shell drawer search=go shown=1 Gone',
     'shell launch Gone', 'shell apps: Notes Pad',
     'shell notice launch Gone failed: not installed', 'shell focus calendar', 'shell focus none',
