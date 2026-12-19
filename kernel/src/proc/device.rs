@@ -194,10 +194,14 @@ pub(super) fn release_grant(k: &mut Kernel, token: u32) {
 static FAULT_LINES: AtomicU32 = AtomicU32::new(0);
 const FAULT_LINES_MAX: u32 = 64;
 
-/// Between slices: a recorded IOMMU fault of the granted function ends its holder, whose
-/// release stops the device; the faulted page is then checked for the poison pattern.
+/// Between slices: the next fault drained from the shared VT-d unit goes to the grant of its
+/// requester. A fault of the granted function ends its holder, whose release stops the
+/// device; the faulted page is then checked for the poison pattern. A kernel storage driver
+/// (#760) has no holder: it takes its own faults after each command, so one left here is
+/// late and only logged.
 pub(super) fn poll(k: &mut Kernel) {
-    let Some(f) = dev::fault() else {
+    dev::step();
+    let Some(f) = crate::iommu_probe::next_fault() else {
         return;
     };
     let lines = FAULT_LINES
