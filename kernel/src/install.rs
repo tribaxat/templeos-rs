@@ -148,8 +148,8 @@ pub fn run(index: usize, choice: Option<&'static [u8]>) -> Result<Outcome, &'sta
     let profile = choice.or(src
         .profile
         .map_err(|_| "EFI/TOS/PROFILE.TXT cannot be read or is over 64 bytes")?);
-    if profile.is_some() && klib::profile::select(profile).is_err() {
-        return Err("EFI/TOS/PROFILE.TXT names no known profile");
+    if profile.is_some() && crate::boot::profile(profile).is_err() {
+        return Err("the profile is unknown or needs a KERNEL_ADAM=dev kernel");
     }
     let l = Layout::new(blocks).map_err(|e| match e {
         klib::install::Error::TooSmall => "the disk is too small",

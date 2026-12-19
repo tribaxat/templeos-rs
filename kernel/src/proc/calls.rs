@@ -307,7 +307,8 @@ pub(super) fn system_install(op: u64, disk: u64, ptr: u64, cap: u64) -> Result<i
             copy_out(ptr, row.as_bytes())?;
             return Ok(row.len() as i64);
         }
-        1 => crate::install::ADAM,
+        // Adam installs only from the KERNEL_ADAM=dev test kernel (#775).
+        1 if crate::boot::ADAM => crate::install::ADAM,
         2 => crate::install::EVE,
         _ => return Err(E_INVAL),
     };

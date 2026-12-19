@@ -104,6 +104,11 @@ def build(*, bundle=None, compatibility=False):
         raise SystemExit('refused redirected target or non-file output')
     env = {k: v for k, v in os.environ.items() if not k.startswith('KERNEL_')}
     env.update(KERNEL_NVME='qemu', KERNEL_USB='qemu', KERNEL_PRIVATE_MAP='1')
+    if bundle is not None:
+        # Distribution bundles boot Adam and install through NVMeInstall, so they stay
+        # KERNEL_ADAM=dev QEMU media until the Eve installer replaces that path (#775).
+        # The default release medium has no Adam.
+        env['KERNEL_ADAM'] = 'dev'
     env.setdefault('SOURCE_DATE_EPOCH', '1767225600')
     arch = 'x86_64-unknown-uefi'
     fonts = ROOT / 'tools/fonts'

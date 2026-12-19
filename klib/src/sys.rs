@@ -132,16 +132,12 @@ pub const PCI_LIST: u64 = 63;
 pub const GRANT_DEVICE: u64 = 8;
 /// The power call (GUI20, #371, docs/AD12-Shell.md#power-menu-gui20), appended to version 1:
 /// `power(kind)`, the supervisor only. It commits drive C's journal, then turns the machine
-/// off or restarts it through ACPI; `POWER_COMPAT` first saves `PROFILE_PATH`. It returns only
-/// on failure.
+/// off or restarts it through ACPI. It returns only on failure. Kind 2, GUI20's restart into the
+/// compatibility profile, was removed with Adam from shipped kernels (#775) and is refused.
 /// 64: call 63 is AD23's `pci_list` (#643).
 pub const POWER: u64 = 64;
 pub const POWER_OFF: u64 = 0;
 pub const POWER_RESTART: u64 = 1;
-pub const POWER_COMPAT: u64 = 2;
-/// The boot profile an installed modern system's next boots use, unless the boot selector's
-/// menu forced one (I54, GUI20).
-pub const PROFILE_PATH: &[u8] = b"C:/Modern/Profile.TXT";
 /// `window_set`'s `what` (GUI20): `a` 1 declares that the window holds unsaved work, 0 that it
 /// does not; `b` must be 0. The power menu asks before it powers off such a session.
 pub const WS_UNSAVED: u64 = 6;
@@ -151,7 +147,7 @@ pub const WS_UNSAVED: u64 = 6;
 pub fn power_kind(kind: u64, supervisor: bool) -> Result<u64, i64> {
     match kind {
         _ if !supervisor => Err(E_RIGHTS),
-        POWER_OFF | POWER_RESTART | POWER_COMPAT => Ok(kind),
+        POWER_OFF | POWER_RESTART => Ok(kind),
         _ => Err(E_INVAL),
     }
 }
@@ -381,14 +377,14 @@ mod tests {
                 && sdk.contains("sc(50, h, 6, u64::from(unsaved), 0)")
         );
         // The caller is checked before the kind: a culprit learns nothing from a bad kind.
-        for k in [POWER_OFF, POWER_RESTART, POWER_COMPAT, 3, u64::MAX] {
+        for k in [POWER_OFF, POWER_RESTART, 2, 3, u64::MAX] {
             assert_eq!(power_kind(k, false), Err(E_RIGHTS));
         }
-        for k in [POWER_OFF, POWER_RESTART, POWER_COMPAT] {
+        for k in [POWER_OFF, POWER_RESTART] {
             assert_eq!(power_kind(k, true), Ok(k));
             assert_eq!(power_request(&power_entry(k)), Some(k));
         }
-        for k in [3, 256 + POWER_OFF, u64::MAX] {
+        for k in [2, 3, 256 + POWER_OFF, u64::MAX] {
             assert_eq!(power_kind(k, true), Err(E_INVAL));
         }
         // Launches, files to open and damaged entries are no power request.

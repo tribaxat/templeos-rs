@@ -23,18 +23,18 @@ Imports: [holyc](holyc/CLAUDE.md), [klib](klib/CLAUDE.md), [probes](tools/script
 ## Decisions already made
 Preserve decisions and IDs unless asked. See [port plan §10](docs/RustPort-Plan.md) and [desktop plan](docs/Agent-Desktop-Plan.md).
 
-1. Compatibility keeps Adam, Apps and Demo in HolyC. Compile Adam at boot and apps and demos on load. Preserve ring 0, identity mapping, cooperative scheduling and no networking.
+1. Compatibility keeps Adam, Apps and Demo in HolyC, only in the `KERNEL_ADAM=dev` QEMU test build. Release and installed kernels boot only Eve; removal follows once Eve gates replace the Adam gates (#775). Compile Adam at boot and apps and demos on load. Preserve ring 0, identity mapping, cooperative scheduling and no networking.
 2. Ask before adding dependencies outside approved firmware and CPU plumbing (`uefi`, `x86_64`), TLS (D17), drawing and fonts (D18), slot hashes (D21), guest linker and interpreter (D24–25). Respect their approved scopes. Write drivers and compiler in-house.
 3. Use SSE2. Last-bit differences from x87 are allowed.
-4. Scale 640x480 in 16 colours onto GOP for compatibility. Modern uses separate high-resolution full-colour graphics and text.
-5. First target: original desktop under UEFI in QEMU.
+4. Scale 640x480 in 16 colours onto GOP for compatibility (dev build only). Modern uses separate high-resolution full-colour graphics and text.
+5. First target, reached: original desktop under UEFI in QEMU. It stays in the dev build; Eve is the default profile.
 6. Port Print to Rust in klib.
 7. Phase 2 includes HolyC-visible symbols and metadata.
 8. It also includes register variables and speed steps.
 9. Run JIT tests only on Windows.
 10. Extend host assistance into guest-native agents and workspace tools. Allow remote inference and disclosed remote builds initially. Require local application compilation later.
 11. Choose modern tools and desktop languages by working prototype. KDE and Omarchy inspire workflows only.
-12. Modern includes networking and protected processes. Isolate unrestricted HolyC in its compatibility boot profile pending explicit isolation design.
+12. Modern includes networking and protected processes. Isolate unrestricted HolyC in its compatibility boot profile, which only the `KERNEL_ADAM=dev` build boots.
 13. Modern apps use Rust no_std + alloc and static PIE ELF on x86_64-unknown-none (D15).
 14. Phase 9 follows 7. Complete Phase 14 in QEMU before Phase 8 physical validation. Claim QEMU support only until hardware passes its own validation (D16, D31).
 15. Resolve original undefined behaviour only through the [minimal patch rules](patches/AGENTS.md) (I44).

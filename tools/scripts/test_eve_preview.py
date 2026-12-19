@@ -37,7 +37,8 @@ def capture(name):
     return f'\x01\x02screendump {OUT.as_posix()}/{name}.ppm\n'
 
 
-STOCK = ['stock-' + s for s in ('live-adam', 'live-eve', 'install', 'default', 'alternate')]
+# Release media have no Adam (#775): no live Adam or installed [c] Adam stage.
+STOCK = ['stock-' + s for s in ('live-eve', 'install', 'default')]
 AD20 = ['refusal', 'create', 'reboot', 'update-1', 'update-2', 'fault', 'offline']
 SLOT = 'session_test_ca-session_trace'
 GUI = ['terminal', 'history', 'edit', 'settings', 'logs', 'tasks', 'reopen', 'read-settings']
@@ -174,7 +175,7 @@ def checkpoint(record):
     for row in steps:
         require(row['before'] == digest and re.fullmatch('[0-9a-f]{64}', row['after']), 'broken disk chain')
         digest = row['after']
-        if row['stage'] in STOCK[:2]:
+        if row['stage'] in STOCK[:1]:
             require(digest == BLANK, 'live boot wrote target')
     return digest
 
@@ -209,8 +210,7 @@ def screens(stage):
 
 def boot_args(stage):
     if stage in STOCK:
-        return BASE + [SOURCE, SOURCE, SOURCE + NVME, NVME + ',bootindex=0',
-                       NVME + ',bootindex=0'][STOCK.index(stage)]
+        return BASE + [SOURCE, SOURCE + NVME, NVME + ',bootindex=0'][STOCK.index(stage)]
     if stage in AD20:
         return ad.QEMU + ad.DRIVE.format(sdk=x.SDK).replace('drive=nv0', 'drive=nv0,bootindex=0')
     return BASE + NVME + ('' if stage in SEEDS else ',bootindex=0')
@@ -234,14 +234,13 @@ def keys_for(stage, *, historical_refusal=False):
     if stage in GUI:
         return '\x01' + gui_keys(stage, APPS) + capture(stage) + x.quit_vm
     if stage in STOCK:
-        menu = WAIT('select: waiting for A, E or I')
-        eve, adam = WAIT('proc 1: ready session'), WAIT('Adam serves')
-        return [menu + 'a' + adam, menu + 'e' + eve + '\x01Edit live.txt\n\x01hello' + key('ctrl-s'),
+        menu = WAIT('select: waiting for E or I')
+        eve = WAIT('proc 1: ready session')
+        return [menu + 'e' + eve + '\x01Edit live.txt\n\x01hello' + key('ctrl-s'),
                 menu + 'e' + eve + '\x01' + key('meta_l-spc') + '\x01Install\n'
                 + WAIT('proc 4: Select a blank NVMe disk by number.') + '1e'
                 + WAIT('proc 4: Install on disk 1 with Eve as default?') + 'y'
-                + WAIT('proc 4: Installed. Remove live media and reboot.'), eve,
-                WAIT('select: any key opens the menu') + ' ' + WAIT('select: menu: [r] Restart') + 'c' + adam
+                + WAIT('proc 4: Installed. Remove live media and reboot.'), eve
                 ][STOCK.index(stage)] + capture(stage) + '\x02quit\n'
     retry = '' if historical_refusal else W(P + 'work waiting request refused') + 'retry\n' + W(P + 'request retry')
     stages = {
@@ -318,7 +317,9 @@ def healthy(log):
 
 
 def setup_env(stage):
-    env = dict(KERNEL_NVME='qemu', TOS_RELEASE='1')
+    # run_kernel's default KERNEL_ADAM=dev build (#775): the seeds boot Adam; stock stages boot the
+    # release medium, which has none, so the setting only has to match the recorded build.
+    env = dict(KERNEL_ADAM='dev', KERNEL_NVME='qemu', TOS_RELEASE='1')
     if stage in STOCK:
         env['KERNEL_USB'] = 'qemu'
     elif stage not in SEEDS:
@@ -420,16 +421,16 @@ def outcome(record, row, log, *, historical_refusal=False):
     for token in re.findall(r'\x05([^\n]*)\n', keys or ''):
         _, found, remaining = remaining.partition('\n' + token)
         require(found, f'{stage}: missing wait {token}')
-    compat = stage in SEEDS + ['stock-live-adam', 'stock-alternate']
-    want = 'compatibility (default)' if stage in SEEDS else 'compatibility (Profile.TXT)' if compat else 'modern'
+    compat = stage in SEEDS
+    want = 'compatibility (default)' if compat else 'modern'
     require(healthy(log) and [s for s in lines if s.startswith('boot profile:')] == ['boot profile: ' + want],
             'unexpected boot profile or panic')
     if stage in SEEDS + TRIAL:
         require(log.rstrip().endswith('halted'), 'expected halt')
     else:
         require('halted' not in lines, 'unexpected halt')
-    if stage in STOCK[:3]:
-        require('select: waiting for A, E or I' in lines and 'hand-over: live,' in log
+    if stage in STOCK[:2]:
+        require('select: waiting for E or I' in lines and 'hand-over: live,' in log
                 and 'hand-over: slot' not in log, 'expected live profile')
         if not compat:
             require('modern: live RAM drive C' in lines and 'modern: session supervisor /Modern/Live.ELF' in lines,
@@ -466,12 +467,10 @@ def outcome(record, row, log, *, historical_refusal=False):
             require('Build location: Local - rustc.wasm and wild.wasm' in log, 'missing compiler')
         return
     checks = {
-        'stock-live-adam': ['Adam serves'],
         'stock-live-eve': ['saved /live.txt 5 bytes'],
         'stock-install': ['512 MiB  blank', 'Install on disk 1 with Eve as default?', 'install: done',
                           'Installed. Remove live media and reboot.'],
         'stock-default': ['shell apps: AgentPanel'],
-        'stock-alternate': ['slot A with Adam, this boot only', 'Adam serves'],
         'seed': ['Model.KEY=1', 'Agent.CFG=1'],
         'colour': ['colour=1'],
         'terminal': ['term out / $ echo prompt', 'term out /A/src $ cat main.rs', 'term out fn main() {}',
@@ -592,7 +591,7 @@ def historical_refusal(stage, revision, pinned):
 def check_row(record, row, previous, *, pinned=None):
     stage = row['stage']
     fields = {'stage', 'before', 'after', 'files', 'written' if stage in WRITES else 'run'}
-    if stage not in STOCK[:2]:
+    if stage not in STOCK[:1]:
         fields.update(('state', 'slots'))
     if stage not in STOCK:
         fields.add('model')
@@ -603,7 +602,7 @@ def check_row(record, row, previous, *, pinned=None):
     require(set(row) == fields, f'{stage}: incomplete or contradictory record')
     run = None if stage in WRITES else run_dir(row['run'])
     require(row['files'] == hashes(artifacts(stage, run)), f'{stage}: incomplete or changed evidence')
-    if stage not in STOCK[:2]:
+    if stage not in STOCK[:1]:
         check_state(row, previous)
     if run:
         data = json.loads((run / 'run.json').read_bytes())
@@ -836,7 +835,7 @@ def advance(record, stage, server):
         tree = boot(record, row, server)
     safe_tree()
     check_disk(record, row['after'])
-    if stage not in STOCK[:2]:
+    if stage not in STOCK[:1]:
         row['state'], row['slots'] = readback()
     if stage not in STOCK:
         actual = inspect_disk(stage, record['port'])

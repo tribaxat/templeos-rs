@@ -26,7 +26,9 @@ fn main() -> u32 {
         && system_install(2, 1, &mut []) == E_RECOVERY
         && listed(1, b"  not blank")
         && listed(2, b"  blank")
-        && system_install(1, 2, &mut []) == E_IO;
+        // Adam (op 1) is refused before any disk check outside KERNEL_ADAM=dev (#775).
+        && system_install(1, 2, &mut []) == E_INVAL
+        && system_install(2, 2, &mut []) == E_IO;
     debug(if ok {
         b"install rights pass"
     } else {

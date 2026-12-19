@@ -1027,10 +1027,8 @@ impl Handover {
                 || stamp != 0
                 || u64at(b, 48) != 0
                 || b[128..].iter().any(|&x| x != 0)
-                || !matches!(
-                    (&b[64..64 + profile_len], flags),
-                    (b"compatibility", _) | (b"modern", 0)
-                )
+                // Install (flag 4) boots live Eve since #775, or Adam in a KERNEL_ADAM=dev selector.
+                || !matches!(&b[64..64 + profile_len], b"compatibility" | b"modern")
             {
                 return Err("invalid live choice");
             }
@@ -2135,6 +2133,8 @@ mod tests {
         live.profile[..6].copy_from_slice(b"modern");
         assert_eq!(Handover::decode(&live.encode()), Ok(live));
         live.install = true;
+        assert_eq!(Handover::decode(&live.encode()), Ok(live));
+        live.profile[..6].copy_from_slice(b"Modern");
         assert!(Handover::decode(&live.encode()).is_err());
         live.profile[..13].copy_from_slice(b"compatibility");
         live.profile_len = 13;

@@ -3,15 +3,12 @@
 //! launcher entry `sys::power_entry`, which the session supervisor turns into the power call;
 //! with windows whose owners declared unsaved work it first asks, and Cancel changes nothing.
 use super::*;
-use crate::sys::{POWER_COMPAT, POWER_OFF, POWER_RESTART, power_entry};
+use crate::sys::{POWER_OFF, POWER_RESTART, power_entry};
 
 /// The menu's choices, in order, before its `Cancel` row.
-pub const POWER_ROWS: [&[u8]; 3] = [
-    b"Shut down",
-    b"Restart",
-    b"Restart into the compatibility profile",
-];
-const KINDS: [u64; 3] = [POWER_OFF, POWER_RESTART, POWER_COMPAT];
+/// GUI20's `Restart into the compatibility profile` is gone with Adam (#775).
+pub const POWER_ROWS: [&[u8]; 2] = [b"Shut down", b"Restart"];
+const KINDS: [u64; 2] = [POWER_OFF, POWER_RESTART];
 const CANCEL: &[u8] = b"Cancel";
 /// The popup's width: the longest row and the list's margins.
 pub(super) const BOX_W: i64 = 336;

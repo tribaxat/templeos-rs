@@ -652,9 +652,6 @@ pub const ENTRY_MAX: usize = 113;
 
 pub const POWER_OFF: u64 = 0;
 pub const POWER_RESTART: u64 = 1;
-/// Saves `C:/Modern/Profile.TXT` `compatibility` first: an installed QEMU system only, `E_IO`
-/// elsewhere.
-pub const POWER_COMPAT: u64 = 2;
 
 /// Supervisor only (GUI20): commits drive C, then turns the machine off or restarts it. Returns
 /// only on failure: `E_RIGHTS` for any other caller, `E_INVAL` for another kind, `E_IO`.

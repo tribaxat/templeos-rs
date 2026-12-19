@@ -364,6 +364,15 @@ fn live_file(name: &uefi::CStr16, max: u64) -> Result<Option<&'static [u8]>, &'s
     Ok(Some(&buf[..len]))
 }
 
+/// `KERNEL_ADAM=dev`: the developer test build, whose menus still offer Adam (#775).
+const ADAM: bool = match option_env!("KERNEL_ADAM") {
+    Some(v) => {
+        assert!(matches!(v.as_bytes(), b"dev"), "KERNEL_ADAM takes dev");
+        true
+    }
+    None => false,
+};
+
 fn choice() -> char {
     loop {
         if let (Some(c), _) = key(1000) {
@@ -376,23 +385,24 @@ fn live_menu(own: &DevicePath, kernel: &'static [u8], image: &'static [u8]) -> !
     loop {
         uefi::system::with_stdout(|o| {
             let _ = o.clear();
+            let adam = if ADAM { "  [A]  Try Adam\n" } else { "" };
             let _ = writeln!(
                 o,
-                "\n  TempleOS   /   Live system\n\n  [A]  Try Adam\n  [E]  Try Eve\n  [I]  Install\n"
+                "\n  TempleOS   /   Live system\n\n{adam}  [E]  Try Eve\n  [I]  Install\n"
             );
         });
-        log!("waiting for A, E or I");
+        log!("waiting for {}E or I", if ADAM { "A, " } else { "" });
         let (text, install): (&[u8], _) = match choice() {
-            'a' => (b"compatibility", false),
+            'a' if ADAM => (b"compatibility", false),
             'e' => (b"modern", false),
             'i' => {
-                log!("Install Eve on the first QEMU NVMe disk (blank only).");
-                log!("In Adam, run NVMeInstall(); to write the disk.");
+                log!("Install Eve on a blank QEMU NVMe disk.");
+                log!("In Eve, open Install from the launcher to write the disk.");
                 log!("Confirm with Y. Any other key cancels.");
                 if choice() != 'y' {
                     continue;
                 }
-                (b"compatibility", true)
+                (b"modern", true)
             }
             _ => continue,
         };
@@ -671,8 +681,9 @@ fn version(d: &mut Disk, s: usize, h: &Header) -> Option<([u8; 64], usize)> {
 }
 
 /// The text-only menu: each slot's state, version and whether it verifies; `a` or `b` boots a
-/// slot that is confirmed and vouched, making it the active one; `c` and `e` boot the active
-/// slot as Adam or Eve without writing the record; `r` restarts.
+/// slot that is confirmed and vouched, making it the active one; `e` boots the active slot as
+/// Eve without writing the record, and `c` as Adam only in a `KERNEL_ADAM=dev` build; `r`
+/// restarts.
 fn menu(mut disk: Option<&mut Disk>, own: &DevicePath, why: &str) -> ! {
     log!("menu: {why}");
     loop {
@@ -708,7 +719,11 @@ fn menu(mut disk: Option<&mut Disk>, own: &DevicePath, why: &str) -> ! {
             }
         }
         log!("menu: a or b boots that slot if confirmed and vouched");
-        log!("menu: active slot for one boot: [c] Adam  [e] Eve");
+        if ADAM {
+            log!("menu: active slot for one boot: [c] Adam  [e] Eve");
+        } else {
+            log!("menu: active slot for one boot: [e] Eve");
+        }
         log!("menu: [r] Restart");
         let c = choice();
         let w = st.and_then(|s| s.winner).map(|(_, r)| r);
@@ -716,9 +731,13 @@ fn menu(mut disk: Option<&mut Disk>, own: &DevicePath, why: &str) -> ! {
             ('r', _) => runtime::reset(ResetType::COLD, Status::SUCCESS, None),
             ('a', _) => (0, None),
             ('b', _) => (1, None),
-            ('c', Some(w)) => (w.active as usize, Some(("Adam", "compatibility"))),
+            ('c', Some(w)) if ADAM => (w.active as usize, Some(("Adam", "compatibility"))),
             ('e', Some(w)) => (w.active as usize, Some(("Eve", "modern"))),
-            ('c' | 'e', None) => {
+            ('c', None) if ADAM => {
+                log!("menu: there is no active slot");
+                continue;
+            }
+            ('e', None) => {
                 log!("menu: there is no active slot");
                 continue;
             }

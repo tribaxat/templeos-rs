@@ -418,11 +418,13 @@ py -I tools/scripts/run_kernel.py [timeout-seconds] [screenshot.ppm]
 # Optional Ctrl-Alt-D development trace; adds dev-debugkey-trace to dev-guest-events and records the
 # environment value and build command in run.json. Only the exact value 1 enables it; default unchanged.
 TOS_DEBUGKEY_TRACE=1 py -I tools/scripts/run_kernel.py [timeout-seconds] [screenshot.ppm]
-# Boot profile (I54): TOS_PROFILE is written to Profile.TXT of the boot volume. compatibility, or no file, boots as
-# always; modern starts the protected runtime (#38) with the supervisor of /Modern/Run.TXT, or without that file the session
+# Boot profile (I54, #775): TOS_PROFILE is written to Profile.TXT of the boot volume. run_kernel builds KERNEL_ADAM=dev
+# unless the environment or build_env sets it (build_env None removes it). In that build compatibility, or no file,
+# boots Adam; a kernel without it boots Eve without the file and refuses compatibility. Release media never have it; modern starts the protected runtime (#38) with the supervisor of /Modern/Run.TXT, or without that file the session
 # supervisor /Modern/Session.ELF (I106), and halts when neither is there; any other value is refused.
 TOS_PROFILE=modern py -I tools/scripts/run_kernel.py [timeout-seconds]
-# Five boots under -accel whpx: no file, compatibility, modern (with -cpu host), an invalid name and a 65-byte file (about 1 minute).
+# Seven boots under -accel whpx: no file, compatibility, modern (with -cpu host), an invalid name and a 65-byte file,
+# then a kernel without KERNEL_ADAM: no file boots Eve, compatibility is refused (about 2 minutes).
 py -I tools/scripts/test_profile.py
 # Modern display (AD11, I57): TOS_DISPLAY is written to Display.TXT, the resolution the modern profile asks for.
 TOS_PROFILE=modern TOS_DISPLAY=1920x1080 py -I tools/scripts/run_kernel.py 25 target/modern.ppm
@@ -631,10 +633,9 @@ py -I tools/scripts/test_gui37_input.py
 # loads them at boot and resets all. Use --host for the klib rules alone. Output: target/gui55/.
 py -I tools/scripts/test_gui55_keys.py
 # GUI20 (#371). The power menu and call 64: two development boots (scale 1 asks about unsaved
-# work, cancels, then shuts down through S5; scale 2 uses the Power button, is refused the
-# compatibility restart and restarts), then an installed NVMe disk whose session saves
-# C:/Modern/Profile.TXT and reboots into the compatibility profile. --host runs the host tests
-# alone, --runner skips the installed disk. Output: target/gui20/.
+# work, cancels, then shuts down through S5; scale 2 uses the Power button and restarts). Kind 2,
+# the compatibility restart, was removed (#775) and is refused. --host runs the host tests alone;
+# --runner runs the same two boots. Output: target/gui20/.
 py -I tools/scripts/test_gui20_power.py
 # GUI56 (#564). Two boots on one blank journaled NVMe C: scale 1 pins, moves and inspects
 # panel entries by keyboard and marks attention; scale 2 loads the pins and recent projects,
@@ -699,13 +700,13 @@ py -I tools/scripts/test_power.py
 
 ## NVMe and install
 
-Build the AD27 release medium for QEMU with the UEFI and bare-metal Rust targets installed and the locked crates cached. Set `TOS_TREE` to the read-only extracted tree in a worktree without it. The build replaces only `target/TempleOS.img` as its output and accepts no destination argument. The raw 130 MiB GPT disk has one 128 MiB FAT32 ESP. `EFI/BOOT/BOOTX64.EFI` starts the selector. `A` tries Adam and `E` tries Eve from `EFI/TOS/KERNEL.EFI` and the `TEMPLEOS.IMG` built with `mkimage.py --live`. Neither mounts NVMe. Eve starts the [desktop applications](Distribution.md#image-contents) on a fresh 32 MiB RedSea drive C in RAM. The panel warns that changes are lost at power-off. In Eve open the launcher with Super+Space and choose Install. In Adam choose `I` then `Y` at the live menu and run `NVMeInstall()` at the prompt. Select a blank QEMU NVMe disk by number, choose `A` for Adam or `E` for Eve, then press `Y` to install or Esc to cancel. Remove the live image before rebooting the [installed system](P7-Install.md).
+Build the AD27 release medium for QEMU with the UEFI and bare-metal Rust targets installed and the locked crates cached. Set `TOS_TREE` to the read-only extracted tree in a worktree without it. The build replaces only `target/TempleOS.img` as its output and accepts no destination argument. The raw 130 MiB GPT disk has one 128 MiB FAT32 ESP. `EFI/BOOT/BOOTX64.EFI` starts the selector. `E` tries Eve from `EFI/TOS/KERNEL.EFI` and the `TEMPLEOS.IMG` built with `mkimage.py --live`, without mounting NVMe. The release kernel has no Adam (#775): only a `KERNEL_ADAM=dev` build adds `A` (Try Adam). Distribution bundles of `distribution.py --boot` stay `KERNEL_ADAM=dev` media until the Eve installer replaces their `NVMeInstall()` path. Eve starts the [desktop applications](Distribution.md#image-contents) on a fresh 32 MiB RedSea drive C in RAM. The panel warns that changes are lost at power-off. Choose `I` then `Y` at the live menu, or Try Eve, then open the launcher with Super+Space and choose Install. Select a blank QEMU NVMe disk by number, choose `E` for Eve, then press `Y` to install or Esc to cancel. Remove the live image before rebooting the [installed system](P7-Install.md).
 
 Each invocation builds both EFI programs and stages the session in a fresh directory under `target/`. It sets `KERNEL_PRIVATE_MAP=1` so the linker map stays in Cargo's private output directory. Ordinary builds keep `target/kernel.map`. The release script disables PDB generation to omit path-dependent debug identifiers and defaults `SOURCE_DATE_EPOCH` to 1767225600 (2026-01-01 UTC). RedSea tools use this variable as UTC seconds when set and retain local time otherwise. The script replaces the image only after writing it completely and removes its build directory on success or failure.
 
 The release builder uses Python 3.11 or newer to read the UEFI flags from `.cargo/config.toml`. For the kernel and selector it passes those flags and `-Clink-arg=/DEBUG:NONE` through `CARGO_ENCODED_RUSTFLAGS`. This overrides ambient Rust flags for that Cargo invocation only.
 
-The test builds twice in independent directories at the fixed epoch with different ambient flag overrides and checks the GPT and ESP against the source files. WHPX boots with networking disabled check the idle menu, cancellation, both live profiles, refusal of a disk with only byte 511 set, cancellation and both installations. Adam installs on a 512 MiB disk and Eve selects a second 544 MiB disk. `check_install.py` verifies both layouts and the selected profiles. Each installed disk boots alone. The first disk must keep its SHA-256 throughout the second install. Two more boots use a separate `KERNEL_AHCI=qemu` kernel and verify that Try Adam and confirmed Install both skip AHCI and leave a disposable RedSea disk unchanged. On the release medium alone, Try Eve launches Edit and Term, saves and reopens a file, then boots again to check that the file is gone. The test checks the full launcher list and opens the Agent placeholder by keyboard and mouse without replacing the power-off notice. The same save with an installed disk attached must leave its SHA-256 unchanged. Screens are saved as `target/live-{menu,adam,eve,eve-file,eve-agent,install-adam,install-confirm,install-eve,install-refused}.ppm` and `target/installed-eve.ppm`.
+The test builds twice in independent directories at the fixed epoch with different ambient flag overrides and checks the GPT and ESP against the source files. WHPX boots with networking disabled check the idle menu without an Adam entry, cancellation, Try Eve, refusal of a disk with only byte 511 set and both installations. Install from the live menu writes Eve on a 512 MiB disk, and Try Eve then installs on a second 544 MiB disk. `check_install.py` verifies both layouts and the selected profiles. Each installed disk boots alone. The first disk must keep its SHA-256 throughout the second install. Two more boots use a separate `KERNEL_AHCI=qemu` kernel and verify that Try Eve and confirmed Install both skip AHCI and leave a disposable RedSea disk unchanged. On the release medium alone, Try Eve launches Edit and Term, saves and reopens a file, then boots again to check that the file is gone. The test checks the full launcher list and opens the Agent placeholder by keyboard and mouse without replacing the power-off notice. The same save with an installed disk attached must leave its SHA-256 unchanged. Screens are saved as `target/live-{menu,eve,eve-file,eve-agent,install-live,install-confirm,install-eve,install-refused}.ppm` and `target/installed-eve.ppm`.
 
 ```sh
 py -I tools/scripts/mkrelease.py
