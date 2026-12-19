@@ -41,7 +41,8 @@ def args(accel, ahci, iommu=True, modern=False):
     if ahci:
         dev = ('-device ich9-ahci,id=ahci,addr=05.0 '
                f'-drive file={disk},format=raw,if=none,id=ahcidisk,cache=writeback '
-               '-device ide-hd,drive=ahcidisk,bus=ahci.0,serial=p7ahci0,write-cache=on')
+               # In the boot order after the run's ESP, so OVMF connects the controller as on pc.
+               '-device ide-hd,drive=ahcidisk,bus=ahci.0,serial=p7ahci0,write-cache=on,bootindex=1')
     else:
         dev = f'-drive file={disk},format=raw,if=none,id=nv0 -device nvme,serial=p7nvme0,drive=nv0,addr=04.0'
     base = IOMMU if iommu else '-M q35 -nic none'

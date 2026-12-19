@@ -717,8 +717,12 @@ pub fn next_fault() -> Option<vtd::Fault> {
     .flatten()
 }
 
+/// Faults kept for [`next_fault`]. The compatibility profile has no scheduler poll, so the
+/// faults of a requester without a storage domain would otherwise pile up there.
+const FAULTS_KEPT: usize = 64;
+
 /// Drains every record, then removes the faults of requester `sid`, oldest first, into
-/// `each`. Faults of other requesters stay for [`next_fault`].
+/// `each`. Faults of other requesters stay for [`next_fault`], at most [`FAULTS_KEPT`].
 fn take_faults_of(sid: u16, mut each: impl FnMut(vtd::Fault)) {
     state(|s| {
         if let Ok(u) = &s.unit {
@@ -734,6 +738,13 @@ fn take_faults_of(sid: u16, mut each: impl FnMut(vtd::Fault)) {
             }
             !mine
         });
+        let over = s.faults.len().saturating_sub(FAULTS_KEPT);
+        if over > 0 {
+            s.faults.drain(..over);
+            if STORAGE_LINES.fetch_add(1, Ordering::Relaxed) < 64 {
+                log!("iommu: {over} older faults of other requesters dropped");
+            }
+        }
     });
 }
 

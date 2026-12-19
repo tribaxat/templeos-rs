@@ -684,6 +684,10 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
                 '-drive', f'if=pflash,format=raw,file={run_dir}/ovmf-vars.fd',
                 *(['-drive', f'if=none,id=esp,format=raw,file=fat:rw:{run_dir}/esp',
                    '-device', 'ide-hd,drive=esp,bootindex=0'] if esp and selector else
+                  # q35's own SATA (00:1f.2, bus ide.0, where the plain form puts the ESP too) enumerates
+                  # after any added disk controller, so OVMF would boot an installed disk's ESP first.
+                  ['-drive', f'if=none,id=esp,format=raw,file=fat:rw:{run_dir}/esp',
+                   '-device', 'ide-hd,drive=esp,bus=ide.0,bootindex=0'] if esp and '-M q35' in ' '.join(extra) else
                   ['-drive', f'format=raw,file=fat:rw:{run_dir}/esp'] if esp else []),
                 '-serial', f'file:{run_dir}/serial.log', '-display', 'none']
         if ps2_flow:

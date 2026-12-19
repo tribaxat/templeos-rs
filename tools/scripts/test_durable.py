@@ -66,6 +66,12 @@ def confine(base):
     return f'{base} {STORAGE_IOMMU}', ',addr=04.0', ',addr=05.0'
 
 
+def ahci_disk():
+    """The AHCI disk's -device suffix: with TOS_STORAGE_IOMMU=1 run_kernel gives the run's ESP bootindex 0 on
+    q35, and OVMF then connects only controllers in the boot order."""
+    return ',bootindex=1' if CONFINED else ''
+
+
 def boot(test, fault=None, ahci=False):
     """One boot with the disk on QEMU's NVMe device, or with a copy of it on ich9-ahci."""
     for k in ('KERNEL_NVME', 'KERNEL_AHCI', 'KERNEL_NVME_FAULT', 'KERNEL_AHCI_FAULT', 'KERNEL_INSTALL_FAULT',
@@ -78,7 +84,8 @@ def boot(test, fault=None, ahci=False):
     if ahci:
         os.environ['TOS_QEMU_ARGS'] = (f'{base} -device ich9-ahci,id=ahci{ahci_at} '
                                        f'-drive file={AHCI},format=raw,if=none,id=ahcidisk,cache=writeback '
-                                       '-device ide-hd,drive=ahcidisk,bus=ahci.0,serial=ad8dur1,write-cache=on')
+                                       '-device ide-hd,drive=ahcidisk,bus=ahci.0,serial=ad8dur1,write-cache=on'
+                                       + ahci_disk())
     else:
         os.environ['TOS_QEMU_ARGS'] = (f'{base} -drive file={DISK},format=raw,if=none,id=nv0 '
                                        f'-device nvme,serial=ad8dur0,drive=nv0{nvme_at}')
