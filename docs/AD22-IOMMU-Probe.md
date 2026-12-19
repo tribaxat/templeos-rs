@@ -38,8 +38,16 @@ The added arguments for WHPX follow. Replace `whpx` with `tcg` for TCG.
 The [initial startup observations](https://github.com/AMisljenovic/templeos-rs/issues/315)
 also covered AMD and virtio models with the CPUs paused. Only Intel VT-d
 was tested for enforcement. WHPX refused the split irqchip configuration.
-Before physical validation (Phase 8, D16, D31), the device grant still needs: write-buffer flushing for units that set CAP.RWBF (refused today), queued invalidation, caching-mode units (CM, refused today), more than one domain, handling of fault overflow beyond the record that FSTS.FRI names, and exercising the context-cache invalidation, CLFLUSH and FRI paths on a unit where they matter (QEMU has ECAP.C clear but reads memory directly, and one fault record). Interrupt remapping, other controllers, domain reuse and physical hardware
-remain untested.
+The device grant runs one domain per granted function and admits units with
+CAP.RWBF, ECAP.QI and CAP.CM ([#759](https://github.com/AMisljenovic/templeos-rs/issues/759),
+[implementation](AD22-Driver-Agent.md#several-domains-759)). QEMU offers caching mode and
+queued invalidation but never sets CAP.RWBF, so the write-buffer flush and fault overflow are
+host-tested against a simulated unit only. Before physical validation (Phase 8, D16, D31) the
+write-buffer flush, the context-cache invalidation, CLFLUSH, FRI and the drain of more than
+one fault record still need a unit where they matter (QEMU has ECAP.C clear but reads memory
+directly, and one fault record). Interrupt remapping, other controllers, domain reuse and
+physical hardware remain untested. The one-shot probe itself still refuses RWBF and CM units,
+because it writes its tables without invalidating anything.
 
 ## Guest evidence
 
