@@ -527,6 +527,10 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
         Some(Ok(())) => {}
         _ => refuse("profile.modern", "no RAM disk"),
     }
+    if crate::iommu_probe::STORAGE {
+        // #760: storage needs its own VT-d domain here; without the unit it is refused.
+        let _ = crate::iommu_probe::share(&boot, top, true);
+    }
     if boot.live {
         // SAFETY: B is mounted, no process runs and no disk controller has been attached.
         if unsafe { dsk::live_drive(&crate::ramdisk::cx()) }.is_err() {
