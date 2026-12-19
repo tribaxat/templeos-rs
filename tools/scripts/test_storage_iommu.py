@@ -32,11 +32,13 @@ The unconfined control is test_nvme.py and test_ahci.py. Exits 1 on the first fa
 """
 import os
 import re
+import shutil
 import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
+import mkimage   # noqa: E402
 import run_kernel   # noqa: E402
 import test_ahci   # noqa: E402
 import test_nvme   # noqa: E402
@@ -75,7 +77,29 @@ def boot(test, ahci=False, fault=None, accel='whpx', iommu=True, profile=None, t
             f.write(test)
     return run_kernel.run(timeout=timeout, test=path, keys=None if test else run_kernel.REBOOT,
                           qemu_args=args(accel, ahci, iommu, profile == b'modern'), build_env=env,
-                          boot_profile=profile)
+                          boot_profile=profile, image=modern_image() if profile == b'modern' else None)
+
+
+def modern_image():
+    """The boot image of the modern boots: Modern/Run.TXT lists tools/fixtures/ad22/nvme_sup.rs, a
+    supervisor that ends at once, so the boot ends once the NVMe driver process ended (#767)."""
+    out = os.path.join(ROOT, 'target/storage-iommu')
+    over = os.path.join(out, 'overlay')
+    shutil.rmtree(over, ignore_errors=True)
+    os.makedirs(os.path.join(over, 'Modern'))
+    rustc = shutil.which('rustc') or os.path.expanduser('~/.cargo/bin/rustc' + ('.exe' if os.name == 'nt' else ''))
+    subprocess.run([rustc, '--edition', '2024', '--target', 'x86_64-unknown-none', '-C', 'code-model=small',
+                    '-C', 'relocation-model=pie', '-C', 'panic=abort', '-C', 'link-arg=--entry=_start',
+                    '-C', 'link-arg=--no-dynamic-linker', '-C', 'link-arg=-pie',
+                    '-o', os.path.join(over, 'Modern', 'Sup.ELF'),
+                    os.path.join(ROOT, 'tools/fixtures/ad22/nvme_sup.rs')], check=True)
+    with open(os.path.join(over, 'Modern', 'Run.TXT'), 'w', newline='\n') as f:
+        f.write('/Modern/Sup.ELF\n')
+    tree = os.environ.get('TOS_TREE') or os.path.join(ROOT, 'extracted/TempleOS')
+    path = os.path.join(out, 'TempleOS.IMG')
+    with open(path, 'wb') as f:
+        f.write(mkimage.build_image([tree, os.path.join(ROOT, 'patches'), over]))
+    return path
 
 
 def confined(log, sid):
@@ -192,6 +216,17 @@ def stopped_before_freed(log, pid):
     print(f'ok   proc {pid}: stopped, leaves cleared, then its pages freed')
 
 
+def ended(log):
+    """The supervisor ended, the kernel told the driver to end, every process ended, and the counts at
+    the start (before the driver) and the end (after it) agree but for the heap."""
+    need(log, 'nvme driver: proc ', ' told to end', 'modern: every process has ended')
+    counts = {m.group(1): m.group(2) for m in re.finditer(r'^modern counts (\w+): (.*?)\r?$', log, re.M)}
+    start, end = (re.sub(r' heap \d+', '', counts.get(k, '')) for k in ('start', 'end'))
+    if not start or start != end or not end.endswith('handles 0 channels 0 queued 0'):
+        raise SystemExit(f'counts differ: {counts}')
+    print('ok   counts equal at the start and the end')
+
+
 def driver(accel='whpx', faults=('crash', 'hang', 'forge')):
     """#767 in the modern profile: the NVMe driver process serves drive C, and each fixture's armed
     second instance fails one request, is ended with the controller stopped, and a third instance with a
@@ -201,6 +236,7 @@ def driver(accel='whpx', faults=('crash', 'hang', 'forge')):
     need(log, f'proc {DRIVER_PID} device grant 00:04.0', f'nvme driver: proc {DRIVER_PID} serves blocks=',
          'nvme: served by the driver process', 'nvme: 1 of 2 partitions mounted')
     confined(log, '0020')
+    ended(log)
     for f in faults:
         log = boot(None, fault=f, profile=b'modern', accel=accel, timeout=180)
         armed, third = DRIVER_PID - 1, DRIVER_PID - 2
@@ -223,8 +259,11 @@ def driver(accel='whpx', faults=('crash', 'hang', 'forge')):
                 raise SystemExit('forge: want one write fault of 0020 on the sentinel')
         stopped_before_freed(log, armed)
         confined(log, '0020')
-        if f'proc {third} device grant released' in log or 'halted' in log.splitlines():
-            raise SystemExit(f'{f}: the third instance lost its grant or the kernel halted')
+        ended(log)
+        # The third instance keeps its grant until the kernel tells it to end.
+        if log.find(f'proc {third} device grant released') < log.find(f'nvme driver: proc {third} told to end') \
+                or 'halted' in log.splitlines():
+            raise SystemExit(f'{f}: the third instance lost its grant early or the kernel halted')
 
 
 CASES = {'nvme': nvme, 'ahci': ahci, 'tcg': lambda: nvme('tcg'), 'teardown': teardown, 'noiommu': noiommu,
