@@ -352,7 +352,17 @@ pub(super) unsafe fn io(req: Req, data: *mut u8, bytes: usize) -> Result<(), Thr
         let k = state();
         let m = take(k).unwrap_or_default();
         match k.blk.link.take(&m) {
-            Ok(Some(0)) => break,
+            Ok(Some(0)) => {
+                // QEMU completes a command whose DMA its domain refused with success, as the
+                // kernel driver's `Storage::release` knows: a fault of the controller since the
+                // request fails it, and the scheduler's poll ends the holder here and now.
+                while poll(state()) {}
+                if !reap(state()) {
+                    log!("nvme driver: request failed: the controller faulted");
+                    return Err(Throw::BlkDev);
+                }
+                break;
+            }
             Ok(Some(s)) => {
                 log!("nvme driver: request failed with status {s}");
                 return Err(Throw::BlkDev);
@@ -469,8 +479,8 @@ pub(super) fn fixture(fault: &str) {
         unsafe { io(req, before.as_mut_ptr(), 512) }
     };
     log!("nvme driver: fixture {fault}: request {r:?}");
-    // The forged read's fault ends the holder as between slices.
-    poll(state());
+    // A fault left over ends the holder as between slices.
+    while poll(state()) {}
     let k = state();
     if reap(k) {
         kill(k, "fixture over");

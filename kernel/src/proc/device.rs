@@ -305,11 +305,11 @@ const FAULT_LINES_MAX: u32 = 64;
 /// requester. A fault of the granted function ends its holder, whose release stops the
 /// device; the faulted page is then checked for the poison pattern. A kernel storage driver
 /// (#760) has no holder: it takes its own faults after each command, so one left here is
-/// late and only logged.
-pub(super) fn poll(k: &mut Kernel) {
+/// late and only logged. Returns whether a fault was drained.
+pub(super) fn poll(k: &mut Kernel) -> bool {
     dev::step();
     let Some(f) = crate::iommu_probe::next_fault() else {
-        return;
+        return false;
     };
     let lines = FAULT_LINES
         .fetch_add(1, Ordering::Relaxed)
@@ -322,16 +322,16 @@ pub(super) fn poll(k: &mut Kernel) {
         log_fault(&f);
     }
     let Some((_, h)) = k.grant.current() else {
-        return;
+        return true;
     };
     if !f.pending() || f.sid() != dev::sid() {
-        return;
+        return true;
     }
     let live = k.procs[h.slot]
         .as_deref()
         .is_some_and(|p| p.pid == h.pid && p.state != State::Ended);
     if !live {
-        return;
+        return true;
     }
     // As `force_end`: no process is on the CPU, and `terminate` must spare none.
     let ran = core::mem::replace(&mut k.current, usize::MAX);
@@ -355,6 +355,7 @@ pub(super) fn poll(k: &mut Kernel) {
         ),
         Err(e) => log!("iommu: faulted page {:#x}: {e}", f.page()),
     }
+    true
 }
 
 fn log_fault(f: &klib::vtd::Fault) {
