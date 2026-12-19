@@ -246,6 +246,9 @@ impl Service {
             Some(Chrome::Keys) => "keys",
             Some(Chrome::Menu) => "menu",
             Some(Chrome::Alerts) => "alerts",
+            // GUI20: the question about unsaved work is its own state.
+            Some(Chrome::Power) if self.desk.power_asking().is_some() => "power ask",
+            Some(Chrome::Power) => "power",
             None => "none",
         };
         if shell != self.shell {

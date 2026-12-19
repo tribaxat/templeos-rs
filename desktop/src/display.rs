@@ -1097,7 +1097,7 @@ mod tests {
         // GUI20: the boot profile beside it, by name; Display.TXT is unchanged by it.
         let profile = |d: &[[u8; 512]; 10]| {
             installed_file(PROFILE_FILE, 1, 9, |lba, out| {
-                *out = d[lba as usize];
+                *out = d[usize::try_from(lba).unwrap()];
                 true
             })
             .map(|f| f.map(|(b, n)| b[..n].to_vec()))

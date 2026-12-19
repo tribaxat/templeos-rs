@@ -158,7 +158,7 @@ pub fn power_kind(kind: u64, supervisor: bool) -> Result<u64, i64> {
 /// The launcher entry by which the desk's power menu asks the supervisor for `power(kind)`. No
 /// application name starts with NUL, so `shell_take` never confuses it with a launch.
 pub fn power_entry(kind: u64) -> [u8; 2] {
-    [0, b'0'.wrapping_add(kind as u8)]
+    [0, b'0'.wrapping_add(u8::try_from(kind).unwrap_or(u8::MAX))]
 }
 
 /// The kind of a launcher entry from `power_entry`, `None` for any other entry.

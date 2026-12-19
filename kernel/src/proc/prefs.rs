@@ -116,33 +116,35 @@ pub(super) fn settings_write(ptr: u64, len: u64) -> Result<i64, i64> {
         (path, new.apply(change)?, None)
     };
     let admitted = state().display_disk;
-    // SAFETY: disk supplies Adam's locked context. The device stays mounted
-    // throughout this call and both path and data are kernel-owned.
-    disk(|cx| unsafe {
-        let bd = dsk::drv_is_writable(cx, b'C')?;
-        if request.is_some() {
-            // No controller borrow is live. Check C, BDF, namespace and GPT
-            // under this same lock before accepting either a no-op or a write.
-            crate::nvme::display_target(admitted, bd)?;
-            let saved = mounted_display(cx, changed)?;
-            if !changed && saved != request {
-                return Ok(Err(E_IO));
-            }
+    let check = |cx: &dsk::Ctx, bd| {
+        if request.is_none() {
+            return Ok(Ok(()));
         }
-        store(cx, bd, path, changed, || {
-            Ok(if let Some(r) = request {
-                display_text(r).into_bytes()
-            } else if path == settings::APPEARANCE {
-                new.appearance()
-            } else if path == settings::KEYS {
-                new.encode_keys()
-            } else if path == settings::INPUT {
-                new.encode_input()?
-            } else {
-                new.encode()
-            })
+        // No controller borrow is live. Check C, BDF, namespace and GPT
+        // under this same lock before accepting either a no-op or a write.
+        // SAFETY: `save_c`'s locked context, before any journal write.
+        unsafe { crate::nvme::display_target(admitted, bd) }?;
+        // SAFETY: as above.
+        let saved = unsafe { mounted_display(cx, changed) }?;
+        Ok(if !changed && saved != request {
+            Err(E_IO)
+        } else {
+            Ok(())
         })
-    })??;
+    };
+    save_c(path, changed, check, || {
+        Ok(if let Some(r) = request {
+            display_text(r).into_bytes()
+        } else if path == settings::APPEARANCE {
+            new.appearance()
+        } else if path == settings::KEYS {
+            new.encode_keys()
+        } else if path == settings::INPUT {
+            new.encode_input()?
+        } else {
+            new.encode()
+        })
+    })?;
     if changed {
         // `change` admitted only printable ASCII and a line end.
         let line = core::str::from_utf8(line.trim_ascii_end()).unwrap_or("?");
@@ -156,21 +158,23 @@ pub(super) fn settings_write(ptr: u64, len: u64) -> Result<i64, i64> {
     Ok(0)
 }
 
-/// Writes `bytes()` as the file `path` of drive C in one journal transaction, or with `changed`
-/// clear only checks that drive C is persistent. `Ok(Err)` refuses with nothing written.
-///
-/// # Safety
-/// `disk`'s context, with `bd` drive C's writable device.
-unsafe fn store(
-    cx: &dsk::Ctx,
-    bd: *mut klib::hc::CBlkDev,
+/// In one disk call: `check(cx, bd)` with drive C's writable device `bd` (an `Ok(Err)` refuses),
+/// then `bytes()` becomes the file `path` of drive C in one journal transaction. With `changed`
+/// clear it only checks that drive C is persistent. Nothing is written when it refuses.
+fn save_c(
     path: &[u8],
     changed: bool,
+    check: impl FnOnce(&dsk::Ctx, *mut klib::hc::CBlkDev) -> Result<Result<(), i64>, dsk::Throw>,
     bytes: impl FnOnce() -> Result<Vec<u8>, i64>,
-) -> Result<Result<(), i64>, dsk::Throw> {
-    use crate::journal::{self, Install};
-    // SAFETY: the caller's context: the lock keeps drive C mounted for each call.
-    unsafe {
+) -> Result<(), i64> {
+    // SAFETY: disk supplies Adam's locked context. The device stays mounted
+    // throughout this call and both path and data are kernel-owned.
+    disk(|cx| unsafe {
+        use crate::journal::{self, Install};
+        let bd = dsk::drv_is_writable(cx, b'C')?;
+        if let Err(e) = check(cx, bd)? {
+            return Ok(Err(e));
+        }
         // Even a no-op requires a persistent drive. The normal disk epilogue
         // releases its empty reservation. RAM C has no journal.
         let required = if changed {
@@ -213,7 +217,7 @@ unsafe fn store(
             Install::RecoveryPending => Ok(Err(E_RECOVERY)),
             Install::Expired => Err(dsk::Throw::Drv),
         }
-    }
+    })?
 }
 
 /// Call 63 (GUI20): the supervisor turns the machine off or restarts it. Each disk call commits
@@ -225,15 +229,19 @@ pub(super) fn power(kind: u64) -> Result<i64, i64> {
     let kind = power_kind(kind, supervisor().is_ok())?;
     if kind == POWER_COMPAT {
         let admitted = state().display_disk;
-        // SAFETY: disk supplies Adam's locked context; path and data are kernel-owned.
-        disk(|cx| unsafe {
-            let bd = dsk::drv_is_writable(cx, b'C')?;
-            crate::nvme::display_target(admitted, bd)?;
-            mounted_file(cx, desktop::display::PROFILE_FILE, true)?;
-            store(cx, bd, PROFILE_PATH, true, || {
-                Ok(b"compatibility\n".to_vec())
-            })
-        })??;
+        let check = |cx: &dsk::Ctx, bd| {
+            // SAFETY: `save_c`'s locked context, before any journal write.
+            unsafe { crate::nvme::display_target(admitted, bd) }?;
+            // SAFETY: as above.
+            unsafe { mounted_file(cx, desktop::display::PROFILE_FILE, true) }?;
+            Ok(Ok(()))
+        };
+        save_c(
+            PROFILE_PATH,
+            true,
+            check,
+            || Ok(b"compatibility\n".to_vec()),
+        )?;
         log!("power: C:/Modern/Profile.TXT compatibility");
     }
     disk(|_| Ok(()))?;

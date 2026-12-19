@@ -56,7 +56,8 @@ impl Desk {
                 .map(|r| r.to_vec())
                 .collect(),
             Some(k) => {
-                let label = POWER_ROWS[k as usize];
+                let at = KINDS.iter().position(|&x| x == k).unwrap_or(0);
+                let label = POWER_ROWS[at];
                 alloc::vec![[label, b" anyway"].concat(), CANCEL.to_vec()]
             }
         };

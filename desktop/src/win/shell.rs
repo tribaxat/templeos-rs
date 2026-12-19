@@ -217,7 +217,7 @@ impl Desk {
             self.draw_box(s, look, p, |c| {
                 c.chrome(Rect::new(0, 0, p.2, p.3), ui::pal().bg, false);
                 let title = self.power_title();
-                let cols = ((p.2 - 16) / look::CELL) as usize;
+                let cols = usize::try_from((p.2 - 16) / look::CELL).unwrap_or(0);
                 c.text(8, 3, &title, cols, ui::pal().dim);
                 self.power_list.draw(c, true);
             });
