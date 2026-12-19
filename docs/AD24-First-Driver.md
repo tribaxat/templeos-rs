@@ -1,0 +1,64 @@
+# AD24 first new driver: QEMU's RTL8139C+ behind the AD22 grant
+
+Status: the host agent's implementation for [#644](https://github.com/AMisljenovic/templeos-rs/issues/644) runs in QEMU under WHPX and TCG (D16, D31). The guest agent's repeat from the same baseline is open, so the issue stays open. It builds on the [AD22 device grant](AD22-Driver-Agent.md#implementation-642) and the [AD23 workbench](AD23-Workbench.md).
+
+## Device, baseline and observable operation
+
+- **Device.** QEMU's `rtl8139` model (10ec:8139, PCI revision 20h = RTL8139C+, class 020000, subsystem 1af4:1100), driven in C+ mode. Its C+ descriptors have the 16-byte format of the RTL8169 family, so it is the closest QEMU model to the user's Realtek RTL8125B (#634): word 0 holds OWN (bit 31), EOR (30), FS (29), LS (28) and the length, word 1 the VLAN tag, words 2 and 3 the buffer address.
+- **Unsupported baseline.** Main at `cf622548` has no driver for this device: no kernel module and no `klib` module touches it, and a build without `KERNEL_NIC=qemu` has no grantable 00:07.0. The `control` case of the gate boots that build on the same machine: the driver's grant is refused, the ARP case fails and the capture holds no frame from the guest's MAC.
+- **Observable operation.** The driver sends an ARP request from 52:54:00:12:34:56 at 10.0.2.15 for the gateway 10.0.2.2 and receives the gateway's reply, which QEMU's user network (slirp) sends from 52:55:0a:00:02:02. Both frames appear in QEMU's packet capture (`filter-dump`), independent of the guest's log.
+
+## Sources
+
+| Source | Used for |
+|---|---|
+| Realtek RTL8139C(L)+ datasheet | Register map: IDR0 to IDR5 (00h), CR (37h) with RST, RE, TE and the read-only BUFE bit, IMR and ISR (3Ch, 3Eh), TCR (40h) with the hardware version bits, RCR (44h), HLTCLK (5Bh), TPPOLL (D9h), CPCR (E0h), RDSAR (E4h) and TNPDS (20h); the C+ descriptor format |
+| QEMU 11.1 `hw/net/rtl8139.c`, read as documentation and summarized, never copied | The model's behaviour below |
+
+Behaviour summary of the model: BAR0 is 256 bytes of I/O and BAR1 256 bytes of memory aliasing the same registers. A reset through CR.RST is synchronous and clears the C+ enables and both descriptor indices, not RCR. TCR reads the RTL8139C+ version bits 74800000h under the mask 7CC00000h and ignores writes while the transmitter is off. Writing CR with RE or TE resets the receive or transmit descriptor index. Writing TPPOLL bit 6 runs the normal-priority transmit queue at once while CR.TE and CPCR.TxEnb are set: each owned descriptor's buffer is copied, its OWN bit cleared, the index advanced (EOR wraps to 0, else at 64), and the frame sent at LS. A received frame passes the RCR filter (AcceptBroadcast, AcceptMyPhys), needs CR.RE, CPCR.RxEnb and a ring address, and lands in the next descriptor only if the device owns it and its buffer holds the frame and its 4-byte CRC; the device then writes word 0 (OWN clear, FS, LS, the broadcast or physical-match flag and the length with CRC) and word 1. An option ROM would let OVMF's iPXE drive the NIC, so the fixture passes `romfile=`.
+
+## Implementation
+
+- **Driver logic, `klib::rtl8139`.** Self-contained, so the driver process includes it with `#[path]`. `Nic::start` resets the controller with a bounded poll, refuses another hardware version, reads the MAC, builds two transmit and eight receive descriptors in one six-page DMA region (page 0 both rings, page 1 the transmit buffers, pages 2 to 5 eight 2 KiB receive buffers) and enables C+ receive and transmit. `send` refuses a frame shorter than a header or longer than 1518 bytes and a descriptor the device still owns, pads to 60 bytes and writes the OWN word last. `recv` accepts only one whole error-free frame of a valid length, never uses an address or length the device wrote without checking it, and re-arms every descriptor with all four words rewritten. `reset` and `stop` are the kernel's stop path. The ARP request and reply parser are there too.
+- **Kernel, `kernel/src/rtl8139.rs`.** Debug builds with `KERNEL_NIC=qemu KERNEL_IOMMU=qemu`; `rtl8139/off.rs` in release builds. At boot of the modern profile it claims 00:07.0 (requester 0038) after checking the identity and QEMU's subsystem, clears bus mastering, takes the shared VT-d unit, checks that BAR1 is 256 bytes of non-prefetchable 32-bit memory, refuses when another function's memory BAR or enabled ROM has its base in BAR1's page, maps BAR1, resets the controller and gives it its own domain over the DMA reservation. Its sentinel page and every holder's buffers come from the reservation's network share (`Owner::Net`); `KERNEL_NET` stays off, and the shared unit refuses it. A build that also enables the HD Audio grant is refused (`competing grantable device`). The release of a grant clears bus mastering and reads it back, turns CR and CPCR off, locks the configuration registers (CR9346), clears both ring addresses, resets the controller and checks CR and CPCR read back off, clears the leaves and completes the IOTLB invalidation before the pages are poisoned and freed.
+- **Grant path, `kernel/src/proc/device.rs`.** A small dispatch module serves the build's one grantable device, the NIC or HD Audio, to `device_grant`, `dma_alloc`, the release and the fault poll. `device_grant` maps the whole pages the BAR occupies and returns the window address plus the BAR's offset in its page. `iommu_probe::check_dmar` expects 00:07.0 when the build enables the NIC.
+- **Workbench probe.** Before the arp cases start the controller, the driver runs `tools/fixtures/ad24/probe.txt` through `klib::workbench`: reset, the reset bit's poll, the hardware version and the MAC. Its trace must match `tools/fixtures/ad24/probe.evidence`, which the simulator produced (`AD24_REGEN=1 cargo test -p klib rtl8139` rewrites it).
+
+## Tests
+
+`cargo test -p klib rtl8139` runs the driver against a simulator of the summarized model whose only memory is the driver's region, so any DMA outside it is a recorded fault: bring-up and the ARP exchange, twenty frames through the eight receive descriptors with an overflow while the ring is full, a refused send while the device owns the descriptor and the transmit ring's wrap, six malformed receive descriptors refused and re-armed, a reset that never ends reported after a bounded number of reads, another hardware version refused before any ring is built, the kernel's stop, a receive buffer outside the region faulting without a write, and the workbench probe against its evidence, a stuck reset and a stale revision.
+
+`py -I tools/scripts/test_ad24_nic.py` boots the modern profile on q35 with `intel-iommu`, `-netdev user,restrict=on`, the rtl8139 at 00:07.0 and a pcap capture ([commands](Commands.md#durability-ahci-usb-audio-and-the-network-device)). The supervisor `tools/fixtures/ad24/sup.rs` runs one driver `tools/fixtures/ad24/drv.rs` per case, with the AD6 peer answering between cases:
+
+- `right`: without `GRANT_DEVICE` the grant is refused with `E_RIGHTS`.
+- `arp` and `after`: `pci_list` names 10ec:8139 rev 20 at 00:07.0, the workbench probe matches its evidence, and the ARP exchange succeeds; the driver closes the grant.
+- `baddma`: the next receive buffer points at the kernel's sentinel page; the gateway's reply produces one recorded write fault of 0038 on that page, which stays unchanged, and the driver ends with -300.
+- `cancel`: a driver cancelled with both engines running is released by the kernel.
+- `exit`: a driver that exits after the exchange with the grant open is released.
+
+The oracle requires six grants, each released after a proven stop, three ARP replies in the log, the requests and replies in the capture, equal counts at the start and the end and no other refusal or quarantine. `noiommu` omits the VT-d unit (the grant is refused for the absent DMAR) and `control` builds without `KERNEL_NIC`; in both the arp case must fail and no frame from the guest's MAC may reach the network.
+
+| Case | Build | Result on 2026-12-19 |
+|---|---|---|
+| whpx | debug, `KERNEL_NIC=qemu KERNEL_IOMMU=qemu`, local worktree of `cf622548` plus this change | pass: 4 requests and 4 replies captured (the baddma reply is captured before its DMA faults) |
+| tcg | same | pass |
+| noiommu | same | pass: refused absent DMAR, no frame from our MAC |
+| control | debug, `KERNEL_IOMMU=qemu` only | pass: the arp case fails, no frame from our MAC |
+
+Traces and captures are under `target/ad24/` and `target/runs/`.
+
+## Observed differences
+
+- CR's bit 0 (BUFE) reads 1 on QEMU: in C+ mode the legacy receive buffer is always empty. The first simulator left it 0, so the probe's evidence diverged from QEMU at its poll; the simulator now models it and the evidence was regenerated.
+- QEMU finishes a reset before the first CR read; the simulator takes three reads. Traces compare values, not read counts.
+- QEMU compresses a second fault while one is pending, so the bad DMA case shows one recorded fault although the device retried.
+
+## Limits
+
+- The guest agent's repeat (acceptance 2 of #644) is not done: it must start from `cf622548` without this change's `klib::rtl8139`, kernel module and fixtures.
+- No interrupts, as in AD22: the driver polls. Only the normal-priority transmit queue is used.
+- The kernel checks only the base of other functions' BARs, not their sizes, when it refuses a shared page; firmware never places a BAR across another's.
+- Physical validation follows Phase 8 and AD21 (D31); the RTL8125B (#634) needs its own register table and quirks.
+- The fixture's VT-d unit runs with `intremap=off`, as AD22's does: a holder that points a buffer at the interrupt address range is not shown to fault. Interrupt remapping, or a case that proves such a write faults, belongs to AD22's follow-up before any real device.
+- A holder that unlocks CR9346 can change the MAC or configuration registers; the release locks CR9346 again but does not restore them. The next holder's workbench probe then reports the changed MAC, so the change shows rather than passing silently.
+- In the `control` build the refusal is `E_NOENT` because no grantable function has the requester 00:07.0; the oracle also requires that the kernel logs nothing about the NIC. Only whpx and tcg prove the driver works once the device is admitted.

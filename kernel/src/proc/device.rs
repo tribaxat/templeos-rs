@@ -1,16 +1,87 @@
 //! AD22 device grants (#642, docs/AD22-Driver-Agent.md): `device_grant`, `dma_alloc`, the
 //! teardown when a grant's handle is released for any reason, and the scheduler's IOMMU fault
-//! poll. The device side (stop, domain leaves, invalidation) is `hda::grant`'s.
+//! poll. The device side (stop, domain leaves, invalidation) is the build's grantable device's:
+//! `hda::grant` (AD22) or `rtl8139` (AD24).
 use super::*;
 use crate::dma;
-use crate::hda::grant as dev;
 use core::sync::atomic::{AtomicU32, Ordering};
 use klib::grant::{BAR_MAX, Buf, Holder, WINDOW};
 
 pub(super) type DeviceGrant = klib::grant::Grant<dma::Region>;
 
-/// `device_grant(bdf, out)`: the HD Audio function 00:06.0 to a process the supervisor granted
-/// `GRANT_DEVICE`, only while VT-d enforces its domain and nobody else holds it.
+/// The build's one grantable device: QEMU's RTL8139C+ with `KERNEL_NIC=qemu` (AD24), else HD
+/// Audio, which refuses every grant unless `KERNEL_HDA=qemu` (AD22). `rtl8139` refuses a build
+/// that enables both.
+mod dev {
+    use crate::{dma, hda::grant as hda, rtl8139 as nic};
+    pub use hda::Info;
+    type Result<T> = core::result::Result<T, &'static str>;
+
+    fn nic() -> bool {
+        nic::enabled()
+    }
+
+    pub fn sid() -> u16 {
+        if nic() { nic::SID } else { hda::SID }
+    }
+
+    pub fn owner() -> klib::dma::Owner {
+        if nic() {
+            nic::OWNER
+        } else {
+            klib::dma::Owner::Hda
+        }
+    }
+
+    pub fn isolation() -> Result<Info> {
+        if nic() {
+            nic::isolation()
+        } else {
+            hda::isolation()
+        }
+    }
+
+    pub fn open() -> Result<()> {
+        if nic() { nic::open() } else { hda::open() }
+    }
+
+    pub fn map(iova: u64, pages: u64) -> Result<()> {
+        if nic() {
+            nic::map(iova, pages)
+        } else {
+            hda::map(iova, pages)
+        }
+    }
+
+    pub fn close(bufs: &[(u64, u64)]) -> Result<()> {
+        if nic() {
+            nic::close(bufs)
+        } else {
+            hda::close(bufs)
+        }
+    }
+
+    /// The edu fixture's next step (HD Audio builds only).
+    pub fn step() {
+        if !nic() {
+            hda::step();
+        }
+    }
+
+    /// The poison pattern and its check are the shared unit's, whatever the device.
+    pub fn poison(region: &dma::Region) {
+        hda::poison(region);
+    }
+
+    pub fn page_intact(page: u64) -> Result<()> {
+        hda::page_intact(page)
+    }
+}
+
+/// `device_grant(bdf, out)`: the build's grantable function (HD Audio 00:06.0 or the NIC
+/// 00:07.0) to a process the supervisor granted `GRANT_DEVICE`, only while VT-d enforces its
+/// domain and nobody else holds it. The BAR's first byte is at `WINDOW` plus its offset in its
+/// page: the NIC's 256-byte BAR need not start a page.
 pub(super) fn device_grant(bdf: u64, out: u64) -> Result<i64, i64> {
     let k = state();
     writable(k, out, 24)?;
@@ -20,7 +91,8 @@ pub(super) fn device_grant(bdf: u64, out: u64) -> Result<i64, i64> {
         log!("proc {pid} device grant refused: no GRANT_DEVICE right or confined");
         return Err(e);
     }
-    if bdf != u64::from(dev::SID) {
+    let sid = dev::sid();
+    if bdf != u64::from(sid) {
         return Err(E_NOENT);
     }
     if p.handles.free() == 0 {
@@ -42,9 +114,12 @@ pub(super) fn device_grant(bdf: u64, out: u64) -> Result<i64, i64> {
     let Ok(info) = info else {
         return Err(E_NOENT); // `grant` refused it above
     };
+    // `isolation` admitted only a BAR alone in its pages and at most `BAR_MAX` long.
+    let first = info.bar & !(PAGE - 1);
+    let span = (info.bar - first + info.bar_bytes).next_multiple_of(PAGE);
     let mapped = cur(k).space.as_mut().ok_or(E_INVAL).and_then(|s| {
-        for off in (0..info.bar_bytes).step_by(4096) {
-            s.map_borrowed(WINDOW + off, info.bar + off, true)?;
+        for off in (0..span.min(BAR_MAX)).step_by(4096) {
+            s.map_borrowed(WINDOW + off, first + off, true)?;
         }
         Ok(())
     });
@@ -66,8 +141,14 @@ pub(super) fn device_grant(bdf: u64, out: u64) -> Result<i64, i64> {
             return Err(e);
         }
     };
-    log!("proc {pid} device grant 00:06.0 token {token} bar {WINDOW:#x}");
-    if let Err(e) = copy_out(out, &words(&[WINDOW, info.bar_bytes, info.sentinel])) {
+    let bar = WINDOW + (info.bar - first);
+    log!(
+        "proc {pid} device grant {:02x}:{:02x}.{} token {token} bar {bar:#x}",
+        sid >> 8,
+        sid >> 3 & 31,
+        sid & 7
+    );
+    if let Err(e) = copy_out(out, &words(&[bar, info.bar_bytes, info.sentinel])) {
         if let Ok(e) = cur(k).handles.close(h) {
             release_grant(k, e.obj);
         }
@@ -98,7 +179,7 @@ pub(super) fn dma_alloc(h: u64, pages: u64, out: u64) -> Result<i64, i64> {
     let token = cur(k).handles.get(h, Kind::Device, handle::WRITE)?.obj;
     let va = k.grant.next_va(token, pages)?;
     let n = usize::try_from(pages).map_err(|_| E_LIMIT)?;
-    let region = dma::alloc(klib::dma::Owner::Hda, n).map_err(|_| E_LIMIT)?;
+    let region = dma::alloc(dev::owner(), n).map_err(|_| E_LIMIT)?;
     let iova = region.phys();
     let Some(space) = cur(k).space.as_mut() else {
         return Err(E_INVAL);
@@ -217,7 +298,7 @@ pub(super) fn poll(k: &mut Kernel) {
     let Some((_, h)) = k.grant.current() else {
         return;
     };
-    if !f.pending() || f.sid() != dev::SID {
+    if !f.pending() || f.sid() != dev::sid() {
         return;
     }
     let live = k.procs[h.slot]
