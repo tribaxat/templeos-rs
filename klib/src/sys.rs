@@ -123,6 +123,11 @@ pub const DEVICE_GRANT: u64 = 61;
 /// `dma_alloc(handle, pages, out)`: zeroed pages reachable by the granted device and the
 /// holder only; writes their user and device addresses to `out`, two words.
 pub const DMA_ALLOC: u64 = 62;
+/// AD23 (#643, docs/AD23-Workbench.md): `pci_list(out, max)` writes two words per PCI function,
+/// at most `max` (at most 256) functions, for a process holding `GRANT_DEVICE`: the address
+/// and the identity of `pci::Function::words`. Returns the number of functions found, which may
+/// exceed `max`. Reads configuration headers only, which has no side effects.
+pub const PCI_LIST: u64 = 63;
 /// `process_grant`'s right to ask for a device grant.
 pub const GRANT_DEVICE: u64 = 8;
 
@@ -483,6 +488,7 @@ mod tests {
             (DEVICE_GRANT, DMA_ALLOC, GRANT_DEVICE, DEVICE_FAULT),
             (61, 62, 8, -300)
         );
+        assert_eq!(PCI_LIST, 63);
     }
 
     #[test]

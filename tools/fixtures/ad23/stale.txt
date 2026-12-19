@@ -1,0 +1,11 @@
+desc hda-bringup 2
+# AD23 (#643): good.txt as written for revision 02 of the controller: a stale match on QEMU's
+# revision 01, refused before any access.
+device 8086:2668 rev 02 class 040300
+bar 16384
+budget 128
+source 1 "Intel High Definition Audio Specification 1.0a, controller registers: GCAP, VMIN, VMAJ, GCTL (CRST) and STATESTS"
+reg GCAP 0x00 2 r 1
+reg GCTL 0x08 4 rw 0x00000001 1
+step expect GCAP 0xffff 0x4401 1
+step write GCTL 0 1

@@ -279,6 +279,23 @@ pub struct Function {
     pub header: Header,
 }
 
+impl Function {
+    /// The two words `pci_list` (call 63, AD23) reports: bus << 8 | device << 3 | function,
+    /// and vendor | device << 16 | revision << 32 | class << 40.
+    pub fn words(&self) -> [u64; 2] {
+        let (b, h) = (self.bdf, &self.header);
+        let class =
+            u64::from(h.class[0]) << 16 | u64::from(h.class[1]) << 8 | u64::from(h.class[2]);
+        [
+            u64::from(b.bus) << 8 | u64::from(b.device) << 3 | u64::from(b.function),
+            u64::from(h.vendor)
+                | u64::from(h.device) << 16
+                | u64::from(h.revision) << 32
+                | class << 40,
+        ]
+    }
+}
+
 /// Read-only conventional scan, with no CRS retries or live BAR probes. Keep at
 /// most 256 functions; reject excess metadata rather than silently dropping it.
 pub fn scan(mut read: impl FnMut(Bdf) -> Result<[u8; 64], Error>) -> Result<Vec<Function>, Error> {
