@@ -231,9 +231,8 @@ def boots(files, tmp):
     os.environ.update(TOS_RELEASE='1', KERNEL_NVME='qemu', KERNEL_USB='qemu', TOS_QEMU_ARGS=base)
     with disk.open('xb') as f:
         f.truncate(512 << 20)
-    menu = '\x05select: waiting for A, E or I\n'
+    menu = '\x05select: waiting for E or I\n'
     confirm = 'i\x05select: Confirm with Y\n'
-    adam = '\x05Adam serves\n'
     quit_vm = '\x02quit\n'
     source_digest = run_kernel.sha256(media.OUTPUT)
 
@@ -245,7 +244,9 @@ def boots(files, tmp):
             keys += f'\x02screendump target/live-{shot}.ppm\n'
         log = run_kernel.run(timeout=180, esp=False, image=str(ram), keys=menu + keys + quit_vm,
                              ready=('select', 0))
-        require(all(s in log for s in ('Try Adam', 'Try Eve', 'Install', 'select: waiting for A, E or I'))
+        # Release media have no Adam (#775): no menu entry, and A is ignored.
+        require(all(s in log for s in ('Try Eve', 'Install', 'select: waiting for E or I'))
+                and 'Try Adam' not in log and 'boot profile: compatibility' not in log
                 and 'panic' not in log, log[-2000:])
         require(run_kernel.sha256(media.OUTPUT) == source_digest, 'source changed')
         if not writes:
@@ -254,44 +255,37 @@ def boots(files, tmp):
             require(path.is_file(), f'missing {shot} screen')
         return log
 
-    log = boot('\x01\x01\x01', 'menu')
+    log = boot('a\x01\x01\x01', 'menu')
     require('starting live' not in log and 'boot profile:' not in log, log[-2000:])
-    log = boot('a' + adam, 'adam')
-    require('boot profile: compatibility' in log and 'hand-over: live, installer=false' in log
-            and 'nvme: skipped for live session' in log, log[-2000:])
     try_eve(boot)
     nvme = (f' -drive file={disk.relative_to(media.ROOT).as_posix()},format=raw,'
             'if=none,id=nv0 -device nvme,serial=ad28,drive=nv0')
     os.environ['TOS_QEMU_ARGS'] = base + nvme
     log = boot(confirm + 'n' + menu)
     require('starting live' not in log, log[-2000:])
-    command = (confirm + 'y' + adam + '\x02sendkey ctrl-alt-t\n\x05prompt\n'
-               'RawPrint(500,"installed=%d\\n",NVMeInstall());\n\x05install: choose disk\n1')
     with disk.open('r+b') as f:
         f.seek(511)
         f.write(b'X')
-    log = boot(command + '\x05installed=0\n')
-    require('LBA 0 is not all zero' in log, log[-2000:])
     eve = '\x05proc 1: ready session\n\x01'
-    launch = ('e' + eve + '\x02sendkey meta_l-spc\n\x01Install\n'
-              '\x05proc 4: Select a blank NVMe disk by number.\n')
+    installer = ('\x02sendkey meta_l-spc\n\x01Install\n'
+                 '\x05proc 4: Select a blank NVMe disk by number.\n')
+    launch = 'e' + eve + installer
+    # Adam's key does nothing in the Eve-only installer.
     log = boot(launch + '1\x05proc 4: Only a blank disk can be selected.\naey\x01', 'install-refused')
     require('512 MiB  not blank' in log and 'install: done' not in log, log[-2000:])
     with disk.open('r+b') as f:
         f.write(bytes(512))
-    command += '\x05install: choose profile\n'
-    log = boot(command + 'e\x05install: confirm Eve\nn\x05installed=0\n')
-    require('install: refused or failed: cancelled' in log, log[-2000:])
-    log = boot(command + 'a\x05install: confirm Adam\ny\x05installed=1\n', 'install-adam', writes=True)
+    # [I] Install boots live Eve with the installer allowed; Adam's key is ignored there too.
+    log = boot(confirm + 'y' + eve + installer + '1a\x05proc 4: Choose Eve.\n\x02sendkey esc\n\x01')
+    require('boot profile: modern' in log and 'hand-over: live, installer=true' in log
+            and 'install: done' not in log, log[-2000:])
+    log = boot(confirm + 'y' + eve + installer + '1e\x05proc 4: Install on disk 1 with Eve as default?\n'
+               'y\x05proc 4: Installed. Remove live media and reboot.\n\x01', 'install-live', writes=True)
     require('hand-over: live, installer=true' in log and 'install: done' in log, log[-2000:])
     expected = tmp / 'EFI/TOS/PROFILE.TXT'
-    expected.write_bytes(b'compatibility\n')
+    expected.write_bytes(files['EFI/TOS/PROFILE.TXT'])
     check.check(disk, tmp / 'EFI/TOS/KERNEL.EFI', ram)
-    os.environ['TOS_QEMU_ARGS'] = machine + nvme + ',bootindex=0'
-    log = run_kernel.run(timeout=180, esp=False, image=str(ram), keys=adam + quit_vm, ready=('select', 0))
-    require('boot profile: compatibility' in log and 'hand-over: slot A,' in log
-            and 'Adam serves' in log and 'panic' not in log, log[-2000:])
-    # Keep the Adam disk as disk 1. Select disk 2 and verify disk 1 byte for byte.
+    # Keep the first installed disk as disk 1. Select disk 2 and verify disk 1 byte for byte.
     other = disk
     digest = run_kernel.sha256(other)
     disk = tmp / 'eve.img'
@@ -300,11 +294,10 @@ def boots(files, tmp):
     second = (f' -drive file={disk.relative_to(media.ROOT).as_posix()},format=raw,'
               'if=none,id=nv1 -device nvme,serial=ad30,drive=nv1')
     os.environ['TOS_QEMU_ARGS'] = base + nvme + second
-    log = boot(launch + '2a\x05proc 4: Install on disk 2 with Adam as default?\n\x02sendkey esc\n\x01')
-    require('544 MiB  blank' in log and '512 MiB  not blank' in log, log[-3000:])
     log = boot(launch + '2e\x05proc 4: Install on disk 2 with Eve as default?\n\x01\x02screendump target/live-install-confirm.ppm\n'
                'y\x05proc 4: Installed. Remove live media and reboot.\n\x01', 'install-eve', writes=True)
-    require('install: done' in log and run_kernel.sha256(other) == digest, log[-3000:])
+    require('544 MiB  blank' in log and '512 MiB  not blank' in log and 'install: done' in log
+            and run_kernel.sha256(other) == digest, log[-3000:])
     nvme = second
     expected.write_bytes(files['EFI/TOS/PROFILE.TXT'])
     check.check(disk, tmp / 'EFI/TOS/KERNEL.EFI', ram)
@@ -347,8 +340,8 @@ def boots(files, tmp):
         + ' -device ich9-ahci,id=ahci'
         + f' -drive file={sata.relative_to(media.ROOT).as_posix()},format=raw,if=none,id=sata'
         + ' -device ide-hd,drive=sata,bus=ahci.0,serial=ad28sata')
-    for keys, installer in [('a', 'false'), (confirm + 'y', 'true')]:
-        log = boot(keys + adam)
+    for keys, installer in [('e', 'false'), (confirm + 'y', 'true')]:
+        log = boot(keys + eve)
         require(f'hand-over: live, installer={installer}' in log and 'ahci: skipped for live session' in log
                 and 'ahci: admitted' not in log, log[-2000:])
         require(run_kernel.sha256(sata) == before, 'live boot changed the AHCI disk')

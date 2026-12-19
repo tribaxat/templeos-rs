@@ -141,7 +141,8 @@ class BuildFeatures(Fixture):
                         run_kernel.run()
                 command = ['build', '-p', 'kernel', '--target', 'x86_64-unknown-uefi',
                            '--features', features]
-                build.assert_called_once_with(['fake-cargo', *command], cwd=self.root, stdout=sys.stderr, env=env)
+                build.assert_called_once_with(['fake-cargo', *command], cwd=self.root, stdout=sys.stderr,
+                                              env={'KERNEL_ADAM': 'dev', **env})
                 launch.assert_not_called()
                 record = self.manifest(next(n for n in os.listdir(self.runs) if n != '.lock'))
                 self.assertEqual(record['build']['command'], command)
@@ -161,7 +162,8 @@ class BuildFeatures(Fixture):
                         run_kernel.run()
                 command = ['build', '-p', 'kernel', '--target', 'x86_64-unknown-uefi',
                            '--features', 'dev-guest-events'] + (['--release'] if profile == 'release' else [])
-                build.assert_called_once_with(['fake-cargo', *command], cwd=self.root, stdout=sys.stderr, env=env)
+                build.assert_called_once_with(['fake-cargo', *command], cwd=self.root, stdout=sys.stderr,
+                                              env={'KERNEL_ADAM': 'dev', **env})
                 record = self.manifest(next(n for n in os.listdir(self.runs) if n != '.lock'))
                 self.assertEqual(record['build']['command'], command)
                 self.assertEqual(record['build']['profile'], profile)
@@ -175,9 +177,20 @@ class BuildFeatures(Fixture):
             with self.assertRaisesRegex(SystemExit, 'cargo build failed with 1'):
                 run_kernel.run(build_env={'KERNEL_JOURNAL_FAULT': 'data', 'KERNEL_NVME': None})
             self.assertEqual(dict(os.environ), {'KERNEL_NVME': 'qemu', 'KEEP': '1'})
-        self.assertEqual(build.call_args.kwargs['env'], {'KEEP': '1', 'KERNEL_JOURNAL_FAULT': 'data'})
+        self.assertEqual(build.call_args.kwargs['env'],
+                         {'KERNEL_ADAM': 'dev', 'KEEP': '1', 'KERNEL_JOURNAL_FAULT': 'data'})
         env = self.manifest(next(n for n in os.listdir(self.runs) if n != '.lock'))['build']['env']
-        self.assertEqual((env['KERNEL_JOURNAL_FAULT'], env['KERNEL_NVME']), ('data', None))
+        self.assertEqual((env['KERNEL_JOURNAL_FAULT'], env['KERNEL_NVME'], env['KERNEL_ADAM']), ('data', None, 'dev'))
+
+    def test_adam_build_is_default_and_removable(self):
+        # #775: test kernels are KERNEL_ADAM=dev unless build_env removes it.
+        with mock.patch.dict(os.environ, {'KEEP': '1'}, clear=True), \
+             mock.patch.object(run_kernel, 'source', return_value={}), \
+             mock.patch.object(run_kernel, 'cargo', return_value='fake-cargo'), \
+             mock.patch.object(run_kernel.subprocess, 'run', return_value=mock.Mock(returncode=1)) as build:
+            with self.assertRaisesRegex(SystemExit, 'cargo build failed with 1'):
+                run_kernel.run(build_env={'KERNEL_ADAM': None})
+        self.assertEqual(build.call_args.kwargs['env'], {'KEEP': '1'})
 
     def test_selector_is_built_and_copied_under_the_prepare_lock(self):
         for name in ('kernel', 'select'):

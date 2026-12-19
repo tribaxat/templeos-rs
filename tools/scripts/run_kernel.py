@@ -15,7 +15,10 @@ TOS_TEST_HC names a HolyC file that the kernel compiles and runs instead of Star
 Such a file sees the Kernel and Compiler headers only: Adam is not compiled, so a call to an
 Adam function such as Copy fails with 'Invalid lval at "Copy"' (#241).
 TOS_PROFILE, when set, is written to Profile.TXT of the boot volume and selects the boot profile:
-"compatibility" (also the default without the file) or "modern", which today halts at once (I54).
+"compatibility" or "modern". The kernel is built with KERNEL_ADAM=dev unless the environment or
+build_env sets it otherwise (build_env None removes it): only that developer test build boots
+compatibility (Adam), and there it is also the default without the file; any other kernel boots
+Eve without the file and refuses compatibility (#775). Release media from mkrelease.py never have it.
 TOS_DISPLAY, when set, is written to Display.TXT of the boot volume: the resolution, as WIDTHxHEIGHT,
 that the modern profile asks the firmware for (AD11, docs/AD11-Display.md).
 TOS_DEBUGKEY_TRACE=1 adds the development Ctrl-Alt-D trace to the kernel build.
@@ -594,8 +597,9 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
             extra, debug_exit = old['qemu']['extra'], old['qemu']['debug_exit']
         else:
             stage = 'build'
-            environ = {k: v for k, v in {**os.environ, **(build_env or {})}.items() if v is not None}
-            env = {k: environ.get(k) for k in ('KERNEL_FAULT', 'KERNEL_TRACE', 'KERNEL_NVME', 'KERNEL_NVME_FAULT', 'KERNEL_INSTALL_FAULT', 'KERNEL_JOURNAL_FAULT', 'KERNEL_UPDATE_FAULT', 'KERNEL_AHCI', 'KERNEL_AHCI_FAULT', 'KERNEL_USB', 'KERNEL_USB_FAULT', 'KERNEL_HDA', 'KERNEL_HDA_CASE', 'KERNEL_IOMMU', 'KERNEL_IOMMU_ABORT', 'KERNEL_IOMMU_EDU', 'KERNEL_IOMMU_QI', 'KERNEL_GRANT_FAULT', 'KERNEL_NET', 'KERNEL_NET_CASE', 'KERNEL_AD5', 'TOS_DEBUGKEY_TRACE', 'TOS_RELEASE')}
+            # The Adam developer test build is the default; build_env {'KERNEL_ADAM': None} builds an Eve-only kernel.
+            environ = {k: v for k, v in {'KERNEL_ADAM': 'dev', **os.environ, **(build_env or {})}.items() if v is not None}
+            env = {k: environ.get(k) for k in ('KERNEL_ADAM', 'KERNEL_FAULT', 'KERNEL_TRACE', 'KERNEL_NVME', 'KERNEL_NVME_FAULT', 'KERNEL_INSTALL_FAULT', 'KERNEL_JOURNAL_FAULT', 'KERNEL_UPDATE_FAULT', 'KERNEL_AHCI', 'KERNEL_AHCI_FAULT', 'KERNEL_USB', 'KERNEL_USB_FAULT', 'KERNEL_HDA', 'KERNEL_HDA_CASE', 'KERNEL_IOMMU', 'KERNEL_IOMMU_ABORT', 'KERNEL_IOMMU_EDU', 'KERNEL_IOMMU_QI', 'KERNEL_GRANT_FAULT', 'KERNEL_NET', 'KERNEL_NET_CASE', 'KERNEL_AD5', 'TOS_DEBUGKEY_TRACE', 'TOS_RELEASE')}
             features = 'dev-guest-events'
             if env['TOS_DEBUGKEY_TRACE'] == '1':
                 features += ',dev-debugkey-trace'

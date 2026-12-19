@@ -9,14 +9,13 @@ boots of a development kernel whose Run.TXT supervisor is tools/fixtures/gui20/p
   starts is refused every kind (E_RIGHTS). Its window declares unsaved work. Super+Esc opens the
   menu; Shut down asks about the window; Cancel leaves the session running; Super+Esc, Shut down
   and `Shut down anyway` then commit drive C and enter ACPI S5: QEMU ends by itself.
-- scale 2, 1920x1080, `clean`: the panel's Power button (Alt+P, Left, Left, Space) opens the menu
-  and `Restart into the compatibility profile` is refused on this direct boot (E_IO, nothing
-  written); Restart then commits drive C and resets through the FADT's reset register.
+- scale 2, 1920x1080, `clean`: the panel's Power button (Alt+P, Left, Left, Space) opens the menu;
+  Restart commits drive C and resets through the FADT's reset register.
 
-Then, with KERNEL_NVME=qemu and a release build, an installed disk (--runner skips it): its
-session's menu chooses `Restart into the compatibility profile`, which saves C:/Modern/Profile.TXT
-and resets; check_install.py reads the file back, and the next boot of the disk alone is the
-compatibility profile. Screens go to target/gui20/. Exit 2 when the CPU check refuses, 1 on failure.
+Kind 2, GUI20's `Restart into the compatibility profile`, was removed with Adam (#775): the menu has
+no such row and the supervisor's call with it is refused (E_INVAL) like any unknown kind. --runner
+is accepted for compatibility and runs the same boots. Screens go to target/gui20/. Exit 2 when the
+CPU check refuses, 1 on failure.
 """
 import hashlib
 import json
@@ -25,23 +24,19 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)  # -I drops the script directory from sys.path
-import distribution as dist  # noqa: E402
 import mkimage  # noqa: E402
 import run_kernel  # noqa: E402
 import test_ad6_memory as ad6  # noqa: E402
-import test_install as install  # noqa: E402
 from test_ad11_windows import mon  # noqa: E402
 from test_display import ppm  # noqa: E402
 from tos_ref import ROOT  # noqa: E402
 
 OUT = os.path.join(ROOT, 'target', 'gui20')
 ELF = 'Power.ELF'
-DISK = 'target/gui20/disk.img'
 
 
 def key(k):
@@ -71,8 +66,7 @@ def inputs(mode, scale):
         wait('proc 1: gui20 ready'),
         key('alt-p'), wait('shell focus panel'), key('left'), key('left'), key('spc'),
         wait('shell focus power'), dump(f'menu{scale}.ppm'),
-        key('down'), key('down'), key('ret'), wait('proc 1: gui20 power 2 returned -10'),
-        key('meta_l-esc'), wait('shell focus power'), key('down'), key('ret'),
+        key('down'), key('ret'),
     ])
 
 
@@ -84,9 +78,8 @@ EXPECT = {
                  'power off: S5 through PM1 control'],
                 ['gui20 power 0 returned'], 'off'),
     'clean': (['proc 1: gui20 culprit refused', 'win 1 unsaved 0', 'proc 1: gui20 ready', 'shell focus power',
-               'shell power 2', 'proc 1: gui20 power 2 returned -10', 'shell power 1',
-               'power 1: drive C committed', 'reset: ACPI reset register'],
-              ['Profile.TXT compatibility', 'power 2: drive C committed'], 'reset'),
+               'shell power 1', 'power 1: drive C committed', 'reset: ACPI reset register'],
+              ['shell power 2', 'Profile.TXT compatibility', 'power 2: drive C committed'], 'reset'),
 }
 
 
@@ -136,7 +129,7 @@ def judge(log, mode, size, scale):
             break
         pos = at + len(step)
     # Cancel left the session running: one power request only, after the second question.
-    if log.count('shell power ') != (1 if mode == 'unsaved' else 2):
+    if log.count('shell power ') != 1:
         fails.append(f'{log.count("shell power ")} power requests')
     fails += [f'{a!r} appeared' for a in absent if a in log]
     if re.search(r'^halted|^fault 0x|panic|gui20 fail|^proc \d+ fault|reset: keyboard controller', log, re.M):
@@ -176,46 +169,6 @@ def runner(base):
     return True
 
 
-def installed(base):
-    """The installed disk: the session's compatibility restart saves the choice the next boot uses."""
-    tree = os.environ.get('TOS_TREE') or os.path.join(ROOT, 'extracted', 'TempleOS')
-    img = Path(OUT) / 'TempleOS.IMG'
-    with tempfile.TemporaryDirectory(dir=OUT) as tmp:
-        kit = Path(tmp) / 'kit'
-        dist.export(kit, dist.DESKTOP)
-        over = dist.overlay(kit, dist.DESKTOP, Path(tmp))
-        img.write_bytes(mkimage.build_image([tree, os.path.join(ROOT, 'patches'), str(over)]))
-    install.env()
-    install.DIR = OUT
-    os.environ['TOS_RELEASE'] = '1'
-    os.environ['TOS_QEMU_ARGS_BASE'] = base
-    install.blank(DISK, '512M')
-    install.need(install.source_boot(DISK, image=str(img), install_profile=b'modern\n'), 'install: done', 'r=1')
-    esp = max((Path(ROOT) / run_kernel.RUNS).glob(f'*-{os.getpid()}-*')) / 'esp'
-    args = (f'{base} -machine q35 -smp 1 -drive file={DISK},format=raw,if=none,id=nv0 '
-            '-device nvme,serial=gui20,drive=nv0,bootindex=0')
-    keys = (key('meta_l-esc') + wait('shell focus power') + key('down') + key('down') + key('ret'))
-    log = run_kernel.run(timeout=150, esp=False, qemu_args=args, keys=keys, ready=('proc 1: ready session', 1))
-    (Path(OUT) / 'installed.log').write_text(log, encoding='utf-8', newline='\n')
-    for line in ('select: starting slot A', 'shell power 2', 'power: C:/Modern/Profile.TXT compatibility',
-                 'power 2: drive C committed', 'reset: ACPI reset register'):
-        install.need(log, line)
-    res = result(log)
-    assert not res.get('timed_out') and res.get('qemu_exit') == 0, res
-    with tempfile.TemporaryDirectory(dir=OUT) as tmp:
-        subprocess.run(install.CHECK + ['check', DISK, str(esp / 'EFI/BOOT/BOOTX64.EFI'), str(img), tmp],
-                       check=True, stdout=subprocess.DEVNULL)
-        saved = (Path(tmp) / 'Modern/Profile.TXT').read_bytes()
-        assert saved == b'compatibility\n', saved
-    print('ok   C:/Modern/Profile.TXT compatibility')
-    log = run_kernel.run(timeout=150, esp=False, qemu_args=args, keys='\x01\x02quit\n',
-                         ready=('boot profile: compatibility', 1))
-    (Path(OUT) / 'compat.log').write_text(log, encoding='utf-8', newline='\n')
-    install.need(log, 'boot profile: C:/Modern/Profile.TXT chooses Compatibility',
-                 'boot profile: compatibility')
-    assert 'boot profile: modern' not in log and 'panic' not in log
-
-
 def main():
     os.makedirs(OUT, exist_ok=True)
     host_tests()
@@ -224,8 +177,6 @@ def main():
     base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
     if not runner(base):
         sys.exit(1)
-    if sys.argv[1:] != ['--runner']:
-        installed(base + ' -nic none')
 
 
 if __name__ == '__main__':

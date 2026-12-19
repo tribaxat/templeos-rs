@@ -223,27 +223,10 @@ fn save_c(
 /// Call 64 (GUI20): the supervisor turns the machine off or restarts it. Each disk call commits
 /// drive C's journal and flushes the device synchronously before it returns, and none runs
 /// during this call, so nothing is pending by construction: the empty disk call only takes the
-/// disk lock and checks the journal's state (`E_IO` there is not expected). `POWER_COMPAT` first saves `PROFILE_PATH` on an installed QEMU disk, under the
-/// display save's checks (I133): `E_IO` on a live or direct boot. Returns only on failure.
+/// disk lock and checks the journal's state (`E_IO` there is not expected). Returns only on
+/// failure.
 pub(super) fn power(kind: u64) -> Result<i64, i64> {
     let kind = power_kind(kind, supervisor().is_ok())?;
-    if kind == POWER_COMPAT {
-        let admitted = state().display_disk;
-        let check = |cx: &dsk::Ctx, bd| {
-            // SAFETY: `save_c`'s locked context, before any journal write.
-            unsafe { crate::nvme::display_target(admitted, bd) }?;
-            // SAFETY: as above.
-            unsafe { mounted_file(cx, desktop::display::PROFILE_FILE, true) }?;
-            Ok(Ok(()))
-        };
-        save_c(
-            PROFILE_PATH,
-            true,
-            check,
-            || Ok(b"compatibility\n".to_vec()),
-        )?;
-        log!("power: C:/Modern/Profile.TXT compatibility");
-    }
     disk(|_| Ok(()))?;
     log!("power {kind}: drive C committed");
     if kind != POWER_OFF {

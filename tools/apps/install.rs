@@ -81,8 +81,8 @@ fn main() -> u32 {
         }
         let y = 56 + rows.len() as i64 * 24;
         c.text(16, y, b"Default desktop", cols, ui::pal().fg);
-        let buttons: [(u8, &[u8], bool); 4] = [
-            (b'a', b"A   Adam", selected.is_some()),
+        // Eve only: Adam installs from the KERNEL_ADAM=dev test build's NVMeInstall (#775).
+        let buttons: [(u8, &[u8], bool); 3] = [
             (b'e', b"E   Eve", selected.is_some()),
             (b'y', b"Y   Install", profile != 0),
             (27, if done { b"Esc  Close" } else { b"Esc  Cancel" }, true),
@@ -93,8 +93,8 @@ fn main() -> u32 {
                 &mut c,
                 rect(i),
                 label,
-                i + 1 == profile as usize,
-                enabled && (!done || i == 3),
+                i == 0 && profile != 0,
+                enabled && (!done || i == 2),
             );
         }
         let message = if !done
@@ -102,9 +102,8 @@ fn main() -> u32 {
             && profile != 0
         {
             format!(
-                "Install on disk {} with {} as default? Y confirms.",
-                i + 1,
-                if profile == 1 { "Adam" } else { "Eve" }
+                "Install on disk {} with Eve as default? Y confirms.",
+                i + 1
             )
         } else {
             format!("{status}")
@@ -141,7 +140,7 @@ fn main() -> u32 {
                         if let Some(i) = (0..rows.len()).find(|&i| row_rect(i).contains(x, y)) {
                             break b'1' + i as u8;
                         }
-                        if let Some(i) = (0..4).find(|&i| rect(i).contains(x, y)) {
+                        if let Some(i) = (0..buttons.len()).find(|&i| rect(i).contains(x, y)) {
                             break buttons[i].0;
                         }
                     }
@@ -161,12 +160,12 @@ fn main() -> u32 {
                 selected = rows.get(i).filter(|r| r.ends_with(b"  blank")).map(|_| i);
                 profile = 0;
                 status = if selected.is_some() {
-                    "Choose Adam or Eve."
+                    "Choose Eve."
                 } else {
                     "Only a blank disk can be selected."
                 };
             }
-            b'a' | b'e' if selected.is_some() => profile = if key == b'a' { 1 } else { 2 },
+            b'e' if selected.is_some() => profile = 2,
             b'y' if profile != 0
                 && let Some(i) = selected =>
             {
