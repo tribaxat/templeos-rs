@@ -171,7 +171,7 @@ def retained():
     if 'sup launch refused: workspace mismatch' not in log or before != snapshot():
         raise SystemExit('retained Agent was overwritten or bypassed the image protocol')
     plain = variant('session_plain')
-    log = boot('plain', launcher(0, 'Agent') + launcher(1, 'AgentPanel') + 'Other\n'
+    log = boot('plain', launcher('Agent') + launcher('AgentPanel') + 'Other\n'
                + '\x05proc 3: panel start Other\n' + key('ctrl-q') + '\x05proc 3 exit 0\n' + quit_vm, image=plain)
     if 'sup started AgentPanel' in log or 'app install:' in log or before != snapshot():
         raise SystemExit('non-product launch used the privileged route')
@@ -201,7 +201,7 @@ def launches():
     ad.ad19.copy(OUT / 'create.img', DISK)
     before = snapshot()
     plain = variant('session_plain')
-    keys = (launcher(1, 'AgentPanel') + 'Find\n\x05proc 2: panel agent agent resume Find\n'
+    keys = (launcher('AgentPanel') + 'Find\n\x05proc 2: panel agent agent resume Find\n'
             + DENY + '\n\x05proc 2: panel agent agent result 10 success\n'
             + key('ctrl-q') + '\x05proc 2 exit 0\n' + quit_vm)
     log = boot('plain-current', keys, image=plain)
@@ -305,7 +305,7 @@ def approvals():
             or 'result 11 failed' in log or 'result 11 success' in log):
         raise SystemExit('uncertain publication was not reported to the user')
     ad.ad19.write_slot('a', ad.path('K.efi'), ad.path('Slot.IMG'), ad.path('Inst.MAN'), ad.path('Inst.SIG'))
-    log = boot('replayed', launcher(2, 'Find') + quit_vm)
+    log = boot('replayed', launcher('Find') + quit_vm)
     if not re.search(r'journal: .*replayed [1-9]\d* blocks', log) or snapshot() != after:
         raise SystemExit('recovered package and checkpoint differ from the successful install')
 
@@ -328,8 +328,9 @@ def trial():
             raise SystemExit('trial did not fail at the missing session')
 
 
-def launcher(row, name):
-    return key('alt-spc') + key('down') * row + key('ret') + W('launch ' + name) + '\x01'
+def launcher(name):
+    """Types the name into the drawer, whose whole match comes first, and launches it (GUI19)."""
+    return key('alt-spc') + name + key('ret') + W('launch ' + name) + '\x01'
 
 
 def judge(stage, log, *, historical_refusal=False):
@@ -1337,21 +1338,21 @@ def main():
                    + W(P + 'request retry') + W('panel confirm? Check') + key('ctrl-c')
                    + W(P + 'work cancelled') + close,
         'create': new('Find') + ad.CREATE + '\n' + confirm('Find') + launch_yes('Find') + done + '\x01' + ad.shot('created')
-                  + close + launcher(2, 'Find') + panel + 'new Find\n' + W('panel Create failed')
+                  + close + launcher('Find') + panel + 'new Find\n' + W('panel Create failed')
                   + 'export Find\n' + W('panel exported Find.XFILE') + close,
         'launch': None,
         'restart': None,
-        'reboot': launcher(2, 'Find') + ad.RESUME + launcher(2, 'Find') + ad.FAIL + '\n'
+        'reboot': launcher('Find') + ad.RESUME + launcher('Find') + ad.FAIL + '\n'
                   + confirm('Find') + W(P + 'work waiting')
                   + close + panel + 'previous Find\n' + W('panel version 1 active; restored Find revision 1')
                   + 'Find\n' + W(P + 'resume Find') + CHECK + '\n' + W(P + '| notes.txt:2: the needle is here')
                   + W(P + 'work waiting') + close,
         'update': None,
         'fault': new('Fix') + BROKEN + '\n' + confirm('Fix') + W(P + 'work waiting') + close
-                 + launcher(2, 'App') + panel + 'Fix\n' + W(P + 'resume Fix') + ad.ad25.PROMPT + '\n'
+                 + launcher('App') + panel + 'Fix\n' + W(P + 'resume Fix') + ad.ad25.PROMPT + '\n'
                  + confirm('Fix') + launch_yes('App') + done + '\x01' + ad.shot('repaired') + close,
         'offline': ad.RESUME + ad.OFFLINE + '\n' + W(P + 'work incomplete model error') + close
-                   + launcher(3, 'Find') + ad.RESUME + 'continue\n' + confirm('Find') + launch_yes('Find') + done + close,
+                   + launcher('Find') + ad.RESUME + 'continue\n' + confirm('Find') + launch_yes('Find') + done + close,
     }
     previous = 'fresh'
     for stage, keys in stages.items():

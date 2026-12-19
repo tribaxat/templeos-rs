@@ -213,7 +213,7 @@ def boot(directory, feature=False):
         keys = '\x01cat Sample/hello.txt > proof.txt\n' if sample and first else ''
         log = run_kernel.run(timeout=180, keys=keys + '\x01\x02quit\n', ready=('proc 1: ready session', 1), esp=False)
         install.need(log, 'modern: session supervisor', 'proc 1: start-up Term', 'win 1 open', 'ready session')
-        if any(s in log for s in ('panic', ' missing:', 'No tools.', 'more apps than the launcher lists')):
+        if any(s in log for s in ('panic', ' missing:', 'No tools.')):
             raise SystemExit(log[-4000:])
         for path in packages:
             optional = any(path.stem in names.split() for names in dist.OPTIONAL.values())

@@ -237,7 +237,7 @@ def keys_for(stage, *, historical_refusal=False):
         menu = WAIT('select: waiting for A, E or I')
         eve, adam = WAIT('proc 1: ready session'), WAIT('Adam serves')
         return [menu + 'a' + adam, menu + 'e' + eve + '\x01Edit live.txt\n\x01hello' + key('ctrl-s'),
-                menu + 'e' + eve + '\x01' + key('meta_l-spc') + key('down') * 2 + '\n'
+                menu + 'e' + eve + '\x01' + key('meta_l-spc') + '\x01Install\n'
                 + WAIT('proc 4: Select a blank NVMe disk by number.') + '1e'
                 + WAIT('proc 4: Install on disk 1 with Eve as default?') + 'y'
                 + WAIT('proc 4: Installed. Remove live media and reboot.'), eve,
@@ -252,25 +252,25 @@ def keys_for(stage, *, historical_refusal=False):
                    + W(P + 'result 1 refused') + retry + W('panel confirm? Check') + key('ctrl-c')
                    + W(P + 'work cancelled') + close,
         'create': new('Find') + ad.CREATE + '\n' + confirm('Find') + launch_yes('Find') + done + '\x01' + ad.shot('created')
-                  + close + launcher(2, 'Find') + panel + 'new Find\n' + W('panel Create failed')
+                  + close + launcher('Find') + panel + 'new Find\n' + W('panel Create failed')
                   + 'export Find\n' + W('panel exported Find.XFILE') + close,
-        'reboot': launcher(2, 'Find') + ad.RESUME + launcher(2, 'Find') + ad.FAIL + '\n'
+        'reboot': launcher('Find') + ad.RESUME + launcher('Find') + ad.FAIL + '\n'
                   + confirm('Find') + W(P + 'work waiting')
                   + close + panel + 'previous Find\n' + W('panel version 1 active; restored Find revision 1')
                   + 'Find\n' + W(P + 'resume Find') + CHECK + '\n' + W(P + '| notes.txt:2: the needle is here')
                   + W(P + 'work waiting') + close,
         'fault': new('Fix') + BROKEN + '\n' + confirm('Fix') + W(P + 'work waiting') + close
-                 + launcher(2, 'App') + panel + 'Fix\n' + W(P + 'resume Fix') + ad.ad25.PROMPT + '\n'
+                 + launcher('App') + panel + 'Fix\n' + W(P + 'resume Fix') + ad.ad25.PROMPT + '\n'
                  + confirm('Fix') + launch_yes('App') + done + '\x01' + ad.shot('repaired') + close,
         'offline': ad.RESUME + ad.OFFLINE + '\n' + W(P + 'work incomplete model error') + close
-                   + launcher(3, 'Find') + ad.RESUME + 'continue\n' + confirm('Find') + launch_yes('Find') + done + close,
+                   + launcher('Find') + ad.RESUME + 'continue\n' + confirm('Find') + launch_yes('Find') + done + close,
     }
     return stages[stage] + x.quit_vm
 
 
 def gui_keys(stage, apps):
     def launch(name):
-        return key('meta_l-spc') + '\x01' + key('down') * apps.index(name) + key('ret') + W('launch ' + name)
+        return key('meta_l-spc') + '\x01' + name + key('ret') + W('launch ' + name)
 
     def term(line):
         return WAIT('proc 4: term ' + line)
@@ -487,8 +487,7 @@ def outcome(record, row, log, *, historical_refusal=False):
         'read-settings': ['launch Settings grant 0', 'settings stored Some(330)'],
     }
     if stage in GUI:
-        require('shell apps: ' + ' '.join(APPS[:17]) in lines
-                and 'shell notice more apps than the launcher lists' in lines, 'unexpected launcher')
+        require('shell apps: ' + ' '.join(APPS) in lines, 'unexpected launcher')
     if stage == 'stock-default':
         require('this boot only' not in log, 'not the default choice')
     if stage in ('reopen', 'read-settings'):

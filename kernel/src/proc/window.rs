@@ -56,6 +56,8 @@ struct Service {
     attention: Vec<u32>,
     /// The status area's states as last logged (GUI18); `None` before the first line.
     status: Option<desktop::win::Status>,
+    /// The open drawer's search text and match count as last logged (GUI19).
+    drawer: Option<(Vec<u8>, usize)>,
 }
 
 /// `b` as text for the log; names and notices are printable ASCII.
@@ -128,6 +130,7 @@ pub fn init(i8042: bool, live: bool) {
             cursor: Cursor::Arrow,
             panel: Default::default(),
             items: String::new(),
+            drawer: None,
             attention: Vec::new(),
             status: None,
         }))
@@ -211,6 +214,26 @@ impl Service {
         self.status = Some(status);
     }
 
+    /// Logs the open drawer's search and its first match on each change (GUI19), as
+    /// `shell drawer search=<text> shown=<n> <first entry or NO_MATCH>`. Its own frame.
+    #[inline(never)]
+    fn note_drawer(&mut self) {
+        let view = self.desk.drawer_view();
+        let same = match (view, &self.drawer) {
+            (Some((q, n, _)), Some((lq, ln))) => q == &lq[..] && n == *ln,
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        self.drawer = view.map(|(q, n, _)| (q.to_vec(), n));
+        if let Some((q, n, first)) = view {
+            let first = first.unwrap_or(desktop::win::NO_MATCH);
+            log!("shell drawer search={} shown={n} {}", text(q), shown(first));
+        }
+    }
+
     /// Logs a change of the shell's focus, the task list, the pointer's shape, the focus and
     /// each window's geometry, the evidence of the tests.
     fn note(&mut self) {
@@ -232,6 +255,7 @@ impl Service {
                 log!("shell launcher: {}", names(self.desk.apps()));
             }
         }
+        self.note_drawer();
         // GUI56: the pins, the recent projects and the task area's order.
         if self.desk.panel() != &self.panel {
             let p = self.desk.panel().clone();
@@ -741,12 +765,8 @@ pub fn app_removed(name: &[u8]) {
 pub fn set_apps(apps: Vec<Vec<u8>>, product: bool, dirs: Option<Vec<Vec<u8>>>) {
     if let Some(s) = svc() {
         s.desk.set_installed(&apps, dirs);
-        let more = s.desk.set_apps(apps, product);
+        s.desk.set_apps(apps, product);
         log!("shell apps: {}", names(s.desk.apps()));
-        if more {
-            s.desk.set_notice(b"more apps than the launcher lists");
-            log!("shell notice more apps than the launcher lists");
-        }
     }
 }
 

@@ -183,12 +183,12 @@ def try_eve(boot):
     close = '\x02sendkey alt-f4\n\x01'
     save = '\x02sendkey ctrl-s\n\x01'
     edit = 'Edit live.txt\n\x01'
-    # Files comes after Edit. Only the installed system journals Files changes.
+    # Edit is the drawer's first tile; the others are typed (GUI19). Only the installed system journals Files changes.
     # Term and its shell already run as 2 and 3. Dismiss Edit's Open child first.
     apps = (launcher + '\n\x05proc 1: launch Edit\n\x01' + close + close + '\x05proc 4 exit 0\n'
-            + launcher + '\x02sendkey down\n\n\x05proc 1: launch Files\n\x01'
+            + launcher + 'Files\n\x05proc 1: launch Files\n\x01'
             + 'ntrial\n\x05proc 5: files error -1\n' + close + '\x05proc 5 exit 0\n'
-            + launcher + '\x02sendkey down\n' * 5 + '\n\x05proc 1: launch Term\n\x01')
+            + launcher + 'Term\n\x05proc 1: launch Term\n\x01')
     log = boot(eve + apps + edit + 'hello' + save + close + edit + save, 'eve-file')
     first = log.partition('shell launch Edit')[2].partition('shell launch Term')[0]
     events = iter(first.splitlines())
@@ -273,7 +273,7 @@ def boots(files, tmp):
     log = boot(command + '\x05installed=0\n')
     require('LBA 0 is not all zero' in log, log[-2000:])
     eve = '\x05proc 1: ready session\n\x01'
-    launch = ('e' + eve + '\x02sendkey meta_l-spc\n\x02sendkey down\n\x02sendkey down\n\n'
+    launch = ('e' + eve + '\x02sendkey meta_l-spc\n\x01Install\n'
               '\x05proc 4: Select a blank NVMe disk by number.\n')
     log = boot(launch + '1\x05proc 4: Only a blank disk can be selected.\naey\x01', 'install-refused')
     require('512 MiB  not blank' in log and 'install: done' not in log, log[-2000:])

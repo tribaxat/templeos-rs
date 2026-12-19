@@ -136,11 +136,9 @@ def key(name):
 
 
 def launch(name):
-    # The AD12 launcher lists installed names in byte order. Provisioning
+    # The drawer puts the whole name typed first (GUI19). Provisioning
     # finishes before the session reports ready.
-    apps = sorted(app for names in dist.DESKTOP.values() for app in names.split())
-    return ('\x05proc 1: ready session\n\x01' + key('meta_l-spc') + '\x01'
-            + key('down') * apps.index(name) + key('ret'))
+    return '\x05proc 1: ready session\n\x01' + key('meta_l-spc') + '\x01' + name + key('ret')
 
 
 def capture(shot):

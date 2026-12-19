@@ -245,7 +245,7 @@ KEYS_SECOND = ''.join([
     key('ctrl-q'), wait('sup model key removed'),
     AGENT_BUTTON, 'Demo\n', wait('panel agent agent model unavailable'),
     'hello\n', wait('panel agent agent work incomplete model unavailable'),
-    key('alt-spc'), key('down'), key('down'), key('ret'),       # Agent, AgentPanel, App, RBuild
+    key('alt-spc'), 'App', key('ret'),                           # the drawer's whole match first
     wait('sup App exit'), '\x01', shot('panel-model-unavailable'), key('ctrl-q'),
 ])
 

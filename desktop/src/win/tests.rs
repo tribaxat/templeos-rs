@@ -1474,19 +1474,20 @@ fn wheel_routing() {
     d.pointer(0, 1000, 0);
     d.wheel(1);
     assert!(events(&mut d, a).is_empty() && events(&mut d, b).is_empty());
-    // Twelve applications in a launcher of eight rows: the wheel over it scrolls the list.
-    let apps: Vec<Vec<u8>> = (0..12u8).map(|i| vec![b'A' + i]).collect();
+    // Forty applications in a drawer of four rows of six: the wheel scrolls it, even over
+    // where a's content lies under the drawer; a gets nothing (GUI19).
+    let apps: Vec<Vec<u8>> = (0..40u8).map(|i| vec![b'A' + i]).collect();
     d.set_apps(apps, false);
     d.key(u32::from(b' '), ALT);
     d.pointer(-1000, -1000, 0);
     d.pointer(10, 400, 0);
     d.wheel(1);
-    assert_eq!(d.launcher.click(10, HEADER + 4), Some(3));
-    d.pointer(20, -350, 0); // outside the launcher, over a's content: a gets it
+    assert_eq!(d.drawer.top(), 3);
+    d.pointer(20, -350, 0);
     events(&mut d, a);
     d.wheel(1);
-    assert_eq!(d.launcher.click(10, HEADER + 4), Some(3));
-    assert_eq!(events(&mut d, a).len(), 1);
+    assert_eq!(d.drawer.top(), 4, "the last row stops it");
+    assert!(events(&mut d, a).is_empty());
     // A press held in a's content keeps the wheel on a over b; a move grab takes none.
     d.key(0x1B, 0);
     d.pointer(0, 0, 1); // a's content at 11,10
@@ -1722,17 +1723,17 @@ fn launcher_keys() {
     d.key(u32::from(b' '), ALT);
     assert_eq!((d.chrome(), d.focus()), (Some(Chrome::Launcher), None));
     assert_eq!(events(&mut d, b), [Event::Focus(false)]);
-    d.key(K_DOWN, 0);
-    d.key(K_DOWN, 0);
-    d.key(K_DOWN, 0);
+    d.key(K_RIGHT, 0);
+    d.key(K_RIGHT, 0);
     d.key(u32::from(b'\n'), 0);
     assert_eq!(d.take_launch().as_deref(), Some(&b"Pad"[..]));
     assert_eq!((d.chrome(), d.focus()), (None, Some(b)));
     assert_eq!(events(&mut d, b), [Event::Focus(true)]);
-    // Each opening starts at the first row; Esc and a second Alt+Space close it.
+    // Each opening starts at the first tile, now the last launched; Esc and a second
+    // Alt+Space close it.
     d.key(u32::from(b' '), ALT);
     d.key(u32::from(b'\n'), 0);
-    assert_eq!(d.take_launch().as_deref(), Some(&b"Gone"[..]));
+    assert_eq!(d.take_launch().as_deref(), Some(&b"Pad"[..]));
     d.key(u32::from(b' '), ALT);
     d.key(0x1B, 0);
     d.key(u32::from(b' '), ALT);
@@ -1747,18 +1748,19 @@ fn launcher_keys() {
         d.key(u32::from(b' '), ALT);
         d.key(u32::from(b'\n'), 0);
     }
-    assert_eq!(d.next_launch(), Some(&b"Gone"[..]));
+    assert_eq!(d.next_launch(), Some(&b"Pad"[..]));
     assert_eq!(core::iter::from_fn(|| d.take_launch()).count(), LAUNCH_MAX);
     assert_eq!(d.notice(), b"launches are waiting");
-    // No applications: Enter launches nothing.
+    // No applications: the first tile is the system action Settings.
     d.set_apps(Vec::new(), false);
     d.key(u32::from(b' '), ALT);
     d.key(u32::from(b'\n'), 0);
-    assert_eq!(d.take_launch(), None);
+    assert_eq!(d.take_launch().as_deref(), Some(&b"Settings"[..]));
     d.set_notice(&[b'x'; 100]);
     assert_eq!(d.notice().len(), NOTICE_MAX);
-    assert!(d.set_apps(vec![b"x".to_vec(); 40], false));
-    assert_eq!(d.apps().len(), APPS_MAX);
+    // No bound below the scan's (GUI19).
+    d.set_apps(vec![b"x".to_vec(); 40], false);
+    assert_eq!(d.apps().len(), 40);
 }
 
 #[test]
@@ -2530,8 +2532,8 @@ fn panel_and_popup_pointer() {
     click(&mut d, 10, y); // Apps again closes it
     assert_eq!((d.chrome(), d.focus()), (None, Some(b)));
     click(&mut d, 10, y);
-    let (px, py, _, _) = d.popup().unwrap();
-    click(&mut d, px + 10, py + HEADER + 3 + ui::ROW + 2); // row 1
+    let (gx, ..) = drawer::grid(640, 480 - PANEL);
+    click(&mut d, gx + drawer::TILE_W + 10, drawer::GRID_Y + 10); // tile 1
     assert_eq!(d.take_launch().as_deref(), Some(&b"Notes"[..]));
     assert_eq!((d.chrome(), d.focus()), (None, Some(b)));
     click(&mut d, 640 - 10, y); // Agent
@@ -2541,9 +2543,11 @@ fn panel_and_popup_pointer() {
     assert_eq!(d.chrome(), Some(Chrome::Agent));
     click(&mut d, px + 10, py + AGENT_BOX.1 - 10); // Close
     assert_eq!((d.chrome(), d.focus()), (None, Some(b)));
-    // A press on a window outside an open launcher closes it and focuses the window.
+    // A press beside the tiles closes the drawer and reaches no window under it (GUI19).
     click(&mut d, 10, y);
     let (ax, ay) = d.window(a).map(|w| (w.x, w.y)).unwrap();
+    click(&mut d, ax + BORDER + 2, ay + TITLE + 2);
+    assert_eq!((d.chrome(), d.focus()), (None, Some(b)));
     click(&mut d, ax + BORDER + 2, ay + TITLE + 2);
     assert_eq!((d.chrome(), d.focus()), (None, Some(a)));
     // A window moved down stops with its title bar above the panel, and the pointer over
@@ -2591,13 +2595,13 @@ fn shell_composition() {
     let (fa, fb) = (frame(wa), frame(wb));
     assert_eq!(s.get(fb.0, fb.1), FRAME_ON);
     assert_eq!(s.get(fa.0, fa.1), FRAME);
-    // With the launcher open, the panel's damage equals a full composition.
+    // With the drawer open, the panel's damage equals a full composition.
     d.key(u32::from(b' '), ALT);
-    d.key(K_DOWN, 0);
+    d.key(K_RIGHT, 0);
     d.set_notice(b"launch Gone failed: not installed");
     d.compose(&mut s);
     let (lx, ly, _, lh) = d.popup().unwrap();
-    assert_eq!(s.get(lx as usize + 10, (ly + lh - 1) as usize), ui::FOCUS);
+    assert_eq!(s.get(lx as usize + 10, (ly + lh - 1) as usize), ui::BG);
     let mut fresh = vec![0; w * h];
     let mut f = Surface::new(w, h, w, true, &mut fresh).unwrap();
     d.damage((0, 0, d.w, d.h));
@@ -4726,19 +4730,13 @@ fn key_names() {
 #[test]
 fn product_launcher_reserves_agent_after_hiding_tasks() {
     let mut d = desk();
-    let mut apps = vec![TASKS.to_vec()];
-    let slot = APPS_MAX - 2;
-    apps.extend((0..slot).map(|i| vec![b'A' + i as u8]));
-    apps.push(b"Settings".to_vec());
-    assert!(!d.set_apps(apps.clone(), true));
-    assert_eq!(d.apps().len(), APPS_MAX);
-    assert_eq!(&d.apps()[slot..], names(&[b"Settings", AGENT_PANEL]));
-    d.launch(slot);
-    assert_eq!(d.take_launch().as_deref(), Some(&b"Settings"[..]));
+    // The product adds AgentPanel after the listed ones and drops Tasks, once only.
+    let mut apps = vec![TASKS.to_vec(), b"Settings".to_vec()];
+    d.set_apps(apps.clone(), true);
+    assert_eq!(d.apps(), names(&[b"Settings", AGENT_PANEL]));
     apps.insert(1, AGENT_PANEL.to_vec());
-    assert!(!d.set_apps(apps, true));
-    assert_eq!(d.apps()[0], AGENT_PANEL);
-    assert_eq!(d.apps()[slot + 1], b"Settings");
+    d.set_apps(apps, true);
+    assert_eq!(d.apps(), names(&[AGENT_PANEL, b"Settings"]));
 }
 
 /// GUI27: Ctrl+Shift+Esc queues the task manager even when the launcher does not list it,
@@ -4747,11 +4745,11 @@ fn product_launcher_reserves_agent_after_hiding_tasks() {
 fn task_manager_key() {
     let (mut d, a, b) = shell_desk();
     assert_eq!(key_name(CTRL | SHIFT, 0x1B), b"Ctrl+Shift+Esc");
-    // The launcher never lists it, so all other rows still fit.
-    let mut many: Vec<Vec<u8>> = (0..APPS_MAX).map(|i| alloc::vec![b'a' + i as u8]).collect();
+    // The drawer lists it only as the system action `Task manager`.
+    let mut many: Vec<Vec<u8>> = (0..30).map(|i| alloc::vec![b'a' + i as u8]).collect();
     many.insert(0, TASKS.to_vec());
-    assert!(!d.set_apps(many, false));
-    assert!(d.apps().len() == APPS_MAX && !d.apps().iter().any(|a| a == TASKS));
+    d.set_apps(many, false);
+    assert!(d.apps().len() == 30 && !d.apps().iter().any(|a| a == TASKS));
     d.key(0x1B, CTRL | SHIFT);
     assert_eq!(d.take_launch(), Some(TASKS.to_vec()));
     d.set_apps(names(&[b"Gone", b"Notes", b"Pad"]), false);

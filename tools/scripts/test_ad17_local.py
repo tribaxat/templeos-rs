@@ -86,7 +86,7 @@ def dump(name):
 
 
 KEYS_FIRST = ''.join([
-    key('alt-spc'), key('down'), key('ret'),                         # Edit, Term, build...: Term
+    key('alt-spc'), 'Term', key('ret'),                              # the drawer's whole match
     proc('term', 'term shell started'), 'cd app\n',
     'Edit main.rs:9\n', proc('edit1', 'open '),
     '    missing();\n', key('ctrl-s'), proc('edit1', 'saved '), key('esc'), proc('edit1', 'bye'),
@@ -97,11 +97,11 @@ KEYS_FIRST = ''.join([
     # The supervisor installs once App.TXT appears, which can be before the build prints (#693).
     'build Fixed 1\n', wait(f'proc {PIDS["build2"]}: build built: \x1fproc 1: sup installed Fixed'), '\x01',
     dump('build-built'),
-    key('alt-spc'), key('down'), key('ret'), wait('proc 1: sup Fixed exit'),      # Edit, Fixed, Term...
+    key('alt-spc'), 'Fixed', key('ret'), wait('proc 1: sup Fixed exit'),
     'build Fixed 1\n', proc('build3', 'build Build location: '), '\x01\x01', key('ctrl-c'), proc('term', 'term cancel'),
     '\x01', key('ctrl-q'), wait('proc 1: sup Term exit'),
 ])
-KEYS_SECOND = key('alt-spc') + key('down') + key('ret')
+KEYS_SECOND = key('alt-spc') + 'Fixed' + key('ret')
 
 
 def build():
