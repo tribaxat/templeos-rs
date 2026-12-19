@@ -1636,6 +1636,8 @@ fn panel_clock() {
     let leap = Calendar::local(midnight - 1, 60).unwrap();
     d.set_clock(leap);
     d.key(u32::from(b'p'), ALT);
+    // Left from Apps: Agent, Power (GUI20), the clock.
+    d.key(K_LEFT, 0);
     d.key(K_LEFT, 0);
     d.key(K_LEFT, 0);
     d.key(u32::from(b' '), 0);
@@ -1772,12 +1774,13 @@ fn panel_keys_agent_and_reverse_switching() {
     assert_eq!(d.chrome(), Some(Chrome::Panel(1)));
     d.key(u32::from(b'\n'), 0); // task 1: window a, the first created
     assert_eq!((d.chrome(), d.focus()), (None, Some(a)));
-    // From the first element, Left wraps to the agent's button: elements Apps, a, b, Agent.
+    // From the first element, Left wraps to the agent's button: elements Apps, a, b, Power,
+    // Agent.
     d.key(u32::from(b'p'), ALT);
     d.key(K_LEFT, 0);
-    assert_eq!(d.chrome(), Some(Chrome::Panel(3)));
+    assert_eq!(d.chrome(), Some(Chrome::Panel(4)));
     d.key(u32::from(b'\t'), SHIFT);
-    assert_eq!(d.chrome(), Some(Chrome::Panel(2)));
+    assert_eq!(d.chrome(), Some(Chrome::Panel(3)));
     d.key(u32::from(b'\t'), 0);
     d.key(u32::from(b' '), 0);
     assert_eq!(d.chrome(), Some(Chrome::Agent));
@@ -1911,7 +1914,7 @@ fn task_presses_stay_in_the_shell() {
 #[test]
 fn overflow_rows_follow_live_tasks() {
     // The status area (GUI18) takes its own room; the tasks keep 736 pixels' worth.
-    let mut d = Desk::new(px(736 + STATUS_W), 480, 1);
+    let mut d = Desk::new(px(736 + POWER_W + 4 + STATUS_W), 480, 1);
     for i in 0..MAX_WINDOWS {
         d.create(i as u32, 40, 20).unwrap();
     }
@@ -1937,8 +1940,8 @@ fn overflow_rows_follow_live_tasks() {
     click(&mut d, x + 10, y + HEADER + 8, 1);
     assert_eq!(d.focus(), Some(8));
     d.key(u32::from(b'p'), ALT);
-    // Left wraps to Agent, then crosses the indicators to More.
-    for _ in 0..2 + INDICATORS.len() {
+    // Left wraps to Agent, then crosses Power and the indicators to More.
+    for _ in 0..3 + INDICATORS.len() {
         d.key(K_LEFT, 0);
     }
     d.key(32, 0);
@@ -1959,7 +1962,7 @@ fn overflow_rows_follow_live_tasks() {
 
 #[test]
 fn notice_reflows_full_panel() {
-    let mut d = Desk::new(px(736 + STATUS_W), 480, 1);
+    let mut d = Desk::new(px(736 + POWER_W + 4 + STATUS_W), 480, 1);
     for i in 0..MAX_WINDOWS {
         d.create(i as u32, 40, 20).unwrap();
     }
@@ -1981,9 +1984,9 @@ fn notice_reflows_full_panel() {
     assert_eq!(d.focus(), Some(visible));
     d.set_chrome(Some(Chrome::Panel(0)));
     d.key(K_LEFT, 0);
-    let agent = buttons + 2 + INDICATORS.len();
+    let agent = buttons + 3 + INDICATORS.len();
     assert_eq!(d.chrome(), Some(Chrome::Panel(agent)));
-    for _ in 0..1 + INDICATORS.len() {
+    for _ in 0..2 + INDICATORS.len() {
         d.key(K_LEFT, 0);
     }
     d.key(32, 0);
@@ -1991,7 +1994,8 @@ fn notice_reflows_full_panel() {
     d.key(27, 0);
     assert_eq!(d.focus(), Some(visible));
     let mut d = desk();
-    d.set_chrome(Some(Chrome::Panel(1)));
+    // Apps, Power and Agent: the notice's Alerts button keeps Agent selected.
+    d.set_chrome(Some(Chrome::Panel(2)));
     d.set_notice(notice);
     d.key(32, 0);
     assert_eq!(d.chrome(), Some(Chrome::Agent));
@@ -2025,7 +2029,7 @@ fn alert_preserves_panel_pointer_targets() {
 fn alert_reflow_keeps_clock_and_agent_clicks() {
     // At 956 and the status area both layouts fit six buttons. Alerts shifts the clock and
     // Agent indices.
-    let w = 956 + STATUS_W;
+    let w = 956 + POWER_W + 4 + STATUS_W;
     for (x, expected) in [(w - 20, Chrome::Agent), (w - 140, Chrome::Calendar)] {
         let mut d = Desk::new(px(w), 600, 1);
         d.set_clock(Calendar::local(1_704_067_200, 0).unwrap());
@@ -2045,7 +2049,8 @@ fn alert_reflow_keeps_clock_and_agent_clicks() {
 
 #[test]
 fn alert_middle_click_closes_the_displayed_task() {
-    let mut d = desk();
+    // The 640 desk of this test before the Power button took its 28 pixels (GUI20).
+    let mut d = Desk::new(640 + POWER_W as usize + 4, 480, 1);
     for i in 0..MAX_WINDOWS {
         d.create(i as u32, 40, 20).unwrap();
     }

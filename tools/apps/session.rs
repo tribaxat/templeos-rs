@@ -618,6 +618,14 @@ fn main() -> u32 {
         if cfg!(session_test) && !restarted {
             return 4;
         }
+        // GUI20: the power menu's choice. The call returns only when it failed.
+        if let Some(kind) = power_request(&name[..n as usize]) {
+            let e = power(kind);
+            debug(format!("sup power {kind} {e}").as_bytes());
+            // The code names the cause: E_IO also covers a full or failing drive C.
+            shell_notice(format!("Power request {kind} failed: error {e}").as_bytes());
+            continue;
+        }
         #[cfg(session_live)]
         if &name[..n as usize] == b"Install" {
             let mut h = [0; 4];

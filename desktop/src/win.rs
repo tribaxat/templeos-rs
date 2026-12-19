@@ -133,6 +133,8 @@ pub enum Act {
     Agent,
     Workspace(u8),
     SendTo(u8),
+    /// Opens the power menu, or closes it when open (GUI20).
+    Power,
 }
 
 impl Act {
@@ -177,6 +179,7 @@ impl Act {
                 3 => b"Move to workspace 3",
                 _ => b"Move to workspace 4",
             },
+            Act::Power => b"Shut down or restart",
         }
     }
 }
@@ -225,6 +228,7 @@ pub const GLOBAL_KEYS: &[(u32, u32, Act)] = &[
     (SUPER | SHIFT, 0x32, Act::SendTo(2)),
     (SUPER | SHIFT, 0x33, Act::SendTo(3)),
     (SUPER | SHIFT, 0x34, Act::SendTo(4)),
+    (SUPER, 0x1B, Act::Power), // Super+Esc, fixed as Alt+Tab is (GUI20)
 ];
 
 /// Each row of `GLOBAL_KEYS` by its name in `C:/Modern/Keys.TXT` and calls 56 and 57.
@@ -264,8 +268,9 @@ pub const KEY_NAMES: &[&[u8]] = &[
     b"send_to2",
     b"send_to3",
     b"send_to4",
+    b"power",
 ];
-pub const KEY_ROWS: usize = 35;
+pub const KEY_ROWS: usize = 36;
 const _: () = assert!(GLOBAL_KEYS.len() == KEY_ROWS && KEY_NAMES.len() == KEY_ROWS);
 
 /// The key of each row of `GLOBAL_KEYS` as the user set it (GUI55). Every key is one row's at
@@ -325,7 +330,7 @@ impl Bindings {
     pub fn fixed(row: usize) -> bool {
         matches!(
             GLOBAL_KEYS.get(row).map(|g| g.2),
-            None | Some(Act::NextWindow | Act::PrevWindow)
+            None | Some(Act::NextWindow | Act::PrevWindow | Act::Power)
         )
     }
 
@@ -419,7 +424,9 @@ pub const PANEL: i64 = 28;
 const TASK_X: i64 = 76;
 const TASK_W: i64 = 104;
 const TASK_MIN: i64 = 80; // 76 pixels and the four-pixel gap
-const AGENT_W: i64 = 64;
+/// The panel's right end: the 64-pixel Agent button, a gap and the Power button (GUI20).
+const POWER_W: i64 = 24;
+const AGENT_W: i64 = 64 + 4 + POWER_W;
 const CLOCK_W: i64 = 160;
 const WORKSPACE_W: i64 = 4 * 24;
 
@@ -566,6 +573,8 @@ pub enum Chrome {
     Keys,
     /// A task, pin or launcher row's context menu (GUI56).
     Menu,
+    /// The power menu of Super+Esc and the panel's Power button (GUI20).
+    Power,
 }
 
 /// What a window's owner reads from its queue.
@@ -728,6 +737,8 @@ pub struct Window {
     hung: bool,
     /// The installed application whose process owns it, for its pin (GUI56); empty when unknown.
     app: Vec<u8>,
+    /// Its owner declared unsaved work (`WS_UNSAVED`): the power menu asks first (GUI20).
+    unsaved: bool,
 }
 
 impl Window {
@@ -1226,6 +1237,10 @@ pub struct Desk {
     directories: Option<Vec<Vec<u8>>>,
     menu: Option<PanelMenu>,
     menu_list: List,
+    /// The power menu's rows, and the kind it asks about while windows hold unsaved work
+    /// (GUI20).
+    power_list: List,
+    power_ask: Option<u64>,
     attention: Vec<u32>,
     /// The states of the status area as the kernel last reported them (GUI18).
     status: Status,
@@ -1298,6 +1313,8 @@ impl Desk {
             directories: None,
             menu: None,
             menu_list: List::new(launcher_list(0), Vec::new()),
+            power_list: List::new(power::list(0), Vec::new()),
+            power_ask: None,
             attention: Vec::new(),
             status: Status::default(),
             usb_accent_source: 0,
@@ -1452,6 +1469,8 @@ mod input;
 mod life;
 mod panel;
 mod pointer;
+mod power;
+pub use power::POWER_ROWS;
 mod shell;
 mod status;
 pub use status::{Agent, INDICATORS, Indicator, Net, Status, Update};
@@ -1623,3 +1642,7 @@ mod gui19_tests;
 /// GUI18: the status area.
 #[cfg(test)]
 mod gui18_tests;
+
+/// GUI20: the power menu.
+#[cfg(test)]
+mod gui20_tests;

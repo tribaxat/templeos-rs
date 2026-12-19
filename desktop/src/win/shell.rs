@@ -62,18 +62,35 @@ impl Desk {
             );
             ui::button(
                 c,
-                self.element(self.agent_index() - 1),
+                self.element(self.power_index() - 1),
                 if self.clock_room() == CLOCK_W {
                     label.as_bytes()
                 } else {
                     &label.as_bytes()[..5]
                 },
-                at == Some(self.agent_index() - 1) || self.chrome == Some(Chrome::Calendar),
+                at == Some(self.power_index() - 1) || self.chrome == Some(Chrome::Calendar),
                 true,
             );
         }
         let agent = self.agent_index();
         ui::button(c, self.element(agent), b"Agent", at == Some(agent), true);
+        let power = self.power_index();
+        let open = self.chrome == Some(Chrome::Power);
+        let r = self.element(power);
+        ui::button(c, r, b"", at == Some(power) || open, true);
+        // The power sign: a ring of radius 6 open at the top, and a bar into the gap (its tip
+        // says `Power`).
+        let (rx, ry, rw, rh) = r.parts();
+        let (cx, cy) = (rx + rw / 2, ry + rh / 2 + 1);
+        for dy in -6..=6_i64 {
+            for dx in -6..=6_i64 {
+                let d = dx * dx + dy * dy;
+                if (20..=36).contains(&d) && !(dy < 0 && dx.abs() <= 2) {
+                    c.fill(Rect::new(cx + dx, cy + dy, 1, 1), ui::pal().fg);
+                }
+            }
+        }
+        c.fill(Rect::new(cx, cy - 8, 1, 8), ui::pal().fg);
         if self.alerts_button() {
             let n = self.layout().buttons;
             ui::button(
@@ -202,6 +219,14 @@ impl Desk {
                 let title = self.menu.as_ref().map_or(&[][..], |m| &m.app[..]);
                 c.text(8, 3, title, 24, ui::pal().dim);
                 self.menu_list.draw(c, true);
+            });
+        } else if self.chrome == Some(Chrome::Power) {
+            self.draw_box(s, look, p, |c| {
+                c.chrome(Rect::new(0, 0, p.2, p.3), ui::pal().bg, false);
+                let title = self.power_title();
+                let cols = usize::try_from((p.2 - 16) / look::CELL).unwrap_or(0);
+                c.text(8, 3, &title, cols, ui::pal().dim);
+                self.power_list.draw(c, true);
             });
         } else if self.chrome == Some(Chrome::Calendar)
             && let Some(d) = self.clock

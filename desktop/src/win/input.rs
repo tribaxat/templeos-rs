@@ -653,6 +653,7 @@ impl Desk {
             Act::Launcher => self.set_chrome(Some(Chrome::Launcher)),
             Act::Keys if self.chrome == Some(Chrome::Keys) => self.set_chrome(None),
             Act::Keys => self.set_chrome(Some(Chrome::Keys)),
+            Act::Power => self.toggle_power(),
             Act::TaskManager => {
                 if !self.queue_launch(TASKS.to_vec()) {
                     self.set_notice(b"launches are waiting");

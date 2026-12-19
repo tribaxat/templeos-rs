@@ -373,6 +373,8 @@ struct App {
     confirm: bool,
     /// Empty recovery has no undo entry. Undoing later typing still leaves a file to create.
     pending_create: bool,
+    /// What the window last declared to the power menu (GUI20): unsaved text or none.
+    declared: bool,
     /// The last autosave failed: the title says so until a draft is written or dropped.
     draft_err: bool,
 }
@@ -1584,6 +1586,10 @@ impl App {
         self.px.fill(ui::pal().bg);
         let (w, h) = self.size;
         let unsaved = self.unsaved();
+        // Every change of the text redraws, so the power menu learns of it here (GUI20).
+        if unsaved != self.declared && window_unsaved(self.h, unsaved) == 0 {
+            self.declared = unsaved;
+        }
         let Some(c) = Canvas::new(&mut self.px, w) else {
             return;
         };
@@ -1676,6 +1682,7 @@ fn main() -> u32 {
         due_since: None,
         confirm: false,
         pending_create: false,
+        declared: false,
         draft_err: false,
     };
     app.layout();

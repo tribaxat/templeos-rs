@@ -266,10 +266,18 @@ fn qemu_namespace(mut path: &DevicePath) -> Option<display::Namespace> {
 
 /// Match whole volumes by GUID and layout before resolving the sole match's
 /// QEMU namespace. No kernel heap, journal replay or firmware writes here.
-fn installed_display(
+/// Unless the selector's menu forced the profile, a usable `C:/Modern/Profile.TXT` replaces
+/// `profile` (GUI20); one that cannot be used is logged and ignored. With the modern profile
+/// the display choice follows, with `esp`'s request.
+fn installed_boot(
     disk: &[u8; 16],
-    esp: Result<Option<display::Request>, &'static str>,
-) -> display::BootChoice {
+    forced: bool,
+    profile: Result<Option<&'static [u8]>, &'static str>,
+    esp: impl FnOnce() -> Result<Option<display::Request>, &'static str>,
+) -> (
+    Result<Option<&'static [u8]>, &'static str>,
+    Option<display::BootChoice>,
+) {
     use uefi::Identify;
     use uefi::boot::SearchType;
     use uefi::proto::media::block::BlockIO;
@@ -302,17 +310,47 @@ fn installed_display(
         let layout = display::display_disk(disk, last, |at, out| read(&mut blk, id, at, out))?;
         Some((handle, (layout, blk, id)))
     });
-    let selected = display::unique_namespace(candidates, |handle| {
+    let mut selected = display::unique_namespace(candidates, |handle| {
         let path = protocol::<DevicePath>(handle)?;
         qemu_namespace(&path)
     });
-    display::boot_choice(*disk, selected, esp, |(layout, mut blk, id)| {
+    let mut profile = profile;
+    if let Ok((_, (layout, blk, id))) = &mut selected
+        && !forced
+    {
+        let file = display::installed_file(
+            display::PROFILE_FILE,
+            klib::install::DATA_START,
+            layout.journal_start(),
+            |at, out| read(blk, *id, at, out),
+        );
+        let chosen = file.and_then(|f| {
+            f.map(|(b, n)| klib::profile::select(Some(&b[..n])))
+                .transpose()
+        });
+        match chosen {
+            Ok(None) => {}
+            Ok(Some(p)) => {
+                log!("boot profile: C:/Modern/Profile.TXT chooses {p:?}");
+                profile = Ok(Some(match p {
+                    klib::profile::Profile::Compatibility => b"compatibility",
+                    klib::profile::Profile::Modern => b"modern",
+                }));
+            }
+            Err(e) => log!("boot profile: C:/Modern/Profile.TXT {e}; ignored"),
+        }
+    }
+    if profile.and_then(klib::profile::select) != Ok(klib::profile::Profile::Modern) {
+        return (profile, None);
+    }
+    let choice = display::boot_choice(*disk, selected, esp(), |(layout, mut blk, id)| {
         display::installed_request(
             klib::install::DATA_START,
             layout.journal_start(),
             |at, out| read(&mut blk, id, at, out),
         )
-    })
+    });
+    (profile, Some(choice))
 }
 
 /// Chooses and sets the modern profile's GOP mode, then allocates its back buffer.
@@ -517,16 +555,26 @@ pub fn collect_and_exit() -> Result<BootInfo, &'static str> {
     };
     // Only the modern profile changes the firmware's mode; `main` reports the profile.
     let mut display_disk = None;
+    let esp = || {
+        load(uefi::cstr16!("Display.TXT"), 64)
+            .and_then(|file| file.map(|t| display::parse_display(t)).transpose())
+    };
+    let mut installed = None;
+    let profile = match handover {
+        Some((h, _)) if crate::nvme::INSTALL && h.slot != update::NONE => {
+            let (profile, choice) = installed_boot(&h.disk, h.forced, profile, esp);
+            installed = choice;
+            profile
+        }
+        _ => profile,
+    };
     let display = if profile.and_then(klib::profile::select) == Ok(klib::profile::Profile::Modern) {
-        let esp = load(uefi::cstr16!("Display.TXT"), 64)
-            .and_then(|file| file.map(|t| display::parse_display(t)).transpose());
-        let request = match handover {
-            Some((h, _)) if crate::nvme::INSTALL && h.slot != update::NONE => {
-                let choice = installed_display(&h.disk, esp);
+        let request = match installed {
+            Some(choice) => {
                 display_disk = choice.save_disk;
                 choice.request
             }
-            _ => esp,
+            None => esp(),
         };
         // A display failure costs the status screen, never the profile's own diagnostic.
         modern_display(request)

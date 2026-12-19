@@ -7,6 +7,9 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-19 09:35:17 | [2026-12-19-093517-gui20-power-unsaved-1280.png](2026-12-19-093517-gui20-power-unsaved-1280.png) | 6a4e6d878fbf | `target/gui20/shots/power-unsaved-1280.ppm` | #371 power menu from Super+Esc at scale 1, its question about unsaved work, and the menu from the panel's Power button at scale 2 |
+| 2026-12-19 09:35:17 | [2026-12-19-093517-gui20-power-menu-1920.png](2026-12-19-093517-gui20-power-menu-1920.png) | fe7cf12366ca | `target/gui20/shots/power-menu-1920.ppm` | #371 power menu from Super+Esc at scale 1, its question about unsaved work, and the menu from the panel's Power button at scale 2 |
+| 2026-12-19 09:35:17 | [2026-12-19-093517-gui20-power-menu-1280.png](2026-12-19-093517-gui20-power-menu-1280.png) | a05a5383eb41 | `target/gui20/shots/power-menu-1280.ppm` | #371 power menu from Super+Esc at scale 1, its question about unsaved work, and the menu from the panel's Power button at scale 2 |
 | 2026-12-19 01:58:16 | [2026-12-19-015816-gui19-drawer-launcher-960.png](2026-12-19-015816-gui19-drawer-launcher-960.png) | 71b1247a8eb3 | `target/ad12shell/launcher-960.ppm` | #370 application drawer opened by Super+Space at scales 1 and 2 |
 | 2026-12-19 01:55:43 | [2026-12-19-015543-gui19-drawer-launcher-1280.png](2026-12-19-015543-gui19-drawer-launcher-1280.png) | dc6a17856c5c | `target/ad12shell/launcher-1280.ppm` | #370 application drawer opened by Super+Space at scales 1 and 2 |
 | 2026-12-18 19:37:02 | [2026-12-18-193702-gui18-status-failed-960.png](2026-12-18-193702-gui18-status-failed-960.png) | 7e39ff278bd1 | `target/gui18/failed-960.ppm` | #369 status area at scale 2: agent indicator A! after the stand-in agent's fault |

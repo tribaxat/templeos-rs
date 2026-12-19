@@ -39,12 +39,12 @@ fn unknown_until_reported_never_healthy() {
 
 #[test]
 fn indicators_sit_before_the_clock_at_every_width() {
-    for w in (760..=2000).step_by(8) {
+    for w in (788..=2000).step_by(8) {
         let d = status_desk(w);
         assert_eq!(d.status_count(), INDICATORS.len(), "width {w}");
         let first = d.status_first();
         let alerts = d.element(first - 1).parts();
-        let clock = d.element(d.agent_index() - 1).parts();
+        let clock = d.element(d.power_index() - 1).parts();
         let last_ws = d.workspace_button(4).parts();
         let mut left = (alerts.0 + alerts.2).max(last_ws.0 + last_ws.2);
         for k in 0..INDICATORS.len() {
@@ -59,7 +59,7 @@ fn indicators_sit_before_the_clock_at_every_width() {
 
 #[test]
 fn narrow_desk_drops_the_area_and_keeps_its_tasks() {
-    // 640 wide, or a live session below 760: no room for a task and More beside it.
+    // 640 wide, or a live session below 788: no room for a task and More beside it.
     for (w, live) in [(640, false), (736, true)] {
         let mut d = Desk::new(w, 480, 1);
         d.set_live_session(live);
@@ -76,11 +76,11 @@ fn narrow_desk_drops_the_area_and_keeps_its_tasks() {
         assert!(l.buttons >= 1 && l.buttons == l.visible + 1, "width {w}");
         assert_eq!(d.items().len(), MAX_WINDOWS);
         // The clock and Agent keep their places and actions.
-        d.activate(d.agent_index() - 1);
+        d.activate(d.power_index() - 1);
         assert_eq!(d.chrome(), Some(Chrome::Calendar));
     }
     // The control: from the threshold up, all three show.
-    let at = px(476 + 2 * TASK_MIN + STATUS_W);
+    let at = px(476 + POWER_W + 4 + 2 * TASK_MIN + STATUS_W);
     assert_eq!(Desk::new(at - 1, 480, 1).status_count(), 0);
     assert_eq!(Desk::new(at, 480, 1).status_count(), INDICATORS.len());
 }
@@ -92,9 +92,9 @@ fn live_desk_threshold_and_warning_beside_the_area() {
         d.set_live_session(true);
         d
     };
-    assert_eq!(live(889).status_count(), 0);
-    assert_eq!(live(890).status_count(), INDICATORS.len());
-    for w in 890..=2000 {
+    assert_eq!(live(917).status_count(), 0);
+    assert_eq!(live(918).status_count(), INDICATORS.len());
+    for w in 918..=2000 {
         let d = live(w);
         let warning = d.live_warning().len() as i64 * look::CELL;
         let x = d.w - d.clock_room() - AGENT_W - d.notice_room();
@@ -208,7 +208,7 @@ fn each_indicator_opens_settings_by_pointer_and_keys() {
     }
     // The control: the clock next to them still opens the month.
     let mut d = status_desk(1280);
-    let clock = d.agent_index() - 1;
+    let clock = d.power_index() - 1;
     press(&mut d, clock, 1);
     assert_eq!(
         (d.chrome(), d.take_launch()),
@@ -275,7 +275,7 @@ fn tip_names_the_state_in_words() {
     d.set_chrome(Some(Chrome::Panel(first + 2)));
     assert_eq!(d.tip().unwrap().1, b"Agent: unknown. Opens Settings");
     // The control: the clock has no tip.
-    d.set_chrome(Some(Chrome::Panel(d.agent_index() - 1)));
+    d.set_chrome(Some(Chrome::Panel(d.power_index() - 1)));
     assert_eq!(d.tip(), None);
 }
 

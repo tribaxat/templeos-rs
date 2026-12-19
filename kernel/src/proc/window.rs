@@ -246,6 +246,9 @@ impl Service {
             Some(Chrome::Keys) => "keys",
             Some(Chrome::Menu) => "menu",
             Some(Chrome::Alerts) => "alerts",
+            // GUI20: the question about unsaved work is its own state.
+            Some(Chrome::Power) if self.desk.power_asking().is_some() => "power ask",
+            Some(Chrome::Power) => "power",
             None => "none",
         };
         if shell != self.shell {
@@ -743,6 +746,10 @@ pub fn set(h: u64, what: u64, a: u64, b: u64) -> Result<i64, i64> {
             s.desk.set_text_area(slot, [x, y, w, rows])?;
             log!("win {id} text {x},{y} {w}x{rows}");
         }
+        WS_UNSAVED if b == 0 => {
+            s.desk.set_unsaved(slot, a)?;
+            log!("win {id} unsaved {a}");
+        }
         _ => return Err(E_INVAL),
     }
     Ok(0)
@@ -861,7 +868,10 @@ pub fn shell_take(ptr: u64, cap: u64, flags: u64) -> Result<i64, i64> {
     writable(state(), ptr, name.len() as u64)?;
     copy_out(ptr, name)?;
     let name = s.desk.take_launch().unwrap_or_default();
-    log!("shell launch {}", shown(&name));
+    match power_request(&name) {
+        Some(kind) => log!("shell power {kind}"),
+        None => log!("shell launch {}", shown(&name)),
+    }
     Ok(name.len() as i64)
 }
 

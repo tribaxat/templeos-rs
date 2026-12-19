@@ -130,6 +130,45 @@ pub const DMA_ALLOC: u64 = 62;
 pub const PCI_LIST: u64 = 63;
 /// `process_grant`'s right to ask for a device grant.
 pub const GRANT_DEVICE: u64 = 8;
+/// The power call (GUI20, #371, docs/AD12-Shell.md#power-menu-gui20), appended to version 1:
+/// `power(kind)`, the supervisor only. It commits drive C's journal, then turns the machine
+/// off or restarts it through ACPI; `POWER_COMPAT` first saves `PROFILE_PATH`. It returns only
+/// on failure.
+/// 64: call 63 is AD23's `pci_list` (#643).
+pub const POWER: u64 = 64;
+pub const POWER_OFF: u64 = 0;
+pub const POWER_RESTART: u64 = 1;
+pub const POWER_COMPAT: u64 = 2;
+/// The boot profile an installed modern system's next boots use, unless the boot selector's
+/// menu forced one (I54, GUI20).
+pub const PROFILE_PATH: &[u8] = b"C:/Modern/Profile.TXT";
+/// `window_set`'s `what` (GUI20): `a` 1 declares that the window holds unsaved work, 0 that it
+/// does not; `b` must be 0. The power menu asks before it powers off such a session.
+pub const WS_UNSAVED: u64 = 6;
+
+/// The power call's checks, in order: the caller first, so a process other than the supervisor
+/// learns nothing about the kinds (`E_RIGHTS`), then the kind (`E_INVAL`).
+pub fn power_kind(kind: u64, supervisor: bool) -> Result<u64, i64> {
+    match kind {
+        _ if !supervisor => Err(E_RIGHTS),
+        POWER_OFF | POWER_RESTART | POWER_COMPAT => Ok(kind),
+        _ => Err(E_INVAL),
+    }
+}
+
+/// The launcher entry by which the desk's power menu asks the supervisor for `power(kind)`. No
+/// application name starts with NUL, so `shell_take` never confuses it with a launch.
+pub fn power_entry(kind: u64) -> [u8; 2] {
+    [0, b'0'.wrapping_add(u8::try_from(kind).unwrap_or(u8::MAX))]
+}
+
+/// The kind of a launcher entry from `power_entry`, `None` for any other entry.
+pub fn power_request(entry: &[u8]) -> Option<u64> {
+    match entry {
+        [0, k] => power_kind(u64::from(k.wrapping_sub(b'0')), true).ok(),
+        _ => None,
+    }
+}
 
 pub fn change_lengths(word: u64) -> Result<(Option<usize>, Option<usize>), i64> {
     let decode = |n: u32| (n != u32::MAX).then_some(n as usize);
@@ -331,6 +370,40 @@ pub fn launch(req: &[u8]) -> Result<(u32, &[u8], &[u8]), i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn power_rule() {
+        // The SDK spells both numbers as literals; #643's `pci_list` holds 63.
+        let sdk = include_str!("../../tools/sdk/tos.rs");
+        assert_eq!((POWER, WS_UNSAVED), (64, 6));
+        assert!(
+            sdk.contains("sc(64, kind, 0, 0, 0)")
+                && sdk.contains("sc(50, h, 6, u64::from(unsaved), 0)")
+        );
+        // The caller is checked before the kind: a culprit learns nothing from a bad kind.
+        for k in [POWER_OFF, POWER_RESTART, POWER_COMPAT, 3, u64::MAX] {
+            assert_eq!(power_kind(k, false), Err(E_RIGHTS));
+        }
+        for k in [POWER_OFF, POWER_RESTART, POWER_COMPAT] {
+            assert_eq!(power_kind(k, true), Ok(k));
+            assert_eq!(power_request(&power_entry(k)), Some(k));
+        }
+        for k in [3, 256 + POWER_OFF, u64::MAX] {
+            assert_eq!(power_kind(k, true), Err(E_INVAL));
+        }
+        // Launches, files to open and damaged entries are no power request.
+        for e in [
+            &b"Term"[..],
+            b"Edit\0a/b.txt",
+            b"\0",
+            b"\x003",
+            b"\0/",
+            b"\0\x30\x30",
+            b"",
+        ] {
+            assert_eq!(power_request(e), None, "{e:?}");
+        }
+    }
 
     #[test]
     fn conditional_file_sizes() {

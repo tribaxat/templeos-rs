@@ -308,28 +308,53 @@ pub fn boot_choice<T>(
 pub fn installed_request(
     start: u64,
     end: u64,
-    mut read: impl FnMut(u64, &mut [u8; 512]) -> bool,
+    read: impl FnMut(u64, &mut [u8; 512]) -> bool,
 ) -> Result<Option<Request>, &'static str> {
+    let file = installed_file(DISPLAY_FILE, start, end, read)?;
+    file.map(|(b, n)| parse_display(&b[..n])).transpose()
+}
+
+/// `C:/Modern/<file>` of 1 to 64 bytes as `installed_request` reads it: its sector and length.
+pub fn installed_file(
+    file: &[u8],
+    start: u64,
+    end: u64,
+    mut read: impl FnMut(u64, &mut [u8; 512]) -> bool,
+) -> Result<Option<([u8; 512], usize)>, &'static str> {
     let mut header = [0; 512];
     if !read(end, &mut header) || header != [0; 512] {
         return Err("journal unavailable or needs replay");
     }
-    stored_request(start, end, read)
+    stored_file(file, start, end, read)
 }
+
+/// The display file's name in `C:/Modern`, and the boot profile's (GUI20).
+pub const DISPLAY_FILE: &[u8] = b"Display.TXT";
+pub const PROFILE_FILE: &[u8] = b"Profile.TXT";
 
 pub fn stored_request(
     start: u64,
     end: u64,
-    mut read: impl FnMut(u64, &mut [u8; 512]) -> bool,
+    read: impl FnMut(u64, &mut [u8; 512]) -> bool,
 ) -> Result<Option<Request>, &'static str> {
-    let Some((at, len)) = display_path(start, end, false, &mut read)? else {
+    let file = stored_file(DISPLAY_FILE, start, end, read)?;
+    file.map(|(b, n)| parse_display(&b[..n])).transpose()
+}
+
+pub fn stored_file(
+    file: &[u8],
+    start: u64,
+    end: u64,
+    mut read: impl FnMut(u64, &mut [u8; 512]) -> bool,
+) -> Result<Option<([u8; 512], usize)>, &'static str> {
+    let Some((at, len)) = modern_path(file, start, end, false, &mut read)? else {
         return Ok(None);
     };
     let mut b = [0; 512];
     if !(1..=64).contains(&len) || !read(at, &mut b) {
         return Err("unavailable on installed drive");
     }
-    parse_display(&b[..len as usize]).map(Some)
+    Ok(Some((b, len as usize)))
 }
 
 const DIRECTORY_BLOCKS: u64 = 512;
@@ -350,7 +375,9 @@ fn disjoint(a: &core::ops::Range<u64>, b: &core::ops::Range<u64>) -> bool {
 
 /// Called before mounting and under the mounted drive lock. In the latter
 /// case a write must also leave room for RedSeaDirNew's trailing empty slot.
-pub fn display_path(
+/// `file` is a name in `C:/Modern` of at most 37 bytes.
+pub fn modern_path(
+    file: &[u8],
     start: u64,
     end: u64,
     writing: bool,
@@ -377,7 +404,7 @@ pub fn display_path(
     let mut at = word(&b, 24);
     let mut size = None;
     let mut root = 0..0;
-    for (name, dir) in [(b"Modern".as_slice(), true), (b"Display.TXT", false)] {
+    for (name, dir) in [(b"Modern".as_slice(), true), (file, false)] {
         if !(first..end).contains(&at)
             || !read(at, &mut b)
             || b[..2] != [0x10, 8]
@@ -1067,6 +1094,29 @@ mod tests {
         assert!(read(&disk).is_err());
         disk[9][0] = 0;
         assert_eq!(read(&disk), parse_display(line).map(Some));
+        // GUI20: the boot profile beside it, by name; Display.TXT is unchanged by it.
+        let profile = |d: &[[u8; 512]; 10]| {
+            installed_file(PROFILE_FILE, 1, 9, |lba, out| {
+                *out = d[usize::try_from(lba).unwrap()];
+                true
+            })
+            .map(|f| f.map(|(b, n)| b[..n].to_vec()))
+        };
+        assert_eq!(profile(&disk), Ok(None));
+        let text = b"compatibility\n";
+        entry(
+            &mut disk[4][128..],
+            PROFILE_FILE,
+            6,
+            text.len() as u64,
+            false,
+        );
+        disk[6][..text.len()].copy_from_slice(text);
+        assert_eq!(profile(&disk), Ok(Some(text.to_vec())));
+        assert_eq!(read(&disk), parse_display(line).map(Some));
+        disk[9][0] = 1;
+        assert!(profile(&disk).is_err());
+        disk[9][0] = 0;
         for (sector, byte, val) in [
             (1, 24, 9),
             (3, 104, 255),

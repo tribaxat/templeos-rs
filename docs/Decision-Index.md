@@ -16,7 +16,7 @@ The full text and the reasons of every decision are in section 10 of [RustPort-P
 | HD Audio | I39, I50 | `docs/P7-Audio-Host.md`, `docs/P7-Audio-Runtime.md` |
 | NVMe installer (I52, replaced by I85's layout) | I85 | `docs/P7-Install.md` |
 | AD5 runner | I51 | `docs/AD5-Prototype.md` |
-| Boot profile and the protected-process contract | I54 | `docs/AD6-Process-Contract.md` |
+| Boot profile and the protected-process contract, the installed profile choice on C (GUI20) | I54, I135 | `docs/AD6-Process-Contract.md` |
 | Application loader and ABI note (AD7) | I62 | `docs/AD6-Process-Contract.md` |
 | Process and resource calls, ending another process (GUI26), task manager (GUI27) | I111, I131 | `docs/AD6-Process-Contract.md` |
 | Agent's system context, system log and source records (AD25) | I113, D26 | `docs/AD15-Agent.md`, `docs/AD6-Process-Contract.md` |
@@ -33,7 +33,7 @@ The full text and the reasons of every decision are in section 10 of [RustPort-P
 | File commands, `file_remove` and `file_rename` (AD10) | I70 | `docs/AD10-Files-Contract.md` |
 | Text commands (AD10) | I71 | `docs/AD10-Text-Contract.md` |
 | Modern display, windows and input (AD11), and the desktop's text and look | I57, I58, I67, I83, I112, I118 | `docs/AD11-Display.md`, `docs/AD11-Windows.md`, `docs/AD12-Look.md` |
-| Desktop shell, widgets, clipboard, editor, file browser and terminal (AD12), key list (GUI23) | I68, I72, I73, I104, I117, I121, I125 | `docs/AD12-Shell.md`, `docs/AD12-Editor.md`, `docs/AD12-Terminal.md` |
+| Desktop shell, widgets, clipboard, editor, file browser and terminal (AD12), key list (GUI23), power menu (GUI20) | I68, I72, I73, I104, I117, I121, I125, I135 | `docs/AD12-Shell.md`, `docs/AD12-Editor.md`, `docs/AD12-Terminal.md` |
 | Desk settings store (GUI28), file types and default applications (GUI32) | I126, I127 | [Settings](AD12-Shell.md#settings-gui28), [file types](AD12-Shell.md#file-types-gui32), [manifest](AD8-Install.md) |
 | Themes and accents (GUI33) | I128 | [Themes](AD12-Look.md#themes-gui33) |
 | Settings application, write right and next-boot display (GUI29) | I129, I133 | [Settings application](AD12-Settings.md), [installed display](AD11-Display.md#installed-request) |
