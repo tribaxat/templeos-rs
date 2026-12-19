@@ -28,8 +28,8 @@ pub(super) const GRID_Y: i64 = 60;
 pub(super) const TILE_W: i64 = 96;
 pub(super) const TILE_H: i64 = 84;
 const ICON: i64 = 48;
-/// Cells of a name under its icon: `(TILE_W - 8) / look::CELL`.
-const NAME_COLS: usize = 11;
+/// Cells of a name under its icon: `TILE_W / look::CELL`, so `Task manager` fits.
+const NAME_COLS: usize = 12;
 const MAX_COLS: i64 = 8;
 /// Recent launches remembered: as many as the scan can list.
 const RECENT_MAX: usize = crate::app::APP_DIRS;

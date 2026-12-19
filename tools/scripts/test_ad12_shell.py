@@ -451,7 +451,7 @@ def capture_faults(base, img, installed):
     print('ok   empty reservation released, immediate retry saved the only new file')
 
     # Launching Notes reads its manifest through the same drive after the error.
-    launch = key('esc') + key('alt-spc') + key('down') + key('ret') + '\x05shell notice launch Notes failed\n'
+    launch = key('esc') + key('alt-spc') + 'Notes' + key('ret') + '\x05shell notice launch Notes failed\n'
     log, frame = fault_boot(img, 'shot-home', launch, setup=key('meta_l-k'))
     if ('screenshot saved' in log or 'journal: read blocked pending replay' not in log
             or hashlib.sha256(frame).digest() == expected['Shot0005.PPM']):
