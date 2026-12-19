@@ -247,7 +247,7 @@ pub fn span(address: u64, bytes: usize) -> impl Iterator<Item = u64> {
         .checked_add(bytes as u64)
         .filter(|_| bytes > 0)
         .map_or(first, |e| e.div_ceil(PAGE) * PAGE);
-    (first..end).step_by(PAGE as usize)
+    (first..end).step_by(4096)
 }
 
 /// A domain: where its tables lie, the identity window it may translate, the requester and
@@ -849,7 +849,9 @@ mod tests {
         fn ahci_touches(c: &ahci::Command) -> alloc::vec::Vec<u64> {
             let prds = usize::from(u16::from_le_bytes([c.header[2], c.header[3]]));
             c.table[128..128 + prds * 16]
-                .chunks_exact(16)
+                .as_chunks::<16>()
+                .0
+                .iter()
                 .flat_map(|p| {
                     let dba = u64::from_le_bytes(p[..8].try_into().unwrap());
                     let dbc = u32::from_le_bytes(p[12..16].try_into().unwrap()) & 0x3f_ffff;
@@ -888,7 +890,8 @@ mod tests {
                 map(&mut s, &d, &queues);
                 for bytes in [512, 4096, 8192, 3 * 4096, 32 * 4096] {
                     let p = nvme::prp(bounce, bytes, list_at).unwrap();
-                    let sqe = nvme::Sqe::rw(false, 1, 1, 0, (bytes / 512) as u32, &p).unwrap();
+                    let blocks = u32::try_from(bytes / 512).unwrap();
+                    let sqe = nvme::Sqe::rw(false, 1, 1, 0, blocks, &p).unwrap();
                     let touched = nvme_touches(&sqe, 512, &p.list);
                     let pages = p.pages();
                     // Whatever the controller touches is mapped for this command, nothing else.
@@ -908,7 +911,7 @@ mod tests {
                 let p = nvme::prp(bounce, 512, list_at).unwrap();
                 let mut sqe = nvme::Sqe::rw(false, 1, 1, 0, 1, &p).unwrap();
                 map(&mut s, &d, &p.pages());
-                sqe.0[6] = (BASE + 2 * 4096) as u32;
+                sqe.0[6] = u32::try_from(BASE + 2 * 4096).unwrap();
                 let forged = nvme_touches(&sqe, 512, &[]);
                 assert_eq!(s.translate(NVME, forged[0]), None);
                 release(&mut s, &d, &p.pages());

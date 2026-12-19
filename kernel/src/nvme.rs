@@ -938,8 +938,9 @@ impl Nvme {
         }
         if let Some(p) = forged {
             // PRP1, dwords 6 and 7: after the driver mapped the pages it named.
-            sqe.0[6] = p as u32;
-            sqe.0[7] = (p >> 32) as u32;
+            let b = p.to_le_bytes();
+            sqe.0[6] = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+            sqe.0[7] = u32::from_le_bytes([b[4], b[5], b[6], b[7]]);
         }
         let sq = (self.mem.phys() + (sqp * n::PAGE) as u64) as *mut u32;
         let cq = (self.mem.phys() + (cqp * n::PAGE) as u64) as *const u32;
