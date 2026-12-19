@@ -14,8 +14,9 @@ ich9-ahci controller at 00:05.0 holding the test_nvme fixture image. Cases (all 
             mapped once) and KERNEL_AHCI_FAULT=forge naming the second bounce page (requester 0028)
   tcg       the nvme forge case under TCG
   teardown  KERNEL_NVME_FAULT=timeout and KERNEL_AHCI_FAULT=timeout: the command never completes, the
-            controller goes offline with bus mastering cleared, then the release clears its pages
-            without an error or a fault, and the next read throws BlkDev
+            controller goes offline, the release after it reports no error and nothing faults, and the
+            next read throws BlkDev. A clean release logs nothing, so the order (offline, then release)
+            rests on the code (`Nvme::cmd`, `Ahci::execute_once`), not on this case
   noiommu   without intel-iommu: the compatibility profile logs that storage is unconfined and
             reads; the modern profile refuses the controller
 Each case also requires the domain line of its requester and that no other requester faults.
@@ -141,8 +142,8 @@ def ahci():
 
 
 def teardown():
-    """Edge case 2: a command that never completes takes the controller offline (bus mastering off)
-    before its pages are released; the release succeeds and nothing faults."""
+    """Edge case 2: a command that never completes takes the controller offline; the release reports no
+    error and nothing faults. The offline-before-release order is the code's, not observed here."""
     fresh()
     for ahci, name, sid in ((False, 'nvme', '0020'), (True, 'ahci', '0028')):
         log = boot(test_nvme.TWICE, ahci=ahci, fault='timeout')
@@ -152,7 +153,7 @@ def teardown():
         confined(log, sid)
         if f'{name}: IOMMU release' in log or 'iommu: fault sid=' in log:
             raise SystemExit(f'{name}: the release after the timeout failed or faulted')
-        print(f'ok   {name}: offline before release, release clean')
+        print(f'ok   {name}: offline, release clean')
 
 
 def noiommu():

@@ -838,7 +838,8 @@ impl Storage {
 
     /// Makes `pages` translate to themselves before the controller learns of them; all or
     /// nothing. First drains the unit, so a stale record of another requester does not hold
-    /// the record register this command's fault would need (QEMU has one).
+    /// the record register this command's fault would need (QEMU has one). Nothing may yield
+    /// or drain the unit between `map` and `release`, or a fault of this command would be lost.
     pub fn map(&self, pages: &[u64]) -> Result<()> {
         if pages.len() > COMMAND_PAGES {
             return Err("command maps too many pages");
