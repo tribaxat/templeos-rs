@@ -695,8 +695,8 @@ impl Desk {
             self.open_app(SETTINGS.to_vec());
         } else if i < self.agent_index() {
             self.set_chrome(Some(Chrome::Calendar));
-        } else if let Some(p) = self.apps.iter().position(|a| a == AGENT_PANEL) {
-            self.launch(p);
+        } else if self.apps.iter().any(|a| a == AGENT_PANEL) {
+            self.open_app(AGENT_PANEL.to_vec());
         } else {
             self.set_chrome(Some(Chrome::Agent));
         }

@@ -4730,19 +4730,13 @@ fn key_names() {
 #[test]
 fn product_launcher_reserves_agent_after_hiding_tasks() {
     let mut d = desk();
-    let mut apps = vec![TASKS.to_vec()];
-    let slot = 20;
-    apps.extend((0..slot).map(|i| vec![b'A' + i as u8]));
-    apps.push(b"Settings".to_vec());
+    // The product adds AgentPanel after the listed ones and drops Tasks, once only.
+    let mut apps = vec![TASKS.to_vec(), b"Settings".to_vec()];
     d.set_apps(apps.clone(), true);
-    assert_eq!(d.apps().len(), slot + 2);
-    assert_eq!(&d.apps()[slot..], names(&[b"Settings", AGENT_PANEL]));
-    d.launch(slot);
-    assert_eq!(d.take_launch().as_deref(), Some(&b"Settings"[..]));
+    assert_eq!(d.apps(), names(&[b"Settings", AGENT_PANEL]));
     apps.insert(1, AGENT_PANEL.to_vec());
     d.set_apps(apps, true);
-    assert_eq!(d.apps()[0], AGENT_PANEL);
-    assert_eq!(d.apps()[slot + 1], b"Settings");
+    assert_eq!(d.apps(), names(&[AGENT_PANEL, b"Settings"]));
 }
 
 /// GUI27: Ctrl+Shift+Esc queues the task manager even when the launcher does not list it,

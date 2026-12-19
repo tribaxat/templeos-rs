@@ -195,9 +195,14 @@ impl Drawer {
         self.keep((cols, rows));
     }
 
-    /// Steps of the wheel move the rows shown; the selection stays.
-    pub(super) fn wheel(&mut self, dz: i32, rows: (usize, usize)) {
-        self.top = ui::wheel_top(self.top, dz, self.last_top(rows));
+    /// Steps of the wheel move the rows shown; a selection scrolled out moves in its column to
+    /// the nearest row shown, so Enter never launches a tile the user cannot see.
+    pub(super) fn wheel(&mut self, dz: i32, (cols, rows): (usize, usize)) {
+        self.top = ui::wheel_top(self.top, dz, self.last_top((cols, rows)));
+        if let Some(last) = self.shown.len().checked_sub(1) {
+            let row = (self.sel / cols).clamp(self.top, self.top + rows - 1);
+            self.sel = (row * cols + self.sel % cols).min(last);
+        }
     }
 
     /// The shown entry under `(x, y)` on a desk of `w` by `h`, if a tile is there.

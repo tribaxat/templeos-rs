@@ -193,22 +193,59 @@ fn more_than_one_screen_scrolls() {
     // The first row drawn is row 4: a press on the first tile shown launches entry 24.
     let (gx, ..) = drawer::grid(640, 480 - PANEL);
     let tile0 = (gx + 10, drawer::GRID_Y + 10);
-    // The wheel scrolls without moving the selection; Up brings the selection back in.
+    // The wheel scrolls; a selection scrolled out moves in its column to the nearest row shown.
     d.wheel(-1);
-    assert_eq!((d.drawer.selected(), d.drawer.top()), (Some(42), 1));
+    assert_eq!((d.drawer.selected(), d.drawer.top()), (Some(24), 1));
     d.key(K_UP, 0);
-    assert_eq!((d.drawer.selected(), d.drawer.top()), (Some(36), 3));
+    assert_eq!((d.drawer.selected(), d.drawer.top()), (Some(18), 1));
     d.wheel(-5);
-    assert_eq!(d.drawer.top(), 0);
+    assert_eq!(
+        (d.drawer.selected(), d.drawer.top()),
+        (Some(18), 0),
+        "still shown: stays"
+    );
     d.wheel(5);
     assert_eq!(d.drawer.top(), 4, "the last row stops the wheel");
+    assert_eq!(d.drawer.selected(), Some(24));
+    d.key(10, 0);
+    assert_eq!(
+        d.take_launch(),
+        Some(v("A24")),
+        "Enter launches a shown tile"
+    );
+    d.key(u32::from(b' '), ALT);
+    for _ in 0..10 {
+        d.key(K_DOWN, 0);
+    }
+    // A press on the first tile shown, row 4: entry 24, A23 now that A24 comes first.
     press(&mut d, tile0, 1);
-    assert_eq!(d.take_launch(), Some(v("A24")));
+    assert_eq!(d.take_launch(), Some(v("A23")));
     // The bound of 17 is gone: the 40th application is listed and found.
     d.key(u32::from(b' '), ALT);
     type_text(&mut d, "a39");
     d.key(10, 0);
     assert_eq!(d.take_launch(), Some(v("A39")));
+}
+
+/// The panel's Agent button queues `AgentPanel` by name, whatever the drawer last showed.
+#[test]
+fn agent_button_launches_the_agent_panel() {
+    let (mut d, _) = open(640, 480, 1, &["AgentPanel", "Gone", "Notes", "Pad"]);
+    type_text(&mut d, "pad");
+    d.key(10, 0);
+    assert_eq!(d.take_launch(), Some(v("Pad")));
+    // A stale query: typed, then closed by a press on the panel.
+    d.key(u32::from(b' '), ALT);
+    type_text(&mut d, "not");
+    let agent = d.agent_index();
+    d.activate(agent);
+    assert_eq!((d.take_launch(), d.chrome()), (Some(v("AgentPanel")), None));
+    d.activate(agent);
+    assert_eq!(d.take_launch(), Some(v("AgentPanel")));
+    // Control: without AgentPanel the placeholder opens and nothing is queued.
+    d.set_apps(vec![v("Pad")], false);
+    d.activate(agent);
+    assert_eq!((d.take_launch(), d.chrome()), (None, Some(Chrome::Agent)));
 }
 
 #[test]
