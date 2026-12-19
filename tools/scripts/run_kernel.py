@@ -591,7 +591,7 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
         else:
             stage = 'build'
             environ = {k: v for k, v in {**os.environ, **(build_env or {})}.items() if v is not None}
-            env = {k: environ.get(k) for k in ('KERNEL_FAULT', 'KERNEL_TRACE', 'KERNEL_NVME', 'KERNEL_NVME_FAULT', 'KERNEL_INSTALL_FAULT', 'KERNEL_JOURNAL_FAULT', 'KERNEL_UPDATE_FAULT', 'KERNEL_AHCI', 'KERNEL_AHCI_FAULT', 'KERNEL_USB', 'KERNEL_USB_FAULT', 'KERNEL_HDA', 'KERNEL_HDA_CASE', 'KERNEL_NET', 'KERNEL_NET_CASE', 'KERNEL_AD5', 'TOS_DEBUGKEY_TRACE', 'TOS_RELEASE')}
+            env = {k: environ.get(k) for k in ('KERNEL_FAULT', 'KERNEL_TRACE', 'KERNEL_NVME', 'KERNEL_NVME_FAULT', 'KERNEL_INSTALL_FAULT', 'KERNEL_JOURNAL_FAULT', 'KERNEL_UPDATE_FAULT', 'KERNEL_AHCI', 'KERNEL_AHCI_FAULT', 'KERNEL_USB', 'KERNEL_USB_FAULT', 'KERNEL_HDA', 'KERNEL_HDA_CASE', 'KERNEL_IOMMU', 'KERNEL_IOMMU_ABORT', 'KERNEL_NET', 'KERNEL_NET_CASE', 'KERNEL_AD5', 'TOS_DEBUGKEY_TRACE', 'TOS_RELEASE')}
             features = 'dev-guest-events'
             if env['TOS_DEBUGKEY_TRACE'] == '1':
                 features += ',dev-debugkey-trace'

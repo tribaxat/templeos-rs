@@ -214,18 +214,23 @@ pub(super) fn process_end(pid: u64) -> Result<i64, i64> {
 /// Call 47. Only the supervisor can grant a right to a live child.
 pub(super) fn process_grant(h: u64, right: u64) -> Result<i64, i64> {
     supervisor()?;
-    if !matches!(right, procs::GRANT_END | GRANT_SETTINGS) {
+    if !matches!(right, procs::GRANT_END | GRANT_SETTINGS | GRANT_DEVICE) {
         return Err(E_INVAL);
     }
     let k = state();
     let t = cur(k).handles.get(h, Kind::Process, handle::WAIT)?.obj as usize;
     match k.procs[t].as_deref_mut() {
         Some(p) if p.state != State::Ended => {
-            if right == GRANT_SETTINGS {
+            if right == GRANT_SETTINGS || right == GRANT_DEVICE {
                 if p.confine.is_some() {
                     return Err(E_RIGHTS);
                 }
-                p.may_write_settings = true;
+                if right == GRANT_DEVICE {
+                    p.may_drive = true;
+                    log!("proc {} granted device_grant", p.pid);
+                } else {
+                    p.may_write_settings = true;
+                }
             } else {
                 p.may_end = true;
                 log!("proc {} granted process_end", p.pid);

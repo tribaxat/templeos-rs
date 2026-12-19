@@ -1,6 +1,6 @@
 # Isolated drivers and agent-written drivers: feasibility and plan (phase 14)
 
-Status: accepted as phase 14 (AD22 to AD24 in [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md)), decision D22; nothing here is implemented. The user proposed it on 2026-12-10 and set its goal, order and first scope on 2026-12-11.
+Status: accepted as phase 14 (AD22 to AD24 in [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md)), decision D22. The AD22 first version runs in QEMU ([implementation](#implementation-642)); AD23 and AD24 are not implemented. The user proposed it on 2026-12-10 and set its goal, order and first scope on 2026-12-11.
 
 ## Goal
 
@@ -39,6 +39,20 @@ A driver becomes an ordinary protected process that holds a device grant:
 Proof: HD Audio runs as a process. In QEMU with `-machine q35 -device intel-iommu`, a deliberately bad DMA address and a crash of the driver leave the kernel and other processes running.
 
 Left out of the first version: interrupts, memory shared between a driver and its clients, port I/O, and any new device. Interrupts delivered on a channel are a later step.
+
+### Implementation (#642)
+
+A debug build with `KERNEL_HDA=qemu KERNEL_IOMMU=qemu` booting the modern profile on the [probe's q35 fixture](AD22-IOMMU-Probe.md) offers QEMU's HD Audio function 00:06.0 as a device grant. The compatibility profile of the same build still runs the kernel-only probe and diagnostic, and a build without both flags has no grantable device.
+
+- **Admission at boot.** `hda::grant::attach` claims the function, validates the DMAR, BAR0 and the unit as the probe does (and requires register-based IOTLB invalidation at 0xf8, no caching mode and no write-buffer flushing), resets the controller with bus mastering off, and builds one domain (`klib::vtd`) whose second-level tables cover the 1 MiB DMA reservation by identity with no leaf present. Translation is then on for the rest of the boot. Any failure is logged as `hda grant: refused REASON`, and every later grant is refused with that reason.
+- **Grant.** `device_grant` (call 61) needs the supervisor's `GRANT_DEVICE` right and an unconfined caller, an enforced domain (translation on, the root still latched) and no other holder (`klib::grant`). It maps the 16 KiB BAR uncached at `0x18000000000` in the holder's space as borrowed pages, which never return to the frame pool, and only then enables bus mastering. `dma_alloc` (call 62) takes zeroed pages from the HD Audio share of the reservation, maps them in the holder's window and adds their leaves to the domain. Nothing else is translated: the tables, the sentinel page and every other page fault.
+- **Teardown.** Closing the handle, exit, a CPU fault, cancellation, the end of the launcher and an IOMMU fault all release the handle. The holder's window is unmapped; bus mastering is cleared first; all eight streams, both rings and the position buffer are stopped; every position must stay unchanged for 20 ms; the controller is reset; every leaf is cleared and a global IOTLB invalidation must complete. Only then are the pages freed and the next grant gets a new token. A failed step quarantines the pages and the device for the rest of the boot.
+- **Faults.** The scheduler polls the unit's primary fault record between slices. A pending fault of 00:06.0 is logged with its requester, reason, direction and page, cleared, and ends the holder with the record -300; the debug fixture then checks its sentinel page. QEMU compresses later faults while one is pending.
+- **QEMU's response counter.** QEMU resets the CORB/RIRB response count only when RINTFL is cleared, sets RINTFL only with RINTCTL on, and keeps the count across a controller reset. The driver therefore sets RINTCTL with INTCTL 0 (no interrupt reaches anything, and INTx is disabled) and a response interrupt count of 255.
+
+`py -I tools/scripts/test_ad22_driver.py` runs the supervisor `tools/fixtures/ad22/sup.rs`, the AD6 peer and the driver `tools/fixtures/ad22/drv.rs` ([commands](Commands.md#durability-ahci-usb-audio-and-the-network-device)). Under WHPX and TCG the driver plays a looping 440 Hz square wave, recorded through QEMU's WAV audiodev, and is cancelled while the stream runs; a second driver with the right is refused while the first holds the grant; after a clean stop the closed handle is stale; a revoked window faults; a response ring pointed at the sentinel page produces one recorded write fault (reason 5, requester 0030), ends the driver with -300 and leaves all 4,096 sentinel bytes unchanged; a driver that crashes with the stream running is contained; and a new driver plays again after each end. The peer answers between every case, and the kernel's counts at the start and the end match. Without the VT-d unit (`noiommu`) the grant is refused for the absent DMAR. `klib::grant` and `klib::vtd` host-test the grant boundaries, stale tokens, reuse after teardown, poisoning after a failed stop and that only mapped pages translate.
+
+The controller programming lives in the driver fixture and reuses the codec route of `kernel/src/hda.rs`; moving it into `klib` with a simulated device, as below, is left to AD23.
 
 ### Where driver logic lives
 

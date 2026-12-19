@@ -112,6 +112,7 @@ pub(super) fn new_proc(
         may_end: slot == 0, // the supervisor's slot, also after a restart (GUI24)
         may_write_settings: false,
         installed: false,
+        may_drive: false,
     }))
 }
 
@@ -204,6 +205,7 @@ pub(super) fn schedule() -> ! {
     loop {
         crate::net::step(); // one bounded NIC step between slices; a no-op once it ended
         crate::usb::step(); // USB reports to the desk (GUI41)
+        poll(state()); // an IOMMU fault ends the device grant's holder (AD22)
         let k = state();
         // The status area's samples (GUI18); the desk repaints only on a change.
         let agent =
@@ -461,6 +463,7 @@ pub(super) fn release(k: &mut Kernel, e: Entry) {
         // A file not closed by its owner: what was written is discarded, the disk unchanged.
         Kind::File => k.files[e.obj as usize] = None,
         Kind::Window => window::close(e.obj),
+        Kind::Device => release_grant(k, e.obj),
     }
 }
 
@@ -473,6 +476,11 @@ pub(super) enum Cause {
         cr2: u64,
     },
     Cancel,
+    /// A recorded IOMMU fault of the device it holds (AD22).
+    Device {
+        reason: u8,
+        page: u64,
+    },
 }
 
 /// Commits the terminal record of the process in `slot` for `cause` and closes its handles in
@@ -516,6 +524,11 @@ pub(super) fn terminate(k: &mut Kernel, slot: usize, cause: Cause) {
             note(pid, syslog::FAULT, &name, &line);
             window::fault_notice(&name, vector);
             FAULT_BASE - vector as i64
+        }
+        Cause::Device { reason, page } => {
+            let line = format!("proc {pid} device fault reason {reason} page {page:#x}");
+            note(pid, syslog::FAULT, &name, &line);
+            DEVICE_FAULT
         }
         Cause::Cancel => {
             note(pid, syslog::CANCEL, &name, &format!("proc {pid} cancelled"));

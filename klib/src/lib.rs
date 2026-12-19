@@ -19,6 +19,7 @@ pub mod dsk;
 pub mod elf;
 pub mod font;
 pub mod gpt;
+pub mod grant;
 pub mod handle;
 pub mod hash;
 pub mod hid;
@@ -54,6 +55,7 @@ pub mod uaccess;
 pub mod update;
 pub mod usb;
 pub mod virtio_net;
+pub mod vtd;
 pub mod xfile;
 
 const PAD_ZERO: u32 = 0x001;

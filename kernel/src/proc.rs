@@ -25,6 +25,7 @@ use klib::{app, dsk, elf, procs, syslog, uaccess};
 use x86_64::instructions::interrupts;
 
 mod calls;
+mod device;
 mod files;
 mod mem;
 mod net;
@@ -34,6 +35,7 @@ pub(crate) mod window;
 mod workspace;
 
 use calls::*;
+use device::*;
 use files::*;
 use mem::*;
 use net::*;
@@ -232,6 +234,8 @@ struct Proc {
     may_write_settings: bool,
     /// Started from an installed application (AD8), so its windows carry its pin's name (GUI56).
     installed: bool,
+    /// It may ask for a device grant: the supervisor granted it `GRANT_DEVICE` (AD22).
+    may_drive: bool,
 }
 
 impl Proc {
@@ -294,6 +298,8 @@ struct Kernel {
     /// The HPET when the profile started, and all processes' CPU ticks (GUI26).
     t0: i64,
     busy: u64,
+    /// The AD22 device grant: its holder and DMA buffers.
+    grant: DeviceGrant,
 }
 
 static mut K: Option<Kernel> = None;
@@ -499,7 +505,10 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
     check_cpu();
     // A `KERNEL_NVME=qemu` build mounts QEMU's NVMe disk as drive C, the file service's store
     // (AD7); its DMA pages leave the memory map before the frame pool and the heap take theirs.
-    if (crate::nvme::INSTALL || crate::net::ENABLED || crate::usb::admitted_build())
+    if (crate::nvme::INSTALL
+        || crate::net::ENABLED
+        || crate::usb::admitted_build()
+        || crate::hda::grant::enabled())
         && let Err(e) = crate::dma::init(&mut boot)
     {
         refuse("profile.modern", e);
@@ -536,6 +545,9 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
     }
     // A `KERNEL_NET=qemu` build: the scheduler runs the NIC's steps between slices (AD13).
     crate::net::attach(&boot);
+    // A `KERNEL_HDA=qemu KERNEL_IOMMU=qemu` debug build: HD Audio behind VT-d for a driver
+    // process (AD22); the controller stays reset until a grant.
+    crate::hda::grant::attach(&boot, top);
     if crate::usb::admitted_build() {
         crate::usb::attach(&boot); // QEMU's xHCI keyboards and mice reach the desk (GUI41)
         crate::usb::modern_start();
@@ -570,6 +582,7 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
             restarts: session.then_some(RESTARTS),
             t0: crate::timer::hpet(),
             busy: 0,
+            grant: DeviceGrant::new(),
         }))
     };
     log_counts("start");
@@ -698,6 +711,8 @@ pub extern "sysv64" fn syscall(f: &mut SysFrame) {
         BOOT_SLOT => boot_slot(a[0], a[1], a[2], a[3]),
         SYSTEM_INSTALL => system_install(a[0], a[1], a[2], a[3]),
         CLOCK_TIME => clock_time().map(|s| s as i64).ok_or(E_IO),
+        DEVICE_GRANT => device_grant(a[0], a[1]),
+        DMA_ALLOC => dma_alloc(a[0], a[1], a[2]),
         _ => Err(E_NOSYS),
     };
     interrupts::disable();

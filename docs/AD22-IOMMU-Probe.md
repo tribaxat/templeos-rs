@@ -6,8 +6,8 @@ both WHPX and TCG. The mapped response succeeded, the unmapped write
 produced a VT-d fault for the expected device and page, and all 4,096
 bytes on that page retained their initial value. This answers
 [#315](https://github.com/AMisljenovic/templeos-rs/issues/315).
-[Driver processes and isolation](AD22-Driver-Agent.md) remain work for
-[#642](https://github.com/AMisljenovic/templeos-rs/issues/642).
+The [driver process](AD22-Driver-Agent.md#implementation-642) of
+[#642](https://github.com/AMisljenovic/templeos-rs/issues/642) reuses this fixture in the modern profile.
 
 ## Reproduce
 
@@ -116,4 +116,5 @@ Shutdown stops the rings, checks bus mastering and stable positions, resets
 the controller and disables translation before freeing the two data pages.
 The five table pages stay reserved until VM reset because the root remains
 latched. Failure to prove shutdown halts the guest with pages quarantined.
-This one-shot fixture provides no general device grant or revocation API.
+This one-shot compatibility fixture provides no device grant or revocation; the modern profile's
+[device grant](AD22-Driver-Agent.md#implementation-642) does.

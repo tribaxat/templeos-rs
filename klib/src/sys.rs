@@ -115,6 +115,16 @@ pub const WORKSPACE: u64 = 59;
 /// Conditional single-file mutation. Low word: expected length, high: replacement.
 /// u32::MAX means absent in either position. Zero means a present empty file.
 pub const FILE_CHANGE: u64 = 60;
+/// AD22 (#642, docs/AD22-Driver-Agent.md): `device_grant(bdf, out)` grants the one admitted
+/// PCI function behind the IOMMU to a process the supervisor granted `GRANT_DEVICE`. It maps
+/// the function's BAR at `grant::WINDOW` and writes three words to `out`: the BAR's address,
+/// its bytes and, in a development build, the fixture's sentinel page. Returns a handle.
+pub const DEVICE_GRANT: u64 = 61;
+/// `dma_alloc(handle, pages, out)`: zeroed pages reachable by the granted device and the
+/// holder only; writes their user and device addresses to `out`, two words.
+pub const DMA_ALLOC: u64 = 62;
+/// `process_grant`'s right to ask for a device grant.
+pub const GRANT_DEVICE: u64 = 8;
 
 pub fn change_lengths(word: u64) -> Result<(Option<usize>, Option<usize>), i64> {
     let decode = |n: u32| (n != u32::MAX).then_some(n as usize);
@@ -222,6 +232,8 @@ pub const E_RECOVERY: i64 = -12;
 pub const FAULT_BASE: i64 = -100;
 /// `process_wait` of a cancelled process returns this.
 pub const CANCELLED: i64 = -200;
+/// `process_wait` of a driver the kernel ended for a recorded IOMMU fault returns this (AD22).
+pub const DEVICE_FAULT: i64 = -300;
 
 /// Bytes `debug_write` copies at most.
 pub const DEBUG_MAX: usize = 256;
@@ -467,6 +479,10 @@ mod tests {
         assert_eq!((SETTINGS_READ, SETTINGS_WRITE, GRANT_SETTINGS), (56, 57, 4));
         assert_eq!(APP_OPEN, 58);
         assert_eq!(WORKSPACE, 59);
+        assert_eq!(
+            (DEVICE_GRANT, DMA_ALLOC, GRANT_DEVICE, DEVICE_FAULT),
+            (61, 62, 8, -300)
+        );
     }
 
     #[test]

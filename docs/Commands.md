@@ -803,6 +803,10 @@ py -I tools/scripts/test_iommu_probe.py --host
 rustc --edition=2024 --test kernel/src/acpi_span.rs -o target/acpi_span.exe
 target/acpi_span.exe
 py -I tools/scripts/test_iommu_probe.py [case ...]
+# AD22 (#642): HD Audio in a protected driver process behind VT-d, modern profile of a debug
+# KERNEL_HDA=qemu KERNEL_IOMMU=qemu build. Cases whpx (default), noiommu (default) and tcg, about one
+# minute each; --host checks the oracle only. The WAV recordings are under target/ad22/.
+py -I tools/scripts/test_ad22_driver.py [--host] [whpx] [noiommu] [tcg]
 # QEMU-only virtio-net transport (AD13): one WHPX boot per case on a restricted user-mode network; DHCP,
 # ICMP echo to 10.0.2.2, a transport reset and the echo again (ping), injected bad RX head and oversized
 # length (badhead, oversize), refused transitional and absent devices, default build, and modern: the modern
