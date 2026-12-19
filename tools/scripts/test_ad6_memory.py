@@ -80,7 +80,8 @@ def sections(path):
 def build_kernel():
     cmd = [run_kernel.cargo(), 'build', '-p', 'kernel', '--target', 'x86_64-unknown-uefi',
            '--features', 'dev-guest-events']
-    subprocess.run(cmd, cwd=ROOT, check=True)
+    # The same KERNEL_ADAM=dev default as run_kernel (#775), so the boot uses this very build.
+    subprocess.run(cmd, cwd=ROOT, check=True, env={'KERNEL_ADAM': 'dev', **os.environ})
     base, secs = sections(KERNEL)
     return base + secs['.text'], base + secs['.data']
 
