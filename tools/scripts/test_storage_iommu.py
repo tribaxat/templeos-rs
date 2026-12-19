@@ -18,7 +18,15 @@ ich9-ahci controller at 00:05.0 holding the test_nvme fixture image. Cases (all 
             next read throws BlkDev. A clean release logs nothing, so the order (offline, then release)
             rests on the code (`Nvme::cmd`, `Ahci::execute_once`), not on this case
   noiommu   without intel-iommu: the compatibility profile logs that storage is unconfined and
-            reads; the modern profile refuses the controller
+            reads; the modern profile refuses the controller, so its NVMe driver process gets no
+            grant and the boot stops (#767 edge case 5)
+  driver    #767, modern profile: the NVMe driver process takes the grant and serves drive C; then
+            KERNEL_NVME_FAULT=crash, hang and forge kernels run `proc::storage::fixture`: a second
+            instance crashes after ringing a write's doorbell, hangs until the request's deadline, or
+            forges a read onto the grant's sentinel page (one write fault of 0020, the page keeps
+            its poison). The request fails with BlkDev, the controller is stopped before the pages
+            are freed, and a third instance with a fresh grant token reads block 0 as the first did
+  drivertcg the crash fixture under TCG
 Each case also requires the domain line of its requester and that no other requester faults.
 The unconfined control is test_nvme.py and test_ahci.py. Exits 1 on the first failed oracle.
 """
@@ -160,13 +168,67 @@ def noiommu():
     fresh()
     log = boot(test_nvme.TWICE, iommu=False)
     need(log, 'nvme: storage unconfined: absent DMAR', 'first ok', 'second ok', '=== end')
+    # #767: the modern profile's driver process gets no grant, so the boot stops (edge case 5).
     log = boot(None, iommu=False, profile=b'modern', timeout=90)
-    need(log, 'nvme: refused without its IOMMU domain: absent DMAR')
+    need(log, 'nvme grant: refused absent DMAR',
+         'modern profile refused: the NVMe driver process did not start')
     if 'nvme: 1 of 2 partitions mounted' in log:
         raise SystemExit('the modern profile mounted unconfined storage')
 
 
-CASES = {'nvme': nvme, 'ahci': ahci, 'tcg': lambda: nvme('tcg'), 'teardown': teardown, 'noiommu': noiommu}
+# The driver process's pids count down from the top of the pid range (`proc::storage::spawn`).
+DRIVER_PID = (1 << 26) - 1
+
+
+def stopped_before_freed(log, pid):
+    """Edge case 1: the grant of `pid` closed with bus mastering off and the controller reset before
+    its pages were freed."""
+    i = log.find(f'proc {pid} device grant released')
+    j = log.rfind('nvme grant: stopped bme=0 en=0 rdy=0', 0, i)
+    k = log.rfind('nvme grant: closed stop=Ok(()) leaves=Ok(())', 0, i)
+    if i < 0 or j < 0 or k < j:
+        sys.stdout.write(log[-3000:])
+        raise SystemExit(f'proc {pid}: no stop and close before its pages were freed')
+    print(f'ok   proc {pid}: stopped, leaves cleared, then its pages freed')
+
+
+def driver(accel='whpx', faults=('crash', 'hang', 'forge')):
+    """#767 in the modern profile: the NVMe driver process serves drive C, and each fixture's armed
+    second instance fails one request, is ended with the controller stopped, and a third instance with a
+    fresh grant token reads block 0 as the first did."""
+    fresh()
+    log = boot(None, profile=b'modern', accel=accel, timeout=120)
+    need(log, f'proc {DRIVER_PID} device grant 00:04.0', f'nvme driver: proc {DRIVER_PID} serves blocks=',
+         'nvme: served by the driver process', 'nvme: 1 of 2 partitions mounted')
+    confined(log, '0020')
+    for f in faults:
+        log = boot(None, fault=f, profile=b'modern', accel=accel, timeout=180)
+        armed, third = DRIVER_PID - 1, DRIVER_PID - 2
+        need(log, 'nvme: 1 of 2 partitions mounted', f'nvme driver: fixture {f}: first read Ok(())',
+             f'nvme driver: fixture {f}: request Err(BlkDev)',
+             f'nvme driver: fixture {f}: restarted Ok(()) read Ok(()) same true')
+        tokens = re.findall(r'^proc \d+ device grant 00:04\.0 token (\d+) ', log, re.M)
+        if len(tokens) != 3 or len(set(tokens)) != 3:
+            raise SystemExit(f'{f}: want three grants with fresh tokens, got {tokens}')
+        print(f'ok   {f}: three instances, tokens {tokens}')
+        if f == 'crash':
+            need(log, f'proc {armed} fault 6 ')
+        elif f == 'hang':
+            need(log, 'nvme driver: fixture: hanging', f'nvme driver: ending proc {armed}: request timed out')
+        else:
+            m = re.search(r'^nvme grant: ready .* sentinel=(0x[0-9a-f]+)\r?$', log, re.M)
+            page = m and m.group(1)
+            need(log, f'proc {armed} device fault reason ', f'iommu: faulted page unchanged bytes=4096 page={page}')
+            if len(re.findall(rf'^iommu: fault sid=0020 reason=\d+ write page={page} ', log, re.M)) != 1:
+                raise SystemExit('forge: want one write fault of 0020 on the sentinel')
+        stopped_before_freed(log, armed)
+        confined(log, '0020')
+        if f'proc {third} device grant released' in log or 'halted' in log.splitlines():
+            raise SystemExit(f'{f}: the third instance lost its grant or the kernel halted')
+
+
+CASES = {'nvme': nvme, 'ahci': ahci, 'tcg': lambda: nvme('tcg'), 'teardown': teardown, 'noiommu': noiommu,
+         'driver': driver, 'drivertcg': lambda: driver('tcg', ('crash',))}
 
 if __name__ == '__main__':
     os.environ.setdefault('CARGO_BUILD_JOBS', '4')

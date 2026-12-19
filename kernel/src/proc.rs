@@ -35,19 +35,6 @@ mod storage;
 pub(crate) mod window;
 mod workspace;
 
-/// The block layer's request to the NVMe driver process (#767); `storage::io`.
-///
-/// # Safety
-/// As `storage::io`: `klib::dsk`'s caller contract.
-pub(crate) unsafe fn blk_io(
-    req: klib::blkchan::Req,
-    data: *mut u8,
-    bytes: usize,
-) -> Result<(), klib::dsk::Throw> {
-    // SAFETY: as the caller promises.
-    unsafe { storage::io(req, data, bytes) }
-}
-
 use calls::*;
 use device::*;
 use files::*;
@@ -617,7 +604,7 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
     // #767: the driver process is not counted; it ends before the end's counts. Drive C and
     // the SDK volume mount only once it said hello, before anything reads them.
     if let Some(h) = storage::start(state(), boot.live) {
-        crate::nvme::mount_served(h);
+        crate::nvme::mount_served(h, storage::io);
         if let Some(f) = crate::nvme::fault().filter(|f| matches!(*f, "crash" | "hang" | "forge")) {
             storage::fixture(f);
         }

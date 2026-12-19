@@ -304,7 +304,7 @@ fn bounce(k: &Kernel) -> Result<(u64, usize), &'static str> {
 /// # Safety
 /// `klib::dsk`'s caller contract: interrupts off, the disk lock held, `data` valid for
 /// `bytes` bytes; no reference to the kernel state is used across this call.
-pub(crate) unsafe fn io(req: Req, data: *mut u8, bytes: usize) -> Result<(), Throw> {
+pub(super) unsafe fn io(req: Req, data: *mut u8, bytes: usize) -> Result<(), Throw> {
     let k = state();
     if !reap(k) {
         return Err(Throw::BlkDev);

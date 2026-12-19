@@ -139,7 +139,7 @@ impl Disk {
             Disk::Proc(_) => {
                 let req = Req::Flush { nsid: 1 }; // DATA_NSID
                 // SAFETY: as `Served::rw_ns`; a flush moves no data.
-                unsafe { crate::proc::blk_io(req, core::ptr::null_mut(), 0) }
+                unsafe { serve(req, core::ptr::null_mut(), 0) }
             }
         }
     }
@@ -178,7 +178,7 @@ impl Served {
             let at = buf.wrapping_add(done);
             // SAFETY: `buf` holds `total` bytes as its caller says, so `at` holds `bytes`;
             // `klib::dsk`'s contract holds for the upcall.
-            unsafe { crate::proc::blk_io(req, at, bytes) }?;
+            unsafe { serve(req, at, bytes) }?;
             done += bytes;
         }
         debug_assert_eq!(done, total);
@@ -329,6 +329,25 @@ static mut TARGETS: alloc::vec::Vec<Disk> = alloc::vec::Vec::new();
 static mut NVME: Option<Disk> = None;
 /// The driver process's controller (#767) between `admit_driver` and `mount_served`.
 static mut DRIVER_BDF: Option<Bdf> = None;
+
+/// The driver process's request path, which `proc` registers with [`mount_served`]: the
+/// block layer lies below `proc` (docs/Architecture.md "Kernel layers").
+pub type Serve = unsafe fn(Req, *mut u8, usize) -> Result<(), Throw>;
+static mut SERVE: Option<Serve> = None;
+
+/// One request to the driver process; `Throw::BlkDev` before one is registered.
+///
+/// # Safety
+/// `klib::dsk`'s caller contract: interrupts off, the disk lock held, `data` valid for
+/// `bytes` bytes.
+unsafe fn serve(req: Req, data: *mut u8, bytes: usize) -> Result<(), Throw> {
+    // SAFETY: see the statics; written once at the boot before any request.
+    match unsafe { (&raw const SERVE).read() } {
+        // SAFETY: as the caller promises.
+        Some(f) => unsafe { f(req, data, bytes) },
+        None => Err(Throw::BlkDev),
+    }
+}
 /// The `BDT_ATA` device of the namespace: [`io`] serves this one only.
 static mut BD: *mut CBlkDev = core::ptr::null_mut();
 /// The `BDT_ATA` device of the SDK namespace, read-only and without a journal.
@@ -436,12 +455,15 @@ pub fn admit_driver() -> bool {
     true
 }
 
-/// Mounts the disk the driver process's hello offered, as `start` mounts the kernel driver's.
-pub fn mount_served(h: Hello) {
+/// Mounts the disk the driver process's hello offered, as `start` mounts the kernel driver's;
+/// `f` serves its requests.
+pub fn mount_served(h: Hello, f: Serve) {
     // SAFETY: see the statics; the boot, after `admit_driver`.
     let Some(bdf) = (unsafe { (&raw const DRIVER_BDF).read() }) else {
         return;
     };
+    // SAFETY: as above; the only write, before any request.
+    unsafe { (&raw mut SERVE).write(Some(f)) };
     let size = |blocks| Ns {
         blocks,
         blk_size: h.blk_size as usize,
