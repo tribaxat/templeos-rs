@@ -41,6 +41,7 @@ sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
 import mkimage  # noqa: E402
 import run_kernel  # noqa: E402
 import test_ad6_memory as ad6  # noqa: E402
+import test_durable  # noqa: E402
 from tos_ref import ROOT  # noqa: E402
 
 OUT = os.path.join(ROOT, 'target', 'ad7svc')
@@ -114,7 +115,8 @@ def boot(base, fault=None, disk=True, **kw):
     os.environ['KERNEL_NVME'] = 'qemu'
     if fault:
         os.environ['KERNEL_JOURNAL_FAULT'] = fault
-    drive = f' -drive file={DISK},format=raw,if=none,id=nv0 -device nvme,serial=ad7svc0,drive=nv0' if disk else ''
+    base, at, _ = test_durable.confine(base)   # TOS_STORAGE_IOMMU=1: confined NVMe (#760)
+    drive = f' -drive file={DISK},format=raw,if=none,id=nv0 -device nvme,serial=ad7svc0,drive=nv0{at}' if disk else ''
     os.environ['TOS_QEMU_ARGS'] = base + drive
     return run_kernel.run(keys=None, **kw)
 

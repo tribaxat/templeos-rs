@@ -17,6 +17,9 @@ the file service's largest write (FILE_MAX, X1), so a cut shows a large write ol
      header is clear;
   4. a copy of the disk on QEMU's ich9-ahci (KERNEL_AHCI=qemu): a commit cut there leaves a committed
      header, and the next AHCI boot replays it and reads the new version.
+With TOS_STORAGE_IOMMU=1 every kernel also has KERNEL_IOMMU=qemu and every boot runs on q35 with
+QEMU's intel-iommu, the NVMe controller at 00:04.0 and the AHCI controller at 00:05.0, each in its own
+VT-d domain (#760); every boot then also needs its controller's domain line.
 Exits 1 on the first failed oracle.
 """
 import os
@@ -49,6 +52,18 @@ MemSet(b,'%s',3000);
 FileWrite("C:/Dur.TXT",b,3000);
 "wrote=%s\\n";
 '''
+CONFINED = os.environ.get('TOS_STORAGE_IOMMU') == '1'
+STORAGE_IOMMU = '-M q35 -nic none -device intel-iommu,intremap=off,aw-bits=39'
+
+
+def confine(base):
+    """With TOS_STORAGE_IOMMU=1: KERNEL_IOMMU=qemu, the q35 intel-iommu arguments after `base` and the
+    NVMe and AHCI controllers' fixed addresses (#760), as suffixes of their -device arguments."""
+    if not CONFINED:
+        os.environ.pop('KERNEL_IOMMU', None)
+        return base, '', ''
+    os.environ['KERNEL_IOMMU'] = 'qemu'
+    return f'{base} {STORAGE_IOMMU}', ',addr=04.0', ',addr=05.0'
 
 
 def boot(test, fault=None, ahci=False):
@@ -59,18 +74,23 @@ def boot(test, fault=None, ahci=False):
     os.environ['KERNEL_AHCI' if ahci else 'KERNEL_NVME'] = 'qemu'
     if fault:
         os.environ['KERNEL_JOURNAL_FAULT'] = fault
-    base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx')
+    base, nvme_at, ahci_at = confine(os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx'))
     if ahci:
-        os.environ['TOS_QEMU_ARGS'] = (f'{base} -device ich9-ahci,id=ahci '
+        os.environ['TOS_QEMU_ARGS'] = (f'{base} -device ich9-ahci,id=ahci{ahci_at} '
                                        f'-drive file={AHCI},format=raw,if=none,id=ahcidisk,cache=writeback '
                                        '-device ide-hd,drive=ahcidisk,bus=ahci.0,serial=ad8dur1,write-cache=on')
     else:
         os.environ['TOS_QEMU_ARGS'] = (f'{base} -drive file={DISK},format=raw,if=none,id=nv0 '
-                                       '-device nvme,serial=ad8dur0,drive=nv0')
+                                       f'-device nvme,serial=ad8dur0,drive=nv0{nvme_at}')
     path = os.path.join(DIR, 'Test.HC')
     with open(path, 'w', newline='\n') as f:
         f.write(test)
-    return run_kernel.run(timeout=180, test=path, keys=None)
+    log = run_kernel.run(timeout=180, test=path, keys=None)
+    if CONFINED:
+        need(log, f'iommu: domain=1 sid={"0028" if ahci else "0020"} ')
+        if 'iommu: fault sid=' in log:
+            raise SystemExit('a confined storage boot faulted')
+    return log
 
 
 def need(log, *lines):

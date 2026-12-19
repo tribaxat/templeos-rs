@@ -825,6 +825,13 @@ py -I tools/scripts/test_ad22_domains.py [--host] [whpx] [cm] [regs] [tcg] [wait
 # pci_list, a stale match, the generated candidate, the incomplete hypothesis and its correction, a passed
 # deadline and a cancellation behind the grant. Cases whpx (default) and tcg; --host checks the oracle only.
 py -I tools/scripts/test_ad23_workbench.py [--host] [whpx] [tcg]
+# AD22.2a (#760): NVMe (00:04.0) and AHCI (00:05.0) each in its own VT-d domain, debug KERNEL_IOMMU=qemu
+# builds on q35 with intel-iommu. Cases nvme, ahci (confined fixture runs and a forged read that must fault),
+# tcg (the nvme forge under TCG) and noiommu (unconfined compatibility, refused modern); all by default.
+py -I tools/scripts/test_storage_iommu.py [nvme] [ahci] [tcg] [noiommu]
+# The durability and AD8 install scenarios with every boot confined the same way.
+TOS_STORAGE_IOMMU=1 py -I tools/scripts/test_durable.py
+TOS_STORAGE_IOMMU=1 py -I tools/scripts/test_ad8_install.py
 # QEMU-only virtio-net transport (AD13): one WHPX boot per case on a restricted user-mode network; DHCP,
 # ICMP echo to 10.0.2.2, a transport reset and the echo again (ping), injected bad RX head and oversized
 # length (badhead, oversize), refused transitional and absent devices, default build, and modern: the modern

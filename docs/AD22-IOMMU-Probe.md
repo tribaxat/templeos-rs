@@ -40,7 +40,8 @@ also covered AMD and virtio models with the CPUs paused. Only Intel VT-d
 was tested for enforcement. WHPX refused the split irqchip configuration.
 The device grant runs one domain per granted function and admits units with
 CAP.RWBF, ECAP.QI and CAP.CM ([#759](https://github.com/AMisljenovic/templeos-rs/issues/759),
-[implementation](AD22-Driver-Agent.md#several-domains-759)). QEMU offers caching mode and
+[implementation](AD22-Driver-Agent.md#several-domains-759)); the kernel NVMe and AHCI drivers
+get their own domains on the same unit ([#760](AD22-Driver-Agent.md#storage-domains-760)). QEMU offers caching mode and
 queued invalidation but never sets CAP.RWBF, so the write-buffer flush and fault overflow are
 host-tested against a simulated unit only. Before physical validation (Phase 8, D16, D31) the
 write-buffer flush, the context-cache invalidation, CLFLUSH, FRI and the drain of more than

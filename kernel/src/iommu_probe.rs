@@ -1,8 +1,9 @@
-//! The q35 legacy VT-d fixture: the one-shot compatibility probe (#315) and the AD22 device
-//! grants' unit (#642, #759): a shared root with one domain per granted function, whose
-//! leaves change live. Each change runs the invalidations `vtd::Caps::plan` names (write
-//! buffer, context cache, domain IOTLB), through the invalidation queue when the unit offers
-//! one and the register interface otherwise, with bounded waits. No interrupt remapping.
+//! The q35 legacy VT-d fixture: the one-shot compatibility probe (#315) and the unit the AD22
+//! device grants (#642, #759) and the confined NVMe and AHCI drivers (#760) share through
+//! [`share`]: a shared root with one domain per function, whose leaves change live. Each
+//! change runs the invalidations `vtd::Caps::plan` names (write buffer, context cache, domain
+//! IOTLB), through the invalidation queue when the unit offers one and the register interface
+//! otherwise, with bounded waits. No interrupt remapping.
 use crate::{acpi, boot::BootInfo, dma, log, paging};
 use alloc::collections::VecDeque;
 use core::sync::atomic::{AtomicBool, Ordering, fence};
