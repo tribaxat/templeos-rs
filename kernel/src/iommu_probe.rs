@@ -8,8 +8,6 @@ use core::sync::atomic::{Ordering, fence};
 use klib::dma::Owner;
 use klib::vtd;
 
-pub mod edu;
-
 type Result<T> = core::result::Result<T, &'static str>;
 const BASE: u64 = 0xfed9_0000;
 const GCMD: usize = 0x18;
@@ -49,7 +47,8 @@ fn check_dmar(t: &[u8]) -> Result<()> {
     // second domain's `edu` at 00:08.0 when that build asks for it. No hotplug, no
     // additional requester or subordinate bridge.
     let expected = [[0, 0], [1, 0], [6, 0], [31, 0], [31, 2], [31, 3], [8, 0]];
-    let wanted = if edu::enabled() { 7 } else { 6 };
+    let edu = option_env!("KERNEL_IOMMU_EDU") == Some("qemu");
+    let wanted = if edu { 7 } else { 6 };
     let mut seen = [false; 7];
     for scope in t[64..].chunks_exact(8) {
         if scope == [3, 8, 0, 0, 0, 255, 0, 0] {
@@ -326,8 +325,17 @@ impl Unit {
     /// written when the function already has one or the IDs are exhausted.
     pub fn add_domain(&mut self, devfn: u8, base: u64, end: u64) -> Result<vtd::Domain> {
         self.enforced()?;
-        let root = self.tables.as_ref().map(dma::Region::phys).ok_or("no root")?;
-        if self.domains.iter().flatten().any(|(d, _)| d.devfn() == devfn) {
+        let root = self
+            .tables
+            .as_ref()
+            .map(dma::Region::phys)
+            .ok_or("no root")?;
+        if self
+            .domains
+            .iter()
+            .flatten()
+            .any(|(d, _)| d.devfn() == devfn)
+        {
             return Err("function already has a domain");
         }
         let slot = self

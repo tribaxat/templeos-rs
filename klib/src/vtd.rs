@@ -68,7 +68,11 @@ pub const PPF: u32 = 2;
 /// wrapping around. None when neither PPF nor PFO is set. The caller clears each record that
 /// holds a fault, then PFO.
 pub fn records(status: u32, records: usize) -> impl Iterator<Item = usize> {
-    let n = if status & (PFO | PPF) == 0 { 0 } else { records };
+    let n = if status & (PFO | PPF) == 0 {
+        0
+    } else {
+        records
+    };
     let fri = usize::from(status.to_le_bytes()[1]);
     let start = if fri < records { fri } else { 0 };
     (0..n).map(move |i| (start + i) % records)
@@ -96,11 +100,12 @@ pub struct Ids {
 impl Ids {
     /// The IDs CAP.ND (bits 2:0) allows, at most `DOMAINS`. ND 7 is reserved: no ID.
     pub fn new(cap: u64) -> Ids {
-        let nd = (cap & 7) as u32;
-        let count = if nd > 6 { 0 } else { 1u32 << (4 + 2 * nd) };
+        let nd = cap & 7;
+        let count: u64 = if nd > 6 { 0 } else { 1 << (4 + 2 * nd) };
+        let last = count.saturating_sub(1).min(DOMAINS as u64);
         Ids {
             next: 1,
-            last: count.saturating_sub(1).min(DOMAINS as u32) as u16,
+            last: u16::try_from(last).unwrap_or(0),
         }
     }
 
@@ -290,10 +295,7 @@ impl Domain {
     /// whose P makes it present. Written after `build`.
     pub fn context(&self) -> [(u64, u64); 2] {
         let c = PAGE + u64::from(self.devfn) * 16;
-        [
-            (c + 8, u64::from(self.did) << 8 | 1),
-            (c, self.tables | P),
-        ]
+        [(c + 8, u64::from(self.did) << 8 | 1), (c, self.tables | P)]
     }
 
     /// The byte offset (from its tables) and value of the leaf that maps `iova` to itself.
@@ -395,8 +397,10 @@ mod tests {
                         .then(|| (r & !0xfff) + u64::from(devfn) * 16)
                         .and_then(|c| {
                             let (lo, hi) = (self.rd(c), self.rd(c + 8));
+                            let did =
+                                u16::from_le_bytes([hi.to_le_bytes()[1], hi.to_le_bytes()[2]]);
                             (lo & 1 != 0 && lo >> 2 & 3 == 0 && hi & 7 == 1)
-                                .then(|| (lo & !0xfff, (hi >> 8) as u16))
+                                .then_some((lo & !0xfff, did))
                         });
                     if c.is_some() || self.caps.cm {
                         self.context.insert(devfn, c);
@@ -435,7 +439,12 @@ mod tests {
             cm,
             ..Caps::default()
         };
-        [c(false, false), c(true, false), c(false, true), c(true, true)]
+        [
+            c(false, false),
+            c(true, false),
+            c(false, true),
+            c(true, true),
+        ]
     }
 
     /// Two domains over the same window, A (00:06.0) and B (00:08.0), with IDs from a unit
@@ -597,7 +606,8 @@ mod tests {
         // Edge case 7: IDs are distinct, never 0, and refused once exhausted.
         let mut ids = Ids::new(0);
         let got: alloc::vec::Vec<u16> = core::iter::from_fn(|| ids.take()).collect();
-        assert_eq!(got, (1..=DOMAINS as u16).collect::<alloc::vec::Vec<_>>());
+        assert_eq!(got, (1..=4).collect::<alloc::vec::Vec<u16>>());
+        assert_eq!(DOMAINS, 4);
         assert_eq!(ids.take(), None);
         // ND=6 allows 65,536 IDs, still capped; ND=7 is reserved.
         let mut wide = Ids::new(6);
@@ -681,7 +691,10 @@ mod tests {
             assert_eq!(v, a | 3);
         }
         // The context entry lies in the shared context page, at the function's slot.
-        assert_eq!(d.context(), [(4096 + 0x300 + 8, 0x101), (4096 + 0x300, 0x20_0001)]);
-        assert_eq!(root_entry(ROOT), (0, ROOT + 4096 | 1));
+        assert_eq!(
+            d.context(),
+            [(4096 + 0x300 + 8, 0x101), (4096 + 0x300, 0x20_0001)]
+        );
+        assert_eq!(root_entry(ROOT), (0, (ROOT + 4096) | 1));
     }
 }

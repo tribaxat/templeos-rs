@@ -810,6 +810,10 @@ py -I tools/scripts/test_iommu_probe.py [case ...]
 # KERNEL_HDA=qemu KERNEL_IOMMU=qemu build. Cases whpx (default), noiommu (default), tcg and quarantine
 # (KERNEL_GRANT_FAULT=stop on releases that hold pages), under a minute each; --host checks the oracle only. WAVs are under target/ad22/.
 py -I tools/scripts/test_ad22_driver.py [--host] [whpx] [noiommu] [tcg] [quarantine]
+# AD22.1 (#759): the same scenario with QEMU's edu device in a second VT-d domain (KERNEL_IOMMU_EDU=qemu).
+# Cases whpx, cm (caching-mode=on), regs (KERNEL_IOMMU_QI=off) and wait (KERNEL_GRANT_FAULT=wait, an
+# invalidation wait that times out) are the default; tcg too. About a minute each; --host checks the oracle only.
+py -I tools/scripts/test_ad22_domains.py [--host] [whpx] [cm] [regs] [tcg] [wait]
 # QEMU-only virtio-net transport (AD13): one WHPX boot per case on a restricted user-mode network; DHCP,
 # ICMP echo to 10.0.2.2, a transport reset and the echo again (ping), injected bad RX head and oversized
 # length (badhead, oversize), refused transitional and absent devices, default build, and modern: the modern

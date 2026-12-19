@@ -293,6 +293,31 @@ mod tests {
     }
 
     #[test]
+    fn functions_are_granted_apart() {
+        // One grant per function, each in its own domain (#759): ending or poisoning one
+        // leaves the other's holder, token and buffers as they were.
+        let (mut hda, mut other) = (Grant::<u32>::new(), Grant::<u32>::new());
+        let a = hda.grant(A, Ok(())).unwrap();
+        let b = other.grant(B, Ok(())).unwrap();
+        let ba = buf(&hda, a, 2, 1);
+        hda.add(a, ba).map_err(|e| e.0).unwrap();
+        let bb = buf(&other, b, 1, 7);
+        other.add(b, bb).map_err(|e| e.0).unwrap();
+        hda.revoke(a).unwrap();
+        hda.finish(false);
+        assert!(hda.poisoned() && !other.poisoned());
+        assert_eq!(other.current(), Some((b, B)));
+        assert_eq!(other.next_va(b, 1), Ok(WINDOW + BAR_MAX + 4096));
+        // Edge case 9: grant, teardown, grant again gives a fresh token; the old one is stale.
+        let (_, bufs) = other.revoke(b).unwrap();
+        assert_eq!(bufs.iter().flatten().map(|b| b.region).sum::<u32>(), 7);
+        other.finish(true);
+        let b2 = other.grant(B, Ok(())).unwrap();
+        assert_ne!(b2, b);
+        assert_eq!(other.holder(b), Err(E_BADHANDLE));
+    }
+
+    #[test]
     fn failed_stop_poisons() {
         let mut g = Grant::<u32>::new();
         let t = g.grant(A, Ok(())).unwrap();

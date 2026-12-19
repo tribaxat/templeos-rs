@@ -5,7 +5,8 @@
 //! was granted, which must fault with requester 0040 while the holder keeps running, and once
 //! that holder released its grant writes its own page again. Debug builds with
 //! `KERNEL_IOMMU_EDU=qemu` and the HD Audio grant only. The device stays for the boot.
-use super::{Result, Unit};
+use super::Result;
+use crate::iommu_probe::Unit;
 use crate::{boot::BootInfo, dma, log, pci};
 use klib::dma::Owner;
 use klib::pci::{BarKind, Bdf};
@@ -24,7 +25,7 @@ const RUN: u64 = 1;
 const TO_RAM: u64 = 2;
 
 pub fn enabled() -> bool {
-    option_env!("KERNEL_IOMMU_EDU") == Some("qemu") && crate::hda::grant::enabled()
+    option_env!("KERNEL_IOMMU_EDU") == Some("qemu") && super::enabled()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,7 +70,10 @@ pub fn attach(boot: &BootInfo, unit: &mut Unit, sentinel: u64) -> Result<Edu> {
     dev.disable_master().map_err(|_| "edu master off")?;
     // SAFETY: the same exclusive, quiescent admission.
     let bars = unsafe { dev.probe_bars() }.map_err(|_| "edu BAR probe")?;
-    let bar = bars.iter().find(|b| b.index == 0).ok_or("edu BAR0 missing")?;
+    let bar = bars
+        .iter()
+        .find(|b| b.index == 0)
+        .ok_or("edu BAR0 missing")?;
     if bar.kind != BarKind::Memory32 || bar.prefetchable || bar.size != BAR_BYTES {
         return Err("edu BAR0 shape");
     }
@@ -139,9 +143,12 @@ impl Edu {
     fn own_matches(&self) -> bool {
         let (own, sentinel) = (self.own.phys() as *const u8, self.sentinel as *const u8);
         (0..4096).all(|i| {
-            // SAFETY: two identity-mapped reservation pages this module and the grant hold;
-            // the engine is idle, so neither changes during the read.
-            unsafe { own.add(i).read_volatile() == sentinel.add(i).read_volatile() }
+            // SAFETY: an identity-mapped reservation page this module holds; the engine is
+            // idle, so it does not change during the read.
+            let a = unsafe { own.wrapping_add(i).read_volatile() };
+            // SAFETY: the grant's sentinel page, identity-mapped; only the engine reads it.
+            let b = unsafe { sentinel.wrapping_add(i).read_volatile() };
+            a == b
         })
     }
 
@@ -157,7 +164,11 @@ impl Edu {
             }
             Stage::Own | Stage::Again => {
                 let ok = self.own_matches();
-                let when = if self.stage == Stage::Own { "" } else { " after release" };
+                let when = if self.stage == Stage::Own {
+                    ""
+                } else {
+                    " after release"
+                };
                 log!(
                     "edu: own page{when} {} page={:#x}",
                     if ok { "written" } else { "differs" },

@@ -6,9 +6,11 @@
 //! `KERNEL_IOMMU=qemu` only (`grant_off.rs` otherwise); `proc::device` decides who holds the
 //! grant and owns its DMA pages.
 use super::{Hda, Result};
-use crate::iommu_probe::{Unit, edu};
-use alloc::collections::VecDeque;
+use crate::iommu_probe::Unit;
+
+mod edu;
 use crate::{dma, log, timer};
+use alloc::collections::VecDeque;
 use klib::dma::Owner;
 use klib::vtd::{self, Fault};
 
