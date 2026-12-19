@@ -345,7 +345,7 @@ if __name__ == '__main__':
     before = sha(SMALL)
     log = source_boot(SMALL, install_profile=b'Modern?\n')
     need(log, 'nvme: blank disk kept for the installer',
-         'install: refused or failed: EFI/TOS/PROFILE.TXT names no known profile', 'r=0')
+         'install: refused or failed: the profile is unknown or needs a KERNEL_ADAM=dev kernel', 'r=0')
     unchanged(SMALL, before)
     reused(efi, img)
 
