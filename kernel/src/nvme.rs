@@ -932,9 +932,21 @@ const FAULT: Option<&str> = if cfg!(debug_assertions) {
 } else {
     None
 };
-// `crash` and `hang` are the driver process's (#767): `proc::storage::fixture`.
-const FAULTS: [&str; 10] = [
-    "timeout", "frozen", "slow", "cid", "status", "offline", "sdkwrite", "forge", "crash", "hang",
+// `crash` and `hang` are the driver process's (#767): `proc::storage::fixture`; `crash-data`
+// and `crash-home` arm the instance that serves the processes (`proc::storage::arm`).
+const FAULTS: [&str; 12] = [
+    "timeout",
+    "frozen",
+    "slow",
+    "cid",
+    "status",
+    "offline",
+    "sdkwrite",
+    "forge",
+    "crash",
+    "hang",
+    "crash-data",
+    "crash-home",
 ];
 
 /// The development fault of this build, for the driver process's fixture.

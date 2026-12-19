@@ -225,6 +225,9 @@ fn main() -> u32 {
         return 3;
     }
     let mut m = [0u8; blkchan::MSG + 1];
+    // `crash-home` waits for a journal commit's home writes, after its second flush (records,
+    // flush, header, flush, home: `klib::journal`).
+    let mut flushes = 0u32;
     loop {
         let n = tos::recv(requests, &mut m);
         // The kernel closed the channel: it is shutting the driver down.
@@ -235,11 +238,14 @@ fn main() -> u32 {
                 core::hint::spin_loop();
             }
         }
-        let write = matches!(
-            blkchan::Req::decode(&m[..n.min(m.len())]),
-            Ok((_, blkchan::Req::Write { .. }))
-        );
-        dev.crash = fault == b"crash" && write;
+        let req = blkchan::Req::decode(&m[..n.min(m.len())]);
+        let write = matches!(req, Ok((_, blkchan::Req::Write { .. })));
+        if let Ok((_, blkchan::Req::Flush { nsid })) = req
+            && u32::from(nsid) == nvmedrv::DATA_NSID
+        {
+            flushes += 1;
+        }
+        dev.crash = write && (fault == b"crash" || (fault == b"crash-home" && flushes >= 2));
         let Some(a) = ctl.serve(&mut dev, &m[..n.min(m.len())]) else {
             say("malformed request");
             return 4;

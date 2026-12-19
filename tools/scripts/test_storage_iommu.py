@@ -27,6 +27,9 @@ ich9-ahci controller at 00:05.0 holding the test_nvme fixture image. Cases (all 
             its poison). The request fails with BlkDev, the controller is stopped before the pages
             are freed, and a third instance with a fresh grant token reads block 0 as the first did
   drivertcg the crash fixture under TCG
+  durable   #767 acceptance 3: an installed disk whose file writes go through the driver process; its
+            driver crashes during a commit's first write (crash-data) or home writes (crash-home),
+            the write fails, and the next boot's driver recovers the journal and reads the file
 Each case also requires the domain line of its requester and that no other requester faults.
 The unconfined control is test_nvme.py and test_ahci.py. Exits 1 on the first failed oracle.
 """
@@ -41,6 +44,7 @@ sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
 import mkimage   # noqa: E402
 import run_kernel   # noqa: E402
 import test_ahci   # noqa: E402
+import test_durable   # noqa: E402
 import test_nvme   # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -66,7 +70,7 @@ def args(accel, ahci, iommu=True, modern=False):
     return f'-accel {accel}{cpu} {base} {dev}'
 
 
-def boot(test, ahci=False, fault=None, accel='whpx', iommu=True, profile=None, timeout=180):
+def boot(test, ahci=False, fault=None, accel='whpx', iommu=True, profile=None, timeout=180, sup='nvme_sup.rs'):
     kind = 'AHCI' if ahci else 'NVME'
     env = {k: None for k in ('KERNEL_NVME', 'KERNEL_AHCI', 'KERNEL_NVME_FAULT', 'KERNEL_AHCI_FAULT', 'KERNEL_USB',
                              'KERNEL_HDA', 'KERNEL_NET', 'KERNEL_JOURNAL_FAULT')}
@@ -78,12 +82,13 @@ def boot(test, ahci=False, fault=None, accel='whpx', iommu=True, profile=None, t
             f.write(test)
     return run_kernel.run(timeout=timeout, test=path, keys=None if test else run_kernel.REBOOT,
                           qemu_args=args(accel, ahci, iommu, profile == b'modern'), build_env=env,
-                          boot_profile=profile, image=modern_image() if profile == b'modern' else None)
+                          boot_profile=profile, image=modern_image(sup) if profile == b'modern' else None)
 
 
-def modern_image():
-    """The boot image of the modern boots: Modern/Run.TXT lists tools/fixtures/ad22/nvme_sup.rs, a
-    supervisor that ends at once, so the boot ends once the NVMe driver process ended (#767)."""
+def modern_image(sup='nvme_sup.rs'):
+    """The boot image of the modern boots: Modern/Run.TXT lists tools/fixtures/ad22/`sup`, by default
+    nvme_sup.rs, a supervisor that ends at once, so the boot ends once the NVMe driver process ended
+    (#767)."""
     out = os.path.join(ROOT, 'target/storage-iommu')
     over = os.path.join(out, 'overlay')
     shutil.rmtree(over, ignore_errors=True)
@@ -93,7 +98,7 @@ def modern_image():
                     '-C', 'relocation-model=pie', '-C', 'panic=abort', '-C', 'link-arg=--entry=_start',
                     '-C', 'link-arg=--no-dynamic-linker', '-C', 'link-arg=-pie',
                     '-o', os.path.join(over, 'Modern', 'Sup.ELF'),
-                    os.path.join(ROOT, 'tools/fixtures/ad22/nvme_sup.rs')], check=True)
+                    os.path.join(ROOT, 'tools/fixtures/ad22', sup)], check=True)
     with open(os.path.join(over, 'Modern', 'Run.TXT'), 'w', newline='\n') as f:
         f.write('/Modern/Sup.ELF\n')
     tree = os.environ.get('TOS_TREE') or os.path.join(ROOT, 'extracted/TempleOS')
@@ -267,8 +272,57 @@ def driver(accel='whpx', faults=('crash', 'hang', 'forge')):
             raise SystemExit(f'{f}: the third instance lost its grant early or the kernel halted')
 
 
+DUR_SIZE = 256 << 10   # tools/fixtures/ad22/nvme_dur.rs SIZE
+
+
+def durable(accel='whpx'):
+    """#767 acceptance 3 on an installed (journaled) disk, every file write through the modern profile's
+    NVMe driver process: a normal boot writes Dur.TXT; a `crash-data` boot's driver crashes on the commit's
+    first write (header stays clear, the next boot replays nothing and reads the old version); a
+    `crash-home` boot's driver crashes on the first home write after the committed header (the next boot
+    replays it and reads the new version). Each crashed write fails with an I/O error, the controller is
+    stopped before the pages are freed, and a restarted driver serves the next boot's reads."""
+    full = os.path.join(ROOT, IMG)
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    if os.path.exists(full):
+        os.remove(full)
+    subprocess.run([test_durable.QEMU_IMG, 'create', '-f', 'raw', full, '512M'], check=True,
+                   stdout=subprocess.DEVNULL)
+    log = boot(test_durable.INSTALL, accel=accel)
+    need(log, 'install: done', 'r=1')
+
+    def dur(fault=None):
+        return boot(None, fault=fault, profile=b'modern', accel=accel, sup='nvme_dur.rs')
+
+    log = dur()
+    need(log, f'nvme driver: proc {DRIVER_PID} serves blocks=', 'nvme: 1 of 6 partitions mounted',
+         'replayed 0 blocks', 'dur=none', 'dur new=A close=0')
+    confined(log, '0020')
+    last = 'A'
+    for fault, committed in (('crash-data', False), ('crash-home', True)):
+        new = chr(ord(last) + 1)
+        log = dur(fault)
+        armed = DRIVER_PID - 1
+        need(log, f'nvme driver: fixture {fault}: armed instance Ok(())', f'dur={last} size={DUR_SIZE} same={DUR_SIZE}',
+             f'proc {armed} fault 6 ', f'dur new={new} close=-', f'nvme driver: restarted as proc {DRIVER_PID - 2}')
+        stopped_before_freed(log, armed)
+        confined(log, '0020')
+        header = test_durable.journal_header(IMG)
+        if (header[:8] == b'TOSJRNL1') != committed or (not committed and header != bytes(512)):
+            raise SystemExit(f'unexpected journal header after {fault}: {header[:40].hex()}')
+        print(f'ok   journal header after {fault}: {"committed" if committed else "clear"}')
+        kept = new if committed else last
+        log = dur()
+        need(log, 'nvme: 1 of 6 partitions mounted', 'journal: partition',
+             f'dur={kept} size={DUR_SIZE} same={DUR_SIZE}', f'dur new={chr(ord(kept) + 1)} close=0')
+        if ('replayed 0 blocks' not in log) != committed:
+            raise SystemExit(f'replay after {fault}: want {committed}')
+        print(f'ok   after {fault} the drive holds {kept}, replayed={committed}')
+        last = chr(ord(kept) + 1)
+
+
 CASES = {'nvme': nvme, 'ahci': ahci, 'tcg': lambda: nvme('tcg'), 'teardown': teardown, 'noiommu': noiommu,
-         'driver': driver, 'drivertcg': lambda: driver('tcg', ('crash',))}
+         'driver': driver, 'drivertcg': lambda: driver('tcg', ('crash',)), 'durable': durable}
 
 if __name__ == '__main__':
     os.environ.setdefault('CARGO_BUILD_JOBS', '4')

@@ -839,8 +839,9 @@ py -I tools/scripts/test_ad24_nic.py [--host] [whpx] [control] [tcg] [noiommu]
 # tcg (the nvme forge under TCG), teardown (timeout faults: offline before release) and noiommu
 # (unconfined compatibility, refused modern); all by default. AD22.2b (#767): driver (the modern profile's
 # NVMe driver process serves drive C; crash, hang and forge fixtures, each a few minutes) and drivertcg
-# (crash under TCG).
-py -I tools/scripts/test_storage_iommu.py [nvme] [ahci] [tcg] [teardown] [noiommu] [driver] [drivertcg]
+# (crash under TCG) and durable (an installed disk; the driver crashes during a file write's journal
+# commit and the next boot recovers it).
+py -I tools/scripts/test_storage_iommu.py [nvme] [ahci] [tcg] [teardown] [noiommu] [driver] [drivertcg] [durable]
 # The durability and AD8 install scenarios with every boot confined the same way; their modern boots run
 # the NVMe driver process (#767).
 TOS_STORAGE_IOMMU=1 py -I tools/scripts/test_durable.py

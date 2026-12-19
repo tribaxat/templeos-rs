@@ -513,6 +513,22 @@ pub(super) fn stop(k: &mut Kernel) -> bool {
     true
 }
 
+/// The durability fixtures of #767 (`KERNEL_NVME_FAULT` `crash-data` or `crash-home`): the
+/// instance that serves the processes crashes with a write's doorbell rung, on its first write
+/// or on the first of a journal commit's home writes. Its restart is the scheduler's.
+pub(super) fn arm(fault: &str) {
+    kill(state(), "fixture");
+    let r = spawn(
+        state(),
+        if fault == "crash-data" {
+            "crash"
+        } else {
+            fault
+        },
+    );
+    log!("nvme driver: fixture {fault}: armed instance {r:?}");
+}
+
 /// The development fixtures of #767 (`KERNEL_NVME_FAULT` `crash`, `hang` or `forge`): with
 /// the drives mounted, a new instance armed with the fault fails one request, then a third
 /// instance reads block 0 as the first did.

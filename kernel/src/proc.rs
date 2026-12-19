@@ -605,8 +605,10 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
     // the SDK volume mount only once it said hello, before anything reads them.
     if let Some(h) = storage::start(state(), boot.live) {
         crate::nvme::mount_served(h, storage::io);
-        if let Some(f) = crate::nvme::fault().filter(|f| matches!(*f, "crash" | "hang" | "forge")) {
-            storage::fixture(f);
+        match crate::nvme::fault() {
+            Some(f @ ("crash" | "hang" | "forge")) => storage::fixture(f),
+            Some(f @ ("crash-data" | "crash-home")) => storage::arm(f),
+            _ => {}
         }
     }
     workspace::refresh_apps();
