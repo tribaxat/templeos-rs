@@ -138,9 +138,6 @@ pub const GRANT_DEVICE: u64 = 8;
 pub const POWER: u64 = 64;
 pub const POWER_OFF: u64 = 0;
 pub const POWER_RESTART: u64 = 1;
-/// The boot profile an installed modern system's next boots use, unless the boot selector's
-/// menu forced one (I54, GUI20). Nothing in Eve writes it since #775.
-pub const PROFILE_PATH: &[u8] = b"C:/Modern/Profile.TXT";
 /// `window_set`'s `what` (GUI20): `a` 1 declares that the window holds unsaved work, 0 that it
 /// does not; `b` must be 0. The power menu asks before it powers off such a session.
 pub const WS_UNSAVED: u64 = 6;

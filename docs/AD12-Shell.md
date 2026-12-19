@@ -141,7 +141,7 @@ A choice becomes the launcher entry NUL and an ASCII digit (`klib::sys::power_en
 
 On an installed QEMU boot, unless the selector's menu forced a profile (`c` or `e`, hand-over flag bit 1), the kernel reads `C:/Modern/Profile.TXT` before `ExitBootServices` with the bounded RedSea lookup of I133 and, when it names a profile as `\Profile.TXT` would, boots that profile instead of the ESP's (I135). A file that cannot be read, a pending journal or an unknown name is logged as `boot profile: C:/Modern/Profile.TXT <reason>; ignored`. Nothing in Eve writes the file since #775, and a kernel built without `KERNEL_ADAM=dev` refuses `compatibility` there as an unknown name.
 
-The kernel logs `shell focus power` and, while it asks, `shell focus power ask`, `win <id> unsaved <0|1>`, `shell power <kind>`, `power: C:/Modern/Profile.TXT compatibility`, `power <kind>: drive C committed`, then the steps of `acpi`, or `power off failed: <reason>`.
+The kernel logs `shell focus power` and, while it asks, `shell focus power ask`, `win <id> unsaved <0|1>`, `shell power <kind>`, `power <kind>: drive C committed`, then the steps of `acpi`, or `power off failed: <reason>`.
 
 ### Status area (GUI18)
 
@@ -303,7 +303,6 @@ The GUI7 host tests check the last pixel before overflow, title clipping at both
 ## Limitations
 
 - The power call runs no AML: no `_PTS` or `_TTS` method before S5 (I38). Applications are not asked to save or ended before power-off; the menu only asks the user when one declared unsaved work.
-- The compatibility restart works only on an installed QEMU NVMe system (I133, I135), and its choice persists until `C:/Modern/Profile.TXT` is removed. The modern profile has no menu entry to return; the selector's `e` boots it once.
 
 - On a full panel, the first alert can move a task under `More`. Keyboard focus follows the overflow button in that case. The Agent button remains the last control.
 - The terminal, editor, file browser, undo, save feedback and source navigation of AD12 are not part of this issue.

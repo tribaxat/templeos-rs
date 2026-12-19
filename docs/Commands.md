@@ -631,10 +631,9 @@ py -I tools/scripts/test_gui37_input.py
 # loads them at boot and resets all. Use --host for the klib rules alone. Output: target/gui55/.
 py -I tools/scripts/test_gui55_keys.py
 # GUI20 (#371). The power menu and call 64: two development boots (scale 1 asks about unsaved
-# work, cancels, then shuts down through S5; scale 2 uses the Power button, is refused the
-# compatibility restart and restarts), then an installed NVMe disk whose session saves
-# C:/Modern/Profile.TXT and reboots into the compatibility profile. --host runs the host tests
-# alone, --runner skips the installed disk. Output: target/gui20/.
+# work, cancels, then shuts down through S5; scale 2 uses the Power button and restarts). Kind 2,
+# the compatibility restart, was removed (#775) and is refused. --host runs the host tests alone;
+# --runner runs the same two boots. Output: target/gui20/.
 py -I tools/scripts/test_gui20_power.py
 # GUI56 (#564). Two boots on one blank journaled NVMe C: scale 1 pins, moves and inspects
 # panel entries by keyboard and marks attention; scale 2 loads the pins and recent projects,

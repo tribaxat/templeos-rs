@@ -365,7 +365,13 @@ fn live_file(name: &uefi::CStr16, max: u64) -> Result<Option<&'static [u8]>, &'s
 }
 
 /// `KERNEL_ADAM=dev`: the developer test build, whose menus still offer Adam (#775).
-const ADAM: bool = option_env!("KERNEL_ADAM").is_some();
+const ADAM: bool = match option_env!("KERNEL_ADAM") {
+    Some(v) => {
+        assert!(matches!(v.as_bytes(), b"dev"), "KERNEL_ADAM takes dev");
+        true
+    }
+    None => false,
+};
 
 fn choice() -> char {
     loop {

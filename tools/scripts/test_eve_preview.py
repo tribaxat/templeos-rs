@@ -317,7 +317,8 @@ def healthy(log):
 
 
 def setup_env(stage):
-    # run_kernel's default developer build; the seeds boot Adam (#775).
+    # run_kernel's default KERNEL_ADAM=dev build (#775): the seeds boot Adam; stock stages boot the
+    # release medium, which has none, so the setting only has to match the recorded build.
     env = dict(KERNEL_ADAM='dev', KERNEL_NVME='qemu', TOS_RELEASE='1')
     if stage in STOCK:
         env['KERNEL_USB'] = 'qemu'
