@@ -278,7 +278,8 @@ DUR_SIZE = 256 << 10   # tools/fixtures/ad22/nvme_dur.rs SIZE
 def durable(accel='whpx'):
     """#767 acceptance 3 on an installed (journaled) disk, every file write through the modern profile's
     NVMe driver process: a normal boot writes Dur.TXT; a `crash-data` boot's driver crashes on the commit's
-    first write (header stays clear, the next boot replays nothing and reads the old version); a
+    first write (header stays clear; after a yield the scheduler's restarted driver serves a read of the
+    old version, and the next boot replays nothing and reads it too); a
     `crash-home` boot's driver crashes on the first home write after the committed header (the next boot
     replays it and reads the new version). Each crashed write fails with an I/O error, the controller is
     stopped before the pages are freed, and a restarted driver serves the next boot's reads."""
@@ -306,6 +307,12 @@ def durable(accel='whpx'):
         need(log, f'nvme driver: fixture {fault}: armed instance Ok(())', f'dur={last} size={DUR_SIZE} same={DUR_SIZE}',
              f'proc {armed} fault 6 ', f'dur new={new} close=-', f'nvme driver: restarted as proc {DRIVER_PID - 2}')
         stopped_before_freed(log, armed)
+        if not committed:
+            # The scheduler's restarted instance serves the same boot's next read: the old version.
+            again = f'dur again={last} size={DUR_SIZE} same={DUR_SIZE}'
+            need(log, again)
+            if log.find(f'nvme driver: restarted as proc {DRIVER_PID - 2}') > log.find(again):
+                raise SystemExit('the read after the crash came before the restart')
         confined(log, '0020')
         header = test_durable.journal_header(IMG)
         if (header[:8] == b'TOSJRNL1') != committed or (not committed and header != bytes(512)):

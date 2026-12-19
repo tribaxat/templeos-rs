@@ -172,7 +172,7 @@ fn spawn(k: &mut Kernel, arg: &str) -> Result<(), &'static str> {
 }
 
 /// Whether the instance still runs; once it ended, frees what it left and closes the link.
-fn reap(k: &mut Kernel) -> bool {
+pub(super) fn reap(k: &mut Kernel) -> bool {
     let Some(i) = k.blk.inst else { return false };
     let p = k.procs[i.slot].as_deref().filter(|p| p.pid == i.pid);
     if p.is_some_and(|p| p.state != State::Ended) {
@@ -349,8 +349,9 @@ fn bounce(k: &Kernel) -> Result<(u64, usize), &'static str> {
 /// in ring 0 is only acknowledged, and one taken by the driver skips the desk.
 pub(super) unsafe fn io(req: Req, data: *mut u8, bytes: usize) -> Result<(), Throw> {
     let k = state();
-    // The driver's own disk work would re-enter it on a stale kernel stack.
-    if driver_runs(k) || !reap(k) {
+    // The driver itself never gets here: its calls are few (`refuses`) and its ticks skip the
+    // desk. `k.current` may still name it on the scheduler's idle path, which may save.
+    if !reap(k) {
         return Err(Throw::BlkDev);
     }
     greet(k).map_err(|_| Throw::BlkDev)?;
