@@ -198,7 +198,7 @@ class KeyFile(Out):
         self.assertEqual(target.read_bytes(), KEY.encode())
 
     def test_stop_level_is_the_users(self):
-        self.assertEqual(t.STOP_USD, 4.5)
+        self.assertEqual(t.STOP_USD, 5.0)
 
 
 class LiveOrder(Out):

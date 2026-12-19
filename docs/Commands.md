@@ -350,7 +350,7 @@ py -I tools/scripts/test_ad20_live.py
 # A billed run refuses to start while this project's bridges, fixtures, builders or proxies run, and fails when a
 # new TCP listener (IPv4 or IPv6) appears. QEMU networking is not restricted: the check that every exchange reached
 # the provider is post-hoc, from the host each exchange announced. A watcher stops QEMU after 25 exchanges in a stage
-# (3 for a ping) or before the next exchange could pass an estimated 4.50 USD for the provider (the cap is 5 USD). spend.json keeps the
+# (3 for a ping) or before the next exchange could pass an estimated 5 USD for the provider (the hard cap is 5 USD at the provider). spend.json keeps the
 # estimates across runs. ledger.txt, services.txt and evidence.txt hold the record.
 py -I tools/scripts/test_ad20_release.py live dry
 # `--resume repair` after `live anthropic KEYFILE` or `live dry` runs repair, offline and the last stage from the

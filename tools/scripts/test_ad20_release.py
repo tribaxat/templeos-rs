@@ -683,7 +683,9 @@ HOSTS = {'anthropic': 'api.anthropic.com', 'openai': 'api.openai.com'}
 # that day; unverified against a bill. Change it with the model.
 PRICES = {'anthropic': (2.0, 10.0), 'openai': (0.40, 1.60)}
 PRICES['dry'] = PRICES['anthropic']
-STOP_USD = 4.5      # stop before an estimated worst case passes it (user, 2026-12-18); the cap is 5 USD a provider
+# Stop before an estimated worst case passes it (user, 2026-12-19). The hard cap is 5 USD at the provider; the
+# estimate over-counts (about 2x on the carried transcript).
+STOP_USD = 5.0
 TOKENS = 4096       # Agent.CFG `tokens`: max_tokens of every request, thinking included
 FIRST = 24 << 10    # bytes of a task's first request: instructions, tools and prompt (dry run: under 3 KiB)
 CUT = 240           # the panel truncates a relayed line to 256 bytes: a line this long counts as OUTPUT_MAX
