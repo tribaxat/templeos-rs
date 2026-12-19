@@ -13,14 +13,14 @@ use tos::*;
 
 /// Not the supervisor: every kind, valid or not, is refused before it is looked at.
 fn culprit() -> bool {
-    [POWER_OFF, POWER_RESTART, POWER_COMPAT, 3, u64::MAX]
+    [POWER_OFF, POWER_RESTART, 2, 3, u64::MAX]
         .iter()
         .all(|&k| power(k) == E_RIGHTS)
 }
 
 fn supervisor(unsaved: bool) -> bool {
     // Bad arguments from the supervisor: an unknown kind changes nothing.
-    if power(3) != E_INVAL || power(u64::MAX) != E_INVAL {
+    if power(2) != E_INVAL || power(3) != E_INVAL || power(u64::MAX) != E_INVAL {
         return false;
     }
     let mut h = [0; 4];

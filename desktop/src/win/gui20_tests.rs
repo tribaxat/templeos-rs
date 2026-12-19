@@ -1,5 +1,5 @@
 use super::*;
-use crate::sys::{POWER_COMPAT, POWER_OFF, POWER_RESTART, power_entry, power_request};
+use crate::sys::{POWER_OFF, POWER_RESTART, power_entry, power_request};
 
 /// A desk with two windows, `Edit` focused on top of `Notes`.
 fn two() -> (Desk, usize, usize) {
@@ -49,7 +49,7 @@ fn super_esc_opens_and_closes_and_the_focus_returns() {
 
 #[test]
 fn each_choice_queues_its_request_without_unsaved_work() {
-    for (row, kind) in [(0, POWER_OFF), (1, POWER_RESTART), (2, POWER_COMPAT)] {
+    for (row, kind) in [(0, POWER_OFF), (1, POWER_RESTART)] {
         let (mut d, _, _) = two();
         d.key(0x1B, SUPER);
         for _ in 0..row {
@@ -67,7 +67,7 @@ fn each_choice_queues_its_request_without_unsaved_work() {
     // Cancel, the last row, queues nothing.
     let (mut d, _, edit) = two();
     d.key(0x1B, SUPER);
-    for _ in 0..3 {
+    for _ in 0..POWER_ROWS.len() {
         d.key(K_DOWN, 0);
     }
     d.key(u32::from(b'\n'), 0);

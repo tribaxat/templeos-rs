@@ -264,6 +264,28 @@ fn qemu_namespace(mut path: &DevicePath) -> Option<display::Namespace> {
     display::Namespace::firmware(segment, bus, device, function, ns.namespace_identifier())
 }
 
+/// `KERNEL_ADAM=dev`: the developer test build, the only kernel that boots the compatibility
+/// profile (Adam) and whose missing `Profile.TXT` still means compatibility (#775).
+pub const ADAM: bool = match option_env!("KERNEL_ADAM") {
+    Some(v) => {
+        assert!(crate::nvme::same(v, "dev"), "KERNEL_ADAM takes dev");
+        true
+    }
+    None => false,
+};
+
+/// The profile a `Profile.TXT` (`None`: missing) selects in this kernel: Eve without one,
+/// and compatibility refused, unless this is the `ADAM` build (I54, #775).
+pub fn profile(file: Option<&[u8]>) -> Result<klib::profile::Profile, &'static str> {
+    use klib::profile::{Profile, admit, select};
+    let default = if ADAM {
+        Profile::Compatibility
+    } else {
+        Profile::Modern
+    };
+    select(file, default).and_then(|p| admit(p, ADAM))
+}
+
 /// Match whole volumes by GUID and layout before resolving the sole match's
 /// QEMU namespace. No kernel heap, journal replay or firmware writes here.
 /// Unless the selector's menu forced the profile, a usable `C:/Modern/Profile.TXT` replaces
@@ -325,7 +347,7 @@ fn installed_boot(
             |at, out| read(blk, *id, at, out),
         );
         let chosen = file.and_then(|f| {
-            f.map(|(b, n)| klib::profile::select(Some(&b[..n])))
+            f.map(|(b, n)| profile(Some(&b[..n])))
                 .transpose()
         });
         match chosen {
@@ -340,7 +362,7 @@ fn installed_boot(
             Err(e) => log!("boot profile: C:/Modern/Profile.TXT {e}; ignored"),
         }
     }
-    if profile.and_then(klib::profile::select) != Ok(klib::profile::Profile::Modern) {
+    if profile.and_then(self::profile) != Ok(klib::profile::Profile::Modern) {
         return (profile, None);
     }
     let choice = display::boot_choice(*disk, selected, esp(), |(layout, mut blk, id)| {
@@ -568,7 +590,7 @@ pub fn collect_and_exit() -> Result<BootInfo, &'static str> {
         }
         _ => profile,
     };
-    let display = if profile.and_then(klib::profile::select) == Ok(klib::profile::Profile::Modern) {
+    let display = if profile.and_then(self::profile) == Ok(klib::profile::Profile::Modern) {
         let request = match installed {
             Some(choice) => {
                 display_disk = choice.save_disk;
@@ -607,7 +629,7 @@ pub fn collect_and_exit() -> Result<BootInfo, &'static str> {
     }
     let live = handover.is_some_and(|(h, _)| h.slot == update::NONE);
     let live_eve =
-        live && profile.and_then(klib::profile::select) == Ok(klib::profile::Profile::Modern);
+        live && profile.and_then(self::profile) == Ok(klib::profile::Profile::Modern);
     let install = if crate::nvme::INSTALL && (live_eve || handover.is_none_or(|(h, _)| h.install)) {
         let file = |name, max| load(name, max).ok().flatten().map(|b| &*b);
         let boot = uefi::cstr16!("EFI\\BOOT\\BOOTX64.EFI");

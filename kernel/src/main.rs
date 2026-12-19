@@ -252,7 +252,7 @@ fn select_profile(
     file: Result<Option<&[u8]>, &'static str>,
     screen: Option<boot::Display>,
 ) -> klib::profile::Profile {
-    match file.and_then(klib::profile::select) {
+    match file.and_then(boot::profile) {
         Ok(klib::profile::Profile::Compatibility) => {
             let how = if file == Ok(None) {
                 "default"
