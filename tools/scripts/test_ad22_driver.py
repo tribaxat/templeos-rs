@@ -1,18 +1,22 @@
 """AD22 HD Audio in an isolated driver process, issue #642 (docs/AD22-Driver-Agent.md).
 
-Usage: py -I tools/scripts/test_ad22_driver.py [--host] [whpx] [tcg] [noiommu]
+Usage: py -I tools/scripts/test_ad22_driver.py [--host] [whpx] [tcg] [noiommu] [quarantine]
 
 1. Builds the AD22 fixtures with rustc for x86_64-unknown-none: the supervisor
    tools/fixtures/ad22/sup.rs, the AD6 peer and the driver tools/fixtures/ad22/drv.rs.
 2. Boots the modern profile of a debug kernel built with KERNEL_HDA=qemu KERNEL_IOMMU=qemu on
    q35 with QEMU's VT-d unit and HD Audio at 00:06.0, recording the audio to a WAV file. Case
-   noiommu omits the VT-d unit; tcg uses TCG instead of WHPX.
+   noiommu omits the VT-d unit; tcg uses TCG instead of WHPX; quarantine adds
+   KERNEL_GRANT_FAULT=stop, which fails the stop proof of every release.
 3. The oracle is the serial log and the WAV file. whpx and tcg: the supervisor's test events
-   right, contend, cancel, restart, revoked, baddma, crash, aftercrash and peer pass; one
-   recorded write fault of 0030 on the sentinel page, which stays unchanged; every grant
-   released with its pages freed after a stop with bus mastering off; equal counts at the start
-   and the end; every process ended; the WAV holds a 440 Hz square wave. noiommu: right,
-   isolation and peer pass, the grant is refused for the absent DMAR, nothing is granted.
+   right, contend, cancel, restart, revoked, baddma, crash, aftercrash, stale, exit and peer
+   pass; exactly two recorded write faults of 0030, one on the sentinel page and one on the
+   page the stale case reports, both pages unchanged; 11 grants each released with its pages
+   freed after a stop with bus mastering read back off; equal counts at the start and the end;
+   every process ended; the WAV holds a 440 Hz square wave. noiommu: right, isolation and peer
+   pass, the grant is refused for the absent DMAR, nothing is granted. quarantine: right,
+   quarantine and peer pass, the first release quarantines its pages and the device, and the
+   next grant is refused.
 --host checks the oracle against synthetic logs only. Exit 1 on failure.
 """
 import os
@@ -33,8 +37,13 @@ FIX = os.path.join(ROOT, 'tools', 'fixtures')
 RUSTC = shutil.which('rustc') or os.path.expanduser('~/.cargo/bin/rustc' + ('.exe' if os.name == 'nt' else ''))
 IMAGES = [('Sup.ELF', 'ad22/sup.rs'), ('Peer.ELF', 'ad6/peer.rs'), ('Drv.ELF', 'ad22/drv.rs')]
 BUILD = {'KERNEL_HDA': 'qemu', 'KERNEL_IOMMU': 'qemu'}
-FULL = ['right', 'contend', 'cancel', 'restart', 'revoked', 'baddma', 'crash', 'aftercrash', 'peer']
-TESTS = {'whpx': FULL, 'tcg': FULL, 'noiommu': ['right', 'isolation', 'peer']}
+FULL = ['right', 'contend', 'cancel', 'restart', 'revoked', 'baddma', 'crash', 'aftercrash', 'stale',
+        'exit', 'peer']
+TESTS = {'whpx': FULL, 'tcg': FULL, 'noiommu': ['right', 'isolation', 'peer'],
+         'quarantine': ['right', 'quarantine', 'peer']}
+# probe twice, cancel, restart (the contender is refused), revoked, baddma, crash, aftercrash,
+# stale twice, exit and the play after it
+GRANTS = 12
 STOP = 'hda grant: stopped bme=0 run=0 corb=0 rirb=0 stable=20ms crst=0'
 
 
@@ -116,6 +125,16 @@ def judge(case, log, sound):
         bad.append('the kernel halted, panicked or dumped a fault')
     grants = [l for l in lines if ' device grant 00:06.0 ' in l]
     released = [l for l in lines if ' device grant released: ' in l]
+    if case == 'quarantine':
+        want = ['hda grant: closed stop=Err("injected stop failure")',
+                ' device grant quarantined: injected stop failure; 0 pages kept',
+                ' device grant refused: Unavailable']
+        for w in want:
+            if not any(w in l for l in lines):
+                bad.append(f'missing: {w}')
+        if len(grants) != 1 or released:
+            bad.append(f'{len(grants)} grants, {len(released)} released; expected 1 and 0')
+        return bad
     if case == 'noiommu':
         if not any(l == 'hda grant: refused absent DMAR' for l in lines):
             bad.append('missing: hda grant: refused absent DMAR')
@@ -124,24 +143,26 @@ def judge(case, log, sound):
         return bad
     if not any(l.startswith('hda grant: ready ') for l in lines):
         bad.append('missing: hda grant: ready')
-    # probe, cancel, restart, contend refused, revoked, baddma, crash, aftercrash
-    if len(grants) != 7 or len(released) != 7:
-        bad.append(f'{len(grants)} grants, {len(released)} released; expected 7 each')
+    if len(grants) != GRANTS or len(released) != GRANTS:
+        bad.append(f'{len(grants)} grants, {len(released)} released; expected {GRANTS} each')
     if any(' quarantined' in l for l in lines):
         bad.append('a grant was quarantined')
     stops = [l for l in lines if l.startswith('hda grant: stopped ')]
-    if len(stops) != 8 or any(l != STOP for l in stops):
-        bad.append(f'expected 8 proven stops (attach and 7 releases): {stops}')
+    if len(stops) != GRANTS + 1 or any(l != STOP for l in stops):
+        bad.append(f'expected {GRANTS + 1} proven stops (attach and every release): {stops}')
     faults = [l for l in lines if l.startswith('iommu: fault sid=')]
     sentinel = next((l.split('sentinel=')[1] for l in lines if 'sentinel=' in l), None)
-    if len(faults) != 1 or not faults[0].startswith('iommu: fault sid=0030 reason=') \
-            or ' write page=' not in faults[0] or sentinel is None \
-            or f'page={sentinel}' not in faults[0]:
-        bad.append(f'expected one write fault of 0030 on the sentinel {sentinel}: {faults}')
-    if 'iommu: sentinel unchanged bytes=4096' not in lines:
-        bad.append('missing: iommu: sentinel unchanged bytes=4096')
-    if not any(' device fault reason ' in l for l in lines):
-        bad.append('missing: the driver ended for its device fault')
+    m = next((re.search(r'D stale page ([0-9a-f]{16})$', l) for l in lines if 'D stale page ' in l), None)
+    stale = f'{int(m.group(1), 16):#x}' if m else None
+    pages = [re.search(r' page=(0x[0-9a-f]+) ', l).group(1) for l in faults if ' page=0x' in l]
+    if len(faults) != 2 or not all(l.startswith('iommu: fault sid=0030 reason=5 write page=') for l in faults) \
+            or None in (sentinel, stale) or pages != [sentinel, stale] or sentinel == stale:
+        bad.append(f'expected write faults of 0030 on the sentinel {sentinel} then the stale page {stale}: {faults}')
+    for page in (sentinel, stale):
+        if f'iommu: faulted page unchanged bytes=4096 page={page}' not in lines:
+            bad.append(f'missing: iommu: faulted page unchanged bytes=4096 page={page}')
+    if sum(' device fault reason 5 ' in l for l in lines) != 2:
+        bad.append('expected two drivers ended for their device faults')
     loud, rate = sound
     # Three plays of at least a second each, a 440 Hz square wave: 880 crossings a second.
     if loud < 3 * 44_100 or not 800 <= rate <= 960:
@@ -155,7 +176,8 @@ def boot(case):
     if os.path.exists(wav):
         os.remove(wav)
     log = run_kernel.run(240, keys=None, image=image(), boot_profile=b'modern', ready=('modern', 1),
-                         qemu_args=qemu(case, wav), build_env=BUILD)
+                         qemu_args=qemu(case, wav),
+                         build_env={**BUILD, 'KERNEL_GRANT_FAULT': 'stop' if case == 'quarantine' else None})
     sound = tone(wav) if os.path.exists(wav) else (0, 0.0)
     for l in log.splitlines():
         if l.startswith(('hda grant', 'iommu:', 'modern counts')) or ' device ' in l \
@@ -173,10 +195,15 @@ def host():
     """The oracle refuses logs that miss any required observation."""
     full = ['hda grant: ready bar=0xfebf0000 root=0x100000 sentinel=0x107000', 'modern counts start: a b c d heap 1 x',
             'iommu: fault sid=0030 reason=5 write page=0x107000 record=0x1/0x2',
-            'iommu: sentinel unchanged bytes=4096', 'proc 9 device fault reason 5 page 0x107000',
+            'proc 9 device fault reason 5 page 0x107000',
+            'iommu: faulted page unchanged bytes=4096 page=0x107000',
+            'proc 1: D stale page 0000000000109000',
+            'iommu: fault sid=0030 reason=5 write page=0x109000 record=0x1/0x2',
+            'proc 12 device fault reason 5 page 0x109000',
+            'iommu: faulted page unchanged bytes=4096 page=0x109000',
             'modern counts end: a b c d heap 2 x', 'modern: every process has ended']
-    full += [STOP] * 8 + ['proc 3 device grant 00:06.0 token 1 bar 0x1'] * 7
-    full += ['proc 3 device grant released: 17 pages freed'] * 7
+    full += [STOP] * (GRANTS + 1) + ['proc 3 device grant 00:06.0 token 1 bar 0x1'] * GRANTS
+    full += ['proc 3 device grant released: 17 pages freed'] * GRANTS
     full += [f'@TOS-EVENT\t1\ttest\t{t}\tpass' for t in FULL]
     good = (3 * 44_100, 880.0)
     assert judge('whpx', '\n'.join(full), good) == [], judge('whpx', '\n'.join(full), good)
@@ -192,6 +219,17 @@ def host():
                'modern: every process has ended'] + [f'@TOS-EVENT\t1\ttest\t{t}\tpass' for t in TESTS['noiommu']]
     assert judge('noiommu', '\n'.join(noiommu), (0, 0)) == []
     assert judge('noiommu', '\n'.join(noiommu + ['iommu: TE=1 sid=0030']), (0, 0))
+    # A stale write that reached memory leaves no fault: one fault only must fail.
+    assert judge('whpx', '\n'.join(l for l in full if 'page=0x109000 record' not in l), good)
+    quarantine = ['modern counts start: a', 'modern counts end: a', 'modern: every process has ended',
+                  'proc 4 device grant 00:06.0 token 1 bar 0x1',
+                  'hda grant: closed stop=Err("injected stop failure") leaves=Ok(()) iotlb=Ok(()) buffers=0',
+                  'proc 4 device grant quarantined: injected stop failure; 0 pages kept',
+                  'proc 5 device grant refused: Unavailable']
+    quarantine += [f'@TOS-EVENT\t1\ttest\t{t}\tpass' for t in TESTS['quarantine']]
+    assert judge('quarantine', '\n'.join(quarantine), (0, 0)) == [], judge('quarantine', '\n'.join(quarantine), (0, 0))
+    for i in range(3, 7):
+        assert judge('quarantine', '\n'.join(quarantine[:i] + quarantine[i + 1:]), (0, 0)), quarantine[i]
     print('host oracle controls PASS')
 
 

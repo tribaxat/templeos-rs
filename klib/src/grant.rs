@@ -48,6 +48,17 @@ impl Refusal {
     }
 }
 
+/// Whether a process may ask for a grant: it holds `GRANT_DEVICE` and is not confined.
+/// `process_grant` already refuses a confined target; this repeats it at the grant, since a
+/// confined holder of the right would reach outside its workspace.
+pub fn may_ask(right: bool, confined: bool) -> Result<(), i64> {
+    if right && !confined {
+        Ok(())
+    } else {
+        Err(crate::sys::E_RIGHTS)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
     Idle,
@@ -190,6 +201,15 @@ mod tests {
             pages,
             region,
         }
+    }
+
+    #[test]
+    fn who_may_ask() {
+        use crate::sys::E_RIGHTS;
+        assert_eq!(may_ask(true, false), Ok(()));
+        assert_eq!(may_ask(false, false), Err(E_RIGHTS));
+        assert_eq!(may_ask(true, true), Err(E_RIGHTS));
+        assert_eq!(may_ask(false, true), Err(E_RIGHTS));
     }
 
     #[test]

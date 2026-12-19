@@ -80,9 +80,7 @@ fn admit(boot: &crate::boot::BootInfo, top: u64) -> Result<Granted> {
         .map_err(|_| "DMA reservation outside the domain")?;
     unit.enable_domain(tables, &domain)?;
     let sentinel = dma::alloc(Owner::Hda, 1).map_err(|_| "sentinel allocation")?;
-    // SAFETY: a zeroed reservation page this region alone owns, identity-mapped below 4 GiB;
-    // no leaf and no address space maps it.
-    unsafe { (sentinel.phys() as *mut u8).write_bytes(0xa5, 4096) };
+    poison(&sentinel);
     Ok(Granted {
         hda,
         unit,
@@ -136,7 +134,14 @@ pub fn map(iova: u64, pages: u64) -> Result<()> {
 /// be reused. On failure the leaves are still cleared where possible.
 pub fn close(bufs: &[(u64, u64)]) -> Result<()> {
     with(|g| {
-        let stop = g.hda.quiesce();
+        // `KERNEL_GRANT_FAULT=stop`: the stop proof of every release fails, so the first
+        // release quarantines its pages and the device (the test of that branch).
+        let stop = if option_env!("KERNEL_GRANT_FAULT") == Some("stop") {
+            let _ = g.hda.dev.disable_master();
+            Err("injected stop failure")
+        } else {
+            g.hda.quiesce()
+        };
         let mut leaves = Ok(());
         for &(iova, pages) in bufs {
             for i in 0..pages {
@@ -157,18 +162,34 @@ pub fn fault() -> Option<Fault> {
     with(|g| Ok(g.unit.take_fault())).ok().flatten()
 }
 
-/// Whether every byte of the sentinel page still holds its pattern.
-pub fn sentinel_intact() -> Result<()> {
-    with(|g| {
-        let p = g.sentinel.phys() as *const u8;
-        for i in 0..4096 {
-            // SAFETY: within the sentinel page, which the region keeps pinned.
-            if unsafe { p.wrapping_add(i).read_volatile() } != 0xa5 {
-                return Err("sentinel changed");
-            }
+/// The pattern of the sentinel page and of every page a release frees: a write the domain
+/// should have refused shows up as a changed byte.
+const POISON: u8 = 0xa5;
+
+/// Fills a region no leaf and no address space maps (the sentinel, or pages after a
+/// successful `close`) with `POISON`.
+pub fn poison(region: &dma::Region) {
+    // SAFETY: the region's own identity-mapped reservation pages, which only this owner
+    // writes; neither the device nor a process reaches them, so the CPU write races nothing.
+    unsafe { (region.phys() as *mut u8).write_bytes(POISON, region.bytes()) };
+}
+
+/// Whether every byte of the reservation page `page` (the sentinel, or a page a release
+/// freed) still holds `POISON`. Only the fixture's grant uses the reservation in this build.
+pub fn page_intact(page: u64) -> Result<()> {
+    let (base, end) = dma::range();
+    if !page.is_multiple_of(4096) || page < base || page >= end {
+        return Err("page outside the reservation");
+    }
+    let p = page as *const u8;
+    for i in 0..4096 {
+        // SAFETY: within an identity-mapped page of the reservation, which the dma module
+        // keeps out of every heap; a read has no effect on its owner.
+        if unsafe { p.wrapping_add(i).read_volatile() } != POISON {
+            return Err("page changed");
         }
-        Ok(())
-    })
+    }
+    Ok(())
 }
 
 impl Hda {
@@ -200,6 +221,11 @@ impl Hda {
     /// buffer, proves every position unchanged for `STABLE_US` and resets the controller.
     fn quiesce(&mut self) -> Result<()> {
         self.dev.disable_master().map_err(|_| "disable master")?;
+        // Read back: the step every later guarantee rests on.
+        let config = self.dev.config().map_err(|_| "PCI config")?;
+        if config[4] & 4 != 0 {
+            return Err("bus mastering still on");
+        }
         self.write(0x20, 4, 0)?;
         for i in 0..8 {
             // Byte 0 of SDnCTL: SRST, RUN and the three interrupt enables.

@@ -1,7 +1,8 @@
 //! AD22 supervisor (#642): starts the AD6 peer P (image 1) and a fresh driver D (image 2,
 //! tools/fixtures/ad22/drv.rs) per case, judges each case by D's reports, the kernel's terminal
 //! records and P's answers, and writes `test <name> pass|fail`. Without an enforced IOMMU only
-//! `isolation` runs: the grant must be refused.
+//! `isolation` runs: the grant must be refused. When a release fails its stop proof, only
+//! `quarantine` runs: the next grant must be refused.
 #![no_std]
 #![no_main]
 
@@ -76,6 +77,9 @@ fn ends(p: &mut Peer, mode: u64, first: u64, code: i64) -> bool {
         return false;
     };
     let m = report(&h);
+    if mode == 7 {
+        write_hex(b"D stale page ", m[1]);
+    }
     let got = wait(h[0]);
     write_hex(b"D record ", got as u64);
     close3(h);
@@ -97,15 +101,24 @@ pub extern "C" fn _start(block: &StartBlock) -> ! {
         r
     });
     verdict(b"right", unright);
-    let probe = driver(5, true).map(|h| {
-        let m = report(&h);
-        wait(h[0]);
-        close3(h);
-        m[1] as i64
-    });
-    write_hex(b"probe grant ", probe.unwrap_or(0) as u64);
-    if probe == Some(E_NOENT) {
+    let probe = || {
+        driver(5, true).map(|h| {
+            let m = report(&h);
+            wait(h[0]);
+            close3(h);
+            m[1] as i64
+        })
+    };
+    let first = probe();
+    write_hex(b"probe grant ", first.unwrap_or(0) as u64);
+    // A second grant after the first one's release: refused only when that release failed
+    // its stop proof (the quarantine boot injects that failure).
+    let second = if first == Some(E_NOENT) { first } else { probe() };
+    write_hex(b"second grant ", second.unwrap_or(0) as u64);
+    if first == Some(E_NOENT) {
         verdict(b"isolation", p.alive());
+    } else if second == Some(E_NOENT) {
+        verdict(b"quarantine", first.is_some_and(|h| h > 0) && p.alive());
     } else {
         // Audio from a protected process, cancelled while the stream runs.
         let cancelled = driver(1, true).is_some_and(|h| {
@@ -120,6 +133,15 @@ pub extern "C" fn _start(block: &StartBlock) -> ! {
         verdict(b"baddma", ends(&mut p, 2, 2, DEVICE_FAULT));
         verdict(b"crash", ends(&mut p, 3, 1, PAGE_FAULT));
         verdict(b"aftercrash", play_and_stop(&mut p, false));
+        // A device write to a page the previous grant held faults after the revocation.
+        verdict(b"stale", ends(&mut p, 7, 7, DEVICE_FAULT));
+        // Exit with the grant open: the end of the process releases it; a new one plays.
+        let exited = driver(9, true).is_some_and(|h| {
+            let ok = playing(&h) && wait(h[0]) == 0;
+            close3(h);
+            ok
+        });
+        verdict(b"exit", exited && play_and_stop(&mut p, false));
     }
     end_peer(ph, &p);
     close3(ph);

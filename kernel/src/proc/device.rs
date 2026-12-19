@@ -4,6 +4,7 @@
 use super::*;
 use crate::dma;
 use crate::hda::grant as dev;
+use core::sync::atomic::{AtomicU32, Ordering};
 use klib::grant::{BAR_MAX, Buf, Holder, WINDOW};
 
 pub(super) type DeviceGrant = klib::grant::Grant<dma::Region>;
@@ -15,9 +16,9 @@ pub(super) fn device_grant(bdf: u64, out: u64) -> Result<i64, i64> {
     writable(k, out, 24)?;
     let p = cur(k);
     let pid = p.pid;
-    if !p.may_drive || p.confine.is_some() {
-        log!("proc {pid} device grant refused: no GRANT_DEVICE right");
-        return Err(E_RIGHTS);
+    if let Err(e) = klib::grant::may_ask(p.may_drive, p.confine.is_some()) {
+        log!("proc {pid} device grant refused: no GRANT_DEVICE right or confined");
+        return Err(e);
     }
     if bdf != u64::from(dev::SID) {
         return Err(E_NOENT);
@@ -113,7 +114,8 @@ pub(super) fn dma_alloc(h: u64, pages: u64, out: u64) -> Result<i64, i64> {
         region,
     };
     if let Err((e, buf)) = k.grant.add(token, buf) {
-        // `next_va` admitted it and nothing ran since; kept unreachable from the holder.
+        // Cannot fail: `next_va` admitted this address and size and nothing ran since.
+        // Handled anyway: kept unreachable from the holder.
         if let Some(space) = cur(k).space.as_mut() {
             for i in 0..pages {
                 space.unmap(va + i * PAGE);
@@ -156,6 +158,7 @@ pub(super) fn release_grant(k: &mut Kernel, token: u32) {
     let pages: u64 = bufs.iter().flatten().map(|b| b.pages).sum();
     for b in bufs.into_iter().flatten() {
         if stopped.is_ok() {
+            dev::poison(&b.region); // a stale write to a freed page then shows
             // SAFETY: `close` cleared bus mastering, stopped every engine with positions
             // stable, reset the controller, cleared each leaf and completed an IOTLB
             // invalidation; the holder's window no longer maps the pages.
@@ -173,12 +176,63 @@ pub(super) fn release_grant(k: &mut Kernel, token: u32) {
     }
 }
 
+/// Fault lines logged per boot; a device that keeps faulting must not flood the log.
+static FAULT_LINES: AtomicU32 = AtomicU32::new(0);
+const FAULT_LINES_MAX: u32 = 64;
+
 /// Between slices: a recorded IOMMU fault of the granted function ends its holder, whose
-/// release stops the device; the sentinel page is then checked.
+/// release stops the device; the faulted page is then checked for the poison pattern.
 pub(super) fn poll(k: &mut Kernel) {
     let Some(f) = dev::fault() else {
         return;
     };
+    let lines = FAULT_LINES
+        .fetch_add(1, Ordering::Relaxed)
+        .saturating_add(1);
+    if lines > FAULT_LINES_MAX {
+        if lines == FAULT_LINES_MAX + 1 {
+            log!("iommu: further faults not logged");
+        }
+    } else {
+        log_fault(&f);
+    }
+    let Some((_, h)) = k.grant.current() else {
+        return;
+    };
+    if !f.pending() || f.sid() != dev::SID {
+        return;
+    }
+    let live = k.procs[h.slot]
+        .as_deref()
+        .is_some_and(|p| p.pid == h.pid && p.state != State::Ended);
+    if !live {
+        return;
+    }
+    // As `force_end`: no process is on the CPU, and `terminate` must spare none.
+    let ran = core::mem::replace(&mut k.current, usize::MAX);
+    terminate(
+        k,
+        h.slot,
+        Cause::Device {
+            reason: f.reason(),
+            page: f.page(),
+        },
+    );
+    k.current = ran;
+    free_space(k, h.slot);
+    if k.procs[h.slot].as_deref().is_some_and(|p| p.refs == 0) {
+        k.procs[h.slot] = None;
+    }
+    match dev::page_intact(f.page()) {
+        Ok(()) => log!(
+            "iommu: faulted page unchanged bytes=4096 page={:#x}",
+            f.page()
+        ),
+        Err(e) => log!("iommu: faulted page {:#x}: {e}", f.page()),
+    }
+}
+
+fn log_fault(f: &klib::vtd::Fault) {
     let line = format!(
         "iommu: fault sid={:04x} reason={} {} page={:#x} record={:#x}/{:#x}",
         f.sid(),
@@ -189,34 +243,4 @@ pub(super) fn poll(k: &mut Kernel) {
         f.low
     );
     log!("{line}");
-    let Some((_, h)) = k.grant.current() else {
-        return log!("iommu: fault with no holder");
-    };
-    if !f.pending() || f.sid() != dev::SID {
-        return log!("iommu: fault not of the granted function");
-    }
-    let live = k.procs[h.slot]
-        .as_deref()
-        .is_some_and(|p| p.pid == h.pid && p.state != State::Ended);
-    if live {
-        // As `force_end`: no process is on the CPU, and `terminate` must spare none.
-        let ran = core::mem::replace(&mut k.current, usize::MAX);
-        terminate(
-            k,
-            h.slot,
-            Cause::Device {
-                reason: f.reason(),
-                page: f.page(),
-            },
-        );
-        k.current = ran;
-        free_space(k, h.slot);
-        if k.procs[h.slot].as_deref().is_some_and(|p| p.refs == 0) {
-            k.procs[h.slot] = None;
-        }
-    }
-    match dev::sentinel_intact() {
-        Ok(()) => log!("iommu: sentinel unchanged bytes=4096"),
-        Err(e) => log!("iommu: {e}"),
-    }
 }

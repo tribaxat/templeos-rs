@@ -52,8 +52,12 @@ fn check_dmar(t: &[u8]) -> Result<()> {
 pub struct Unit {
     regs: *mut u8,
     fault: usize,
+    /// Fault recording registers (CAP.NFR + 1).
+    records: usize,
     /// The IOTLB invalidation register, from ECAP.IRO.
     iotlb: usize,
+    /// Page walks snoop the CPU caches (ECAP.C).
+    coherent: bool,
     tables: Option<dma::Region>,
 }
 
@@ -84,7 +88,9 @@ impl Unit {
         let mut u = Self {
             regs,
             fault: 0,
+            records: 1,
             iotlb: 0,
+            coherent: false,
             tables: None,
         };
         let cap = u.read64(8);
@@ -95,6 +101,11 @@ impl Unit {
         );
         u.fault = ((cap >> 24) as usize & 0x3ff) * 16;
         u.iotlb = ((ecap >> 8) as usize & 0x3ff) * 16 + 8;
+        u.records = usize::from(cap.to_le_bytes()[5]) + 1;
+        u.coherent = ecap & 1 != 0;
+        if u.fault + 16 * u.records > 4096 {
+            return Err("unsupported or active VT-d");
+        }
         // QEMU's IRO is 0xf: IVA at 0xf0, IOTLB at 0xf8. Caching mode (CM) stays clear, so
         // entries made present need no invalidation; required write-buffer flushing is absent.
         if u.iotlb != 0xf8 || cap & (1 << 7) != 0 || cap & (1 << 4) != 0 {
@@ -234,9 +245,11 @@ impl Unit {
             return Err("invalid domain tables");
         }
         for (off, value) in domain.build() {
+            let entry = (domain.root() + off) as *mut u64;
             // SAFETY: `build` offsets lie in the seven zeroed pages of `tables`, which the CPU
             // alone owns until RTADDR publishes them; identity-mapped below 4 GiB.
-            unsafe { ((domain.root() + off) as *mut u64).write_volatile(value) };
+            unsafe { entry.write_volatile(value) };
+            self.flush_line(entry);
         }
         self.tables = Some(tables);
         fence(Ordering::SeqCst);
@@ -248,6 +261,9 @@ impl Unit {
                 .write_volatile(domain.root())
         };
         self.command(SRTP, SRTP)?;
+        // A new root: drop whatever the unit cached before translation goes on.
+        self.flush_context()?;
+        self.flush_iotlb()?;
         self.command(TE, TE)?;
         log!(
             "iommu: TE=1 sid=0030 domain=1 root={:#x} leaves=0",
@@ -274,14 +290,54 @@ impl Unit {
         // `enable_domain` checked are this domain's; an aligned 64-bit store is atomic for
         // the unit's walk.
         unsafe { entry.write_volatile(if present { value } else { 0 }) };
+        self.flush_line(entry);
         fence(Ordering::SeqCst);
         Ok(())
+    }
+
+    /// Writes a table line back to memory when the unit's walks do not snoop (ECAP.C clear,
+    /// as in QEMU's model, which reads memory directly anyway).
+    fn flush_line(&self, p: *mut u64) {
+        if !self.coherent {
+            // SAFETY: `p` is an identity-mapped table entry of the pinned tables; CLFLUSH
+            // only writes the line back, and SSE2 (with CLFLUSH) is a CPU requirement (D3).
+            unsafe { core::arch::x86_64::_mm_clflush(p.cast::<u8>()) };
+        }
+    }
+
+    /// Global context-cache invalidation through CCMD.
+    fn flush_context(&self) -> Result<()> {
+        let icc = 1u64 << 63;
+        // SAFETY: aligned CCMD (0x28) of the owned register page: ICC, global granularity.
+        unsafe {
+            self.regs
+                .wrapping_add(0x28)
+                .cast::<u64>()
+                .write_volatile(icc | 1 << 61)
+        };
+        for _ in 0..100_000 {
+            let v = self.read64(0x28);
+            if v & icc == 0 {
+                // CAIG 00 means the unit refused the request.
+                return if v >> 59 & 3 == 0 {
+                    Err("context invalidation refused")
+                } else {
+                    Ok(())
+                };
+            }
+            core::hint::spin_loop();
+        }
+        Err("context invalidation timeout")
     }
 
     /// Global IOTLB invalidation, draining reads and writes, through the register interface.
     /// Returns once the unit reports it done; the context entry never changes.
     pub fn invalidate(&self) -> Result<()> {
         self.enforced()?;
+        self.flush_iotlb()
+    }
+
+    fn flush_iotlb(&self) -> Result<()> {
         let ivt = 1u64 << 63;
         // SAFETY: IOTLB register, checked at 0xf8 in `new`: IVT, global granularity, DR, DW.
         unsafe {
@@ -305,21 +361,24 @@ impl Unit {
         Err("IOTLB invalidation timeout")
     }
 
-    /// The pending primary fault of record 0, cleared with any overflow so the next one is
-    /// recorded. `None` when no fault is pending.
+    /// The pending primary fault of the record FSTS.FRI names, cleared with any overflow so the
+    /// next one is recorded. `None` when no fault is pending.
     pub fn take_fault(&self) -> Option<vtd::Fault> {
         let status = self.read(0x34);
         if status & 3 == 0 {
             return None;
         }
+        // FRI below NFR, both checked against the register page in `new`.
+        let fri = usize::from(status.to_le_bytes()[1]);
+        let at = self.fault + 16 * if fri < self.records { fri } else { 0 };
         let f = vtd::Fault {
-            high: self.read64(self.fault + 8),
-            low: self.read64(self.fault),
+            high: self.read64(at + 8),
+            low: self.read64(at),
         };
-        // SAFETY: fault offset validated against this unit's page. W1C F of record 0.
+        // SAFETY: a record offset validated against this unit's page. W1C its F.
         unsafe {
             self.regs
-                .wrapping_add(self.fault + 12)
+                .wrapping_add(at + 12)
                 .cast::<u32>()
                 .write_volatile(1 << 31)
         };

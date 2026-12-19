@@ -39,6 +39,8 @@ pub fn fault() -> Option<Fault> {
     None
 }
 
-pub fn sentinel_intact() -> Result<()> {
+pub fn poison(_: &crate::dma::Region) {}
+
+pub fn page_intact(_: u64) -> Result<()> {
     Err(OFF)
 }
