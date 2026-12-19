@@ -826,6 +826,12 @@ py -I tools/scripts/test_ad22_domains.py [--host] [whpx] [cm] [regs] [tcg] [wait
 # pci_list, a stale match, the generated candidate, the incomplete hypothesis and its correction, a passed
 # deadline and a cancellation behind the grant. Cases whpx (default) and tcg; --host checks the oracle only.
 py -I tools/scripts/test_ad23_workbench.py [--host] [whpx] [tcg]
+# AD24 first new driver (#644, docs/AD24-First-Driver.md): host tests with cargo test -p klib rtl8139
+# (AD24_REGEN=1 rewrites tools/fixtures/ad24/probe.evidence). Boots a debug KERNEL_NIC=qemu KERNEL_IOMMU=qemu
+# kernel on q35 with intel-iommu and an rtl8139 at 00:07.0 on a restricted user network, captured to
+# target/ad24/CASE.pcap. Cases whpx and control (a build without KERNEL_NIC: the arp case must fail) by
+# default, tcg and noiommu too; about a minute each; --host checks the oracle only.
+py -I tools/scripts/test_ad24_nic.py [--host] [whpx] [control] [tcg] [noiommu]
 # AD22.2a (#760): NVMe (00:04.0) and AHCI (00:05.0) each in its own VT-d domain, debug KERNEL_IOMMU=qemu
 # builds on q35 with intel-iommu. Cases nvme, ahci (confined fixture runs and a forged read that must fault),
 # tcg (the nvme forge under TCG), teardown (timeout faults: offline before release) and noiommu

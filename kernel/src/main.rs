@@ -44,6 +44,12 @@ mod paging;
 mod pci;
 mod proc;
 mod ramdisk;
+#[cfg(debug_assertions)]
+mod rtl8139;
+/// Release builds have no VT-d fixture: the NIC is never grantable.
+#[cfg(not(debug_assertions))]
+#[path = "rtl8139/off.rs"]
+mod rtl8139;
 mod serial;
 #[cfg(dev_guest_events)]
 mod serial_events;

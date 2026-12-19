@@ -26,7 +26,7 @@ A kernel module uses only modules of its own layer or a lower one. A higher laye
 | 0 | `boot`, `cpu`, `paging`, `apic`, `mp`, `ap_startup`, `acpi`, `acpi_span`, `serial`, `serial_events`, `log` | Firmware hand-over, CPU tables, page tables, interrupt controllers, early output |
 | 1 | `mem`, `timer`, `task`, `dma`, `iommu_probe` | Heaps, time, the compatibility scheduler, DMA reservations |
 | 2 | `pci` | Bus enumeration and configuration space |
-| 3 | `kbd`, `ms`, `nvme`, `ahci`, `usb`, `hda`, `snd`, `net`, `console`, `display`, `ramdisk`, `debugkey_trace` | One device class each |
+| 3 | `kbd`, `ms`, `nvme`, `ahci`, `usb`, `hda`, `snd`, `net`, `rtl8139`, `console`, `display`, `ramdisk`, `debugkey_trace` | One device class each |
 | 4 | `journal`, `install`, `update` | Storage and update subsystems over the drivers |
 | 5 | `proc` | Protected processes of the modern profile and their system calls |
 | 6 | `api`, `hc`, `job`, `ad5`, `exports` | The HolyC boundary: functions and globals HolyC code calls and reads |

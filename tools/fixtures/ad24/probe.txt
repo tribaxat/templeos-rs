@@ -1,0 +1,17 @@
+desc rtl8139-id 1
+# AD24 (#644): identity probe of QEMU's RTL8139C+ before the driver starts it, written from public documents.
+device 10ec:8139 rev 20 class 020000
+bar 256
+budget 128
+source 1 "Realtek RTL8139C(L)+ datasheet, Command register 37h: RST resets the chip and clears itself when the reset completes"
+source 2 "Realtek RTL8139C(L)+ datasheet, Transmit Configuration register 40h: hardware version ID bits 30-26 and 23-22; RTL8139C+ reads 74800000h under 7CC00000h"
+source 3 "Realtek RTL8139C(L)+ datasheet, ID registers IDR0-IDR5 at 00h-05h: the station MAC address"
+reg IDR0 0x00 4 r 3
+reg IDR4 0x04 2 r 3
+reg CR 0x37 1 rw 0x10 1
+reg TCR 0x40 4 r 2
+step write CR 0x10 1
+step poll CR 0x10 0 64 1
+step expect TCR 0x7cc00000 0x74800000 2
+step read IDR0 3
+step read IDR4 3

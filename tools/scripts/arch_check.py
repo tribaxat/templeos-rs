@@ -47,7 +47,7 @@ LAYERS = {
     0: 'boot cpu paging apic mp ap_startup acpi acpi_span serial serial_events log',
     1: 'mem timer task dma iommu_probe',
     2: 'pci',
-    3: 'kbd ms nvme ahci usb hda snd net console display ramdisk debugkey_trace',
+    3: 'kbd ms nvme ahci usb hda snd net rtl8139 console display ramdisk debugkey_trace',
     4: 'journal install update',
     5: 'proc',
     6: 'api hc job ad5 exports',

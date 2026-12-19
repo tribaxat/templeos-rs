@@ -40,7 +40,7 @@ Use this template for TempleOS reviews and rechecks. Keep the brief short by lin
 - **Edge cases.** Ask the reviewer to derive the invariant and transitions independently and to test the reverse operation, interruption, stale input, boundaries and competing events against the diff and its tests.
 - **Recheck only.** Include the previous head, `git diff OLD_HEAD HEAD`, stable finding IDs, violated criteria, impact, reproductions and factual objections. Verify each finding and inspect the repair and affected paths.
 - **Continuation only.** Pass the checkpoint and remaining scope.
-- **Report.** Review without editing or committing. Return the reviewed head, checks run, coverage gaps and all findings together. Give the location, evidence, impact, severity and smallest correction for each finding. Above 200,000 context tokens, return an incomplete checkpoint at a safe boundary with inspected files, findings, evidence and remaining work.
+- **Report.** Review without editing or committing. Return the reviewed head, checks run, coverage gaps and all findings together. Give the location, evidence, impact, severity and smallest correction for each finding. Above 250,000 context tokens, return an incomplete checkpoint at a safe boundary with inspected files, findings, evidence and remaining work.
 
 Append the following three blocks verbatim.
 

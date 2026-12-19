@@ -1,0 +1,9 @@
+evidence rtl8139-id 1 fnv d21e852014ef5f0b
+device 10ec:8139 rev 20 class 020000
+result ok
+t 1 w 0037 1 00000010
+t 2 p 0037 1 00000001 n=3
+t 3 r 0040 4 74800000
+t 4 r 0000 4 12005452
+t 5 r 0004 2 00005634
+end

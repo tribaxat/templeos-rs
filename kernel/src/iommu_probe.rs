@@ -49,10 +49,13 @@ fn check_dmar(t: &[u8]) -> Result<()> {
     // Only the fresh q35 fixture: host bridge, VGA, LPC, SATA and SMBus; HDA when the build
     // enables it, the second domain's `edu` at 00:08.0, and the confined storage
     // controllers at their fixed addresses (#760): NVMe at 00:04.0, the AHCI disk's
-    // controller at 00:05.0. No hotplug, no additional requester or subordinate bridge.
+    // controller at 00:05.0, and the AD24 NIC at 00:07.0. No hotplug, no additional requester
+    // or subordinate bridge.
     let hda = option_env!("KERNEL_HDA") == Some("qemu");
     // As `hda::grant::edu::enabled`, which this layer cannot call: edu needs the HDA grant.
     let edu = option_env!("KERNEL_IOMMU_EDU") == Some("qemu") && hda;
+    // As `rtl8139::enabled`: the AD24 NIC at 00:07.0.
+    let nic = option_env!("KERNEL_NIC") == Some("qemu");
     let expected = [
         ([0, 0], true),
         ([1, 0], true),
@@ -61,10 +64,11 @@ fn check_dmar(t: &[u8]) -> Result<()> {
         ([31, 2], true),
         ([31, 3], true),
         ([8, 0], edu),
+        ([7, 0], nic),
         ([NVME_DEVFN >> 3, NVME_DEVFN & 7], STORAGE && NVME),
         ([AHCI_DEVFN >> 3, AHCI_DEVFN & 7], STORAGE && AHCI),
     ];
-    let mut seen = [false; 9];
+    let mut seen = [false; 10];
     for scope in t[64..].chunks_exact(8) {
         if scope == [3, 8, 0, 0, 0, 255, 0, 0] {
             continue;
