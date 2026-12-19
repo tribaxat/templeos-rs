@@ -17,7 +17,7 @@ Resolve the installed t3-task-coordinator skill through host discovery first. Th
 - Count running, parked and approved-waiting owners against the cap of six implementers before a dispatch.
 - During Eve preview, apply Fast path item 20 before item 10. Target two implementers each for 13A, 13B and 13C, lend unused slots and return to normal scheduling when the preview passes.
 - A free slot takes an independent issue that one owner can implement now to a mergeable pull request, never an investigation-only one. At most three non-milestone owners run at once.
-- Roll a thread over above 400,000 tokens (coordinator), 350,000 (implementer) or 200,000 (reviewer), at a safe boundary and never during a running gate. Every newly dispatched issue starts in a fresh implementer delegate.
+- Roll a thread over above 400,000 tokens (coordinator), 350,000 (implementer) or 250,000 (reviewer), at a safe boundary and never during a running gate. Every newly dispatched issue starts in a fresh implementer delegate.
 - Keep the coordinator and owner T3 thread IDs across rollovers. Save the handoff, then queue a fresh provider session in the same thread under Fast path item 5. Launch new owners and reviewers as direct delegates of the coordinator and verify their parent. Preserve and link legacy workers until they finish.
 - Include [guide maintenance](../templeos-guide-maintenance/SKILL.md) in coordinator handoffs. On resuming, run it once under Fast path item 5.
 - On unchanged ticks stop at Fast path item 7. For a changed assignment, report the owner, checkout, head, grant, run, last verified outcome, review still owed and next event once. Link existing evidence instead of copying logs. Keep the full saved handoff and required brief blocks.
