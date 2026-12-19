@@ -26,11 +26,24 @@ Report which profile booted and whether its second boot preserved the installati
 For changes to AD27 boot media, run `py -I tools/scripts/test_release.py` and use a distribution
 built with `--boot` for the installed-image check.
 
-1. Fetch and rebase on `origin/main`. A finished long run is never repeated because of a later rebase, so the rebase comes first.
-2. Run `py -I tools/scripts/gate_overlap.py`. It lists the open pull requests that share files with the branch. One that shares gated files merges first, or is held until this branch merges. Fix that order before the run starts.
-3. Run `py -I tools/scripts/gate_overlap.py --gates`. Run the commands it prints and no others. The last one is always `py -I tools/scripts/check_docs.py`.
+Work through this checklist in order. Steps 1 to 7 take about 5 to 10 minutes and catch most failures before the long wait. Do not start step 8 until every earlier step passes.
+
+1. **Rebase and settle the merge order.** Fetch and rebase on `origin/main`. A finished long run is never repeated because of a later rebase, so the rebase comes first. Then run `py -I tools/scripts/gate_overlap.py`. It lists the open pull requests that share files with the branch. One that shares gated files merges first, or is held until this branch merges. Fix that order before the run starts.
+2. **List and count the gates.** Run `py -I tools/scripts/gate_overlap.py --gates` and count the commands it prints. Run those commands and no others. The last one is always `py -I tools/scripts/check_docs.py`. A change to a shared script such as `run_kernel.py` can select every QEMU test, so plan lanes and time from the count, not from a guess.
+3. **Lint and docs.** `cargo fmt`, `cargo clippy --all-targets`, `cargo clippy -p kernel --target x86_64-unknown-uefi`, `py -I tools/scripts/arch_check.py` and `py -I tools/scripts/check_docs.py`, as far as `--gates` lists them.
+4. **Host tests.** The `cargo test` and host self-test commands `--gates` lists.
+5. **Independent review.** Get the review of [review ownership](../templeos-review-change/SKILL.md#independent-review) and fix what it finds now. A fix after the full run would repeat it.
+6. **Prepare the inputs.** `py -I tools/scripts/gate_overlap.py --prepare` in each lane worktree.
+7. **Canary, about 3 minutes.** `py -I tools/scripts/test_kernel.py --smoke` and `py -I tools/scripts/test_kernel_diff.py`. Skip it when `--gates` lists no QEMU test.
+8. **The full set, in parallel.** `py -I tools/scripts/gate_run.py` on one worktree per lane you hold (see [Commands](../../../docs/Commands.md)). It runs the `--gates` commands from one queue, longest first, and applies the flake rule below.
 
 In a worktree without `extracted/`, set `TOS_TREE` to a read-only extracted tree, for example `C:/Projects/TempleOS/extracted/TempleOS`. `test_kernel_ref.py` needs `vm/ref-base.img`.
+
+### Lanes
+
+- The coordinator hands out VM lanes ([coordination policy](../../../docs/Coordination-Policy.md) item 2). Boot only on lanes granted to you.
+- Never run two sessions' VMs at the same time on lanes nobody granted. Concurrent load is what triggers the known flaky gates.
+- Run the full set with `gate_run.py` across your lanes. Never run the gates one by one by hand or from a hand-written script: one at a time, a set of 55 gates takes 5 to 6 hours, against about 80 minutes on six lanes.
 
 ## The usual gates
 
