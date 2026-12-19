@@ -352,6 +352,11 @@ py -I tools/scripts/test_ad20_live.py
 # (3 for a ping) or before the next exchange could pass an estimated 4.50 USD for the provider (the cap is 5 USD). spend.json keeps the
 # estimates across runs. ledger.txt, services.txt and evidence.txt hold the record.
 py -I tools/scripts/test_ad20_release.py live dry
+# `--resume repair` after `live anthropic KEYFILE` or `live dry` runs repair, offline and the last stage from the
+# last.img the previous run saved after fault. It refuses unless evidence.txt's last run started at this head or an
+# ancestor, judged create and fault ok and no later stage, and saved that last.img. The dry rehearsal lives in
+# target/ad20live-dry: there `--resume repair` first runs create and fault on the fixture, then resumes.
+py -I tools/scripts/test_ad20_release.py live dry --resume repair
 # #641 uses WHPX, the extracted tree (TOS_TREE), openssl and one new target/preview directory.
 # Keep the release medium and SDK unchanged for the entire chain. Run from the checkout root.
 py -I tools/scripts/test_eve_preview.py --check

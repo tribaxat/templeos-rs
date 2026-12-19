@@ -253,6 +253,70 @@ class LiveOrder(Out):
         self.assertTrue(path.exists())
 
 
+class Resume(Out):
+    H = 'api.anthropic.com'
+
+    def evidence(self, *lines, rev=None):
+        rev = rev or t.ad.git('rev-parse', 'HEAD')
+        ok = lambda s: f'{s} 3 exchanges to {self.H} (post-hoc: from the announced host) ok'  # noqa: E731
+        text = [f'revision {rev} clean'] + [ok(l) if ' ' not in l else l for l in lines]
+        (t.OUT / 'evidence.txt').write_text('\n'.join(text) + '\n', newline='\n')
+        (t.OUT / 'last.img').write_bytes(b'disk')
+
+    def refused(self, stage='repair'):
+        with self.assertRaises(SystemExit):
+            t.resume_check(stage, self.H)
+
+    def test_after_create_and_fault_passes(self):
+        self.evidence('create', 'fault')
+        t.resume_check('repair', self.H)
+        self.evidence('create', 'fault', 'saved last.img after fault ' + t.ad.sha(t.OUT / 'last.img'))
+        t.resume_check('repair', self.H)
+
+    def test_refusals(self):
+        self.refused()                                   # no previous run
+        self.evidence('create', 'fault')
+        self.refused('offline')                          # not a resumable stage
+        (t.OUT / 'last.img').unlink()
+        self.refused()                                   # no saved disk
+        self.evidence('create')
+        self.refused()                                   # fault not judged ok
+        self.evidence('create', 'fault', 'repair')
+        self.refused()                                   # a later stage already passed
+        self.evidence('create', 'fault', rev='0' * 40)
+        self.refused()                                   # not from this head's ancestry
+        self.evidence('create', 'fault', 'saved last.img after fault ' + '0' * 64)
+        self.refused()                                   # last.img replaced since
+        self.evidence('create', 'fault', 'saved last.img after repair ' + t.ad.sha(t.OUT / 'last.img'))
+        self.refused()                                   # saved after another stage
+
+    def test_only_the_last_run_counts(self):
+        head = t.ad.git('rev-parse', 'HEAD')
+        old = f'create 3 exchanges to {self.H} (post-hoc: from the announced host) ok'
+        self.evidence(old.replace('create', 'fault'))
+        text = f'revision {head} clean\n{old}\n' + (t.OUT / 'evidence.txt').read_text()
+        (t.OUT / 'evidence.txt').write_text(text, newline='\n')
+        self.refused()                                   # the newer run judged only fault
+
+    def test_usage_refuses_resume_for_openai_and_unknown_stages(self):
+        for argv in (['openai', 'k', 'gpt-4.1-mini', '--resume', 'repair'], ['anthropic', 'k', '--resume', 'fault'],
+                     ['dry', '--resume', 'offline']):
+            with self.subTest(argv=argv), self.assertRaises(SystemExit) as e:
+                t.live(argv)
+            self.assertIn('usage', str(e.exception))
+
+    def test_resume_refusal_keeps_the_key_file(self):
+        keys = tempfile.TemporaryDirectory()
+        self.addCleanup(keys.cleanup)
+        path = Path(keys.name) / 'k.txt'
+        path.write_bytes(KEY.encode())
+        with mock.patch.object(t, 'host_services', return_value=([], [], set())), \
+                mock.patch.object(t.ad, 'smoke_runs', return_value=set()), self.assertRaises(SystemExit) as e:
+            t.live(['anthropic', str(path), '--resume', 'repair'])
+        self.assertIn('resume', str(e.exception))
+        self.assertTrue(path.exists())
+
+
 class StopOrder(Out):
     def test_halt_sets_stop_before_writing(self):
         seen = []

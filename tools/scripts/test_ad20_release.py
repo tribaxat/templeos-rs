@@ -1045,9 +1045,14 @@ def live(argv):
     read once, typed into Ctrl+K from memory, scanned for after every stage and wiped at the end, also on
     failure; a key file that is refused, or a run refused before reading it, leaves the file alone."""
     import secrets
+    argv, resume = list(argv), None
+    if argv[-2:-1] == ['--resume']:
+        argv, resume = argv[:-2], argv[-1]
     mode = argv[0] if argv else ''
-    if mode not in ('dry', 'anthropic', 'openai') or len(argv) != {'dry': 1, 'anthropic': 2, 'openai': 3}[mode]:
-        raise SystemExit('usage: test_ad20_release.py live dry | live anthropic KEYFILE | live openai KEYFILE MODEL')
+    if (mode not in ('dry', 'anthropic', 'openai') or len(argv) != {'dry': 1, 'anthropic': 2, 'openai': 3}[mode]
+            or (resume and (mode == 'openai' or resume not in RESUME))):
+        raise SystemExit('usage: test_ad20_release.py live dry [--resume repair] | live anthropic KEYFILE '
+                         '[--resume repair] | live openai KEYFILE MODEL')
     if mode == 'openai' and PRICES['openai'][0] is None:
         raise SystemExit("set PRICES['openai'] from the provider's page for the chosen model first")
     if mode == 'openai' and not re.fullmatch(r'[a-z0-9][a-z0-9._:-]{0,63}', argv[2]):
@@ -1087,31 +1092,20 @@ def live(argv):
         ad.run_kernel.SECRETS['key'] = secret
         leaks = []
         try:
-            srv = ad.model_server.Server(script=live_script)
-            cfg = f'model 10.0.2.2 {srv.ports["agent"]} tls.test {ad.ad15.MODEL}\ntokens {TOKENS}\n'
-            ledger = Ledger('dry', reset=True)
-            # The test-root agent reads its fixture Model.KEY and has no native slot: no Ctrl+K here.
-            run_live(cfg, True, ad.model_server.KEY,
-                     [*loop('', 'tls.test'), ('ping', reopen + L_PING + '\n' + end + close, 'tls.test', 600)],
-                     ledger, secret, runs_before)
-            est = iter([i for _, rows in ledger.stages for i, _ in rows])
-            # Each served request has an estimate at least as large, in order; an exchange the cut
-            # kept from the fixture has an estimate without a served request.
-            matched = all(any(i >= s // 3 for i in est) for s in SEEN)
-            if not matched or sum(len(r) for _, r in ledger.stages) - len(SEEN) not in (0, 1):
-                raise SystemExit(f'estimator below the served requests: {SEEN} {ledger.stages}')
-            with (OUT / 'ledger.txt').open('a', newline='\n') as f:
-                print('dry served request tokens (bytes/3):', [s // 3 for s in SEEN], file=f)
-            # The production image: a synthetic key, the link down before the first exchange (Anthropic,
-            # then OpenAI chosen in the panel), then a reboot.
-            prod = [('pcreate', new('Find') + unlock() + link(False) + L_CREATE + '\n'
-                     + W(P + 'work incomplete model error') + link(True) + close, HOSTS['anthropic'], 600),
-                    ('ppick', new('Ping') + unlock(pick('gpt-dry-model')) + link(False) + L_PING + '\n'
-                     + W(P + 'work incomplete model error') + link(True) + close, HOSTS['openai'], 600,
-                     'gpt-dry-model'),
-                    ('preboot', reboot, HOSTS['anthropic'], 600)]
-            run_live(f'model dns 443 {HOSTS["anthropic"]} claude-sonnet-5-5\ntokens {TOKENS}\n', False, '',
-                     prod, Ledger('dry'), secret, runs_before)
+            if resume:
+                # The stages before `resume` on a fresh fixture disk, then a resumed run from its last.img,
+                # through the same check and stage filter as a billed resume.
+                srv = ad.model_server.Server(script=live_script)
+                cfg = f'model 10.0.2.2 {srv.ports["agent"]} tls.test {ad.ad15.MODEL}\ntokens {TOKENS}\n'
+                fixture = loop('', 'tls.test')
+                run_live(cfg, True, ad.model_server.KEY, [s for s in fixture if s[0] in RESUME[resume]],
+                         Ledger('dry', reset=True), secret, runs_before)
+                resume_check(resume, 'tls.test')
+                stages = [s for s in fixture if s[0] not in RESUME[resume]]
+                run_live('', True, '', [*stages, ('ping', reopen + L_PING + '\n' + end + close, 'tls.test', 600)],
+                         Ledger('dry'), secret, runs_before, fresh=False)
+            else:
+                full_dry(secret, runs_before, loop, unlock, pick, link, reopen, end, reboot)
         finally:
             ad.run_kernel.SECRETS.clear()
             leaks = scan(secret, ad.smoke_runs() - runs_before)
@@ -1119,12 +1113,14 @@ def live(argv):
                 print('synthetic key found in', leaks)
         if leaks:
             raise SystemExit(f'synthetic key found in {leaks}')
-        print('test_ad20_release live dry: ok')
+        print('test_ad20_release live dry' + (' --resume ' + resume if resume else '') + ': ok')
         return 0
     keyfile = Path(argv[1])
-    # Both refusals leave the key file for the next attempt.
+    # Each refusal before the key is read leaves the key file for the next attempt.
     if base[0]:
         raise SystemExit(f'host services running: {base[0]}')
+    if resume:
+        resume_check(resume, HOSTS[mode])
     secret = read_key(keyfile, mode)
     ad.run_kernel.SECRETS['key'] = secret
     ad.run_kernel.SECRETS_USED.discard('key')
@@ -1134,9 +1130,10 @@ def live(argv):
             stages = [('ping', new('Ping') + unlock(pick(argv[2])) + L_PING + '\n' + end + close, HOSTS['openai'],
                        600, argv[2])]
         else:
-            stages = [*loop(unlock(), HOSTS['anthropic']), ('reboot', reboot, HOSTS['anthropic'], 600)]
+            stages = [s for s in loop(unlock(), HOSTS['anthropic']) if not resume or s[0] not in RESUME[resume]]
+            stages.append(('reboot', reboot, HOSTS['anthropic'], 600))
         cfg = f'model dns 443 {HOSTS["anthropic"]} claude-sonnet-5-5\ntokens {TOKENS}\n'
-        run_live(cfg, False, '', stages, Ledger(mode), secret, runs_before, fresh=mode == 'anthropic',
+        run_live(cfg, False, '', stages, Ledger(mode), secret, runs_before, fresh=mode == 'anthropic' and not resume,
                  services=base[2])
     finally:
         ad.run_kernel.SECRETS.clear()
@@ -1146,14 +1143,43 @@ def live(argv):
             wipe(keyfile, secret)
         leaks = scan(secret, ad.smoke_runs() - runs_before)
         with (OUT / 'evidence.txt').open('a', newline='\n') as f:
-            print(mode, 'key scan:', 'clean' if not leaks else f'{len(leaks)} files',
-                  'key file wiped' if typed else 'key never typed, key file kept', file=f)
+            print(mode, '--resume ' + resume if resume else '', 'key scan:', 'clean' if not leaks else
+                  f'{len(leaks)} files', 'key file wiped' if typed else 'key never typed, key file kept', file=f)
         if leaks:
             print('the key appears in', leaks, ': do not publish target/ad20live or target/runs')
     if leaks:
         raise SystemExit(f'the key appears in {leaks}: do not publish target/ad20live or target/runs')
     print(f'test_ad20_release live {mode}: ok; see ledger.txt, services.txt and evidence.txt')
     return 0
+
+
+def full_dry(secret, runs_before, loop, unlock, pick, link, reopen, end, reboot):
+    """The whole rehearsal: the fixture loop, the estimator check, then the production image with the
+    synthetic key, the link down before the first exchange (Anthropic, then OpenAI chosen in the panel)
+    and a reboot."""
+    srv = ad.model_server.Server(script=live_script)
+    cfg = f'model 10.0.2.2 {srv.ports["agent"]} tls.test {ad.ad15.MODEL}\ntokens {TOKENS}\n'
+    ledger = Ledger('dry', reset=True)
+    # The test-root agent reads its fixture Model.KEY and has no native slot: no Ctrl+K here.
+    run_live(cfg, True, ad.model_server.KEY,
+             [*loop('', 'tls.test'), ('ping', reopen + L_PING + '\n' + end + close, 'tls.test', 600)],
+             ledger, secret, runs_before)
+    est = iter([i for _, rows in ledger.stages for i, _ in rows])
+    # Each served request has an estimate at least as large, in order; an exchange the cut
+    # kept from the fixture has an estimate without a served request.
+    matched = all(any(i >= s // 3 for i in est) for s in SEEN)
+    if not matched or sum(len(r) for _, r in ledger.stages) - len(SEEN) not in (0, 1):
+        raise SystemExit(f'estimator below the served requests: {SEEN} {ledger.stages}')
+    with (OUT / 'ledger.txt').open('a', newline='\n') as f:
+        print('dry served request tokens (bytes/3):', [s // 3 for s in SEEN], file=f)
+    prod = [('pcreate', new('Find') + unlock() + link(False) + L_CREATE + '\n'
+             + W(P + 'work incomplete model error') + link(True) + close, HOSTS['anthropic'], 600),
+            ('ppick', new('Ping') + unlock(pick('gpt-dry-model')) + link(False) + L_PING + '\n'
+             + W(P + 'work incomplete model error') + link(True) + close, HOSTS['openai'], 600,
+             'gpt-dry-model'),
+            ('preboot', reboot, HOSTS['anthropic'], 600)]
+    run_live(f'model dns 443 {HOSTS["anthropic"]} claude-sonnet-5-5\ntokens {TOKENS}\n', False, '',
+             prod, Ledger('dry'), secret, runs_before)
 
 
 def run_live(cfg, test_root, credential, stages, ledger, secret, runs_before, *, fresh=True, services=None):
@@ -1200,6 +1226,37 @@ def run_live(cfg, test_root, credential, stages, ledger, secret, runs_before, *,
             if hits or new:
                 raise SystemExit(f'{stage}: host service or new listener appeared: {hits} {new}')
         ad.ad19.copy(ROOT / DISK, OUT / 'last.img')
+        with (OUT / 'evidence.txt').open('a', newline='\n') as f:
+            print('saved last.img after', stage, ad.sha(OUT / 'last.img'), file=f)
+
+
+RESUME = {'repair': ('create', 'fault')}   # a resumed stage and the stages its disk must come from
+
+
+def resume_check(stage, host):
+    """Refuses a resume unless OUT holds the disk the previous run saved after the stages before `stage`:
+    evidence.txt's last run started at a revision this head descends from, judged each of them ok
+    against `host`, judged no later stage ok, and (when it recorded one) saved last.img with this digest."""
+    ev, last = OUT / 'evidence.txt', OUT / 'last.img'
+    if stage not in RESUME:
+        raise SystemExit(f'resume: no stage {stage!r}; only {sorted(RESUME)}')
+    if not (ev.is_file() and last.is_file()):
+        raise SystemExit('resume: no previous run in ' + OUT.name)
+    text = ev.read_text(encoding='utf-8', errors='replace')
+    revs = re.findall(r'^revision ([0-9a-f]{40}) ', text, re.M)
+    if not revs or subprocess.run(['git', 'merge-base', '--is-ancestor', revs[-1], 'HEAD'], cwd=ROOT,
+                                  capture_output=True).returncode:
+        raise SystemExit('resume: the previous run is not from this head or an ancestor')
+    run = text[text.rindex('revision ' + revs[-1]):]
+    ok = lambda s: re.search(rf'^{s} \d+ exchanges to {re.escape(host)} \(post-hoc: from the announced host\) ok$',  # noqa: E731
+                             run, re.M)
+    before = RESUME[stage]
+    later = [s for s in ('repair', 'offline', 'ping', 'reboot') if ok(s)]
+    if not all(ok(s) for s in before) or later:
+        raise SystemExit(f'resume: the previous run judged {[s for s in before if ok(s)]} ok and later {later}')
+    saved = re.findall(r'^saved last\.img after (\S+) ([0-9a-f]{64})$', run, re.M)
+    if saved and saved[-1] != (before[-1], ad.sha(last)):
+        raise SystemExit('resume: last.img is not the disk saved after ' + before[-1])
 
 
 def main():
@@ -1210,8 +1267,10 @@ def main():
         OUT = ROOT / 'target/ad20x3'
         DISK = 'target/ad20x3/disk.img'
     if sys.argv[1:2] == ['live']:
-        OUT = ROOT / 'target/ad20live'
-        DISK = 'target/ad20live/disk.img'
+        # The rehearsal keeps its own directory: it never replaces a billed run's disks or ledger.
+        name = 'ad20live-dry' if sys.argv[2:3] == ['dry'] else 'ad20live'
+        OUT = ROOT / 'target' / name
+        DISK = f'target/{name}/disk.img'
     if not Path(SDK).is_file():
         raise SystemExit('missing target/sdk/sdk.img (docs/AD17-SDK.md)')
     OUT.mkdir(parents=True, exist_ok=True)
