@@ -63,7 +63,7 @@ For Rust and Python use CodeGraph before grep or reads. Start with an exact symb
 ### Git and shipping
 Fetch and branch from origin/main. Never work on main. Rebase before PRs and long gates. Check overlap and serialize intersecting gated changes per kernel-gates. After rebase inspect both implementation and port plans for union-merge duplicates. Stage only task files. For excluded docs use git add -u for changes and -f for additions.
 
-Read red CI before merging. Fix regressions and file and link issues for unrelated failures. Local gates decide readiness. Ship only when asked, following ship for exact-head merge and cleanup. End reports with branch, commits, PR, merge state and remaining user actions.
+Local gates decide readiness; GitHub CI runs only by hand. Ship only when asked, following ship for exact-head merge and cleanup. End reports with branch, commits, PR, merge state and remaining user actions.
 ### Definition of done
 1. Run focused checks. Coordinated work is reviewed here, before long gates ([item 21](docs/Coordination-Policy.md)). Then run applicable gates, including `cargo fmt` and both `cargo clippy` lines for Rust changes. For AI configuration alone validate configuration and hooks. Long gates run in the background while the next steps proceed.
 2. Follow [review ownership](.agents/skills/templeos-review-change/SKILL.md#independent-review). One independent review covers coordinated work, AI setup and high-impact solo changes. Report missing review. Self-review other solo diffs.

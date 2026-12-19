@@ -936,6 +936,8 @@ py -I tools/scripts/verification.py reap [--ledger PATH] [--database PATH]
 
 A secondary paired with a granted lane of another thread, in either direction, is a stale grant and keeps both lanes. An owner that resumes after a reap requests a new grant.
 
+Every boot of `run_kernel.py` takes one of `TOS_VM_SLOTS` VM slots (default 8, the host's cores; 0 turns the limit off). The slots are lock files in `vm-slots/` of the main checkout's `.git`, shared by every worktree, and a boot waits for a free one before its timeout starts; `run.json` records the slot and the wait under `vm_slot`. Reference-machine boots (`tos_ref.py`) and the QEMU that `test_eve_preview.py` and `test_ad17_local.py` start themselves take no slot. For a final run on every free lane (policy item 2) keep both job counts at 1 and give `gate_run.py --detach` one worktree per lane.
+
 Pass `TOS_KERNEL_JOBS=2` and `TOS_SUITE_JOBS=2` for a double grant, otherwise set both to 1. Keep `CARGO_BUILD_JOBS=4`. Run the selected commands separately. The full kernel gate serializes six fault builds, then schedules machine, jobs and debugger boots with isolated arguments and run directories. Cargo and shared artifact preparation stay serialized. In `test_kernel.py`, a `KERNEL_NVME=qemu` run stays single lane. Smoke and typing diagnostics stay serial. After failure let admitted boots finish and inspect the failed case's own record.
 
 `test_ad12_editor.py`, `test_ad12_terminal.py` and `test_gui31_files.py` run their boots through `verification.boots` with `TOS_KERNEL_JOBS` workers. A case is a run of boots that share one disk image, in order, on its own copy. A case that starts from a disk another case wrote waits for that case. With 1 the boots run in today's order and print live. With 2 each case's output, stdout and stderr merged, is printed whole in case order, followed by a line with its time. After a failure no further case starts and the running ones finish. Every failed case is then reported with its failing boot's run directory, and the first one fails the test. On Ctrl-C the running boots stop their QEMU and record the stop. A case waiting for an installation lock still runs that installation. Each boot passes its disk in `qemu_args` and its fault build in `build_env`, never through `os.environ`. The exception is `ad7.install` in `test_ad12_terminal.py`: it sets `os.environ` for its own two boots while holding a lock, and the other size's boots do not read those variables. `run_kernel.py` builds the kernel and the NVMe selector, and copies them, under one lock. `test_ad12_shell.py`, `test_ad20_release.py` and `test_eve_preview.py` stay sequential: each boot reads the disk the previous one wrote (see [GT4](Gate-Speed-Plan.md#gt4-convert-the-other-slow-tests)).
@@ -962,12 +964,19 @@ py -I tools/scripts/arch_check.py [--no-lints | --update | --test]
 # build: the SDK image, vm/ref-base.img and the AD26 downloads (copied by pinned hash from another worktree;
 # otherwise it names the --fetch command, which needs the network), and the release medium for
 # test_eve_preview.py. gate_run.py runs the --gates commands (or a trusted FILE of py -I tools/scripts/*.py and
-# cargo lines) on the lanes an owner holds: one worktree per lane at this head, each prepared once, longest first
-# from a shared queue, stdin closed, a --timeout per command (default 7200 s). A failed gate with a row in
+# cargo lines) on the lanes an owner holds: one worktree per lane at this head, each prepared once. The quick
+# checks run first, alone, and a failure there ends the run: every cargo line, arch_check.py, check_docs.py and
+# the canary boot test_kernel_diff.py. The rest runs longest first from a shared queue (times in
+# target/gate_run/times.json of the main checkout), stdin closed, a --timeout per command (default 7200 s).
+# --detach starts the run as its own process and returns, so an agent's two-hour command limit cannot end it;
+# --status prints progress from results.jsonl (exit 3 running, else the run's status); --stop ends a detached
+# run with its process tree; --resume skips the commands that already passed at this head in an earlier run. A failed gate with a row in
 # docs/Gate-Flakes.md is rerun once alone in its own lane; exit 0 all passed, 2 passed only on such a rerun (the
 # reviewer matches the log to the row), 1 otherwise. Create a lane worktree: git worktree add --detach ../TempleOS-laneN HEAD
 py -I tools/scripts/gate_overlap.py --prepare [FILE]
-py -I tools/scripts/gate_run.py [--timeout S] [--commands FILE] ../TempleOS-lane1 ../TempleOS-lane2 [...]
+py -I tools/scripts/gate_run.py [--detach] [--resume] [--timeout S] [--commands FILE] ../TempleOS-lane1 ../TempleOS-lane2 [...]
+py -I tools/scripts/gate_run.py --status [DIR]
+py -I tools/scripts/gate_run.py --stop [DIR]
 # AD17 preflight, no VM, a few seconds. --focus and --gates print it first when a listed test boots the volume.
 # It rebuilds a missing or stale volume from the compiler cached for the pins in target/sdk-cache/ of the main
 # checkout (the first use of a generation runs stage.sh in WSL, about 10 s). --manifest also rewrites

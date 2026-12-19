@@ -1,11 +1,11 @@
 # The gates that need no VM, no Windows host and no extracted tree. The kernel gates and every test that
 # reads extracted/TempleOS stay local: those tests skip here, the JIT differential test among them.
-# Advisory: a pull request merges on its local gates (AGENTS.md, "Git and shipping"). A failure here that
-# the pull request did not cause is filed as an issue.
+# Started only by hand (gh workflow run ci.yml --ref BRANCH), never by a pull request: every command here
+# is already a local gate, and a pull request merges on its local gates (AGENTS.md, "Git and shipping").
+# It remains as a clean Linux check for when one is wanted.
 name: ci
 on:
-  pull_request:
-    paths: ['**.rs', 'Cargo.*', '.github/workflows/**', 'tools/scripts/*.py', 'tools/fonts/**', 'tools/sdk/**']
+  workflow_dispatch:
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true

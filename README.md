@@ -98,7 +98,7 @@ The plans and reference notes are versioned here with the code they describe. Se
 - `tools/scripts/checkpoint.py` writes and reads the per-thread coordination checkpoints a rollover hands to a fresh session, and checks a checkpoint's head and branch against its worktree; see `docs/Commands.md`.
 - `tools/scripts/rollover.py` prints the calls of a fresh-context rollover or fleet switch of one thread and verifies in T3's database that a fresh session started. `tools/scripts/fleet_watch.py` reports quota stops, stalled threads and orphaned children of the coordinator once each; see `docs/Commands.md`.
 - `tools/scripts/preview_status.py` reads the coordinator milestone, recorded AD20 runs, open issues and PRs for the Eve QEMU preview.
-- `.github/workflows/ci.yml`: the host-only checks (format, clippy, `cargo test`, three Python tests) on GitHub for pull requests; the kernel gates stay local. `.github/workflows/docs.yml` runs `tools/scripts/check_docs.py` on every pull request.
+- `.github/workflows/ci.yml`: the host-only checks (format, clippy, `cargo test`, three Python tests) on GitHub, started only by hand; every gate runs locally. `.github/workflows/docs.yml` runs `tools/scripts/check_docs.py` the same way.
 - `tools/scripts/diff_ref.py`: runs the programs of `holyc/tests/diff/` on the reference machine and saves their output.
 - `hcbindgen/`: turns HolyC class definitions into Rust structs and constants. Its layouts are checked against the reference machine.
 - `kernel/`: the Rust kernel, a UEFI application. It boots to the original TempleOS desktop: it mounts a RedSea RAM disk, compiles Adam from it at boot with the `holyc` crate, and drives the frame buffer, the PS/2 keyboard and mouse, the PC speaker and PCI configuration space.

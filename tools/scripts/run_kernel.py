@@ -526,6 +526,59 @@ def stopped():
         raise KeyboardInterrupt('stopped by the boot pool')
 
 
+def slot_dir():
+    """Where the VM slots live: the main checkout's .git, which every worktree of this repository shares."""
+    git = os.path.join(ROOT, '.git')
+    if os.path.isfile(git):   # a worktree: .git names its own directory, whose commondir names the shared one
+        with open(git, encoding='utf-8') as f:
+            own = os.path.join(ROOT, f.read().split('gitdir:', 1)[1].strip())
+        with open(os.path.join(own, 'commondir'), encoding='utf-8') as f:
+            git = os.path.normpath(os.path.join(own, f.read().strip()))
+    return os.path.join(git, 'vm-slots')
+
+
+class Slot:
+    """One of TOS_VM_SLOTS (default 8, the host's cores; 0 turns the limit off) VM slots shared by every
+    checkout on this machine, held from just before QEMU starts until it has ended. A boot waits for a free
+    slot before its own timeout starts, so sessions that boot at once queue instead of overloading the host
+    (docs/Gate-Speed-Plan.md GT8). The operating system frees a slot when its process ends, killed or not.
+    A slot directory that cannot be used is reported and the boot runs without a slot."""
+    def __init__(self):
+        value = os.environ.get('TOS_VM_SLOTS', '8')
+        if not value.isdigit():
+            raise SystemExit('TOS_VM_SLOTS must be a number; 0 turns the limit off')
+        self.f, self.name, start, told = None, None, time.monotonic(), False
+        while int(value):
+            try:
+                os.makedirs(slot_dir(), exist_ok=True)
+                for n in range(int(value)):
+                    f = open(os.path.join(slot_dir(), f'slot{n}.lock'), 'a+b')
+                    try:
+                        lock_file(f, True)
+                    except OSError:
+                        f.close()
+                        continue
+                    self.f, self.name = f, f'slot{n}'
+                    break
+            except (OSError, IndexError) as e:
+                print(f'no VM slot limit: {type(e).__name__}: {e}', file=sys.stderr)
+                break
+            if self.f:
+                break
+            if not told:
+                told = True
+                print(f'waiting for one of {value} VM slots (TOS_VM_SLOTS)', file=sys.stderr)
+            time.sleep(0.5)
+            stopped()
+        self.waited = round(time.monotonic() - start, 1)
+
+    def close(self):
+        if self.f:
+            lock_file(self.f, False)
+            self.f.close()
+            self.f = None
+
+
 def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shots=None, image=None, replay=None,
         esp=True, boot_profile=None, boot_display=None, boot_fonts=None, install_profile=None, selector=False,
         finish_after=None, batch=None, ps2_flow=False, qemu_args=None, record=None, build_env=None):
@@ -575,7 +628,7 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
     boot_efi = os.path.join(abs_dir, 'esp/EFI/BOOT/BOOTX64.EFI')
     manifest = {'id': os.path.basename(run_dir), 'dir': run_dir, 'argv': sys.argv,
                 'started': datetime.datetime.now().isoformat(timespec='seconds')}
-    p, stage = None, 'record'
+    p, slot, stage = None, None, 'record'
     try:
         if record is not None:
             record['run'] = run_dir
@@ -708,6 +761,9 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
         manifest['qemu'] = {'args': args, 'extra': extra, 'debug_exit': debug_exit}
         manifest.update(timeout=timeout, keys=keys, ready=list(ready), shot=shot, shots=shots, finish_after=finish_after)
         write_manifest(run_dir, manifest)
+        stage = 'slot'
+        slot = Slot()
+        manifest['vm_slot'] = {'name': slot.name, 'waited': slot.waited}
         stage = 'launch'
         p = subprocess.Popen(args, cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
         stage = 'run'
@@ -812,6 +868,7 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
             p.stdin.write('quit\n')
             p.stdin.flush()
             p.wait(30)
+        slot.close()   # QEMU has ended
         stage = 'result'
         if not os.path.exists(log):
             raise SystemExit('QEMU wrote no serial log: it did not start')
@@ -822,6 +879,8 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
         if p and p.poll() is None:
             p.kill()
             p.wait(30)
+        if slot:
+            slot.close()
         manifest['result'] = {'failed_stage': stage, 'error': f'{type(e).__name__}: {e}',
                               'ended': datetime.datetime.now().isoformat(timespec='microseconds'),
                               'seconds': round(time.time() - started, 1)}
