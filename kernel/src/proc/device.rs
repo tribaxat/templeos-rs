@@ -23,7 +23,7 @@ mod dev {
     }
 
     /// The NVMe driver process's build (#767); `nvme::grant` refuses a competing device.
-    fn nvme() -> bool {
+    pub fn nvme() -> bool {
         nvme::enabled()
     }
 
@@ -111,6 +111,7 @@ mod dev {
 pub(super) fn device_grant(bdf: u64, out: u64) -> Result<i64, i64> {
     let k = state();
     writable(k, out, 24)?;
+    let driver = super::storage::is_driver(k, k.current);
     let p = cur(k);
     let pid = p.pid;
     if let Err(e) = klib::grant::may_ask(p.may_drive, p.confine.is_some()) {
@@ -120,6 +121,11 @@ pub(super) fn device_grant(bdf: u64, out: u64) -> Result<i64, i64> {
     let sid = dev::sid();
     if bdf != u64::from(sid) {
         return Err(E_NOENT);
+    }
+    // The NVMe controller serves the boot disk: only the kernel's driver instance takes it.
+    if dev::nvme() && !driver {
+        log!("proc {pid} device grant refused: the NVMe controller is the driver's");
+        return Err(E_RIGHTS);
     }
     if p.handles.free() == 0 {
         return Err(E_LIMIT);

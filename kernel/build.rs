@@ -34,7 +34,7 @@ fn main() {
 /// static PIE for x86_64-unknown-none and included by `proc::storage` (`cfg(nvme_driver)`).
 fn nvme_driver() {
     println!("cargo:rustc-check-cfg=cfg(nvme_driver)");
-    for v in ["KERNEL_NVME", "KERNEL_IOMMU"] {
+    for v in ["KERNEL_NVME", "KERNEL_IOMMU", "KERNEL_HDA", "KERNEL_NIC"] {
         println!("cargo:rerun-if-env-changed={v}");
     }
     let qemu = |v: &str| std::env::var(v).as_deref() == Ok("qemu");
@@ -42,6 +42,14 @@ fn nvme_driver() {
         || !qemu("KERNEL_NVME")
         || !qemu("KERNEL_IOMMU")
     {
+        return;
+    }
+    // `proc::device` grants one device per build: an HD Audio or NIC grant build keeps the
+    // kernel's NVMe driver, as before #767.
+    if qemu("KERNEL_HDA") || qemu("KERNEL_NIC") {
+        println!(
+            "cargo:warning=KERNEL_HDA or KERNEL_NIC grants its device: NVMe stays a kernel driver"
+        );
         return;
     }
     let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default();

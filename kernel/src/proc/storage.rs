@@ -4,8 +4,8 @@
 //! receives requests, handle 1 sends the hello and the answers. The kernel holds the other
 //! ends in no handle table.
 //!
-//! The block layer calls [`io`] inside `klib::dsk`, with interrupts off under the disk lock,
-//! often on the load stack. A request is an upcall: it is committed to the request channel and
+//! The block layer calls [`io`] inside `klib::dsk` under the disk lock, often on the load
+//! stack, with interrupts off at boot and on during a call's disk work (I107). A request is an upcall: it is committed to the request channel and
 //! the driver runs on its own kernel stack and address space, switched to from here, until it
 //! answers or the request's deadline passes; its `leave` and `end` return here because this
 //! saves the scheduler's stack pointer for the time. No driver is started inside an upcall
@@ -47,12 +47,48 @@ pub(super) struct Driver {
     /// The first instance's hello: a later instance must offer the same disk.
     first: Option<Hello>,
     restarts: u32,
+    /// The last restart failed; it is retried between slices and logged once.
+    failing: bool,
     /// The profile is ending: no instance is started again.
     stopping: bool,
 }
 
 fn now_us() -> u64 {
     crate::timer::us_since(0) as u64
+}
+
+/// Whether `slot` holds the live driver instance.
+pub(super) fn is_driver(k: &Kernel, slot: usize) -> bool {
+    k.blk.inst.is_some_and(|i| {
+        i.slot == slot
+            && (k.procs.get(slot).and_then(|p| p.as_deref())).is_some_and(|p| p.pid == i.pid)
+    })
+}
+
+/// Whether the driver instance is on the CPU: its ticks skip the desk, whose disk work would
+/// reuse the load stack an upcall runs on, and its calls are only those it needs.
+pub(super) fn driver_runs(k: &Kernel) -> bool {
+    is_driver(k, k.current)
+}
+
+/// Whether call `nr` is refused to the running process: the driver may only end, log, wait,
+/// use its channels and memory, and take its grant and DMA buffer. A file call during an
+/// upcall would take the disk lock the upcall holds.
+pub(super) fn refuses(k: &Kernel, nr: u64) -> bool {
+    driver_runs(k)
+        && !matches!(
+            nr,
+            EXIT | DEBUG_WRITE
+                | HANDLE_CLOSE
+                | YIELD
+                | CHANNEL_SEND
+                | CHANNEL_RECV
+                | HANDLE_WAIT
+                | MAP_ANON
+                | UNMAP
+                | DEVICE_GRANT
+                | DMA_ALLOC
+        )
 }
 
 /// A modern boot of a driver build; the live installer keeps the kernel driver.
@@ -177,9 +213,11 @@ fn kill(k: &mut Kernel, why: &str) {
 }
 
 /// Runs the instance in `slot` until it leaves the CPU, from wherever the caller is: the
-/// boot, the scheduler, or a call's disk work on the load stack, with interrupts off. The
-/// caller's process, slice, open call and address space are restored afterwards.
+/// boot, the scheduler, or a call's disk work on the load stack, which may run with
+/// interrupts on (`files::disk_on`). The caller's process, slice, open call, address space
+/// and interrupt flag are restored afterwards.
 fn enter(slot: usize) {
+    let on = x86_64::instructions::interrupts::are_enabled();
     let k = state();
     let Some(p) = k.procs[slot].as_deref_mut() else {
         return;
@@ -210,6 +248,10 @@ fn enter(slot: usize) {
     }
     if call {
         k.call = Some(ring3::TICKS.load(core::sync::atomic::Ordering::Relaxed));
+    }
+    // `ring3::switch` turned them off; a call's disk work keeps taking PS/2 input (I107).
+    if on {
+        x86_64::instructions::interrupts::enable();
     }
 }
 
@@ -302,16 +344,23 @@ fn bounce(k: &Kernel) -> Result<(u64, usize), &'static str> {
 /// buffer before a write and come back from it after a read. Any failure is `Throw::BlkDev`.
 ///
 /// # Safety
-/// `klib::dsk`'s caller contract: interrupts off, the disk lock held, `data` valid for
-/// `bytes` bytes; no reference to the kernel state is used across this call.
+/// `klib::dsk`'s caller contract: the disk lock held, `data` valid for `bytes` bytes; no
+/// reference to the kernel state is used across this call. Interrupts may be on: a tick taken
+/// in ring 0 is only acknowledged, and one taken by the driver skips the desk.
 pub(super) unsafe fn io(req: Req, data: *mut u8, bytes: usize) -> Result<(), Throw> {
     let k = state();
-    if !reap(k) {
+    // The driver's own disk work would re-enter it on a stale kernel stack.
+    if driver_runs(k) || !reap(k) {
         return Err(Throw::BlkDev);
     }
     greet(k).map_err(|_| Throw::BlkDev)?;
     let k = state();
-    let (buf, len) = bounce(k).map_err(|_| Throw::BlkDev)?;
+    // After a hello the grant holds the buffer; without it (the driver went offline and
+    // released it) the instance cannot serve and is replaced.
+    let Ok((buf, len)) = bounce(k) else {
+        kill(k, "no bounce buffer");
+        return Err(Throw::BlkDev);
+    };
     if bytes > len {
         return Err(Throw::BlkDev);
     }
@@ -365,6 +414,10 @@ pub(super) unsafe fn io(req: Req, data: *mut u8, bytes: usize) -> Result<(), Thr
             }
             Ok(Some(s)) => {
                 log!("nvme driver: request failed with status {s}");
+                if s == chan::E_OFFLINE {
+                    // Its controller stopped: only a new instance can serve again.
+                    kill(k, "controller offline");
+                }
                 return Err(Throw::BlkDev);
             }
             Ok(None) => {} // an earlier instance's: stale
@@ -377,6 +430,7 @@ pub(super) unsafe fn io(req: Req, data: *mut u8, bytes: usize) -> Result<(), Thr
     if matches!(req, Req::Read { .. }) {
         // The driver may have released its grant meanwhile: its pages would be freed.
         if bounce(state()) != Ok((buf, len)) {
+            kill(state(), "grant released during a read");
             return Err(Throw::BlkDev);
         }
         // SAFETY: as for the write, the other way; the grant still holds the buffer.
@@ -413,13 +467,25 @@ pub(super) fn step(k: &mut Kernel) {
         }
         return;
     }
-    k.blk.restarts -= 1;
+    // Only a loaded instance uses a restart: no free slot or frames now is retried later.
     match spawn(k, "") {
-        Ok(()) => log!(
-            "nvme driver: restarted as proc {}",
-            k.blk.inst.map_or(0, |i| i.pid)
-        ),
-        Err(e) => log!("nvme driver: restart failed: {e}"),
+        Ok(()) => {
+            k.blk.restarts -= 1;
+            k.blk.failing = false;
+            log!(
+                "nvme driver: restarted as proc {}",
+                k.blk.inst.map_or(0, |i| i.pid)
+            );
+        }
+        Err(e) if k.grant.poisoned() => {
+            k.blk.restarts = 0;
+            log!("nvme driver: restart failed: {e}");
+        }
+        Err(e) => {
+            if !core::mem::replace(&mut k.blk.failing, true) {
+                log!("nvme driver: restart failed: {e}; retried between slices");
+            }
+        }
     }
 }
 

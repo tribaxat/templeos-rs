@@ -670,7 +670,9 @@ pub extern "sysv64" fn syscall(f: &mut SysFrame) {
     // kernel's state. `ring3::switch` turns them off; the return path needs them off.
     start_call();
     let a = [f.rdi, f.rsi, f.rdx, f.r10];
+    let refused = storage::refuses(state(), f.rax);
     let r = match f.rax {
+        _ if refused => Err(E_RIGHTS), // the NVMe driver's calls are few (#767)
         EXIT => end(Cause::Exit(a[0] as u32)),
         DEBUG_WRITE => debug_write(a[0], a[1]),
         HANDLE_CLOSE => handle_close(a[0]),

@@ -155,17 +155,20 @@ fn say(text: &str) {
     tos::debug(s.as_bytes());
 }
 
-/// The TSC's rate from a 20 ms sleep; 1 GHz when the sleep says nothing.
-fn calibrate() -> u64 {
+/// The TSC's rate from a 20 ms wait on `requests`, which gets no request before the hello;
+/// 1 GHz when the wait did not time out.
+fn calibrate(requests: u64) -> u64 {
     let t0 = tos_tsc();
-    tos::wait_timeout(&[], 20);
+    if tos::wait_timeout(&[requests], 20) != 1 {
+        return 1000;
+    }
     match tos_tsc().saturating_sub(t0) / 20_000 {
         0 => 1000,
         r => r,
     }
 }
 
-fn open() -> Result<Dev, &'static str> {
+fn open(requests: u64) -> Result<Dev, &'static str> {
     let mut out = [0u64; 3];
     let grant = tos::sc(DEVICE_GRANT, BDF, out.as_mut_ptr() as u64, 0, 0);
     let grant = u64::try_from(grant).map_err(|_| "device grant refused")?;
@@ -180,7 +183,7 @@ fn open() -> Result<Dev, &'static str> {
         bar_bytes: usize::try_from(out[1]).unwrap_or(0),
         va: dma[0] as *mut u8,
         iova: dma[1],
-        rate: calibrate(),
+        rate: calibrate(requests),
         sentinel: out[2],
         crash: false,
     })
@@ -190,7 +193,7 @@ fn main() -> u32 {
     let [requests, answers, ..] = tos::block().handles;
     // A development fixture of the kernel's (`proc::storage::fixture`): `forge`, `crash`, `hang`.
     let fault = tos::args().next().unwrap_or(b"");
-    let mut dev = match open() {
+    let mut dev = match open(requests) {
         Ok(d) => d,
         Err(e) => {
             say(e);
