@@ -61,7 +61,8 @@ def args(accel, ahci, iommu=True, modern=False):
         dev = f'-drive file={disk},format=raw,if=none,id=nv0 -device nvme,serial=p7nvme0,drive=nv0,addr=04.0'
     base = IOMMU if iommu else '-M q35 -nic none'
     # The modern profile needs SMEP and SMAP, which WHPX passes through only with -cpu host.
-    cpu = ' -cpu host' if modern and accel == 'whpx' else ''
+    # TCG's default CPU lacks them; `max` has both.
+    cpu = (' -cpu host' if accel == 'whpx' else ' -cpu max') if modern else ''
     return f'-accel {accel}{cpu} {base} {dev}'
 
 
