@@ -18,7 +18,9 @@ pub fn next_fault() -> Option<klib::vtd::Fault> {
     None
 }
 
-pub fn poison(_: u64, _: usize) {}
+pub fn poison(_: u64, _: usize) -> Result<()> {
+    Err(OFF)
+}
 
 pub fn page_intact(_: u64) -> Result<()> {
     Err(OFF)
@@ -28,7 +30,8 @@ pub fn page_intact(_: u64) -> Result<()> {
 pub enum Storage {}
 
 impl Storage {
-    pub fn attach(_: &str, _: Bdf) -> Result<Option<Storage>> {
+    pub fn attach(name: &str, _: Bdf) -> Result<Option<Storage>> {
+        crate::log!("{name}: storage unconfined: {OFF}");
         Ok(None)
     }
 

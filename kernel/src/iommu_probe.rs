@@ -704,17 +704,26 @@ pub fn with<T>(f: impl FnOnce(&mut Unit) -> Result<T>) -> Result<T> {
 /// record the unit holds is read and cleared at once, and an overflow is logged.
 pub fn next_fault() -> Option<vtd::Fault> {
     state(|s| {
-        if s.faults.is_empty()
-            && let Ok(u) = &s.unit
-        {
-            let q = &mut s.faults;
-            if u.take_faults(|f| q.push_back(f)) {
-                log!("iommu: fault overflow: records were lost");
-            }
+        if s.faults.is_empty() {
+            drain(s);
         }
         s.faults.pop_front()
     })
     .flatten()
+}
+
+/// Moves every pending record into the queue and clears it; returns whether the unit lost
+/// records (PFO), which it logs.
+fn drain(s: &mut Shared) -> bool {
+    let Ok(u) = &s.unit else {
+        return false;
+    };
+    let q = &mut s.faults;
+    let overflow = u.take_faults(|f| q.push_back(f));
+    if overflow {
+        log!("iommu: fault overflow: records were lost");
+    }
+    overflow
 }
 
 /// Faults kept for [`next_fault`]. The compatibility profile has no scheduler poll, so the
@@ -723,41 +732,40 @@ const FAULTS_KEPT: usize = 64;
 
 /// Drains every record, then removes the faults of requester `sid`, oldest first, into
 /// `each`. Faults of other requesters stay for [`next_fault`], at most [`FAULTS_KEPT`].
-fn take_faults_of(sid: u16, mut each: impl FnMut(vtd::Fault)) {
+/// Returns whether the command fails: `sid` faulted, or records were lost (`vtd::take_of`).
+fn take_faults_of(sid: u16, mut each: impl FnMut(vtd::Fault)) -> bool {
     state(|s| {
-        if let Ok(u) = &s.unit {
-            let q = &mut s.faults;
-            if u.take_faults(|f| q.push_back(f)) {
-                log!("iommu: fault overflow: records were lost");
-            }
+        let overflow = drain(s);
+        let t = vtd::take_of(&mut s.faults, sid, FAULTS_KEPT, overflow);
+        t.mine.into_iter().for_each(&mut each);
+        if t.dropped > 0 && STORAGE_LINES.fetch_add(1, Ordering::Relaxed) < 64 {
+            log!(
+                "iommu: {} older faults of other requesters dropped",
+                t.dropped
+            );
         }
-        s.faults.retain(|f| {
-            let mine = f.sid() == sid;
-            if mine {
-                each(*f);
-            }
-            !mine
-        });
-        let over = s.faults.len().saturating_sub(FAULTS_KEPT);
-        if over > 0 {
-            s.faults.drain(..over);
-            if STORAGE_LINES.fetch_add(1, Ordering::Relaxed) < 64 {
-                log!("iommu: {over} older faults of other requesters dropped");
-            }
-        }
-    });
+        t.faulted
+    })
+    .unwrap_or(true)
 }
 
 /// The pattern of a page no domain maps and the CPU wrote last: a write the domain should
 /// have refused shows up as a changed byte.
 pub const POISON: u8 = 0xa5;
 
-/// Fills `bytes` from the reservation address `phys` with [`POISON`]. The caller owns those
-/// pages and no leaf of any domain maps them.
-pub fn poison(phys: u64, bytes: usize) {
-    // SAFETY: as the caller states: identity-mapped reservation pages that neither a device
-    // nor a process reaches, so the CPU write races nothing.
+/// Fills whole pages of the DMA reservation from `phys` with [`POISON`]; refuses anything
+/// else. The caller owns those pages and no leaf of any domain maps them.
+pub fn poison(phys: u64, bytes: usize) -> Result<()> {
+    let (base, end) = dma::range();
+    let last = phys.checked_add(bytes as u64);
+    if !phys.is_multiple_of(4096) || phys < base || last.is_none_or(|l| l > end) {
+        return Err("pages outside the reservation");
+    }
+    // SAFETY: checked above to lie in the identity-mapped reservation, which the dma module
+    // keeps out of every heap; as the caller states, neither a device nor a process reaches
+    // these pages, so the CPU write races nothing.
     unsafe { (phys as *mut u8).write_bytes(POISON, bytes) };
+    Ok(())
 }
 
 /// Whether every byte of the reservation page `page` still holds [`POISON`].
@@ -800,6 +808,7 @@ impl Storage {
     /// translation is on but the function cannot get its domain.
     pub fn attach(name: &str, bdf: Bdf) -> Result<Option<Storage>> {
         if !STORAGE {
+            log!("{name}: storage unconfined: build has no KERNEL_IOMMU=qemu");
             return Ok(None);
         }
         let admitted = state(|s| (s.required, s.unit.as_ref().map(|_| ()).map_err(|e| *e)));
@@ -828,11 +837,13 @@ impl Storage {
     }
 
     /// Makes `pages` translate to themselves before the controller learns of them; all or
-    /// nothing.
+    /// nothing. First drains the unit, so a stale record of another requester does not hold
+    /// the record register this command's fault would need (QEMU has one).
     pub fn map(&self, pages: &[u64]) -> Result<()> {
         if pages.len() > COMMAND_PAGES {
             return Err("command maps too many pages");
         }
+        state(drain);
         with(|u| {
             for (i, &p) in pages.iter().enumerate() {
                 if let Err(e) = u.set_leaf(&self.domain, p, true) {
@@ -848,7 +859,7 @@ impl Storage {
     }
 
     /// Clears the leaves of `pages` and invalidates the domain, then fails with [`FAULTED`]
-    /// when the controller faulted since the last release. Any other error means the unit no
+    /// when the controller faulted since the last release, or the unit lost fault records. Any other error means the unit no
     /// longer proves what the controller reaches: the driver takes it offline and keeps its
     /// pages. Runs after the command completed, or after bus mastering was turned off.
     pub fn release(&self, pages: &[u64]) -> Result<()> {
@@ -859,9 +870,7 @@ impl Storage {
             }
             leaves.and(u.commit(&self.domain, false))
         })?;
-        let mut faulted = false;
-        take_faults_of(self.domain.sid(), |f| {
-            faulted = true;
+        let faulted = take_faults_of(self.domain.sid(), |f| {
             let n = STORAGE_LINES.fetch_add(1, Ordering::Relaxed);
             if n < 64 {
                 log!(

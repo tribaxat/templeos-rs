@@ -239,6 +239,44 @@ pub mod qi {
     }
 }
 
+/// What a storage command's release takes from the drained faults (#760).
+#[derive(Debug, PartialEq, Eq)]
+pub struct Taken {
+    /// The faults of the command's requester, oldest first, removed from the queue.
+    pub mine: alloc::vec::Vec<Fault>,
+    /// Faults of other requesters dropped, oldest first, to keep the queue bounded.
+    pub dropped: usize,
+    /// Whether the command fails: its requester faulted, or the unit lost records
+    /// (`overflow`), which may have been its own.
+    pub faulted: bool,
+}
+
+/// Removes the faults of requester `sid` from `queue`, keeps at most `kept` of the others and
+/// says whether the command fails.
+pub fn take_of(
+    queue: &mut alloc::collections::VecDeque<Fault>,
+    sid: u16,
+    kept: usize,
+    overflow: bool,
+) -> Taken {
+    let mut mine = alloc::vec::Vec::new();
+    queue.retain(|f| {
+        let m = f.sid() == sid;
+        if m {
+            mine.push(*f);
+        }
+        !m
+    });
+    let dropped = queue.len().saturating_sub(kept);
+    queue.drain(..dropped);
+    let faulted = overflow || !mine.is_empty();
+    Taken {
+        mine,
+        dropped,
+        faulted,
+    }
+}
+
 /// The pages `bytes` from `address` touch, as page addresses: what a command's buffer needs
 /// mapped (#760). Empty for no bytes or an overflowing span.
 pub fn span(address: u64, bytes: usize) -> impl Iterator<Item = u64> {
@@ -974,6 +1012,36 @@ mod tests {
                     assert!(reaches(&mut s, AHCI, &[meta]));
                 }
             }
+        }
+
+        #[test]
+        fn release_takes_its_faults_and_fails_on_overflow() {
+            let f = |sid: u16, page: u64| Fault {
+                high: 1 << 63 | 5 << 32 | u64::from(sid),
+                low: page,
+            };
+            let mut q: alloc::collections::VecDeque<Fault> = [
+                f(0x30, 0x1000),
+                f(0x20, 0x2000),
+                f(0x40, 0x3000),
+                f(0x20, 0x4000),
+            ]
+            .into();
+            let t = take_of(&mut q, 0x20, 64, false);
+            assert_eq!(t.mine, [f(0x20, 0x2000), f(0x20, 0x4000)]);
+            assert!(t.faulted);
+            assert_eq!(q, [f(0x30, 0x1000), f(0x40, 0x3000)]);
+            // A clean command with other requesters' faults pending passes.
+            let t = take_of(&mut q, 0x20, 64, false);
+            assert!(!t.faulted && t.mine.is_empty() && t.dropped == 0);
+            // Review F2: a stale fault of another requester held QEMU's one record, so the
+            // command's own fault was lost to overflow: the command still fails.
+            let t = take_of(&mut q, 0x20, 64, true);
+            assert!(t.faulted && t.mine.is_empty());
+            // The others are bounded, oldest dropped first.
+            let t = take_of(&mut q, 0x20, 1, false);
+            assert_eq!((t.dropped, q.len()), (1, 1));
+            assert_eq!(q[0], f(0x40, 0x3000));
         }
 
         #[test]

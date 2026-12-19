@@ -13,6 +13,9 @@ ich9-ahci controller at 00:05.0 holding the test_nvme fixture image. Cases (all 
   ahci      the same with test_ahci's normal runs (300 KiB file, so the whole bounce buffer was
             mapped once) and KERNEL_AHCI_FAULT=forge naming the second bounce page (requester 0028)
   tcg       the nvme forge case under TCG
+  teardown  KERNEL_NVME_FAULT=timeout and KERNEL_AHCI_FAULT=timeout: the command never completes, the
+            controller goes offline with bus mastering cleared, then the release clears its pages
+            without an error or a fault, and the next read throws BlkDev
   noiommu   without intel-iommu: the compatibility profile logs that storage is unconfined and
             reads; the modern profile refuses the controller
 Each case also requires the domain line of its requester and that no other requester faults.
@@ -137,6 +140,21 @@ def ahci():
     forged(log, '0028', 'ahci')
 
 
+def teardown():
+    """Edge case 2: a command that never completes takes the controller offline (bus mastering off)
+    before its pages are released; the release succeeds and nothing faults."""
+    fresh()
+    for ahci, name, sid in ((False, 'nvme', '0020'), (True, 'ahci', '0028')):
+        log = boot(test_nvme.TWICE, ahci=ahci, fault='timeout')
+        need(log, f'{name}: injecting fault timeout', 'first throws ' + BLKDEV, f'{name}: offline',
+             *(['ahci: offline reason=timeout'] if ahci else []),
+             'second throws ' + BLKDEV, '=== end')
+        confined(log, sid)
+        if f'{name}: IOMMU release' in log or 'iommu: fault sid=' in log:
+            raise SystemExit(f'{name}: the release after the timeout failed or faulted')
+        print(f'ok   {name}: offline before release, release clean')
+
+
 def noiommu():
     fresh()
     log = boot(test_nvme.TWICE, iommu=False)
@@ -147,7 +165,7 @@ def noiommu():
         raise SystemExit('the modern profile mounted unconfined storage')
 
 
-CASES = {'nvme': nvme, 'ahci': ahci, 'tcg': lambda: nvme('tcg'), 'noiommu': noiommu}
+CASES = {'nvme': nvme, 'ahci': ahci, 'tcg': lambda: nvme('tcg'), 'teardown': teardown, 'noiommu': noiommu}
 
 if __name__ == '__main__':
     os.environ.setdefault('CARGO_BUILD_JOBS', '4')

@@ -563,6 +563,10 @@ def run(timeout=60, shot=None, keys=REBOOT, test=None, ready=('prompt', 2), shot
     qemu_args overrides TOS_QEMU_ARGS for one boot. record receives the run directory. build_env overrides
     variables of the build environment, such as KERNEL_JOURNAL_FAULT, for one boot; a value None removes one.
     Concurrent boots in one process pass both instead of changing os.environ (verification.boots).
+    Rule: when the QEMU arguments hold the literal `-M q35`, the run's ESP is port 0 of q35's own SATA
+    (bus ide.0, 00:1f.2) with bootindex 0, because that controller enumerates after any added disk controller
+    and OVMF would boot an installed disk first (#760). OVMF then connects only controllers in the boot order,
+    so an added disk the kernel must find set up needs its own bootindex. `-machine q35` is not matched.
     A failure at any stage is recorded in run.json before it is raised."""
     # Paths are relative to the repository root: QEMU's fat: drive mishandles a drive-letter colon.
     started = time.time()

@@ -827,8 +827,9 @@ py -I tools/scripts/test_ad22_domains.py [--host] [whpx] [cm] [regs] [tcg] [wait
 py -I tools/scripts/test_ad23_workbench.py [--host] [whpx] [tcg]
 # AD22.2a (#760): NVMe (00:04.0) and AHCI (00:05.0) each in its own VT-d domain, debug KERNEL_IOMMU=qemu
 # builds on q35 with intel-iommu. Cases nvme, ahci (confined fixture runs and a forged read that must fault),
-# tcg (the nvme forge under TCG) and noiommu (unconfined compatibility, refused modern); all by default.
-py -I tools/scripts/test_storage_iommu.py [nvme] [ahci] [tcg] [noiommu]
+# tcg (the nvme forge under TCG), teardown (timeout faults: offline before release) and noiommu
+# (unconfined compatibility, refused modern); all by default.
+py -I tools/scripts/test_storage_iommu.py [nvme] [ahci] [tcg] [teardown] [noiommu]
 # The durability and AD8 install scenarios with every boot confined the same way.
 TOS_STORAGE_IOMMU=1 py -I tools/scripts/test_durable.py
 TOS_STORAGE_IOMMU=1 py -I tools/scripts/test_ad8_install.py

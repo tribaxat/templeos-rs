@@ -203,7 +203,8 @@ pub fn step() {
 /// Fills a region no leaf and no address space maps (the sentinel, or pages after a
 /// successful `close`) with the poison pattern.
 pub fn poison(region: &dma::Region) {
-    vtd_unit::poison(region.phys(), region.bytes());
+    // A region of the reservation always passes; a refusal leaves the page check to fail.
+    let _ = vtd_unit::poison(region.phys(), region.bytes());
 }
 
 /// Whether every byte of the reservation page `page` (the sentinel, or a page a release

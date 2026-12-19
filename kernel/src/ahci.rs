@@ -381,7 +381,7 @@ impl Ahci {
         let forged = (fault == Some("forge")).then(|| self.layout.bounce.address + 4096);
         if let Some(p) = forged {
             log!("ahci: forging page={p:#x} widest={}", self.widest);
-            iommu_probe::poison(p, 4096);
+            let _ = iommu_probe::poison(p, 4096); // a refusal shows in the check below
         }
         let r = self.execute_once(cmd, regions, fault, forged);
         if let Some(p) = forged {

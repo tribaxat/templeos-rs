@@ -895,7 +895,7 @@ impl Nvme {
         // `forge`: the read's first PRP names the Identify page, which no command maps now.
         let forged = (fault == Some("forge")).then(|| self.page(IDENT) as u64);
         if let Some(p) = forged {
-            iommu_probe::poison(p, n::PAGE);
+            let _ = iommu_probe::poison(p, n::PAGE); // a refusal shows in the check below
         }
         let r = self.cmd_once(admin, sqe, fault, forged);
         if r.is_err_and(|e| e != STATUS) {
