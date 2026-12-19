@@ -1,0 +1,29 @@
+desc hda-bringup 1
+# AD23 (#643): the deliberately incomplete first hypothesis. It waits for the immediate
+# command's response without writing the verb to IC or setting ICS.ICB, so no response comes;
+# good.txt is its documented correction.
+device 8086:2668 rev 01 class 040300
+bar 16384
+budget 128
+source 1 "Intel High Definition Audio Specification 1.0a, controller registers: GCAP, VMIN, VMAJ, GCTL (CRST) and STATESTS"
+source 2 "Intel High Definition Audio Specification 1.0a, controller registers: Immediate Command Output, Input and Status (IC, IR, ICS)"
+source 3 "Intel High Definition Audio Specification 1.0a, codec verbs: Get Parameter F00h, Vendor ID parameter 00h; QEMU hda-duplex answers 1af40022"
+reg GCAP 0x00 2 r 1
+reg VMIN 0x02 1 r 1
+reg VMAJ 0x03 1 r 1
+reg GCTL 0x08 4 rw 0x00000001 1
+reg STATESTS 0x0e 2 r 1
+reg IC 0x60 4 w 0xffffffff 2
+reg IR 0x64 4 r 2
+reg ICS 0x68 2 rw 0x0003 2
+step expect GCAP 0xffff 0x4401 1
+step expect VMAJ 0xff 0x01 1
+step read VMIN 1
+step write GCTL 0 1
+step poll GCTL 1 0 64 1
+step write GCTL 1 1
+step poll GCTL 1 1 64 1
+step poll STATESTS 1 1 64 1
+step poll ICS 2 2 64 2
+step expect IR 0xffffffff 0x1af40022 3
+step write ICS 2 2

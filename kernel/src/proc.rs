@@ -713,6 +713,7 @@ pub extern "sysv64" fn syscall(f: &mut SysFrame) {
         CLOCK_TIME => clock_time().map(|s| s as i64).ok_or(E_IO),
         DEVICE_GRANT => device_grant(a[0], a[1]),
         DMA_ALLOC => dma_alloc(a[0], a[1], a[2]),
+        PCI_LIST => pci_list(a[0], a[1]),
         _ => Err(E_NOSYS),
     };
     interrupts::disable();

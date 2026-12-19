@@ -76,6 +76,20 @@ pub(super) fn device_grant(bdf: u64, out: u64) -> Result<i64, i64> {
     i64::try_from(h).map_err(|_| E_LIMIT)
 }
 
+/// `pci_list(out, max)` (AD23): the address and identity words of at most `max` PCI functions,
+/// for a process that may ask for a device grant. Returns how many functions the scan found.
+pub(super) fn pci_list(out: u64, max: u64) -> Result<i64, i64> {
+    let k = state();
+    let p = cur(k);
+    klib::grant::may_ask(p.may_drive, p.confine.is_some())?;
+    let max = usize::try_from(max.min(256)).map_err(|_| E_INVAL)?;
+    writable(k, out, (max * 16) as u64)?;
+    let found = crate::pci::scan().map_err(|_| E_IO)?;
+    let w: Vec<u64> = found.iter().take(max).flat_map(|f| f.words()).collect();
+    copy_out(out, &words(&w))?;
+    i64::try_from(found.len()).map_err(|_| E_LIMIT)
+}
+
 /// `dma_alloc(handle, pages, out)`: zeroed pages the holder maps at the next address of its
 /// window and the device reaches at their identity address, nothing else.
 pub(super) fn dma_alloc(h: u64, pages: u64, out: u64) -> Result<i64, i64> {

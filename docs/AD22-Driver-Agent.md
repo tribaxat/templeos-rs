@@ -1,6 +1,6 @@
 # Isolated drivers and agent-written drivers: feasibility and plan (phase 14)
 
-Status: accepted as phase 14 (AD22 to AD24 in [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md)), decision D22. The AD22 first version runs in QEMU ([implementation](#implementation-642)); AD23 and AD24 are not implemented. The user proposed it on 2026-12-10 and set its goal, order and first scope on 2026-12-11.
+Status: accepted as phase 14 (AD22 to AD24 in [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md)), decision D22. The AD22 first version runs in QEMU ([implementation](#implementation-642)); the AD23 workbench's first version runs in QEMU ([AD23-Workbench.md](AD23-Workbench.md)); AD24 is not implemented. The user proposed it on 2026-12-10 and set its goal, order and first scope on 2026-12-11.
 
 ## Goal
 
@@ -52,7 +52,7 @@ A debug build with `KERNEL_HDA=qemu KERNEL_IOMMU=qemu` booting the modern profil
 
 `py -I tools/scripts/test_ad22_driver.py` runs the supervisor `tools/fixtures/ad22/sup.rs`, the AD6 peer and the driver `tools/fixtures/ad22/drv.rs` ([commands](Commands.md#durability-ahci-usb-audio-and-the-network-device)). Under WHPX and TCG the driver plays a looping 440 Hz square wave, recorded through QEMU's WAV audiodev, and is cancelled while the stream runs; a second driver with the right is refused while the first holds the grant; after a clean stop the closed handle is stale; a revoked window faults; a driver that exits with the grant open releases it; a response ring pointed at the sentinel page produces one recorded write fault (reason 5, requester 0030), ends the driver with -300 and leaves all 4,096 sentinel bytes unchanged; a driver that crashes with the stream running is contained; a driver that takes a second grant and points the response ring at the first grant's PCM page, which the stream had translated, gets a second recorded fault and leaves that freed page unchanged; and a new driver plays again after each end. The peer answers between every case, and the kernel's counts at the start and the end match. Without the VT-d unit (`noiommu`) the grant is refused for the absent DMAR. With `KERNEL_GRANT_FAULT=stop` (`quarantine`) every release that holds buffers fails its stop proof: the cancel case's release quarantines its 17 pages and the device, and the next grant is refused. The end of a launcher releases a grant through the same `terminate` path as cancellation; that path is not run by this fixture, whose drivers are spawned, not launched. Mutations that drop the leaf clearing, the IOTLB invalidation, the bus-mastering clear or the stop proof's verdict each fail a case. `klib::grant` and `klib::vtd` host-test the right and confinement checks (their wiring into `device_grant` is covered by the right case only, since `process_grant` never grants a confined process), the grant boundaries, stale tokens, reuse after teardown, poisoning after a failed stop and that only mapped pages translate.
 
-The controller programming lives in the driver fixture and reuses the codec route of `kernel/src/hda.rs`; moving it into `klib` with a simulated device, as below, and wrappers for calls 61 and 62 in `tools/sdk/tos.rs` are left to AD23. QEMU keeps the response count across a controller reset, so a holder can leave the command ring stalled for the next one; that limits availability, not isolation. The holder learns the physical address of the debug fixture's sentinel page and of its own buffers, never the BAR's.
+The controller programming lives in the driver fixture and reuses the codec route of `kernel/src/hda.rs`; AD23 added `klib::workbench` with a simulated controller for bring-up hypotheses; moving the playback programming into `klib` and wrappers for calls 61 to 63 in `tools/sdk/tos.rs` remain open. QEMU keeps the response count across a controller reset, so a holder can leave the command ring stalled for the next one; that limits availability, not isolation. The holder learns the physical address of the debug fixture's sentinel page and of its own buffers, never the BAR's.
 
 ### Several domains (#759)
 
@@ -84,12 +84,12 @@ Tracing closed vendor drivers through VFIO passthrough is not part of the plan. 
 The workbench the agent uses:
 
 - PCI enumeration with vendor, device and class IDs, so the agent can name the device and look up its sources.
-- A register trace mode for driver processes: every grant access is logged with its value. This needs the grant's pages unmapped so each access faults into the kernel, which is slow and used only while developing.
+- A register trace mode: every access the workbench makes for a hypothesis is logged with its value. The hypothesis is a description the workbench interprets, not code, so no access escapes the trace and the kernel needs no trap path ([AD23-Workbench.md](AD23-Workbench.md)).
 - QEMU models where they exist (QEMU emulates e1000, e1000e, rtl8139, several USB, SATA, NVMe, audio and display devices), so a new driver passes in QEMU before any real device sees it.
 
 ### Testing a device hypothesis
 
-For [AD23](https://github.com/AMisljenovic/templeos-rs/issues/643), keep a protocol description with the device revision, sources, expected responses and observed differences. Test an incomplete description against a simulator first. Compare a bounded series of attempts with a known-good trace. Stop on a mismatched revision, an unknown operation, a timeout or cancellation. Even reads can have side effects. Use the mediated trace path to restrict exploratory operations. A device grant alone cannot enforce a register policy.
+For [AD23](https://github.com/AMisljenovic/templeos-rs/issues/643), keep a protocol description with the device revision, sources, expected responses and observed differences. Test an incomplete description against a simulator first. Compare a bounded series of attempts with a known-good trace. Stop on a mismatched revision, an unknown operation, a timeout or cancellation. Even reads can have side effects. Use the mediated trace path to restrict exploratory operations. A device grant alone cannot enforce a register policy. The first version implements this for HD Audio bring-up ([AD23-Workbench.md](AD23-Workbench.md)).
 
 ## AD24: the first new driver
 

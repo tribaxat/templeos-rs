@@ -814,6 +814,11 @@ py -I tools/scripts/test_ad22_driver.py [--host] [whpx] [noiommu] [tcg] [quarant
 # Cases whpx, cm (caching-mode=on), regs (KERNEL_IOMMU_QI=off) and wait (KERNEL_GRANT_FAULT=wait, an
 # invalidation wait that times out) are the default; tcg too. About a minute each; --host checks the oracle only.
 py -I tools/scripts/test_ad22_domains.py [--host] [whpx] [cm] [regs] [tcg] [wait]
+# AD23 driver workbench (#643, docs/AD23-Workbench.md): host tests with cargo test -p klib workbench
+# (AD23_REGEN=1 rewrites the generated candidate and good.evidence). One boot on the AD22 fixture runs
+# pci_list, a stale match, the generated candidate, the incomplete hypothesis and its correction, a passed
+# deadline and a cancellation behind the grant. Cases whpx (default) and tcg; --host checks the oracle only.
+py -I tools/scripts/test_ad23_workbench.py [--host] [whpx] [tcg]
 # QEMU-only virtio-net transport (AD13): one WHPX boot per case on a restricted user-mode network; DHCP,
 # ICMP echo to 10.0.2.2, a transport reset and the echo again (ping), injected bad RX head and oversized
 # length (badhead, oversize), refused transitional and absent devices, default build, and modern: the modern
