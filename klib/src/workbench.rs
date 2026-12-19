@@ -162,7 +162,9 @@ impl fmt::Display for Refusal {
             }
             Why::Attempts => "the session's attempts are exhausted",
             Why::Unbounded => "the correction is not a bounded insertion of sourced steps",
-            Why::NotKnownGood => "the evidence does not record a successful attempt",
+            Why::NotKnownGood => {
+                "the evidence is not a successful record for this description and device"
+            }
         };
         if self.line == 0 {
             write!(f, "refused: {what}")
