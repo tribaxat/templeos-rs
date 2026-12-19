@@ -397,7 +397,8 @@ impl Desk {
             } else if self.chrome == Some(Chrome::More) {
                 self.more.wheel(dz);
             } else {
-                self.launcher.wheel(dz);
+                let grid = self.drawer_grid();
+                self.drawer.wheel(dz, grid);
             }
             return self.damage_shell();
         }

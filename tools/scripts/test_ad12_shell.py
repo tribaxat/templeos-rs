@@ -72,6 +72,7 @@ STATUS_W = 3 * 34   # the status area's three indicators before the clock (GUI18
 WORKSPACE_W = 4 * 24
 DESK_TOP, PANEL_BG = b'\x33\x47\x66', b'\x16\x1a\x22'   # desktop::win's palette
 LAUNCHER_BG = b'\x23\x28\x34'   # desktop::ui::BG
+DRAWER_TILE, DRAWER_GRID_Y = (96, 84), 60   # desktop::win::drawer TILE_W, TILE_H and GRID_Y
 
 
 def win_rs():
@@ -113,17 +114,26 @@ def click():
 WAIT = '\x01\x01'   # four seconds: an application starts and opens its window
 
 
+def drawer_tile(w, i):
+    """The middle of the drawer's tile i on a desk w logical pixels wide (desktop::win::drawer::grid)."""
+    cols = max(1, min(8, (w - 32) // DRAWER_TILE[0]))
+    left = (w - cols * DRAWER_TILE[0]) // 2
+    return (left + (i % cols) * DRAWER_TILE[0] + DRAWER_TILE[0] // 2,
+            DRAWER_GRID_Y + (i // cols) * DRAWER_TILE[1] + 30)
+
+
 def inputs(w, h):
-    """The keys and pointer moves on a screen of w by h logical pixels. The launcher lists Gone,
+    """The keys and pointer moves on a screen of w by h logical pixels. The drawer lists Gone,
     Notes and Pad; Pad becomes window 1 and Notes window 2."""
     y = h - PANEL // 2
+    notes = drawer_tile(w, 2)   # Pad, last launched, comes first: Pad, Gone, Notes
     task2 = TASK_X + TASK_W + 30
     desk1 = w - CLOCK_W - STATUS_W - AGENT_W - 4 - WORKSPACE_W + 10
     agent = w - 4 - AGENT_W // 2
     return ''.join([
-        key('alt-spc'), key('down'), key('down'), key('ret'), WAIT,        # launch Pad: window 1
+        key('alt-spc'), 'pa', key('ret'), WAIT,                            # type, Enter: Pad, window 1
         'hello', key('shift-left'), key('shift-left'), key('ctrl-c'),      # Pad copies "lo"
-        key('alt-spc'), key('down'), key('ret'), WAIT,                     # launch Notes: window 2
+        key('alt-spc'), move(-4000, -4000), move(*notes), click(), WAIT,   # click: Notes, window 2
         key('ctrl-v'), '!', '\n',                                          # Notes: "text lo!"
         key('meta_l-shift-2'), '\x05shell tasks 1\n', key('alt-tab'),     # only Pad remains
         key('meta_l-2'), '\x05shell tasks 2\n', '\x01',
@@ -150,8 +160,11 @@ def inputs(w, h):
         mon(f'screendump {capture_shot(w, "screen")}'), key('print'),
         '\x05screenshot saved \n', '\x01',
         mon(f'screendump {capture_shot(w, "saved")}'),
-        key('meta_l-spc'), '\x01', mon(f'screendump {launcher_shot(w)}'),  # Super+Space, a dump of the launcher
-        key('ret'), '\x05shell notice launch Gone failed\n\x05win screen hash\n',
+        key('meta_l-spc'), '\x01', mon(f'screendump {launcher_shot(w)}'),  # Super+Space, a dump of the drawer
+        'gox', '\x05shell drawer search=gox shown=0 No applications match\n',
+        key('esc'), '\x05shell drawer search= shown=\n', key('esc'),     # Esc clears, then closes
+        key('meta_l-spc'), 'go', key('ret'),                               # Gone, removed meanwhile
+        '\x05shell notice launch Gone failed\n\x05win screen hash\n',
         mon(f'screendump {toast_shot(w)}'),
         key('alt-p'), key('left'), key('left'), key('ret'),
         '\x05shell focus calendar\n\x05win screen hash\n',
@@ -548,9 +561,9 @@ def task_inputs(w, h, agent):
     step = room // buttons
     first = TASK_X + 12
     more = first + (buttons - 1) * step
-    # More shares the launcher's eight-row viewport. Extra rows scroll.
+    # More has an eight-row viewport. Extra rows scroll.
     row = h - PANEL - 4 - (28 + 16 * min(8, 17 - buttons)) + 32
-    launch = key('alt-spc') + key('down') + key('ret') + WAIT
+    launch = key('alt-spc') + 'notes' + key('ret') + WAIT
     return ''.join([
         key('ctrl-t'), '\x01',
         *(launch + name + key('ctrl-t') + '\x01' for name in ('alpha', 'beta', 'gamma')),
@@ -655,29 +668,30 @@ def keys_open(path, size, scale):
 
 
 def launcher_open(path, size, scale):
-    """Failures of the launcher dump: the box of desktop::win's launcher with its three rows, its
-    background at the right of its title and anti-aliased text in it."""
+    """Failures of the drawer dump (GUI19): its background over the whole desk above the panel and
+    anti-aliased names in its first row of tiles."""
     if not os.path.exists(path):
-        return ['no screen dump of the launcher opened by Super+Space']
+        return ['no screen dump of the drawer opened by Super+Space']
     w, h, px = ppm(path)
     if (w, h) != size:
-        return [f'launcher dump is {w}x{h}']
-    box_h = 22 + 6 + 16 * 3   # HEADER + 6 + ROW * 3 apps (desktop::win::launcher_h)
-    top = h // scale - PANEL - 4 - box_h
+        return [f'drawer dump is {w}x{h}']
     def at(x, y):   # logical pixels
         i = (y * scale * w + x * scale) * 3
         return px[i:i + 3]
-    if at(194, top + 4) != LAUNCHER_BG:
-        return [f'no launcher in its dump: {at(194, top + 4).hex()} at its title']
-    # Inside the box, clear of its rounded edge: only text and the selection add colours.
-    text = {at(x, y) for y in range(top + 8, top + box_h - 8) for x in range(16, 192)}
-    return [] if len(text) >= 8 else [f'the launcher has {len(text)} colours: no text']
+    lw, lh = w // scale, h // scale
+    for x, y in ((2, 2), (lw - 3, 2), (2, lh - PANEL - 3), (lw - 3, lh - PANEL - 3)):
+        if at(x, y) != LAUNCHER_BG:
+            return [f'no drawer in its dump: {at(x, y).hex()} at {x},{y}']
+    first, last = drawer_tile(lw, 0), drawer_tile(lw, 5)   # six tiles: three apps, three actions
+    text = {at(x, y) for y in range(first[1] + 20, first[1] + 50)
+            for x in range(first[0] - 48, last[0] + 48)}
+    return [] if len(text) >= 8 else [f'the drawer has {len(text)} colours: no names']
 
 
 # In order, per boot; {p} is Pad's pid and {n} Notes'. The supervisor's `launched` line is not ordered
 # against the application's: app_spawn uses up the supervisor's slice (#466), so the application runs first.
 STEPS = [
-    'shell launcher: Gone Notes Pad', 'shell launch Pad', 'win 1 open: proc {p}',
+    'shell launcher: Gone Notes Pad', 'shell drawer search=pa shown=1 Pad', 'shell launch Pad', 'win 1 open: proc {p}',
     'proc {p}: clip at start -4', 'proc {p}: copy lo: 0',
     'shell launch Notes', 'win 2 open: proc {n}', 'proc {n}: clip at start -4', 'proc {n}: paste 2', 'proc {n}: text lo!',
     'proc {n}: probe -2 -2 -5 2',   # E_FAULT, E_FAULT, E_LIMIT, and the clipboard kept its 2 bytes
@@ -694,7 +708,10 @@ STEPS = [
     'shell focus more', 'win focus 0', 'shell focus none', 'win focus {hidden}',
     'proc {p}: close requested', 'win 1 closed',
     'shell tasks 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21',
-    'shell launcher: Gone Notes Pad', 'shell launch Gone', 'shell apps: Notes Pad',
+    'shell launcher: Gone Notes Pad', 'shell drawer search= shown=6 Notes',
+    'shell drawer search=gox shown=0 No applications match', 'shell drawer search= shown=6 Notes',
+    'shell focus none', 'shell focus launcher', 'shell drawer search=go shown=1 Gone',
+    'shell launch Gone', 'shell apps: Notes Pad',
     'shell notice launch Gone failed: not installed', 'shell focus calendar', 'shell focus none',
     'shell focus alerts', 'win screen hash',
 ]

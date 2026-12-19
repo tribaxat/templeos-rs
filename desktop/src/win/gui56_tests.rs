@@ -23,6 +23,12 @@ fn pinned_desk(w: usize, h: usize, k: usize) -> (Desk, usize, usize) {
     (d, e, t)
 }
 
+fn type_text(d: &mut Desk, s: &str) {
+    for b in s.bytes() {
+        d.key(u32::from(b), 0);
+    }
+}
+
 /// Right-presses the panel entry `i` (from 1) and picks the menu row labelled `label`.
 fn menu(d: &mut Desk, i: usize, label: &[u8]) {
     let (x, y, ..) = d.element(i).parts();
@@ -61,11 +67,11 @@ fn pin_reorder_unpin_and_launch() {
     assert_eq!(d.items(), [Item::Task(t), Item::Task(e)], "pins come first");
     assert_eq!(saved(&mut d), [(pins::PINS, v("pins=1\npin=Term\n"))]);
     assert!(saved(&mut d).is_empty(), "saved once");
-    // Files is pinned from the launcher's row menu: no window, so a launch button.
+    // Files is pinned from the drawer's tile menu (Shift+Enter): no window, so a launch button.
     d.key(u32::from(b' '), ALT);
     assert_eq!(d.chrome(), Some(Chrome::Launcher));
-    d.key(K_DOWN, 0);
-    d.key(K_RIGHT, 0);
+    type_text(&mut d, "fil");
+    d.key(10, SHIFT);
     assert_eq!(d.chrome(), Some(Chrome::Menu));
     assert_eq!(d.menu.as_ref().unwrap().app, v("Files"));
     d.key(K_DOWN, 0);
@@ -239,9 +245,12 @@ fn stationary_release_and_shorter_launcher_repaint_at_both_scales() {
         d.queue_launch(v("Edit\0w/a.txt"));
         d.set_chrome(Some(Chrome::Launcher));
         d.compose(&mut s);
-        let old = d.popup().unwrap();
+        let old = d.drawer.count();
         d.set_installed(&[v("Term")], Some(vec![v("Term")]));
-        assert!(d.popup().unwrap().1 > old.1);
+        assert!(
+            d.drawer.count() < old,
+            "the project and the row that clears go"
+        );
         d.compose(&mut s).unwrap();
         d.damage((0, 0, d.w, d.h));
         d.compose(&mut f).unwrap();
@@ -320,12 +329,10 @@ fn recent_projects_and_clear_during_a_launch() {
     assert_eq!(d.panel().recent(), [(v("Edit"), v("w/a.txt"))]);
     let file = v("recent=1\nrecent.Edit=w/a.txt\n");
     assert_eq!(saved(&mut d), [(pins::RECENT, file)]);
-    // The launcher lists the applications, the project and the row that clears.
+    // The drawer lists the applications, the project and the row that clears.
     d.key(u32::from(b' '), ALT);
-    assert_eq!(d.launcher.selected(), Some(0));
-    for _ in 0..4 {
-        d.key(K_DOWN, 0);
-    }
+    assert_eq!(d.drawer.selected(), Some(0));
+    type_text(&mut d, "clear");
     d.key(10, 0);
     assert!(d.panel().recent().is_empty(), "Clear recent projects");
     assert_eq!(saved(&mut d), [(pins::RECENT, v("recent=1\n"))]);
@@ -336,9 +343,7 @@ fn recent_projects_and_clear_during_a_launch() {
     d.queue_launch(v("Term\0v/b.txt"));
     d.take_launch();
     d.key(u32::from(b' '), ALT);
-    for _ in 0..3 {
-        d.key(K_DOWN, 0);
-    }
+    type_text(&mut d, "v/b");
     d.key(10, 0);
     assert_eq!(d.take_launch(), Some(v("Term\0v/b.txt")));
 }

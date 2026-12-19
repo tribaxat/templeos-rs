@@ -28,7 +28,7 @@ The standalone [release medium](Commands.md#nvme-and-install) includes a second 
 | desktop | modern | Minimal plus Edit, Files, Logs, Tasks, [Settings](AD12-Settings.md), pwd, ls, cp, mkdir, cat and grep |
 | developer | modern | Desktop plus build, wasi, Agent, AgentPanel and RBuild |
 
-Desktop and developer also emit find, mv, rm, head, tail, wc, sort, uniq and diff as optional packages beside the image. The launcher lists 17 applications. The developer set uses all 17 entries, so a user application can show only after one is removed. Tasks opens with Ctrl+Shift+Esc and takes no launcher row. The session itself runs from the image.
+Desktop and developer also emit find, mv, rm, head, tail, wc, sort, uniq and diff as optional packages beside the image. The drawer lists every installed application (GUI19). Tasks opens with Ctrl+Shift+Esc and as the drawer's action `Task manager`. The session itself runs from the image.
 
 Open **Files** from the launcher. Select a row with the pointer or arrow keys. Enter opens a directory or asks the [registered application](AD12-Shell.md#file-types-gui32) to open a file. Backspace goes up. Esc cancels input or closes Files. The toolbar shortcuts are U for Up, O for Open, N for New folder, C for Copy, M for Move, R for Rename, P for Properties and F for Refresh. Copy and Move take a new path including the final name, relative to this directory or starting with `/` for the workspace root. Rename takes a single name.
 

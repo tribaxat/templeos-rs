@@ -188,16 +188,13 @@ impl Desk {
                     );
                 }
             });
-        } else if matches!(self.chrome, Some(Chrome::Launcher | Chrome::More)) {
+        } else if self.chrome == Some(Chrome::Launcher) {
+            self.draw_drawer(s, look);
+        } else if self.chrome == Some(Chrome::More) {
             self.draw_box(s, look, p, |c| {
                 c.chrome(Rect::new(0, 0, p.2, p.3), ui::pal().bg, false);
-                if self.chrome == Some(Chrome::More) {
-                    c.text(8, 3, b"More windows", 24, ui::pal().dim);
-                    self.more.draw(c, true);
-                } else {
-                    c.text(8, 3, b"Applications", 24, ui::pal().dim);
-                    self.launcher.draw(c, true);
-                }
+                c.text(8, 3, b"More windows", 24, ui::pal().dim);
+                self.more.draw(c, true);
             });
         } else if self.chrome == Some(Chrome::Menu) {
             self.draw_box(s, look, p, |c| {

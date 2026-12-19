@@ -263,10 +263,7 @@ def scenario(directory):
     scale share its disk, so each case follows the one that left the disk it starts from; a fork onto another
     disk copies it at the end of the case it follows."""
     OUT.mkdir(parents=True, exist_ok=True)
-    names = sorted(p.stem for p in (directory / 'packages').glob('*.XFILE')
-                   if p.stem != 'Tasks' and p.stem not in ' '.join(images.dist.OPTIONAL.values()).split())
-    launch = (key('meta_l-spc') + '\x01' + key('down') * names.index('Files')
-              + key('ret') + '\x05proc 1: launch Files\n\x01' + key('ret') + '\x01')
+    launch = (key('meta_l-spc') + '\x01Files' + key('ret') + '\x05proc 1: launch Files\n\x01' + key('ret') + '\x01')
     base = 'target/install/distribution.img'
     args = os.environ['TOS_QEMU_ARGS']
     cases = []

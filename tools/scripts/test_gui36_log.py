@@ -56,10 +56,8 @@ def key(name):
 
 
 def launch(name):
-    # The AD12 launcher lists installed names in byte order.
-    apps = sorted(['Probe', *(app for names in dist.DESKTOP.values() for app in names.split()
-                              if app != 'Tasks')])
-    return key('meta_l-spc') + '\x01' + key('down') * apps.index(name) + key('ret')
+    # The drawer puts the whole name typed first (GUI19).
+    return key('meta_l-spc') + '\x01' + name + key('ret')
 
 
 def capture(shot):

@@ -237,7 +237,7 @@ def keys_for(stage, *, historical_refusal=False):
         menu = WAIT('select: waiting for A, E or I')
         eve, adam = WAIT('proc 1: ready session'), WAIT('Adam serves')
         return [menu + 'a' + adam, menu + 'e' + eve + '\x01Edit live.txt\n\x01hello' + key('ctrl-s'),
-                menu + 'e' + eve + '\x01' + key('meta_l-spc') + key('down') * 2 + '\n'
+                menu + 'e' + eve + '\x01' + key('meta_l-spc') + '\x01Install\n'
                 + WAIT('proc 4: Select a blank NVMe disk by number.') + '1e'
                 + WAIT('proc 4: Install on disk 1 with Eve as default?') + 'y'
                 + WAIT('proc 4: Installed. Remove live media and reboot.'), eve,
@@ -270,7 +270,7 @@ def keys_for(stage, *, historical_refusal=False):
 
 def gui_keys(stage, apps):
     def launch(name):
-        return key('meta_l-spc') + '\x01' + key('down') * apps.index(name) + key('ret') + W('launch ' + name)
+        return key('meta_l-spc') + '\x01' + name + key('ret') + W('launch ' + name)
 
     def term(line):
         return WAIT('proc 4: term ' + line)
@@ -487,8 +487,7 @@ def outcome(record, row, log, *, historical_refusal=False):
         'read-settings': ['launch Settings grant 0', 'settings stored Some(330)'],
     }
     if stage in GUI:
-        require('shell apps: ' + ' '.join(APPS[:17]) in lines
-                and 'shell notice more apps than the launcher lists' in lines, 'unexpected launcher')
+        require('shell apps: ' + ' '.join(APPS) in lines, 'unexpected launcher')
     if stage == 'stock-default':
         require('this boot only' not in log, 'not the default choice')
     if stage in ('reopen', 'read-settings'):

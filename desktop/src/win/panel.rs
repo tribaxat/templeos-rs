@@ -10,34 +10,17 @@ impl Desk {
         self.history.front().map_or(&[], |n| n.body.as_slice())
     }
 
-    /// Build the launcher rows. Report whether any visible application did not fit.
-    pub fn set_apps(&mut self, mut apps: Vec<Vec<u8>>, product: bool) -> bool {
-        apps.retain(|a| a != TASKS); // Ctrl+Shift+Esc opens it; it takes no launcher row
+    /// Sets the drawer's applications, all of them (GUI19); the task manager is a system action.
+    pub fn set_apps(&mut self, mut apps: Vec<Vec<u8>>, product: bool) {
+        apps.retain(|a| a != TASKS);
         // Keep the product's Agent button reachable even before provisioning.
-        if product && !apps.iter().take(APPS_MAX).any(|n| n == AGENT_PANEL) {
-            apps.insert(apps.len().min(APPS_MAX - 1), AGENT_PANEL.to_vec());
+        if product && !apps.iter().any(|n| n == AGENT_PANEL) {
+            apps.push(AGENT_PANEL.to_vec());
         }
-        let more = apps.len() > APPS_MAX;
-        apps.truncate(APPS_MAX);
         self.damage_shell();
         self.apps = apps;
         self.refresh_launcher();
         self.damage_shell();
-        more
-    }
-
-    /// The launcher's rows: the applications, then the recent projects and, with any, the
-    /// row that clears them (GUI56).
-    pub(super) fn refresh_launcher(&mut self) {
-        let mut rows = self.apps.clone();
-        for (a, p) in self.panel.recent() {
-            rows.push([&p[..], b" (", &a[..], b")"].concat());
-        }
-        if !self.panel.recent().is_empty() {
-            rows.push(CLEAR_RECENT.to_vec());
-        }
-        self.launcher.r = launcher_list(rows.len());
-        self.launcher.set_items(rows);
     }
 
     /// Only validated apps can be pinned. Only a complete directory listing can
@@ -620,10 +603,8 @@ impl Desk {
                 let x = self.w - self.clock_room() - AGENT_W - 8 - LAUNCHER_W - self.notice_room();
                 Some((x.max(0), bottom - h, LAUNCHER_W, h))
             }
-            Chrome::Launcher => {
-                let h = HEADER + self.launcher.r.parts().3;
-                Some((4, bottom - h, LAUNCHER_W, h))
-            }
+            // The drawer covers the desk above the panel (GUI19).
+            Chrome::Launcher => Some((0, 0, self.w, self.h - PANEL)),
             Chrome::Calendar => Some((self.w - 244, bottom - 196, 240, 196)),
             Chrome::Agent => {
                 let (w, h) = AGENT_BOX;
@@ -685,7 +666,7 @@ impl Desk {
         if c == Some(Chrome::Keys) {
             self.keys_top = 0;
         } else if c == Some(Chrome::Launcher) {
-            self.launcher.select(0);
+            self.drawer.open();
         } else if c == Some(Chrome::Alerts) {
             self.first_alert = 0;
         } else if c == Some(Chrome::More) {
@@ -721,33 +702,9 @@ impl Desk {
         }
     }
 
-    /// Queues the launcher's row `i` for the session and leaves the shell: an application, a
-    /// recent project's file or, last, the row that clears the recent projects (GUI56).
-    pub(super) fn launch(&mut self, i: usize) {
-        let recent = (self.panel.recent().get(i.wrapping_sub(self.apps.len())))
-            .map(|(a, p)| [&a[..], b"\0", &p[..]].concat());
-        if let Some(name) = self.apps.get(i).cloned() {
-            self.open_app(name);
-        } else if let Some(entry) = recent {
-            self.open_app(entry);
-        } else {
-            self.clear_recent();
-            self.set_chrome(None);
-        }
-    }
-
-    /// The context menu of the launcher's row `i`, right of the launcher (GUI56).
-    pub(super) fn launcher_menu(&mut self, i: usize) {
-        let x = 4 + LAUNCHER_W + 4;
-        if let Some(a) = self.apps.get(i).cloned() {
-            self.open_menu(a, None, None, x);
-        } else if let Some((a, p)) = self.panel.recent().get(i - self.apps.len()).cloned() {
-            self.open_menu(a, None, Some(p), x);
-        }
-    }
-
     /// Queues a launcher entry, a name or a file to open (GUI32); false when `LAUNCH_MAX` wait.
-    /// A file's project becomes the first recent project (GUI56).
+    /// A file's project becomes the first recent project (GUI56), a listed application the
+    /// first of the drawer (GUI19).
     pub fn queue_launch(&mut self, entry: Vec<u8>) -> bool {
         let room = self.launches.len() < LAUNCH_MAX;
         if room {
@@ -757,6 +714,9 @@ impl Desk {
                 self.store |= STORE_RECENT;
                 self.refresh_launcher();
                 self.damage_shell();
+            } else if self.apps.contains(&entry) {
+                self.drawer.note(&entry);
+                self.refresh_launcher();
             }
             self.launches.push_back(entry);
         }
@@ -786,20 +746,13 @@ impl Desk {
                     self.item_menu(item, self.element(i).parts().0);
                 }
             }
-            Chrome::Launcher | Chrome::More | Chrome::Alerts | Chrome::Menu if esc => {
-                self.set_chrome(None)
-            }
+            Chrome::Launcher => self.drawer_key(code, mods),
+            Chrome::More | Chrome::Alerts | Chrome::Menu if esc => self.set_chrome(None),
             Chrome::Menu => {
                 if let Some(i) = self.menu_list.key(code) {
                     self.menu_do(i);
                 }
                 self.damage_shell();
-            }
-            // Right opens the selected row's context menu (GUI56).
-            Chrome::Launcher if code == K_RIGHT => {
-                if let Some(i) = self.launcher.selected() {
-                    self.launcher_menu(i);
-                }
             }
             Chrome::Alerts => match code {
                 K_UP => self.scroll_alerts(-1),
@@ -812,12 +765,6 @@ impl Desk {
                     && let Some(&item) = self.items().get(self.layout().visible + i)
                 {
                     self.open_item(item);
-                }
-                self.damage_shell();
-            }
-            Chrome::Launcher => {
-                if let Some(i) = self.launcher.key(code) {
-                    self.launch(i);
                 }
                 self.damage_shell();
             }
@@ -851,15 +798,13 @@ impl Desk {
             && Rect::new(x, y, w, h).contains(px, py)
         {
             let (lx, ly) = (px - x, py - y);
-            if was == Some(Chrome::More) {
+            if was == Some(Chrome::Launcher) {
+                self.drawer_press(px, py, pressed);
+            } else if was == Some(Chrome::More) {
                 if let Some(i) = self.more.click(lx, ly)
                     && let Some(&item) = self.items().get(self.layout().visible + i)
                 {
                     self.item_press(item, pressed, x);
-                }
-            } else if was == Some(Chrome::Launcher) && pressed == 2 {
-                if let Some(i) = self.launcher.click(lx, ly) {
-                    self.launcher_menu(i);
                 }
             } else if pressed != 1 {
                 return true;
@@ -870,11 +815,6 @@ impl Desk {
                 self.damage_shell();
             } else if was == Some(Chrome::Alerts) && silence_button().contains(lx, ly) {
                 self.silence();
-            } else if was == Some(Chrome::Launcher) {
-                if let Some(i) = self.launcher.click(lx, ly) {
-                    self.launch(i);
-                }
-                self.damage_shell();
             } else if was == Some(Chrome::Agent) && agent_close().contains(lx, ly) {
                 self.set_chrome(None);
             }

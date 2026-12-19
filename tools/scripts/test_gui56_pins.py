@@ -67,8 +67,8 @@ def inputs(mode):
             wait('proc 1: gui56 ready'), wait('win attention 1'),
             # Edit's window is the second task: its menu is Open, Pin to panel, Close window.
             panel(2), key('up'), wait('shell focus menu'), key('down'), key('ret'), wait('shell pins Edit'),
-            # The launcher's second row is Pad: its menu is Open, Pin to panel.
-            key('alt-spc'), wait('shell focus launcher'), key('down'), key('right'), wait('shell focus menu'),
+            # Pad in the drawer, Shift+Enter: its menu is Open, Pin to panel.
+            key('alt-spc'), wait('shell focus launcher'), 'Pad', key('shift-ret'), wait('shell focus menu'),
             key('down'), key('ret'), wait('shell pins Edit Pad'),
             # Pad's pin is the second entry: Open, Unpin, Move left, Move right.
             panel(2), key('up'), wait('shell focus menu'), key('down'), key('down'), key('ret'),
@@ -90,8 +90,8 @@ def inputs(mode):
         wait('proc 1: gui56 ready'), dump('pins2.ppm'),
         # Edit's pin is the second entry: Enter launches it, and the supervisor removes Pad.
         panel(2), key('ret'), wait('proc 1: gui56 removed Pad 0\x1fshell pins Edit'),
-        # The launcher: Edit, then w/a.txt (Edit), then Clear recent projects.
-        key('alt-spc'), wait('shell focus launcher'), key('down'), key('down'), key('ret'),
+        # The drawer's row that clears the recent projects.
+        key('alt-spc'), wait('shell focus launcher'), 'Clear', key('ret'),
         wait('shell recent none'), dump('cleared2.ppm'),
         # Edit's window follows its pin, then the supervisor's task.
         panel(2), key('ret'), key('q'),

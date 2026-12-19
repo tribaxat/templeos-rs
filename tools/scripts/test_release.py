@@ -273,7 +273,7 @@ def boots(files, tmp):
     log = boot(command + '\x05installed=0\n')
     require('LBA 0 is not all zero' in log, log[-2000:])
     eve = '\x05proc 1: ready session\n\x01'
-    launch = ('e' + eve + '\x02sendkey meta_l-spc\n\x02sendkey down\n\x02sendkey down\n\n'
+    launch = ('e' + eve + '\x02sendkey meta_l-spc\n\x01Install\n'
               '\x05proc 4: Select a blank NVMe disk by number.\n')
     log = boot(launch + '1\x05proc 4: Only a blank disk can be selected.\naey\x01', 'install-refused')
     require('512 MiB  not blank' in log and 'install: done' not in log, log[-2000:])

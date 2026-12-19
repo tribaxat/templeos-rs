@@ -500,8 +500,6 @@ const STORE_RECENT: u8 = 2;
 /// The launcher row that clears the recent projects.
 const CLEAR_RECENT: &[u8] = b"Clear recent projects";
 
-/// Installed applications the launcher lists.
-pub const APPS_MAX: usize = 17;
 /// Launches waiting for the session to take them.
 pub const LAUNCH_MAX: usize = 4;
 /// Bytes of the panel's notice.
@@ -536,15 +534,15 @@ fn alert_lines(body: &[u8]) -> (&[u8], &[u8]) {
     body.split_at(ALERT_COLS)
 }
 const LAUNCHER_W: i64 = 200;
-/// Rows the launcher shows at once; more scroll.
+/// Rows a menu or the More list shows at once; more scroll.
 const LAUNCHER_ROWS: i64 = 8;
-/// The launcher's title above its list.
+/// A popup's title above its list.
 const HEADER: i64 = 22;
 const AGENT_BOX: (i64, i64) = (260, 92);
 /// The installed agent panel (AD15, docs/AD15-Agent.md): `Agent` queues its launch.
 pub const AGENT_PANEL: &[u8] = b"AgentPanel";
 /// The installed task manager (GUI27): Ctrl+Shift+Esc queues its launch; the launcher does not
-/// list it, so it takes none of the `APPS_MAX` rows.
+/// list it among the applications but as the system action `Task manager`.
 pub const TASKS: &[u8] = b"Tasks";
 /// The agent area's text while the panel is not installed (docs/AD12-Shell.md).
 pub const AGENT_TEXT: [&[u8]; 3] = [
@@ -1187,7 +1185,7 @@ pub struct Desk {
     /// The window that had the focus before the shell took it, given it back after.
     back: Option<usize>,
     apps: Vec<Vec<u8>>,
-    launcher: List,
+    drawer: Drawer,
     more: List,
     launches: VecDeque<Vec<u8>>,
     clock: Option<Calendar>,
@@ -1309,7 +1307,7 @@ impl Desk {
             chrome: None,
             back: None,
             apps: Vec::new(),
-            launcher: List::new(launcher_list(0), Vec::new()),
+            drawer: Drawer::new(w),
             more: List::new(launcher_list(0), Vec::new()),
             launches: VecDeque::new(),
             clock: None,
@@ -1447,6 +1445,9 @@ impl Desk {
 }
 
 mod compose;
+mod drawer;
+use drawer::Drawer;
+pub use drawer::NO_MATCH;
 mod input;
 mod life;
 mod panel;
@@ -1531,12 +1532,12 @@ const BUSY: [&[u8]; 13] = [
     b"XXXXXXXXXXX",
 ];
 
-/// The launcher's height with `n` applications: its title and a list of 1 to 8 rows.
+/// A menu's or the More list's height with `n` rows: its title and a list of 1 to 8 rows.
 fn launcher_h(n: usize) -> i64 {
     HEADER + 6 + ui::ROW * (n as i64).clamp(1, LAUNCHER_ROWS)
 }
 
-/// The launcher's list inside the launcher.
+/// The list inside a menu or the More list.
 fn launcher_list(n: usize) -> Rect {
     Rect::new(0, HEADER, LAUNCHER_W, launcher_h(n) - HEADER)
 }
@@ -1614,6 +1615,10 @@ mod tests;
 /// GUI56: pins, recent projects, attention and the hover tip.
 #[cfg(test)]
 mod gui56_tests;
+
+/// GUI19: the application drawer.
+#[cfg(test)]
+mod gui19_tests;
 
 /// GUI18: the status area.
 #[cfg(test)]

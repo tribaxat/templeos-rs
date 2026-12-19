@@ -152,7 +152,7 @@ def task1(size, scale):
 
 
 def inputs(session, resized, wheeled, maxshot, mins, closing, origin, size, scale):
-    """The launcher lists Notes, Term, args, cat, grep, shell, sort, spin and uniq."""
+    """The drawer lists Notes, Term, args, cat, grep, shell, sort, spin and uniq."""
     text_x, text_y = origin[0] + 4 + 3, origin[1] + 4 + 3
     row2 = text_y + 2 * ROW + ROW // 2   # the scrollback's third line: "error a"
     bx, by, side = close_box(origin)
@@ -160,10 +160,10 @@ def inputs(session, resized, wheeled, maxshot, mins, closing, origin, size, scal
     # One full display in each direction reaches the origin from every pointer position.
     home = move(-size[0], -size[1])
     return ''.join([
-        key('alt-spc'), key('down'), key('ret'), WAIT,                    # Term: window 1
+        key('alt-spc'), 'Term', key('ret'), WAIT,                         # Term: window 1
         typed('cd t/src\n'), typed(PIPELINE + '\n'), '\x01',
         typed('spin\n'), WAIT,                                            # runs for ever
-        key('alt-spc'), key('ret'), WAIT,                                 # Notes: window 2
+        key('alt-spc'), 'Notes', key('ret'), WAIT,                        # Notes: window 2
         'hi\n',                                                           # Notes answers
         key('alt-tab'), key('ctrl-c'), '\x01',                            # back to Term: cancel
         typed('args $?\n'), '\x01',                                       # [130]

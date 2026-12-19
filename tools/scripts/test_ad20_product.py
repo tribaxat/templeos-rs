@@ -356,7 +356,7 @@ def shot(name):
 
 
 W = ui.wait
-LAUNCH_FIND = lambda downs: ui.key('alt-spc') + ui.key('down') * downs + ui.key('ret') + W('sup Find exit')  # noqa: E731
+LAUNCH_FIND = ui.key('alt-spc') + 'Find' + ui.key('ret') + W('sup Find exit')
 RESUME = ui.AGENT_BUTTON + 'Find\n' + W('panel agent agent resume Find') + W('panel view Status ') + '\x01'
 P = 'panel agent agent '
 KEYS = {
@@ -365,10 +365,10 @@ KEYS = {
         W(P + 'result 2 success'), '\x01', shot('create-diff'),
         W('panel confirm? Find'), '\x01', 'y', W('panel view Status done'), '\x01', shot('create-done'),
         ui.key('ctrl-q'), W('sup AgentPanel exit'),
-        LAUNCH_FIND(2),   # Agent, AgentPanel, Find, build, wasi
+        LAUNCH_FIND,
     ]),
     'reboot': ''.join([
-        LAUNCH_FIND(2), RESUME, FAIL + '\n', W('panel confirm? Find'), '\x01', 'y',
+        LAUNCH_FIND, RESUME, FAIL + '\n', W('panel confirm? Find'), '\x01', 'y',
         W(P + 'work waiting'), '\x01', shot('reboot-failed'), ui.key('ctrl-q'),
     ]),
     'fault': ''.join([
@@ -378,7 +378,7 @@ KEYS = {
     'offline': ''.join([
         RESUME, OFFLINE + '\n', W(P + 'work incomplete model error'), '\x01', shot('offline-model-down'),
         ui.key('ctrl-q'), W('sup AgentPanel exit'),
-        LAUNCH_FIND(3),   # Agent, AgentPanel, App, Find, build, wasi
+        LAUNCH_FIND,
         RESUME, 'continue\n', W('panel confirm? Find'), '\x01', 'y', W('panel view Status done'), '\x01',
         shot('offline-done'), ui.key('ctrl-q'),
     ]),
@@ -534,7 +534,7 @@ def real(model, sdk):
     keys = ''.join([
         ui.AGENT_BUTTON, 'Find\n', W(P + 'work waiting no task yet'), CREATE + '\n', W(P + 'exchange 1'),
         W('panel confirm? Find'), '\x01', shot('real-confirm'), 'y', W(P + 'work '), '\x01', shot('real-done'),
-        ui.key('ctrl-q'), W('sup AgentPanel exit'), LAUNCH_FIND(2),
+        ui.key('ctrl-q'), W('sup AgentPanel exit'), LAUNCH_FIND,
     ])
     # Only this listener accepts the guest key, even if an interrupted install leaves a disk behind.
     bridge = kind(bridge_dir, port=0, cli=cli, deadline=110)
