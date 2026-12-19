@@ -34,7 +34,7 @@ OUT = os.path.join(ROOT, 'target', 'gui18')
 # Keep this table literal so the gate selector can discover each fixture.
 BUILDS = [('Status.ELF', 'tools/fixtures/gui18/status.rs'), ('Agent.ELF', 'tools/fixtures/gui18/agent.rs')]
 CASES = [('scale 1', None, (1280, 800), 1), ('scale 2', b'1920x1080\n', (1920, 1080), 2)]
-PANEL, AGENT_W, CLOCK_W, STEP = 28, 64, 160, 34   # desktop::win and its status area
+PANEL, AGENT_W, CLOCK_W, STEP = 28, 92, 160, 34   # desktop::win and its status area; AGENT_W holds Power
 LAUNCH = 'proc 1: gui18 launch Settings'
 
 
