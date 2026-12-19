@@ -1,6 +1,6 @@
 # Faster and steadier gates
 
-Status: accepted 2026-12-18; issues #733 to #740 filed. GT1 measured and GT2 merged (#744); GT7 merged (#747); GT6 merged (#748); GT3 and GT4 implemented on branch `gt3-parallel-boots` for three of the five tests (follow-ups #745, #746), measured at 54 to 57% with two workers. Baseline `04d78c0b` (branch `ae-architecture-enforcement`, on `main` `ab6f9c85`), 2026-12-18.
+Status: accepted 2026-12-18; issues #733 to #740 filed. GT1 measured and GT2 merged (#744); GT7 merged (#747); GT6 merged (#748); GT3 and GT4 implemented on branch `gt3-parallel-boots` for three of the five tests (follow-ups #745, #746), measured at 54 to 57% with two workers; GT8 implemented 2026-12-19. Baseline `04d78c0b` (branch `ae-architecture-enforcement`, on `main` `ab6f9c85`), 2026-12-18.
 
 ## Goal and scope
 
@@ -143,6 +143,18 @@ Each run reports the same checks as the one-worker run. The editor's third two-w
 - Acceptance: the AE gate set runs from one command on six lanes with every command accounted for, and its total wall time is recorded in this plan.
 - Waits for: nothing. Blocks: nothing; GT2 to GT4 use it for their measurements once it exists.
 
+### GT8: every free lane, a run that outlives its caller, and a machine-wide VM limit
+
+- Evidence, from the T3 threads of 2026-12-19: the owner of #371 ran 55 commands with `gate_run.py` on one lane from 09:19 to 14:25 UTC, and the owner of #643 ran 38 on one lane in about three hours, while lanes 4 to 6 stood free all day. Both met the two-hour limit on an agent's background command: the first run was ended after 19 of 55 commands and continued as three hand-made `--commands` chunks. A fresh worktree had no `times.json`, so "longest first" had nothing to sort by. The step-by-step checklist before a final run existed only as prose.
+- Decided by the user on 2026-12-19: (7) at final validation the coordinator grants an owner every free lane; (8) GitHub Actions no longer run on pull requests.
+- Files: `tools/scripts/gate_run.py`, `tools/scripts/run_kernel.py`, `tools/scripts/test_run_kernel.py`, `docs/Coordination-Policy.md`, `docs/Commands.md`, the kernel-gates and ship skills, `.github/workflows/`.
+- As built, `gate_run.py`: `--detach` starts the run as its own process (outside the caller's job object where Windows allows) and `--status` reads its progress; every finished command is appended to `results.jsonl`, and `--resume` skips the commands that passed at the same head in an earlier run; the quick checks (cargo lines, `arch_check.py`, `check_docs.py`, `test_kernel_diff.py`) run first and alone, and a failure there ends the run; `times.json` lives in the main checkout. The flake register pattern now also matches a row whose command carries arguments (`test_kernel.py --smoke`), which was never rerun before.
+- As built, `run_kernel.py`: each boot holds one of `TOS_VM_SLOTS` lock files (default 8) in the main checkout's `.git/vm-slots/` from just before QEMU starts until it ends, and waits for one before its timeout starts. The operating system frees the lock when the process ends.
+- Invariant: a boot runs the same QEMU with the same arguments and timeout; only its start may be later. A run that needs no waiting records `waited` 0.
+- Not covered: QEMU started outside `run_kernel.run` takes no slot. A checkout older than this change takes none either.
+- Still open: `test_ad20_release.py` (23 to 26 minutes) and `test_eve_preview.py` (20 minutes) are single chains, so no number of lanes brings a run that selects them under about 26 minutes. Converting them is the GT4 remainder.
+- Acceptance: the self-tests of `gate_run.py` and `test_run_kernel.py`, and this change's own gate list run with `--detach` on several lanes, with its wall time recorded in the pull request.
+
 ## Gates
 
 - GT1: none; measurements only.
@@ -150,6 +162,7 @@ Each run reports the same checks as the one-worker run. The editor's third two-w
 - GT5: `py -I tools/scripts/check_docs.py`.
 - GT6: `py -I tools/scripts/gate_overlap.py --test`; then the newly selected tests on one desktop change, to show they pass on `main`.
 - GT7: `gate_run.py --test` (a self-test with fake commands, no VM) and one real run of the AE gate set.
+- GT8: `gate_run.py --test`, `test_run_kernel.py`, and every QEMU test, which a change to `run_kernel.py` selects.
 - Telling an old failure from a new one: run the failing test on `main` with the same lanes and load; GT5's register records the result.
 - Security review: not due. No unsafe code, parser or JIT change. GT7 copies files between checkouts and may fetch from the network; it fetches only the four pinned URLs with their pinned SHA-256 already in `test_ad26_wasi.py`.
 

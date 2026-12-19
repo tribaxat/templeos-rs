@@ -336,6 +336,43 @@ class LockHeldByOs(Fixture):
             run_kernel.LOCK_WAIT = 60
 
 
+class VmSlots(Fixture):
+    def test_boots_share_a_fixed_number_of_slots_and_wait_for_a_free_one(self):
+        import threading
+        git = os.path.join(self.root, 'main/.git')   # a worktree's slots are the main checkout's
+        put(os.path.join(git, 'worktrees/w/commondir'), b'../..\n')
+        put(os.path.join(self.root, '.git'), b'gitdir: main/.git/worktrees/w\n')
+        self.assertEqual(os.path.normpath(run_kernel.slot_dir()), os.path.normpath(os.path.join(git, 'vm-slots')))
+        with mock.patch.dict(os.environ, {'TOS_VM_SLOTS': '2'}):
+            first, second = run_kernel.Slot(), run_kernel.Slot()
+            self.assertEqual((first.name, second.name), ('slot0', 'slot1'))
+            timer = threading.Timer(0.3, first.close)
+            timer.start()
+            with mock.patch.object(sys, 'stderr', io.StringIO()) as err:
+                third = run_kernel.Slot()   # both are held: it waits for the release
+            timer.join()
+            self.assertEqual(third.name, 'slot0')
+            self.assertGreater(third.waited, 0.2)
+            self.assertIn('waiting for one of 2 VM slots', err.getvalue())
+            second.close()
+            third.close()
+        with mock.patch.dict(os.environ, {'TOS_VM_SLOTS': '0'}):
+            self.assertIsNone(run_kernel.Slot().name)   # the limit is off
+        with mock.patch.dict(os.environ, {'TOS_VM_SLOTS': 'many'}), self.assertRaises(SystemExit):
+            run_kernel.Slot()
+
+    def test_a_failed_launch_frees_its_slot_and_records_it(self):
+        self.assertIsNone(run_kernel.Slot().name)   # no git checkout: no limit, and nothing is created
+        self.assertEqual(os.listdir(self.root), [])
+        os.mkdir(os.path.join(self.root, '.git'))
+        with mock.patch.dict(os.environ, {'TOS_VM_SLOTS': '1'}):
+            for _ in range(2):   # the second replay would wait for ever on a slot the first kept
+                with self.assertRaises(FileNotFoundError), mock.patch.object(sys, 'stderr', io.StringIO()):
+                    run_kernel.run(replay=self.recorded())
+        new = [n for n in os.listdir(self.runs) if n not in ('rec', '.lock')]
+        self.assertEqual(self.manifest(new[0])['vm_slot']['name'], 'slot0')
+
+
 class FakeQemu:
     """Stands in for QEMU: writes the serial log the arguments name and exits at once."""
     def __init__(self, args, cwd, **kw):

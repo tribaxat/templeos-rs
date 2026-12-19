@@ -35,11 +35,11 @@ The check proves that a document is referenced and that its references exist. It
 2. Write the commit message with `caveman:caveman-commit`. Cite originals as `Kernel/KMain.HC:216`.
 3. Rebase on `origin/main`.
 4. Push, open the pull request and link it to the thread.
-5. Read a red CI run before the merge. A failure the pull request caused is fixed in it. A failure it did not cause is filed as a GitHub issue with the run's number, the failing line and what is known, and the pull request names that issue.
+5. No GitHub check runs on a pull request: the workflows start only by hand. The evidence is the local gate run, named in the pull request.
 
 ## 4. Merge
 
-1. Merge at the head the gates ran on. The local gates are the checks; `.github/workflows/ci.yml` and `.github/workflows/docs.yml` repeat the host-only ones and are advisory.
+1. Merge at the head the gates ran on. The local gates are the checks; `.github/workflows/ci.yml` and `.github/workflows/docs.yml` repeat the host-only ones and run only when started by hand.
 2. Delete the branch locally and on the remote, and remove scratch worktrees. Before deleting a worktree, check `extracted` and `extracted/TempleOS` in it for a junction and remove only the link (`cmd /c rmdir <link>`): a recursive delete through the junction destroys the original source.
 3. When a merge changes project guides, docs, skills or hooks, refresh the main checkout using [Fast path item 13](../../../docs/Coordination-Policy.md#fast-path-user-decision-2026-12-08-overrides-everything-below). Preserve independent edits and report any blocker.
 

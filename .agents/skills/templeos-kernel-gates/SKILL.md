@@ -26,7 +26,7 @@ Report which profile booted and whether its second boot preserved the installati
 For changes to AD27 boot media, run `py -I tools/scripts/test_release.py` and use a distribution
 built with `--boot` for the installed-image check.
 
-Work through this checklist in order. Steps 1 to 7 take about 5 to 10 minutes and catch most failures before the long wait. Do not start step 8 until every earlier step passes.
+Work through this checklist in order. Steps 1 to 6 take a few minutes. `gate_run.py` then does steps 3, 4 and 7 itself before any long gate starts, and stops at the first failure there, so do them by hand only to find a failure sooner.
 
 1. **Rebase and settle the merge order.** Fetch and rebase on `origin/main`. A finished long run is never repeated because of a later rebase, so the rebase comes first. Then run `py -I tools/scripts/gate_overlap.py`. It lists the open pull requests that share files with the branch. One that shares gated files merges first, or is held until this branch merges. Fix that order before the run starts.
 2. **List and count the gates.** Run `py -I tools/scripts/gate_overlap.py --gates` and count the commands it prints. Run those commands and no others. The last one is always `py -I tools/scripts/check_docs.py`. A change to a shared script such as `run_kernel.py` can select every QEMU test, so plan lanes and time from the count, not from a guess.
@@ -34,8 +34,8 @@ Work through this checklist in order. Steps 1 to 7 take about 5 to 10 minutes an
 4. **Host tests.** The `cargo test` and host self-test commands `--gates` lists.
 5. **Independent review.** Get the review of [review ownership](../templeos-review-change/SKILL.md#independent-review) and fix what it finds now. A fix after the full run would repeat it.
 6. **Prepare the inputs.** `py -I tools/scripts/gate_overlap.py --prepare` in each lane worktree.
-7. **Canary, about 3 minutes.** `py -I tools/scripts/test_kernel.py --smoke` and `py -I tools/scripts/test_kernel_diff.py`. Skip it when `--gates` lists no QEMU test.
-8. **The full set, in parallel.** `py -I tools/scripts/gate_run.py` on one worktree per lane you hold (see [Commands](../../../docs/Commands.md)). It runs the `--gates` commands from one queue, longest first, and applies the flake rule below.
+7. **Canary.** `py -I tools/scripts/test_kernel_diff.py`, one WHPX boot of about a minute, when `--gates` lists it. The runner runs it with the quick checks.
+8. **The full set, in parallel and detached.** `py -I tools/scripts/gate_run.py --detach` with one worktree per lane you hold (see [Commands](../../../docs/Commands.md)). It returns at once; poll `py -I tools/scripts/gate_run.py --status` (exit 3 while it runs, 4 when the runner was killed) no more than every few minutes. It runs the quick checks first, then the other `--gates` commands from one queue, longest first, and applies the flake rule below. A run that was stopped, or one whose failure you fixed without changing the head, continues with `--resume`, which skips what already passed at this head.
 
 In a worktree without `extracted/`, set `TOS_TREE` to a read-only extracted tree, for example `C:/Projects/TempleOS/extracted/TempleOS`. `test_kernel_ref.py` needs `vm/ref-base.img`.
 
@@ -43,6 +43,9 @@ In a worktree without `extracted/`, set `TOS_TREE` to a read-only extracted tree
 
 - The coordinator hands out VM lanes ([coordination policy](../../../docs/Coordination-Policy.md) item 2). Boot only on lanes granted to you.
 - Never run two sessions' VMs at the same time on lanes nobody granted. Concurrent load is what triggers the known flaky gates.
+- Ask for every free lane at final validation ([coordination policy](../../../docs/Coordination-Policy.md) item 2) and say how many commands `--gates` lists. On 2026-12-19 a 55-command run on one lane took five hours while three lanes stood free.
+- Never start the full set as a foreground or background command of the agent itself: its two-hour limit ends the run. Use `--detach`. Never split the list into hand-made chunks; use `--resume`.
+- Every boot takes one of the machine's VM slots (`TOS_VM_SLOTS`, default 8) and waits for a free one before its timeout starts. Leave the variable alone.
 - Run the full set with `gate_run.py` across your lanes. Never run the gates one by one by hand or from a hand-written script: the AE set of 67 commands took about 2.5 hours by hand and 82 minutes with `gate_run.py` on six lanes ([GT7](../../../docs/Gate-Speed-Plan.md#gt7-preparation-and-a-lane-runner)).
 
 ## The usual gates
