@@ -109,11 +109,13 @@ impl Ids {
         }
     }
 
+    /// The ID `take` hands out next, if any is left.
+    pub fn peek(&self) -> Option<u16> {
+        (self.next <= self.last).then_some(self.next)
+    }
+
     pub fn take(&mut self) -> Option<u16> {
-        if self.next > self.last {
-            return None;
-        }
-        let id = self.next;
+        let id = self.peek()?;
         self.next += 1;
         Some(id)
     }
@@ -143,14 +145,38 @@ pub enum Change {
     Unmap,
 }
 
-/// The steps that make a change visible to the unit, run in this order: the write-buffer
-/// flush, a device-selective context-cache invalidation, a domain-selective IOTLB
-/// invalidation. Each completes before the device is told about the change.
+/// Which steps make a change visible to the unit. `steps` gives their order; each completes
+/// before the device is told about the change.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Plan {
     pub write_buffer: bool,
     pub context: bool,
     pub iotlb: bool,
+}
+
+/// One step of a plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// GCMD.WBF, so the unit sees every table write.
+    WriteBuffer,
+    /// A device-selective context-cache invalidation.
+    Context,
+    /// A domain-selective IOTLB invalidation.
+    Iotlb,
+}
+
+impl Plan {
+    /// The plan's steps in the order they must run: the flush first, so no invalidation lets
+    /// the unit refill its caches from writes it has not seen; the context before the IOTLB.
+    pub fn steps(self) -> impl Iterator<Item = Step> {
+        [
+            self.write_buffer.then_some(Step::WriteBuffer),
+            self.context.then_some(Step::Context),
+            self.iotlb.then_some(Step::Iotlb),
+        ]
+        .into_iter()
+        .flatten()
+    }
 }
 
 impl Caps {
@@ -326,6 +352,8 @@ mod tests {
         seen: BTreeMap<u64, u64>,
         context: BTreeMap<u8, Option<(u64, u16)>>,
         iotlb: BTreeMap<(u16, u64), Option<u64>>,
+        /// Requests a busy device keeps issuing, between any two steps of a plan.
+        hot: alloc::vec::Vec<(u8, u64)>,
     }
 
     impl Sim {
@@ -336,6 +364,7 @@ mod tests {
                 seen: BTreeMap::new(),
                 context: BTreeMap::new(),
                 iotlb: BTreeMap::new(),
+                hot: alloc::vec::Vec::new(),
             };
             let (off, v) = root_entry(ROOT);
             s.write(ROOT + off, v);
@@ -358,17 +387,26 @@ mod tests {
             self.seen.get(&a).copied().unwrap_or(0)
         }
 
-        /// What the kernel does: the plan's steps for `change` in `d`.
+        /// What the kernel does: the plan's steps for `change` in `d`, in `Plan::steps` order.
         fn run(&mut self, d: &Domain, change: Change) {
-            let p = self.caps.plan(change);
-            if p.write_buffer {
-                self.flush();
-            }
-            if p.context {
-                self.context.remove(&d.devfn());
-            }
-            if p.iotlb {
-                self.iotlb.retain(|k, _| k.0 != d.did());
+            let steps: alloc::vec::Vec<Step> = self.caps.plan(change).steps().collect();
+            self.run_steps(d, &steps);
+        }
+
+        /// Runs `steps`; after each one the device asks again for every `hot` address, so the
+        /// unit may refill its caches from what it sees at that moment.
+        fn run_steps(&mut self, d: &Domain, steps: &[Step]) {
+            for step in steps {
+                match step {
+                    Step::WriteBuffer => self.flush(),
+                    Step::Context => {
+                        self.context.remove(&d.devfn());
+                    }
+                    Step::Iotlb => self.iotlb.retain(|k, _| k.0 != d.did()),
+                }
+                for (devfn, iova) in self.hot.clone() {
+                    self.translate(devfn, iova);
+                }
             }
         }
 
@@ -599,19 +637,46 @@ mod tests {
         s.set(&a, base, false);
         s.run(&a, Change::Unmap);
         assert_eq!(s.translate(A, base), None);
+        // The order matters on a unit with both: a busy device lets an IOTLB invalidation
+        // that runs before the flush refill from the stale view.
+        let both = Caps {
+            rwbf: true,
+            cm: true,
+            ..Caps::default()
+        };
+        let mapped = |steps: Option<&[Step]>| {
+            let mut s = Sim::new(both);
+            s.add(&a);
+            s.hot.push((A, base));
+            s.set(&a, base, true);
+            match steps {
+                Some(steps) => s.run_steps(&a, steps),
+                None => s.run(&a, Change::Map),
+            }
+            s.hot.clear();
+            s.translate(A, base)
+        };
+        assert_eq!(
+            both.plan(Change::Map)
+                .steps()
+                .collect::<alloc::vec::Vec<_>>(),
+            [Step::WriteBuffer, Step::Iotlb]
+        );
+        assert_eq!(mapped(None), Some(base));
+        assert_eq!(mapped(Some(&[Step::Iotlb, Step::WriteBuffer])), None);
     }
 
     #[test]
     fn domain_ids_run_out() {
         // Edge case 7: IDs are distinct, never 0, and refused once exhausted.
         let mut ids = Ids::new(0);
-        let got: alloc::vec::Vec<u16> = core::iter::from_fn(|| ids.take()).collect();
+        let got: alloc::vec::Vec<u16> = core::iter::from_fn(|| ids.take()).take(8).collect();
         assert_eq!(got, (1..=4).collect::<alloc::vec::Vec<u16>>());
         assert_eq!(DOMAINS, 4);
         assert_eq!(ids.take(), None);
         // ND=6 allows 65,536 IDs, still capped; ND=7 is reserved.
         let mut wide = Ids::new(6);
-        assert_eq!(core::iter::from_fn(|| wide.take()).count(), DOMAINS);
+        assert_eq!(core::iter::from_fn(|| wide.take()).take(8).count(), DOMAINS);
         assert_eq!(Ids::new(7).take(), None);
         // QEMU's CAP: ND=6.
         assert_eq!(Ids::new(0x80d2_008c_2226_0206).take(), Some(1));

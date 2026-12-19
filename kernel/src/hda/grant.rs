@@ -5,10 +5,10 @@
 //! domain whose leaves include the sentinel (#759). Debug builds with `KERNEL_HDA=qemu` and
 //! `KERNEL_IOMMU=qemu` only (`grant_off.rs` otherwise); `proc::device` decides who holds the
 //! grant and owns its DMA pages.
+mod edu;
+
 use super::{Hda, Result};
 use crate::iommu_probe::Unit;
-
-mod edu;
 use crate::{dma, log, timer};
 use alloc::collections::VecDeque;
 use klib::dma::Owner;

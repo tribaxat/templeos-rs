@@ -47,7 +47,9 @@ fn check_dmar(t: &[u8]) -> Result<()> {
     // second domain's `edu` at 00:08.0 when that build asks for it. No hotplug, no
     // additional requester or subordinate bridge.
     let expected = [[0, 0], [1, 0], [6, 0], [31, 0], [31, 2], [31, 3], [8, 0]];
-    let edu = option_env!("KERNEL_IOMMU_EDU") == Some("qemu");
+    // As `hda::grant::edu::enabled`, which this layer cannot call: edu needs the HDA grant.
+    let edu = option_env!("KERNEL_IOMMU_EDU") == Some("qemu")
+        && option_env!("KERNEL_HDA") == Some("qemu");
     let wanted = if edu { 7 } else { 6 };
     let mut seen = [false; 7];
     for scope in t[64..].chunks_exact(8) {
@@ -343,10 +345,12 @@ impl Unit {
             .iter()
             .position(Option::is_none)
             .ok_or("domain IDs exhausted")?;
-        let did = self.ids.take().ok_or("domain IDs exhausted")?;
+        let did = self.ids.peek().ok_or("domain IDs exhausted")?;
         let tables = dma::alloc(Owner::Hda, vtd::TABLES).map_err(|_| "VT-d allocation")?;
         let d = vtd::Domain::new(tables.phys(), base, end, devfn, did)
             .map_err(|_| "DMA reservation outside the domain")?;
+        // Spent only once the domain exists; the tables are still unpublished.
+        self.ids.take();
         for (off, value) in d.build() {
             self.store(d.tables() + off, value);
         }
@@ -391,9 +395,12 @@ impl Unit {
     }
 
     /// Makes the leaf of the page `iova` in `domain` map that page, or nothing. The change
-    /// reaches the unit only at the next `commit`.
+    /// reaches the unit only at the next `commit`. Clearing works on a broken unit too, so a
+    /// failed teardown still removes what it can.
     pub fn set_leaf(&self, domain: &vtd::Domain, iova: u64, present: bool) -> Result<()> {
-        self.enforced()?;
+        if present {
+            self.enforced()?;
+        }
         if !self.domains.iter().flatten().any(|(d, _)| d == domain) {
             return Err("not this unit's domain");
         }
@@ -425,34 +432,31 @@ impl Unit {
         r
     }
 
+    /// Runs the plan's steps in `Plan::steps` order. With the queue, the invalidations are
+    /// queued in that order and submitted together with one wait.
     fn run(&mut self, d: &vtd::Domain, plan: vtd::Plan) -> Result<()> {
-        if plan.write_buffer {
-            self.flush_write_buffer()?;
-        }
-        if self.queue.is_some() {
-            let mut descs = [[0; 2]; 2];
-            let mut n = 0;
-            if plan.context {
-                descs[n] = vtd::qi::context_device(d.sid());
-                n += 1;
+        let queued = self.queue.is_some();
+        let mut descs = [[0; 2]; 2];
+        let mut n = 0;
+        for step in plan.steps() {
+            match step {
+                vtd::Step::WriteBuffer => self.flush_write_buffer()?,
+                vtd::Step::Context if queued => {
+                    descs[n] = vtd::qi::context_device(d.sid());
+                    n += 1;
+                }
+                vtd::Step::Iotlb if queued => {
+                    descs[n] = vtd::qi::iotlb_domain(d.did());
+                    n += 1;
+                }
+                vtd::Step::Context => self.flush_context(vtd::ccmd_device(d.sid()))?,
+                vtd::Step::Iotlb => self.flush_iotlb(vtd::iotlb_domain(d.did()))?,
             }
-            if plan.iotlb {
-                descs[n] = vtd::qi::iotlb_domain(d.did());
-                n += 1;
-            }
-            return if n == 0 {
-                Ok(())
-            } else {
-                self.submit(&descs[..n])
-            };
         }
-        if plan.context {
-            self.flush_context(vtd::ccmd_device(d.sid()))?;
+        if n == 0 {
+            return Ok(());
         }
-        if plan.iotlb {
-            self.flush_iotlb(vtd::iotlb_domain(d.did()))?;
-        }
-        Ok(())
+        self.submit(&descs[..n])
     }
 
     /// GCMD.WBF: the unit has seen every table write once GSTS.WBFS clears.

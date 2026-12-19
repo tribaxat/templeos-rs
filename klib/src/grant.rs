@@ -84,9 +84,16 @@ impl<R> Default for Grant<R> {
 }
 
 impl<R> Grant<R> {
+    /// The grant of the function whose requester ID is 0. HD Audio's grant uses it today.
     pub const fn new() -> Self {
+        Self::for_function(0)
+    }
+
+    /// The grant of the bus-0 function with requester ID `sid`: its tokens carry `sid` in
+    /// the high 16 bits, so no two functions' tokens are equal (#759).
+    pub const fn for_function(sid: u16) -> Self {
         Grant {
-            generation: 1,
+            generation: (sid as u32) << 16 | 1,
             state: State::Idle,
             bufs: [const { None }; BUFS],
         }
@@ -172,7 +179,9 @@ impl<R> Grant<R> {
         if self.state != State::Revoking {
             return;
         }
-        self.state = match (stopped, self.generation.checked_add(1)) {
+        // The low 16 bits count grants; at their wrap the token would leave the function's range.
+        let next = self.generation.checked_add(1).filter(|g| g & 0xffff != 0);
+        self.state = match (stopped, next) {
             (true, Some(g)) => {
                 self.generation = g;
                 State::Idle
@@ -296,9 +305,16 @@ mod tests {
     fn functions_are_granted_apart() {
         // One grant per function, each in its own domain (#759): ending or poisoning one
         // leaves the other's holder, token and buffers as they were.
-        let (mut hda, mut other) = (Grant::<u32>::new(), Grant::<u32>::new());
+        let (mut hda, mut other) = (
+            Grant::<u32>::for_function(0x30),
+            Grant::<u32>::for_function(0x40),
+        );
         let a = hda.grant(A, Ok(())).unwrap();
         let b = other.grant(B, Ok(())).unwrap();
+        // A token names one function's grant only.
+        assert_ne!(a, b);
+        assert_eq!(hda.holder(b), Err(E_BADHANDLE));
+        assert_eq!(other.holder(a), Err(E_BADHANDLE));
         let ba = buf(&hda, a, 2, 1);
         hda.add(a, ba).map_err(|e| e.0).unwrap();
         let bb = buf(&other, b, 1, 7);
@@ -329,6 +345,15 @@ mod tests {
         let mut g = Grant::<u32> {
             generation: u32::MAX,
             ..Grant::new()
+        };
+        let t = g.grant(A, Ok(())).unwrap();
+        g.revoke(t).unwrap();
+        g.finish(true);
+        assert!(g.poisoned());
+        // Nor one that would carry into the next function's range.
+        let mut g = Grant::<u32> {
+            generation: 0x30_ffff,
+            ..Grant::for_function(0x30)
         };
         let t = g.grant(A, Ok(())).unwrap();
         g.revoke(t).unwrap();

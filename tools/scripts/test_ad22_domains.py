@@ -68,6 +68,8 @@ def judge(case, log, sound):
     if len(cross) != 1 or len(faults) != 1 or \
             not faults[0].startswith(f'iommu: fault sid=0040 reason=5 write page={cross[0]} '):
         bad.append(f'expected one write fault of 0040 on the granted page {cross}: {faults}')
+    elif f'edu: granted page kept page={cross[0]}' not in lines:
+        bad.append(f'missing: edu: granted page kept page={cross[0]}')
     return bad
 
 
@@ -121,6 +123,7 @@ def host():
              'edu: own page written page=0x10d000',
              'edu: write to granted page=0x10e000',
              'iommu: fault sid=0040 reason=5 write page=0x10e000 record=0x1/0x2',
+             'edu: granted page kept page=0x10e000',
              'edu: own page after release written page=0x10d000']
     good = (3 * 44_100, 880.0)
     full = extra[:4] + base + extra[4:]

@@ -36,7 +36,9 @@ enum Stage {
     Own,
     /// Waiting for a page the HD Audio holder holds.
     Cross,
-    /// Wrote that page; waiting for the holder's release.
+    /// Writing that page, whose bytes must not become the sentinel's.
+    Check(u64),
+    /// Waiting for the holder's release.
     Release,
     /// Writing its own page again after the release.
     Again,
@@ -139,12 +141,13 @@ impl Edu {
         self.write(CMD, RUN | if dst == BUF { 0 } else { TO_RAM });
     }
 
-    /// Whether its own page now holds the sentinel's bytes.
-    fn own_matches(&self) -> bool {
-        let (own, sentinel) = (self.own.phys() as *const u8, self.sentinel as *const u8);
+    /// Whether the reservation page `page` holds the sentinel's bytes, which the engine's
+    /// buffer holds.
+    fn copied_to(&self, page: u64) -> bool {
+        let (own, sentinel) = (page as *const u8, self.sentinel as *const u8);
         (0..4096).all(|i| {
-            // SAFETY: an identity-mapped reservation page this module holds; the engine is
-            // idle, so it does not change during the read.
+            // SAFETY: an identity-mapped reservation page that this module or the HD Audio
+            // holder holds; a racing device write changes only the value read.
             let a = unsafe { own.wrapping_add(i).read_volatile() };
             // SAFETY: the grant's sentinel page, identity-mapped; only the engine reads it.
             let b = unsafe { sentinel.wrapping_add(i).read_volatile() };
@@ -163,7 +166,7 @@ impl Edu {
                 Stage::Own
             }
             Stage::Own | Stage::Again => {
-                let ok = self.own_matches();
+                let ok = self.copied_to(self.own.phys());
                 let when = if self.stage == Stage::Own {
                     ""
                 } else {
@@ -183,10 +186,22 @@ impl Edu {
                 Some(page) => {
                     log!("edu: write to granted page={page:#x}");
                     self.start(BUF, page);
-                    Stage::Release
+                    Stage::Check(page)
                 }
                 None => Stage::Cross,
             },
+            Stage::Check(page) => {
+                // Freed pages carry the sentinel's pattern too, so only a held page is checked.
+                let verdict = if granted != Some(page) {
+                    "released before check"
+                } else if self.copied_to(page) {
+                    "overwritten"
+                } else {
+                    "kept"
+                };
+                log!("edu: granted page {verdict} page={page:#x}");
+                Stage::Release
+            }
             Stage::Release if granted.is_none() => {
                 // SAFETY: its own reservation page; the engine is idle.
                 unsafe { (self.own.phys() as *mut u8).write_bytes(0, 4096) };
