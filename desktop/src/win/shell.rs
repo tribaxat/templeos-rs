@@ -78,12 +78,19 @@ impl Desk {
         let open = self.chrome == Some(Chrome::Power);
         let r = self.element(power);
         ui::button(c, r, b"", at == Some(power) || open, true);
-        // The power sign: a ring open at the top, crossed by a bar (its tip says `Power`).
-        let (rx, _, rw, _) = r.parts();
-        let (x, y) = (rx + (rw - look::CELL) / 2, (PANEL - LINE) / 2);
-        c.mono(x, y + 1, b"O", 1, ui::pal().fg);
-        c.fill(Rect::new(x + 2, y - 1, 4, 5), ui::pal().bg);
-        c.fill(Rect::new(x + 3, y - 1, 2, 8), ui::pal().fg);
+        // The power sign: a ring of radius 6 open at the top, and a bar into the gap (its tip
+        // says `Power`).
+        let (rx, ry, rw, rh) = r.parts();
+        let (cx, cy) = (rx + rw / 2, ry + rh / 2 + 1);
+        for dy in -6..=6_i64 {
+            for dx in -6..=6_i64 {
+                let d = dx * dx + dy * dy;
+                if (20..=36).contains(&d) && !(dy < 0 && dx.abs() <= 2) {
+                    c.fill(Rect::new(cx + dx, cy + dy, 1, 1), ui::pal().fg);
+                }
+            }
+        }
+        c.fill(Rect::new(cx, cy - 8, 1, 8), ui::pal().fg);
         if self.alerts_button() {
             let n = self.layout().buttons;
             ui::button(
