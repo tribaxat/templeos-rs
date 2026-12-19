@@ -134,9 +134,9 @@ pub fn map(iova: u64, pages: u64) -> Result<()> {
 /// be reused. On failure the leaves are still cleared where possible.
 pub fn close(bufs: &[(u64, u64)]) -> Result<()> {
     with(|g| {
-        // `KERNEL_GRANT_FAULT=stop`: the stop proof of every release fails, so the first
-        // release quarantines its pages and the device (the test of that branch).
-        let stop = if option_env!("KERNEL_GRANT_FAULT") == Some("stop") {
+        // `KERNEL_GRANT_FAULT=stop`: the stop proof of every release that holds buffers fails,
+        // so the first such release quarantines its pages and the device (that branch's test).
+        let stop = if option_env!("KERNEL_GRANT_FAULT") == Some("stop") && !bufs.is_empty() {
             let _ = g.hda.dev.disable_master();
             Err("injected stop failure")
         } else {

@@ -11,12 +11,12 @@ Usage: py -I tools/scripts/test_ad22_driver.py [--host] [whpx] [tcg] [noiommu] [
 3. The oracle is the serial log and the WAV file. whpx and tcg: the supervisor's test events
    right, contend, cancel, restart, revoked, baddma, crash, aftercrash, stale, exit and peer
    pass; exactly two recorded write faults of 0030, one on the sentinel page and one on the
-   page the stale case reports, both pages unchanged; 11 grants each released with its pages
+   page the stale case reports, both pages unchanged; 13 grants each released with its pages
    freed after a stop with bus mastering read back off; equal counts at the start and the end;
    every process ended; the WAV holds a 440 Hz square wave. noiommu: right, isolation and peer
    pass, the grant is refused for the absent DMAR, nothing is granted. quarantine: right,
-   quarantine and peer pass, the first release quarantines its pages and the device, and the
-   next grant is refused.
+   cancel, quarantine and peer pass, the cancel case's release quarantines its 17 pages and the
+   device, and the next grant is refused.
 --host checks the oracle against synthetic logs only. Exit 1 on failure.
 """
 import os
@@ -40,10 +40,10 @@ BUILD = {'KERNEL_HDA': 'qemu', 'KERNEL_IOMMU': 'qemu'}
 FULL = ['right', 'contend', 'cancel', 'restart', 'revoked', 'baddma', 'crash', 'aftercrash', 'stale',
         'exit', 'peer']
 TESTS = {'whpx': FULL, 'tcg': FULL, 'noiommu': ['right', 'isolation', 'peer'],
-         'quarantine': ['right', 'quarantine', 'peer']}
-# probe twice, cancel, restart (the contender is refused), revoked, baddma, crash, aftercrash,
-# stale twice, exit and the play after it
-GRANTS = 12
+         'quarantine': ['right', 'cancel', 'quarantine', 'peer']}
+# probe twice, cancel, probe, restart (the contender is refused), revoked, baddma, crash,
+# aftercrash, stale twice, exit and the play after it
+GRANTS = 13
 STOP = 'hda grant: stopped bme=0 run=0 corb=0 rirb=0 stable=20ms crst=0'
 
 
@@ -127,13 +127,13 @@ def judge(case, log, sound):
     released = [l for l in lines if ' device grant released: ' in l]
     if case == 'quarantine':
         want = ['hda grant: closed stop=Err("injected stop failure")',
-                ' device grant quarantined: injected stop failure; 0 pages kept',
+                ' device grant quarantined: injected stop failure; 17 pages kept',
                 ' device grant refused: Unavailable']
         for w in want:
             if not any(w in l for l in lines):
                 bad.append(f'missing: {w}')
-        if len(grants) != 1 or released:
-            bad.append(f'{len(grants)} grants, {len(released)} released; expected 1 and 0')
+        if len(grants) != 3 or len(released) != 2:
+            bad.append(f'{len(grants)} grants, {len(released)} released; expected 3 and 2')
         return bad
     if case == 'noiommu':
         if not any(l == 'hda grant: refused absent DMAR' for l in lines):
@@ -222,13 +222,15 @@ def host():
     # A stale write that reached memory leaves no fault: one fault only must fail.
     assert judge('whpx', '\n'.join(l for l in full if 'page=0x109000 record' not in l), good)
     quarantine = ['modern counts start: a', 'modern counts end: a', 'modern: every process has ended',
-                  'proc 4 device grant 00:06.0 token 1 bar 0x1',
-                  'hda grant: closed stop=Err("injected stop failure") leaves=Ok(()) iotlb=Ok(()) buffers=0',
-                  'proc 4 device grant quarantined: injected stop failure; 0 pages kept',
+                  'proc 4 device grant 00:06.0 token 1 bar 0x1', 'proc 4 device grant released: 0 pages freed',
+                  'proc 5 device grant 00:06.0 token 2 bar 0x1', 'proc 5 device grant released: 0 pages freed',
+                  'proc 6 device grant 00:06.0 token 3 bar 0x1',
+                  'hda grant: closed stop=Err("injected stop failure") leaves=Ok(()) iotlb=Ok(()) buffers=2',
+                  'proc 6 device grant quarantined: injected stop failure; 17 pages kept',
                   'proc 5 device grant refused: Unavailable']
     quarantine += [f'@TOS-EVENT\t1\ttest\t{t}\tpass' for t in TESTS['quarantine']]
     assert judge('quarantine', '\n'.join(quarantine), (0, 0)) == [], judge('quarantine', '\n'.join(quarantine), (0, 0))
-    for i in range(3, 7):
+    for i in range(7, 11):
         assert judge('quarantine', '\n'.join(quarantine[:i] + quarantine[i + 1:]), (0, 0)), quarantine[i]
     print('host oracle controls PASS')
 

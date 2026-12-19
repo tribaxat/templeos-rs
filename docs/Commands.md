@@ -805,7 +805,7 @@ target/acpi_span.exe
 py -I tools/scripts/test_iommu_probe.py [case ...]
 # AD22 (#642): HD Audio in a protected driver process behind VT-d, modern profile of a debug
 # KERNEL_HDA=qemu KERNEL_IOMMU=qemu build. Cases whpx (default), noiommu (default), tcg and quarantine
-# (KERNEL_GRANT_FAULT=stop), under a minute each; --host checks the oracle only. WAVs are under target/ad22/.
+# (KERNEL_GRANT_FAULT=stop on releases that hold pages), under a minute each; --host checks the oracle only. WAVs are under target/ad22/.
 py -I tools/scripts/test_ad22_driver.py [--host] [whpx] [noiommu] [tcg] [quarantine]
 # QEMU-only virtio-net transport (AD13): one WHPX boot per case on a restricted user-mode network; DHCP,
 # ICMP echo to 10.0.2.2, a transport reset and the echo again (ping), injected bad RX head and oversized

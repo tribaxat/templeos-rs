@@ -1,8 +1,8 @@
 //! AD22 supervisor (#642): starts the AD6 peer P (image 1) and a fresh driver D (image 2,
 //! tools/fixtures/ad22/drv.rs) per case, judges each case by D's reports, the kernel's terminal
 //! records and P's answers, and writes `test <name> pass|fail`. Without an enforced IOMMU only
-//! `isolation` runs: the grant must be refused. When a release fails its stop proof, only
-//! `quarantine` runs: the next grant must be refused.
+//! `isolation` runs: the grant must be refused. When the cancel case's release fails its stop
+//! proof, `quarantine` follows `cancel` and ends the run: the next grant must be refused.
 #![no_std]
 #![no_main]
 
@@ -111,14 +111,10 @@ pub extern "C" fn _start(block: &StartBlock) -> ! {
     };
     let first = probe();
     write_hex(b"probe grant ", first.unwrap_or(0) as u64);
-    // A second grant after the first one's release: refused only when that release failed
-    // its stop proof (the quarantine boot injects that failure).
     let second = if first == Some(E_NOENT) { first } else { probe() };
     write_hex(b"second grant ", second.unwrap_or(0) as u64);
     if first == Some(E_NOENT) {
         verdict(b"isolation", p.alive());
-    } else if second == Some(E_NOENT) {
-        verdict(b"quarantine", first.is_some_and(|h| h > 0) && p.alive());
     } else {
         // Audio from a protected process, cancelled while the stream runs.
         let cancelled = driver(1, true).is_some_and(|h| {
@@ -128,6 +124,17 @@ pub extern "C" fn _start(block: &StartBlock) -> ! {
             ok && p.alive()
         });
         verdict(b"cancel", cancelled);
+        // A grant after that release, which held 17 pages: refused only when the release
+        // failed its stop proof (the quarantine boot injects that failure).
+        let after = probe();
+        write_hex(b"after cancel grant ", after.unwrap_or(0) as u64);
+        if after == Some(E_NOENT) {
+            verdict(b"quarantine", second.is_some_and(|h| h > 0) && p.alive());
+            end_peer(ph, &p);
+            close3(ph);
+            write(b"counts end");
+            exit(0)
+        }
         verdict(b"restart", play_and_stop(&mut p, true));
         verdict(b"revoked", ends(&mut p, 6, 6, PAGE_FAULT));
         verdict(b"baddma", ends(&mut p, 2, 2, DEVICE_FAULT));
