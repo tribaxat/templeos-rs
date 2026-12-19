@@ -145,6 +145,12 @@ impl<R> Grant<R> {
         Ok(WINDOW + BAR_MAX + used * PAGE)
     }
 
+    /// The first buffer of the grant `token` names, while it is held.
+    pub fn first(&self, token: u32) -> Option<&Buf<R>> {
+        self.holder(token).ok()?;
+        self.bufs.iter().flatten().next()
+    }
+
     /// Records a buffer `next_va` admitted; gives it back on a stale token or a full table.
     pub fn add(&mut self, token: u32, buf: Buf<R>) -> Result<(), (i64, Buf<R>)> {
         match self.next_va(token, buf.pages) {
@@ -274,8 +280,10 @@ mod tests {
         let t = g.grant(A, Ok(())).unwrap();
         let b = buf(&g, t, 3, 5);
         g.add(t, b).map_err(|e| e.0).unwrap();
+        assert_eq!(g.first(t).map(|b| b.region), Some(5));
         let (h, bufs) = g.revoke(t).unwrap();
         assert_eq!(h, A);
+        assert!(g.first(t).is_none(), "a revoked grant names no buffer");
         let regions: alloc::vec::Vec<u32> = bufs.iter().flatten().map(|b| b.region).collect();
         assert_eq!(regions, [5]);
         // During the teardown nothing names or takes the device.
@@ -296,6 +304,7 @@ mod tests {
             region: 1,
         };
         assert_eq!(g.add(t, stale).map_err(|e| e.0), Err(E_BADHANDLE));
+        assert!(g.first(t).is_none(), "a stale token names no buffer");
         // finish outside a teardown changes nothing.
         g.finish(false);
         assert_eq!(g.holder(t2), Ok(B));

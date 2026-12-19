@@ -9,11 +9,12 @@ use klib::grant::{BAR_MAX, Buf, Holder, WINDOW};
 
 pub(super) type DeviceGrant = klib::grant::Grant<dma::Region>;
 
-/// The build's one grantable device: QEMU's RTL8139C+ with `KERNEL_NIC=qemu` (AD24), else HD
-/// Audio, which refuses every grant unless `KERNEL_HDA=qemu` (AD22). `rtl8139` refuses a build
-/// that enables both.
+/// The build's one grantable device: QEMU's RTL8139C+ with `KERNEL_NIC=qemu` (AD24), QEMU's
+/// NVMe controller for the driver process of a `KERNEL_NVME=qemu KERNEL_IOMMU=qemu` build
+/// (#767), else HD Audio, which refuses every grant unless `KERNEL_HDA=qemu` (AD22).
+/// `rtl8139` and `nvme::grant` refuse a build that enables two.
 mod dev {
-    use crate::{dma, hda::grant as hda, rtl8139 as nic};
+    use crate::{dma, hda::grant as hda, nvme::grant as nvme, rtl8139 as nic};
     pub use hda::Info;
     type Result<T> = core::result::Result<T, &'static str>;
 
@@ -21,13 +22,26 @@ mod dev {
         nic::enabled()
     }
 
+    /// The NVMe driver process's build (#767); `nvme::grant` refuses a competing device.
+    fn nvme() -> bool {
+        nvme::enabled()
+    }
+
     pub fn sid() -> u16 {
-        if nic() { nic::SID } else { hda::SID }
+        if nic() {
+            nic::SID
+        } else if nvme() {
+            nvme::SID
+        } else {
+            hda::SID
+        }
     }
 
     pub fn owner() -> klib::dma::Owner {
         if nic() {
             nic::OWNER
+        } else if nvme() {
+            nvme::OWNER
         } else {
             klib::dma::Owner::Hda
         }
@@ -36,18 +50,28 @@ mod dev {
     pub fn isolation() -> Result<Info> {
         if nic() {
             nic::isolation()
+        } else if nvme() {
+            nvme::isolation()
         } else {
             hda::isolation()
         }
     }
 
     pub fn open() -> Result<()> {
-        if nic() { nic::open() } else { hda::open() }
+        if nic() {
+            nic::open()
+        } else if nvme() {
+            nvme::open()
+        } else {
+            hda::open()
+        }
     }
 
     pub fn map(iova: u64, pages: u64) -> Result<()> {
         if nic() {
             nic::map(iova, pages)
+        } else if nvme() {
+            nvme::map(iova, pages)
         } else {
             hda::map(iova, pages)
         }
@@ -56,6 +80,8 @@ mod dev {
     pub fn close(bufs: &[(u64, u64)]) -> Result<()> {
         if nic() {
             nic::close(bufs)
+        } else if nvme() {
+            nvme::close(bufs)
         } else {
             hda::close(bufs)
         }

@@ -16,6 +16,7 @@ fn main() {
     {
         println!("cargo:rustc-cfg=dev_guest_events");
     }
+    nvme_driver();
     println!("cargo:rustc-link-arg-bins=/BASE:0x10000000");
     println!("cargo:rerun-if-env-changed=KERNEL_PRIVATE_MAP");
     if std::env::var("KERNEL_PRIVATE_MAP").as_deref() == Ok("1") {
@@ -26,4 +27,60 @@ fn main() {
         let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
         println!("cargo:rustc-link-arg-bins=/MAP:{dir}/../target/kernel.map");
     }
+}
+
+/// #767: a debug build with `KERNEL_NVME=qemu` and `KERNEL_IOMMU=qemu` runs the modern
+/// profile's NVMe driver as a process. Its image, `tools/drivers/nvme.rs`, is built here as a
+/// static PIE for x86_64-unknown-none and included by `proc::storage` (`cfg(nvme_driver)`).
+fn nvme_driver() {
+    println!("cargo:rustc-check-cfg=cfg(nvme_driver)");
+    for v in ["KERNEL_NVME", "KERNEL_IOMMU"] {
+        println!("cargo:rerun-if-env-changed={v}");
+    }
+    let qemu = |v: &str| std::env::var(v).as_deref() == Ok("qemu");
+    if std::env::var("PROFILE").as_deref() != Ok("debug")
+        || !qemu("KERNEL_NVME")
+        || !qemu("KERNEL_IOMMU")
+    {
+        return;
+    }
+    let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
+    let root = std::path::Path::new(&dir).join("..");
+    let src = root.join("tools/drivers/nvme.rs");
+    for f in [
+        "tools/drivers/nvme.rs",
+        "tools/sdk/tos.rs",
+        "klib/src/nvme.rs",
+        "klib/src/nvmedrv.rs",
+        "klib/src/blkchan.rs",
+    ] {
+        println!("cargo:rerun-if-changed={}", root.join(f).display());
+    }
+    let out = std::path::Path::new(&std::env::var("OUT_DIR").unwrap_or_default()).join("nvme.elf");
+    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
+    // As test_ad24_nic.py builds its driver fixture, stripped.
+    let flags = [
+        "code-model=small",
+        "relocation-model=pie",
+        "panic=abort",
+        "opt-level=2",
+        "strip=symbols",
+        "link-arg=--entry=_start",
+        "link-arg=--no-dynamic-linker",
+        "link-arg=-pie",
+    ];
+    let built = std::process::Command::new(rustc)
+        .args(["--edition", "2024", "--target", "x86_64-unknown-none"])
+        .args(flags.iter().flat_map(|f| ["-C", f]))
+        .arg("-o")
+        .arg(&out)
+        .arg(&src)
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .status()
+        .is_ok_and(|s| s.success());
+    if !built {
+        println!("cargo:warning=the NVMe driver image tools/drivers/nvme.rs does not build");
+        std::process::exit(1);
+    }
+    println!("cargo:rustc-cfg=nvme_driver");
 }

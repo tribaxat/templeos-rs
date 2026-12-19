@@ -23,6 +23,7 @@
 use crate::{dma, iommu_probe, log, pci, ramdisk, timer};
 use core::sync::atomic::{AtomicBool, Ordering};
 use klib::blk;
+use klib::blkchan::{Hello, Req};
 use klib::dma::Owner;
 use klib::dsk::{self, Op, Throw};
 use klib::hc::*;
@@ -30,6 +31,8 @@ use klib::journal::Io;
 use klib::nvme::{self as n, Ns};
 use klib::nvmedrv::{self as drv, BOUNCE, Ctl, DATA_NSID, Fault, SDK_NSID};
 use klib::pci::{Bdf, Controller};
+
+pub mod grant;
 
 /// DMA pages: admin SQ and CQ, Identify, I/O SQ and CQ, PRP list, then the bounce buffer.
 const PAGES: usize = Owner::Nvme.cap();
@@ -47,6 +50,140 @@ struct Nvme {
     /// other page only while its command runs.
     dma: Option<iommu_probe::Storage>,
     ctl: Ctl,
+}
+
+/// The disk of the modern profile's driver process (#767): what its hello offered. The
+/// grant admitted only QEMU's model (`attach_one`).
+struct Served {
+    bdf: Bdf,
+    ns: Ns,
+    sdk: Option<Ns>,
+    max: u32,
+}
+
+/// What serves the mounted disk: the kernel driver, or the driver process (`proc::storage`).
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one static disk and a few live targets, never moved after the boot"
+)]
+enum Disk {
+    Own(Nvme),
+    Proc(Served),
+}
+
+impl Disk {
+    fn ns(&self) -> Ns {
+        match self {
+            Disk::Own(d) => d.ctl.ns,
+            Disk::Proc(s) => s.ns,
+        }
+    }
+
+    fn sdk(&self) -> Option<Ns> {
+        match self {
+            Disk::Own(d) => d.ctl.sdk,
+            Disk::Proc(s) => s.sdk,
+        }
+    }
+
+    fn offline(&self) -> bool {
+        match self {
+            Disk::Own(d) => d.ctl.offline,
+            Disk::Proc(_) => false,
+        }
+    }
+
+    fn model(&self) -> &str {
+        match self {
+            Disk::Own(d) => &d.ctl.ctrl.model,
+            Disk::Proc(_) => QEMU_MODEL,
+        }
+    }
+
+    fn bdf(&self) -> Bdf {
+        match self {
+            Disk::Own(d) => d.bdf,
+            Disk::Proc(s) => s.bdf,
+        }
+    }
+
+    /// Nothing can use the disk: the kernel driver stops the controller mastering; the driver
+    /// process idles until the profile ends.
+    fn go_offline(&mut self) {
+        if let Disk::Own(d) = self {
+            d.go_offline();
+        }
+    }
+
+    fn rw(&mut self, write: bool, lba: u64, cnt: usize, buf: *mut u8) -> Result<(), Throw> {
+        self.rw_ns(DATA_NSID, write, lba, cnt, buf)
+    }
+
+    fn rw_ns(
+        &mut self,
+        nsid: u32,
+        write: bool,
+        lba: u64,
+        cnt: usize,
+        buf: *mut u8,
+    ) -> Result<(), Throw> {
+        match self {
+            Disk::Own(d) => d.rw_ns(nsid, write, lba, cnt, buf),
+            Disk::Proc(s) => s.rw_ns(nsid, write, lba, cnt, buf),
+        }
+    }
+
+    fn flush(&mut self) -> Result<(), Throw> {
+        match self {
+            Disk::Own(d) => d.flush(),
+            Disk::Proc(_) => {
+                let req = Req::Flush { nsid: 1 }; // DATA_NSID
+                // SAFETY: as `Served::rw_ns`; a flush moves no data.
+                unsafe { crate::proc::blk_io(req, core::ptr::null_mut(), 0) }
+            }
+        }
+    }
+}
+
+impl Served {
+    /// As [`Nvme::rw_ns`], through the driver process in requests of at most its `max` blocks.
+    /// The bounds and the SDK's read-only rule are checked here, not left to the driver.
+    fn rw_ns(
+        &mut self,
+        nsid: u32,
+        write: bool,
+        lba: u64,
+        cnt: usize,
+        buf: *mut u8,
+    ) -> Result<(), Throw> {
+        let (ns, read_only) = match nsid {
+            DATA_NSID => (self.ns, false),
+            SDK_NSID => (self.sdk.ok_or(Throw::BlkDev)?, true),
+            _ => return Err(Throw::BlkDev),
+        };
+        let bs = ns.blk_size;
+        let total =
+            blk_dev(&ns, read_only).check(lba, cnt as u64, cnt.saturating_mul(bs), write)?;
+        let mut done = 0;
+        let nsid = u8::try_from(nsid).map_err(|_| Throw::BlkDev)?;
+        for (at, k) in n::chunks(lba, cnt as u64, self.max) {
+            let bytes = k as usize * bs;
+            let (lba, blocks) = (at, k);
+            let req = if write {
+                Req::Write { nsid, lba, blocks }
+            } else {
+                Req::Read { nsid, lba, blocks }
+            };
+            // `chunks` keeps `done + bytes` within the request's `total` bytes.
+            let at = buf.wrapping_add(done);
+            // SAFETY: `buf` holds `total` bytes as its caller says, so `at` holds `bytes`;
+            // `klib::dsk`'s contract holds for the upcall.
+            unsafe { crate::proc::blk_io(req, at, bytes) }?;
+            done += bytes;
+        }
+        debug_assert_eq!(done, total);
+        Ok(())
+    }
 }
 
 /// The block layer's view of a namespace.
@@ -184,11 +321,14 @@ impl drv::Hw for Hw<'_> {
 // SAFETY of the statics: CPU0 alone touches them, `attach` before any task runs, `start`
 // at boot or on the live supervisor's load stack under the disk lock, and
 // `io` inside `klib::dsk` calls with interrupts off.
-type Mapping = (pci::Device, Bdf, *mut u8, usize, bool);
+/// The function, its BAR0 mapping, length and bus address, and whether it is a live target.
+type Mapping = (pci::Device, Bdf, *mut u8, usize, u64, bool);
 static mut ATTACHED: alloc::vec::Vec<Mapping> = alloc::vec::Vec::new();
 // Live controllers never enter the mounted device or journal paths.
-static mut TARGETS: alloc::vec::Vec<Nvme> = alloc::vec::Vec::new();
-static mut NVME: Option<Nvme> = None;
+static mut TARGETS: alloc::vec::Vec<Disk> = alloc::vec::Vec::new();
+static mut NVME: Option<Disk> = None;
+/// The driver process's controller (#767) between `admit_driver` and `mount_served`.
+static mut DRIVER_BDF: Option<Bdf> = None;
 /// The `BDT_ATA` device of the namespace: [`io`] serves this one only.
 static mut BD: *mut CBlkDev = core::ptr::null_mut();
 /// The `BDT_ATA` device of the SDK namespace, read-only and without a journal.
@@ -260,13 +400,13 @@ fn attach_one(boot: &crate::boot::BootInfo, f: &klib::pci::Function) {
             log!("nvme: BAR0 {:#x} size {:#x}", bar.base, bar.size);
             let regs = dev.map_bar(0, boot)?;
             dev.enable_decode()?;
-            Ok((dev, regs, bar.size as usize))
+            Ok((dev, regs, bar.size as usize, bar.base))
         })
     };
     match mapped {
-        Ok((dev, regs, len)) => {
+        Ok((dev, regs, len, base)) => {
             // SAFETY: see the statics.
-            unsafe { (*(&raw mut ATTACHED)).push((dev, f.bdf, regs, len, boot.live)) };
+            unsafe { (*(&raw mut ATTACHED)).push((dev, f.bdf, regs, len, base, boot.live)) };
         }
         Err(e) => log!("nvme: attach failed: {e:?}"),
     }
@@ -282,8 +422,49 @@ pub fn start() {
     }
 }
 
-fn start_one((dev, bdf, regs, len, live): Mapping, pages: usize) {
-    let mut d = match init(dev, bdf, regs, len, pages) {
+/// The modern profile's driver process build (#767): hands the attached controller to
+/// `grant`, which admits it for the process or says why not. False without a controller.
+pub fn admit_driver() -> bool {
+    // SAFETY: see the statics; the boot, before any process.
+    let mappings = unsafe { (&raw mut ATTACHED).replace(alloc::vec::Vec::new()) };
+    let Some(m) = mappings.into_iter().next() else {
+        return false;
+    };
+    // SAFETY: as above.
+    unsafe { (&raw mut DRIVER_BDF).write(Some(m.1)) };
+    grant::admit(m);
+    true
+}
+
+/// Mounts the disk the driver process's hello offered, as `start` mounts the kernel driver's.
+pub fn mount_served(h: Hello) {
+    // SAFETY: see the statics; the boot, after `admit_driver`.
+    let Some(bdf) = (unsafe { (&raw const DRIVER_BDF).read() }) else {
+        return;
+    };
+    let size = |blocks| Ns {
+        blocks,
+        blk_size: h.blk_size as usize,
+    };
+    log!(
+        "nvme: served by the driver process ns1 blocks={} blk={} max={}",
+        h.blocks,
+        h.blk_size,
+        h.max_blocks
+    );
+    let s = Served {
+        bdf,
+        ns: size(h.blocks),
+        sdk: (h.sdk_blocks > 0).then(|| size(h.sdk_blocks)),
+        max: h.max_blocks,
+    };
+    // SAFETY: see the statics.
+    unsafe { (&raw mut NVME).write(Some(Disk::Proc(s))) };
+    mount();
+}
+
+fn start_one((dev, bdf, regs, len, _, live): Mapping, pages: usize) {
+    let d = match init(dev, bdf, regs, len, pages) {
         Ok(d) => d,
         Err((mut dev, e)) => {
             log!("nvme: init failed: {e}; offline");
@@ -306,10 +487,25 @@ fn start_one((dev, bdf, regs, len, live): Mapping, pages: usize) {
     );
     if live {
         // SAFETY: still single-threaded on CPU0. Never inspect partition metadata.
-        unsafe { (*(&raw mut TARGETS)).push(d) };
+        unsafe { (*(&raw mut TARGETS)).push(Disk::Own(d)) };
         BLANK.store(true, Ordering::Relaxed);
         return;
     }
+    // SAFETY: see the statics.
+    unsafe { (&raw mut NVME).write(Some(Disk::Own(d))) };
+    mount();
+}
+
+/// The mounted disk, whoever serves it.
+fn disk() -> Option<&'static mut Disk> {
+    // SAFETY: see the statics; callers keep no reference across another call of this.
+    unsafe { (&raw mut NVME).as_mut() }.and_then(Option::as_mut)
+}
+
+/// Mounts namespace 1's RedSea partitions from drive C on and the SDK namespace as drive L.
+fn mount() {
+    let Some(d) = disk() else { return };
+    let ns = d.ns();
     let dev = blk_dev(&ns, false);
     // `CBlkDev.max_blk` is an I64.
     let found = if ns.blocks > i64::MAX as u64 {
@@ -323,9 +519,7 @@ fn start_one((dev, bdf, regs, len, live): Mapping, pages: usize) {
                 .is_ok()
         })
     });
-    let fail = d.ctl.offline;
-    // SAFETY: see the statics.
-    unsafe { (&raw mut NVME).write(Some(d)) };
+    let fail = d.offline();
     mount_sdk();
     let mut drives = match found {
         Ok(ds) => {
@@ -349,8 +543,7 @@ fn start_one((dev, bdf, regs, len, live): Mapping, pages: usize) {
                 BLANK.store(true, Ordering::Relaxed);
             } else if !fail && !sdk_mounted() {
                 // Nothing can use the controller: stop it mastering.
-                // SAFETY: see the statics.
-                if let Some(d) = unsafe { (&raw mut NVME).as_mut() }.and_then(Option::as_mut) {
+                if let Some(d) = disk() {
                     d.go_offline();
                 }
             }
@@ -373,12 +566,11 @@ fn start_one((dev, bdf, regs, len, live): Mapping, pages: usize) {
     match mounted {
         Ok(k) if k > 0 => {
             log!("nvme: {} of {} partitions mounted", k, drives.len());
-            if let Some(f) = FAULT.filter(|f| !same(f, "sdkwrite")) {
+            if let Some(f) = FAULT.filter(|f| !same(f, "sdkwrite"))
+                && let Some(Disk::Own(d)) = disk()
+            {
                 log!("nvme: fault {f} armed for the next I/O command");
-                // SAFETY: see the statics.
-                if let Some(d) = unsafe { (&raw mut NVME).as_mut() }.and_then(Option::as_mut) {
-                    d.ctl.armed = true;
-                }
+                d.ctl.armed = true;
             }
         }
         r => {
@@ -391,8 +583,7 @@ fn start_one((dev, bdf, regs, len, live): Mapping, pages: usize) {
                     crate::api::BlkDevDel(bd);
                 }
             });
-            // SAFETY: see the statics.
-            if let Some(d) = unsafe { (&raw mut NVME).as_mut() }.and_then(Option::as_mut)
+            if let Some(d) = disk()
                 && !sdk_mounted()
             {
                 d.go_offline();
@@ -443,11 +634,10 @@ fn sdk_layout(gpt: &klib::gpt::Gpt) -> bool {
 /// Mounts the SDK namespace from [`SDK_LET`] only after read-only journal admission.
 /// A write is refused by the drives' bounds and again by `rw_ns`.
 fn mount_sdk() {
-    // SAFETY: see the statics.
-    let Some(d) = unsafe { (&raw mut NVME).as_mut() }.and_then(Option::as_mut) else {
+    let Some(d) = disk() else {
         return;
     };
-    let Some(ns) = d.ctl.sdk.filter(|_| !d.ctl.offline) else {
+    let Some(ns) = d.sdk().filter(|_| !d.offline()) else {
         return;
     };
     log!(
@@ -502,8 +692,8 @@ fn mount_sdk() {
             if FAULT.is_some_and(|f| same(f, "sdkwrite")) {
                 // Past every bound of `klib::dsk`: only `rw_ns` stands between this and LBA 0.
                 let mut b = [0u8; 512];
-                // SAFETY: reacquire after the mount's calls through device_io.
-                let Some(d) = unsafe { (&raw mut NVME).as_mut() }.and_then(Option::as_mut) else {
+                // Reacquired after the mount's calls through device_io.
+                let Some(d) = disk() else {
                     return;
                 };
                 let r = d.rw_ns(SDK_NSID, true, 0, 1, b.as_mut_ptr());
@@ -545,7 +735,7 @@ pub fn blank(index: usize) -> Result<u64, &'static str> {
     target(index, check_blank).ok_or("no blank NVMe disk admitted by the QEMU development route")?
 }
 
-fn target<T>(index: usize, f: impl FnOnce(&mut Nvme) -> T) -> Option<T> {
+fn target<T>(index: usize, f: impl FnOnce(&mut Disk) -> T) -> Option<T> {
     // SAFETY: CPU0 under the disk lock. No reference escapes the operation.
     unsafe {
         let live = &mut *(&raw mut TARGETS);
@@ -567,19 +757,19 @@ pub fn describe(index: usize) -> Option<alloc::string::String> {
         alloc::format!(
             "{}  {}  {} MiB  {}",
             index + 1,
-            d.ctl.ctrl.model.replace('$', "?"),
-            d.ctl.ns.blocks.saturating_mul(d.ctl.ns.blk_size as u64) >> 20,
+            d.model().replace('$', "?"),
+            d.ns().blocks.saturating_mul(d.ns().blk_size as u64) >> 20,
             status
         )
     })
 }
 
-fn check_blank(d: &mut Nvme) -> Result<u64, &'static str> {
-    if !d.ctl.offline {
+fn check_blank(d: &mut Disk) -> Result<u64, &'static str> {
+    if !d.offline() {
         let mut lba0 = [0u8; 512];
-        if !d.ctl.ctrl.model.starts_with(QEMU_MODEL) {
+        if !d.model().starts_with(QEMU_MODEL) {
             Err("the disk is not QEMU's NVMe model")
-        } else if d.ctl.ns.blk_size != 512 {
+        } else if d.ns().blk_size != 512 {
             Err("the disk's blocks are not 512 bytes")
         } else if d.rw(false, 0, 1, lba0.as_mut_ptr()).is_err() {
             Err("LBA 0 cannot be read")
@@ -587,7 +777,7 @@ fn check_blank(d: &mut Nvme) -> Result<u64, &'static str> {
             // Even a partial MBR without a signature makes the disk occupied.
             Err("LBA 0 is not all zero")
         } else {
-            Ok(d.ctl.ns.blocks)
+            Ok(d.ns().blocks)
         }
     } else {
         Err("no blank NVMe disk admitted by the QEMU development route")
@@ -628,17 +818,14 @@ pub fn update_io<T>(
 ) -> Result<T, &'static str> {
     use klib::install::STATE_START;
     use klib::update::{SLOT_BLKS, SLOTS, STATE_BLKS, within};
-    // SAFETY: see the statics.
-    let d = unsafe { (&raw mut NVME).as_mut() }.and_then(Option::as_mut);
-    let Some(d) = d.filter(|d| !d.ctl.offline) else {
+    let Some(d) = self::disk().filter(|d| !d.offline()) else {
         return Err("no NVMe disk is online");
     };
-    if !d.ctl.ctrl.model.starts_with(QEMU_MODEL) || d.ctl.ns.blk_size != 512 {
+    if !d.model().starts_with(QEMU_MODEL) || d.ns().blk_size != 512 {
         return Err("the NVMe disk is not QEMU's model with 512-byte blocks");
     }
     let last = d
-        .ctl
-        .ns
+        .ns()
         .blocks
         .checked_sub(1)
         .ok_or("the NVMe disk is empty")?;
@@ -685,11 +872,11 @@ pub unsafe fn display_target(
     let mounted = unsafe {
         let bd = (&raw const BD).read();
         let d = (&raw const NVME).as_ref().and_then(Option::as_ref);
-        d.filter(|d| !d.ctl.offline && !bd.is_null() && bd != (&raw const SDK_BD).read())
+        d.filter(|d| !d.offline() && !bd.is_null() && bd != (&raw const SDK_BD).read())
             .map(|d| {
                 (
                     desktop::display::Namespace {
-                        controller: d.bdf,
+                        controller: d.bdf(),
                         nsid: DATA_NSID,
                     },
                     bd,
@@ -723,9 +910,15 @@ const FAULT: Option<&str> = if cfg!(debug_assertions) {
 } else {
     None
 };
-const FAULTS: [&str; 8] = [
-    "timeout", "frozen", "slow", "cid", "status", "offline", "sdkwrite", "forge",
+// `crash` and `hang` are the driver process's (#767): `proc::storage::fixture`.
+const FAULTS: [&str; 10] = [
+    "timeout", "frozen", "slow", "cid", "status", "offline", "sdkwrite", "forge", "crash", "hang",
 ];
+
+/// The development fault of this build, for the driver process's fixture.
+pub const fn fault() -> Option<&'static str> {
+    FAULT
+}
 
 pub const fn same(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
@@ -823,13 +1016,9 @@ impl Nvme {
         ctl.go_offline(&mut hw);
     }
 
-    /// `cnt` blocks from `lba` to or from `buf`, in commands of at most `MAX_TRANSFER`
-    /// bytes through the bounce buffer. Stops at the first failure.
-    fn rw(&mut self, write: bool, lba: u64, cnt: usize, buf: *mut u8) -> Result<(), Throw> {
-        self.rw_ns(DATA_NSID, write, lba, cnt, buf)
-    }
-
-    /// As [`Self::rw`] on namespace `nsid`: 1, or the SDK's, which refuses every write.
+    /// `cnt` blocks of namespace `nsid` (1, or the SDK's, which refuses every write) from
+    /// `lba` to or from `buf`, in commands of at most `MAX_TRANSFER` bytes through the bounce
+    /// buffer. Stops at the first failure.
     fn rw_ns(
         &mut self,
         nsid: u32,

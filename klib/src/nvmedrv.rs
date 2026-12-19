@@ -120,6 +120,12 @@ pub trait Hw: Regs {
     fn release(&mut self, _pages: &[u64]) -> Result<(), &'static str> {
         Ok(())
     }
+    /// [`Fault::Forge`]: the page the forged read names, which no leaf may map: the Identify
+    /// page, unmapped after Identify in a confined build. A driver process whose region stays
+    /// mapped names the grant's sentinel instead.
+    fn forge_target(&self) -> u64 {
+        self.base() + (IDENT * n::PAGE) as u64
+    }
     /// [`Fault::Forge`]: marks `page` so a later check shows whether the controller wrote it.
     fn forge(&mut self, _page: u64) {}
     /// [`Fault::Forge`]: checks and logs the page [`Hw::forge`] marked.
@@ -470,7 +476,7 @@ impl Ctl {
             self.go_offline(hw);
             return Err(e);
         }
-        let forged = (fault == Some(Fault::Forge)).then(|| hw.base() + (IDENT * n::PAGE) as u64);
+        let forged = (fault == Some(Fault::Forge)).then(|| hw.forge_target());
         if let Some(p) = forged {
             hw.forge(p);
         }

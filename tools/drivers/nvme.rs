@@ -49,6 +49,10 @@ struct Dev {
     iova: u64,
     /// TSC ticks per microsecond.
     rate: u64,
+    /// The grant's sentinel page, which no leaf maps: the `forge` fixture's address.
+    sentinel: u64,
+    /// The `crash` fixture: the next doorbell write ends this process with an exception.
+    crash: bool,
 }
 
 impl Dev {
@@ -76,6 +80,11 @@ impl Regs for Dev {
             // SAFETY: as `r32`.
             unsafe { p.write_volatile(v) }
         }
+        if self.crash && off >= 0x1000 {
+            // The command is submitted and not completed: the kernel must stop the controller.
+            // SAFETY: `ud2` raises #UD, which ends this process.
+            unsafe { core::arch::asm!("ud2", options(noreturn)) }
+        }
     }
 
     fn now_us(&mut self) -> u64 {
@@ -92,6 +101,11 @@ impl Regs for Dev {
 impl Hw for Dev {
     fn base(&self) -> u64 {
         self.iova
+    }
+
+    /// The region stays mapped for the grant's lifetime: only the sentinel faults.
+    fn forge_target(&self) -> u64 {
+        self.sentinel
     }
 
     fn pages(&self) -> usize {
@@ -167,11 +181,15 @@ fn open() -> Result<Dev, &'static str> {
         va: dma[0] as *mut u8,
         iova: dma[1],
         rate: calibrate(),
+        sentinel: out[2],
+        crash: false,
     })
 }
 
 fn main() -> u32 {
     let [requests, answers, ..] = tos::block().handles;
+    // A development fixture of the kernel's (`proc::storage::fixture`): `forge`, `crash`, `hang`.
+    let fault = tos::args().next().unwrap_or(b"");
     let mut dev = match open() {
         Ok(d) => d,
         Err(e) => {
@@ -188,6 +206,10 @@ fn main() -> u32 {
             return 2;
         }
     };
+    if fault == b"forge" {
+        ctl.inject = Some(nvmedrv::Fault::Forge);
+        ctl.armed = true;
+    }
     let mut line = alloc::string::String::new();
     let h = ctl.hello(&dev);
     let _ = write!(
@@ -204,6 +226,17 @@ fn main() -> u32 {
         let n = tos::recv(requests, &mut m);
         // The kernel closed the channel: it is shutting the driver down.
         let Ok(n) = usize::try_from(n) else { return 0 };
+        if fault == b"hang" {
+            say("fixture: hanging");
+            loop {
+                core::hint::spin_loop();
+            }
+        }
+        let write = matches!(
+            blkchan::Req::decode(&m[..n.min(m.len())]),
+            Ok((_, blkchan::Req::Write { .. }))
+        );
+        dev.crash = fault == b"crash" && write;
         let Some(a) = ctl.serve(&mut dev, &m[..n.min(m.len())]) else {
             say("malformed request");
             return 4;

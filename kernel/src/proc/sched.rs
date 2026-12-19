@@ -206,6 +206,7 @@ pub(super) fn schedule() -> ! {
         crate::net::step(); // one bounded NIC step between slices; a no-op once it ended
         crate::usb::step(); // USB reports to the desk (GUI41)
         poll(state()); // an IOMMU fault ends the device grant's holder (AD22)
+        storage::step(state()); // an ended NVMe driver process is replaced (#767)
         let k = state();
         // The status area's samples (GUI18); the desk repaints only on a change.
         let agent =
@@ -260,6 +261,10 @@ pub(super) fn schedule() -> ! {
             // launch: halt until the next tick (GUI11).
             if k.procs.iter().flatten().any(|p| p.waits_input()) {
                 window::idle();
+                continue;
+            }
+            // The NVMe driver process is told to end once it is all that is left (#767).
+            if storage::stop(k) {
                 continue;
             }
             finish()
