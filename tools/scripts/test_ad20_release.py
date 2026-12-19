@@ -1,4 +1,10 @@
-"""I120 (#543): drive the installed release desktop against the scripted model only."""
+"""I120 (#543): drive the installed release desktop against the scripted model only.
+
+The stages partial, retained, launch and restart are branches: each starts from a copy of the fresh or the
+created disk and nothing later reads its disk. With TOS_KERNEL_JOBS=2 a full run boots them one after another
+beside the main chain, each as its own process of this script (`branch NAME`) with its disk, variant images,
+logs and evidence in target/ad20release/NAME/, against the main process's model server (GT4,
+docs/Gate-Speed-Plan.md). With one job, or when a stage is resumed, every stage runs in this process in order."""
 import hashlib
 import json
 import math
@@ -17,6 +23,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_ad20_product as ad  # noqa: E402
+import verification  # noqa: E402
 
 ROOT = Path(ad.ROOT)
 OUT = ROOT / 'target/ad20release'
@@ -36,6 +43,10 @@ CHECK = 'Run Find needle.'
 STAGE = 'Stage the next Find build.'
 INSTALL = 'Install the staged build.'
 DENY = 'Try to launch Find here.'
+# Each branch stage, the disk it starts from and its function's name.
+BRANCHES = {'partial': ('fresh', 'partial'), 'retained': ('fresh', 'retained'),
+            'launch': ('create', 'launches'), 'restart': ('create', 'approvals')}
+SHARED = ('K.efi', 'Slot.IMG', 'Inst.MAN', 'Inst.SIG', 'Select.efi', 'port.txt', 'Publish.efi', 'Publish.MAN')
 
 
 def script(req):
@@ -74,10 +85,13 @@ def prepare(srv):
         overlay = ad.mkimage.session_overlay(tmp, test_root=True)
         image = ad.mkimage.build_image([tree, str(ROOT / 'patches'), overlay])
         (OUT / 'Slot.IMG').write_bytes(image)
+    publication_kernel()   # before the release build, which then leaves the plain kernel in target/ for every boot
     subprocess.run([ad.run_kernel.cargo(), 'build', '-p', 'kernel', '--release', '--target', 'x86_64-unknown-uefi'],
                    env=dict(os.environ, **NET), cwd=ROOT, check=True)
     kernel = (ROOT / 'target/x86_64-unknown-uefi/release/kernel.efi').read_bytes()
     (OUT / 'K.efi').write_bytes(kernel)
+    if kernel == (OUT / 'Publish.efi').read_bytes():
+        raise SystemExit('the release build left the publication test kernel in place')
     cfg = f'model 10.0.2.2 {srv.ports["agent"]} tls.test {ad.ad15.MODEL}\n'
     os.environ['TOS_RELEASE'] = '1'
     ad.setup('-accel whpx -cpu host', cfg, install_profile=b'modern\n')
@@ -216,14 +230,8 @@ def launches():
         if 'proc 4 start:' in log or 'panel launch confirmed' in log:
             raise SystemExit(f'unapproved launch: {case}')
 
-    # Only this explicitly built kernel simulates time advancing after mapping
-    # and an I/O failure after header flush. The normal slot image is unchanged.
-    subprocess.run([ad.run_kernel.cargo(), 'rustc', '-p', 'kernel', '--release', '--target',
-                    'x86_64-unknown-uefi', '--', '--cfg', 'x4_publication_test'],
-                   env=dict(os.environ, **NET), cwd=ROOT, check=True)
-    fault = Path('target/x86_64-unknown-uefi/release/kernel.efi').read_bytes()
-    (OUT / 'Publish.efi').write_bytes(fault)
-    (OUT / 'Publish.MAN').write_bytes(ad.ci.manifest(fault, (OUT / 'Slot.IMG').read_bytes()))
+    if not (OUT / 'Publish.efi').is_file():   # a stage resumed in a directory older than prepare()'s build
+        publication_kernel()
     ad.ad19.copy(OUT / 'create.img', DISK)
     publication_slot()
     keys = ad.RESUME + DENY + '\n' + launch_yes('Find') + W(P + 'result 10 refused') + close + quit_vm
@@ -233,6 +241,19 @@ def launches():
     if ('test: launch valid through mapping' not in log or 'proc launch expired after mapping' not in log
             or 'proc 4 start:' in log or len(counts) != 2 or counts[0] != counts[1]):
         raise SystemExit('expired staged launch published a child or leaked resources')
+
+
+def publication_kernel():
+    """Only this explicitly built kernel simulates time advancing after mapping and an I/O failure after
+    header flush. The normal slot image is unchanged. It is built once, in prepare(), while nothing boots:
+    the build replaces target/'s release kernel, which a boot in another process would otherwise rebuild
+    between this build and the read."""
+    subprocess.run([ad.run_kernel.cargo(), 'rustc', '-p', 'kernel', '--release', '--target',
+                    'x86_64-unknown-uefi', '--', '--cfg', 'x4_publication_test'],
+                   env=dict(os.environ, **NET), cwd=ROOT, check=True)
+    fault = (ROOT / 'target/x86_64-unknown-uefi/release/kernel.efi').read_bytes()
+    (OUT / 'Publish.efi').write_bytes(fault)
+    (OUT / 'Publish.MAN').write_bytes(ad.ci.manifest(fault, (OUT / 'Slot.IMG').read_bytes()))
 
 
 def publication_slot():
@@ -1293,9 +1314,104 @@ def resume_check(stage, host):
     return [p.read_bytes().decode('latin-1') for p in logs]
 
 
+class Side:
+    """The branch stages, each as its own process, beside the main chain: one at a time while the chain
+    boots, and a second one in the main thread once the chain has ended, so two VMs run throughout."""
+    ORDER = ('partial', 'retained', 'restart', 'launch')   # the longest of the two that wait for `create` first
+
+    def __init__(self):
+        self.created, self.stopped, self.error = threading.Event(), False, None
+        self.todo, self.children, self.lock = list(self.ORDER), [], threading.Lock()
+        self.thread = threading.Thread(target=self.guarded, daemon=True)
+        self.thread.start()
+
+    def guarded(self):
+        try:
+            self.work()
+        except BaseException as e:   # raised in the main thread, by chain() at its next stage or by finish()
+            self.error = e
+            self.halt()
+
+    def work(self):
+        while True:
+            with self.lock:
+                if not self.todo or self.stopped:
+                    return
+                stage = self.todo.pop(0)
+            if BRANCHES[stage][0] == 'create':
+                self.created.wait()
+            (OUT / stage).mkdir(exist_ok=True)
+            with open(OUT / stage / 'branch.log', 'wb') as log:
+                with self.lock:
+                    if self.stopped:
+                        return
+                    child = subprocess.Popen([sys.executable, '-I', __file__, 'branch', stage], cwd=ROOT,
+                                             stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+                    self.children.append(child)
+                code = child.wait()
+            print((OUT / stage / 'branch.log').read_text(encoding='utf-8', errors='replace'), end='', flush=True)
+            if code and not self.stopped:
+                raise SystemExit(f'branch {stage} failed with {code}: see target/ad20release/{stage}/')
+
+    def halt(self):
+        """No new branch starts and the running ones end, with their QEMU."""
+        with self.lock:
+            self.stopped = True
+            children = list(self.children)
+        self.created.set()
+        for child in children:
+            if child.poll() is None:
+                if os.name == 'nt':
+                    subprocess.run(['taskkill', '/T', '/F', '/PID', str(child.pid)], capture_output=True)
+                else:
+                    child.kill()
+
+    def stop(self):
+        """The main chain or a branch failed, or the run was interrupted: no branch outlives it."""
+        self.halt()
+        self.thread.join()
+
+    def finish(self):
+        """After the main chain: helps with the branches left, then adds their evidence, in stage order."""
+        self.work()
+        self.thread.join()
+        if self.error:
+            raise self.error
+        with (OUT / 'evidence.txt').open('a', newline='\n') as f:
+            for stage in BRANCHES:
+                f.write((OUT / stage / 'evidence.txt').read_text())
+
+
+def branch(stage):
+    """One branch stage in its own directory: the shared kernels and images and its starting disk are copied
+    in, so the stage's function runs as it does in the main process."""
+    global OUT, DISK
+    base, function = BRANCHES[stage]
+    top = OUT
+    OUT = top / stage
+    DISK = f'target/ad20release/{stage}/disk.img'
+    OUT.mkdir(exist_ok=True)
+    for name in (*SHARED, base + '.img'):
+        ad.ad19.copy(top / name, OUT / name)
+    (OUT / 'evidence.txt').write_text('')
+    os.environ['TOS_RELEASE'] = '1'   # as prepare() leaves it in the main process
+    ad.OUT = ad.ad15.OUT = str(OUT)
+    ad.ad19.DISK = ad.ad15.DISK = ad.DISK = DISK
+    ad.DRIVE = ad.DRIVE.replace('target/ad20/disk.img', DISK)
+    globals()[function]()
+    (OUT / (base + '.img')).unlink()   # 512 MiB, and the main directory keeps it
+    print(f'test_ad20_release: branch {stage} ok')
+
+
 def main():
     global OUT, DISK
     os.chdir(ROOT)
+    if sys.argv[1:2] == ['branch'] and len(sys.argv) == 3 and sys.argv[2] in BRANCHES:
+        for k in (*NET, 'KERNEL_NET_CASE', 'KERNEL_TRACE', 'TOS_DEBUGKEY_TRACE', 'KERNEL_UPDATE_FAULT',
+                  'KERNEL_NVME_FAULT', 'KERNEL_INSTALL_FAULT', 'KERNEL_JOURNAL_FAULT', 'KERNEL_USB', 'KERNEL_AD5',
+                  'KERNEL_AHCI'):
+            os.environ.pop(k, None)
+        return branch(sys.argv[2])
     remote = sys.argv[1:] == ['x3']
     if remote:
         OUT = ROOT / 'target/ad20x3'
@@ -1320,6 +1436,7 @@ def main():
     if sys.argv[1:2] == ['live']:
         return live(sys.argv[2:])
     resume = sys.argv[1] if len(sys.argv) > 1 else None
+    jobs = verification.kernel_jobs()   # a bad TOS_KERNEL_JOBS is refused before the long builds
     srv = ad.model_server.Server(script=script, agent_port=int((OUT / 'port.txt').read_text()) if resume else 0)
     if not resume:
         prepare(srv)
@@ -1354,13 +1471,30 @@ def main():
         'offline': ad.RESUME + ad.OFFLINE + '\n' + W(P + 'work incomplete model error') + close
                    + launcher('Find') + ad.RESUME + 'continue\n' + confirm('Find') + launch_yes('Find') + done + close,
     }
+    # The branches run beside the main chain only in a full run with a second job (TOS_KERNEL_JOBS=2).
+    side = Side() if not resume and jobs > 1 else None
+    try:
+        chain(stages, resume, srv, side)
+        if side:
+            side.finish()
+    except BaseException:
+        if side:
+            side.stop()
+        raise
+    print('test_ad20_release: ok')
+
+
+def chain(stages, resume, srv, side):
     previous = 'fresh'
     for stage, keys in stages.items():
+        if side and side.error:   # a failed branch ends the run at the next stage, not after the chain
+            raise side.error
         if resume == stage:
             resume = None
         if not resume:
-            if stage in ('restart', 'retained', 'partial', 'launch'):
-                {'restart': approvals, 'retained': retained, 'partial': partial, 'launch': launches}[stage]()
+            if stage in BRANCHES:
+                if not side:
+                    globals()[BRANCHES[stage][1]]()
                 continue
             ad.ad19.copy(OUT / (previous + '.img'), ROOT / DISK)
             if keys is None:
@@ -1376,11 +1510,12 @@ def main():
                 if bad:
                     raise SystemExit(bad)
             ad.ad19.copy(ROOT / DISK, OUT / (stage + '.img'))
-        if stage not in ('restart', 'retained', 'partial', 'launch'):
+            if stage == 'create' and side:
+                side.created.set()
+        if stage not in BRANCHES:
             previous = stage
     if resume:
         raise SystemExit('unknown stage')
-    print('test_ad20_release: ok')
 
 
 if __name__ == '__main__':

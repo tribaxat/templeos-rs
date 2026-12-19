@@ -45,6 +45,7 @@ In a worktree without `extracted/`, set `TOS_TREE` to a read-only extracted tree
 - Never run two sessions' VMs at the same time on lanes nobody granted. Concurrent load is what triggers the known flaky gates.
 - Ask for every free lane at final validation ([coordination policy](../../../docs/Coordination-Policy.md) item 2) and say how many commands `--gates` lists. On 2026-12-19 a 55-command run on one lane took five hours while three lanes stood free.
 - Never start the full set as a foreground or background command of the agent itself: its two-hour limit ends the run. Use `--detach`. Never split the list into hand-made chunks; use `--resume`.
+- With two or more lanes, set `TOS_KERNEL_JOBS=2` for the run: the scenario tests that support it then boot two VMs each.
 - Every boot takes one of the machine's VM slots (`TOS_VM_SLOTS`, default 8) and waits for a free one before its timeout starts. Leave the variable alone.
 - Run the full set with `gate_run.py` across your lanes. Never run the gates one by one by hand or from a hand-written script: the AE set of 67 commands took about 2.5 hours by hand and 82 minutes with `gate_run.py` on six lanes ([GT7](../../../docs/Gate-Speed-Plan.md#gt7-preparation-and-a-lane-runner)).
 
