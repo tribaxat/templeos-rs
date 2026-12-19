@@ -11,6 +11,7 @@ pub mod agent;
 pub mod ahci;
 pub mod app;
 pub mod blk;
+pub mod blkchan;
 pub mod chan;
 pub mod compress;
 pub mod date;

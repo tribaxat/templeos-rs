@@ -192,3 +192,90 @@ fn fault_names() {
     }
     assert_eq!(Fault::parse("sdkwrite"), None);
 }
+
+/// The kernel's link and the driver's controller logic over the simulator: what the block
+/// channel carries is what the kernel driver path would have done (#767).
+#[test]
+fn served_over_the_block_channel() {
+    use crate::blkchan::{E_IO, Error, Link};
+    let (mut s, mut c) = started(&[2048, 64]);
+    let mut link = Link::default();
+    link.open();
+    let h = link.greet(&c.hello(&s).encode()).unwrap();
+    assert_eq!((h.blocks, h.sdk_blocks, h.max_blocks), (2048, 64, 256));
+    // A write: the kernel fills the bounce buffer, the driver serves the message.
+    fill(&mut s, 4 * 512, 9);
+    let want = s.mem[BOUNCE * n::PAGE..][..4 * 512].to_vec();
+    let w = Req::Write {
+        nsid: 1,
+        lba: 40,
+        blocks: 4,
+    };
+    let m = link.submit(w, 0, 1000).unwrap();
+    let a = c.serve(&mut s, &m).unwrap();
+    assert_eq!(link.take(&a), Ok(Some(0)));
+    assert_eq!(&s.disks[0][40 * 512..][..4 * 512], &want[..]);
+    s.mem[BOUNCE * n::PAGE..].fill(0);
+    let r = Req::Read {
+        nsid: 1,
+        lba: 40,
+        blocks: 4,
+    };
+    let a = c.serve(&mut s, &link.submit(r, 0, 1000).unwrap()).unwrap();
+    assert_eq!(link.take(&a), Ok(Some(0)));
+    assert_eq!(&s.mem[BOUNCE * n::PAGE..][..4 * 512], &want[..]);
+    // The SDK namespace refuses writes; the bound refuses a request before the driver.
+    let w = Req::Write {
+        nsid: 2,
+        lba: 0,
+        blocks: 1,
+    };
+    let a = c.serve(&mut s, &link.submit(w, 0, 1000).unwrap()).unwrap();
+    assert_eq!(link.take(&a), Ok(Some(E_IO)));
+    let big = Req::Read {
+        nsid: 1,
+        lba: 0,
+        blocks: 257,
+    };
+    assert_eq!(link.submit(big, 0, 1000), Err(Error::TooLarge));
+    let f = Req::Flush { nsid: 1 };
+    let a = c.serve(&mut s, &link.submit(f, 0, 1000).unwrap()).unwrap();
+    assert_eq!(link.take(&a), Ok(Some(0)));
+    assert_eq!(s.flushes, 1);
+    assert_eq!(c.serve(&mut s, &[0; 31]), None);
+}
+
+/// A driver that dies between submitting a write and its completion: the kernel fails the
+/// request, the next instance answers only its own requests.
+#[test]
+fn crash_mid_write() {
+    use crate::blkchan::Link;
+    let (mut s, mut c) = started(&[2048]);
+    let mut link = Link::default();
+    link.open();
+    link.greet(&c.hello(&s).encode()).unwrap();
+    let w = Req::Write {
+        nsid: 1,
+        lba: 1,
+        blocks: 1,
+    };
+    let m = link.submit(w, 0, 1000).unwrap();
+    s.hang = true; // fetched, never completed: the process is then ended
+    let (seq, _) = Req::decode(&m).unwrap();
+    assert_eq!(link.open(), Some(seq));
+    // The new instance: a fresh controller start on the same disk.
+    s.hang = false;
+    let stopped = stop(&mut s, 0x2000).unwrap();
+    s.master = false;
+    let mut c2 = Ctl::start(&mut s, stopped).unwrap();
+    link.greet(&c2.hello(&s).encode()).unwrap();
+    let late = c.serve(&mut s, &m);
+    assert!(late.is_some_and(|a| link.take(&a) == Ok(None)));
+    let r = Req::Read {
+        nsid: 1,
+        lba: 1,
+        blocks: 1,
+    };
+    let a = c2.serve(&mut s, &link.submit(r, 0, 1000).unwrap()).unwrap();
+    assert_eq!(link.take(&a), Ok(Some(0)));
+}

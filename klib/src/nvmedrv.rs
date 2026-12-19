@@ -9,6 +9,7 @@
 //! Identify page and the PRP list, the bounce buffer starts at page [`BOUNCE`]. A failure
 //! other than an error status takes the controller offline: bus mastering goes off and the
 //! caller keeps every page it could reach.
+use crate::blkchan::{self as chan, Hello, Req};
 use crate::nvme::{self as n, Cap, Cqe, Ctrl, Ns, Queue, Sqe};
 
 /// Region pages: admin SQ and CQ, Identify, I/O SQ and CQ, PRP list, then the bounce buffer.
@@ -387,6 +388,41 @@ impl Ctl {
         }
         self.cmd(hw, false, false, &[], |cid| Ok(Sqe::flush(cid, DATA_NSID)))
             .map(|_| ())
+    }
+
+    /// The driver process's first message on the block channel (#767). An SDK namespace with
+    /// another block size than namespace 1's is not offered.
+    pub fn hello(&self, hw: &impl Hw) -> Hello {
+        let sdk = self.sdk.filter(|s| s.blk_size == self.ns.blk_size);
+        let max = sdk.map_or(u32::MAX, |s| self.max_blocks(hw, &s));
+        Hello {
+            blocks: self.ns.blocks,
+            sdk_blocks: sdk.map_or(0, |s| s.blocks),
+            blk_size: u32::try_from(self.ns.blk_size).unwrap_or(0),
+            max_blocks: self.max_blocks(hw, &self.ns).min(max),
+        }
+    }
+
+    /// Serves one block channel request with the data in the bounce buffer, and returns its
+    /// answer; `None` for a malformed request. A flush of the SDK namespace has nothing to do.
+    pub fn serve(&mut self, hw: &mut impl Hw, m: &[u8]) -> Option<[u8; chan::MSG]> {
+        let (seq, req) = Req::decode(m).ok()?;
+        let r = match req {
+            Req::Read { nsid, lba, blocks } => {
+                self.transfer(hw, u32::from(nsid), false, lba, blocks)
+            }
+            Req::Write { nsid, lba, blocks } => {
+                self.transfer(hw, u32::from(nsid), true, lba, blocks)
+            }
+            Req::Flush { nsid } if u32::from(nsid) == DATA_NSID => self.flush(hw),
+            Req::Flush { .. } => Ok(()),
+        };
+        let status = match r {
+            Ok(()) => 0,
+            Err(_) if self.offline => chan::E_OFFLINE,
+            Err(_) => chan::E_IO,
+        };
+        Some(chan::answer(seq, status))
     }
 
     pub fn go_offline(&mut self, hw: &mut impl Hw) {
