@@ -230,6 +230,24 @@ pub mod qi {
     pub fn wait(status: u64, data: u32) -> [u64; 2] {
         [5 | 1 << 5 | u64::from(data) << 32, status]
     }
+    /// A fenced wait (FN): the unit processes no later descriptor before every earlier one
+    /// completed. It also writes 1 to `status`, since a wait with neither SW nor IF is
+    /// invalid; nothing reads that word.
+    pub fn fence(status: u64) -> [u64; 2] {
+        let [lo, hi] = wait(status, 1);
+        [lo | 1 << 6, hi]
+    }
+}
+
+/// The pages `bytes` from `address` touch, as page addresses: what a command's buffer needs
+/// mapped (#760). Empty for no bytes or an overflowing span.
+pub fn span(address: u64, bytes: usize) -> impl Iterator<Item = u64> {
+    let first = address & !(PAGE - 1);
+    let end = address
+        .checked_add(bytes as u64)
+        .filter(|_| bytes > 0)
+        .map_or(first, |e| e.div_ceil(PAGE) * PAGE);
+    (first..end).step_by(PAGE as usize)
 }
 
 /// A domain: where its tables lie, the identity window it may translate, the requester and
@@ -761,5 +779,212 @@ mod tests {
             [(4096 + 0x300 + 8, 0x101), (4096 + 0x300, 0x20_0001)]
         );
         assert_eq!(root_entry(ROOT), (0, (ROOT + 4096) | 1));
+    }
+
+    #[test]
+    fn context_is_invalidated_before_the_iotlb() {
+        // #760: a caching-mode unit whose context entry became present needs both; the
+        // context must go first, or the IOTLB refills through the stale context entry.
+        for rwbf in [false, true] {
+            let caps = Caps {
+                rwbf,
+                cm: true,
+                ..Caps::default()
+            };
+            let steps: alloc::vec::Vec<Step> = caps.plan(Change::Context).steps().collect();
+            let want: &[Step] = if rwbf {
+                &[Step::WriteBuffer, Step::Context, Step::Iotlb]
+            } else {
+                &[Step::Context, Step::Iotlb]
+            };
+            assert_eq!(steps, want);
+        }
+        // The fenced wait between them: type 5, SW and FN, the status address in the high word.
+        assert_eq!(qi::fence(0x10_2004), [0x0000_0001_0000_0065, 0x10_2004]);
+    }
+
+    #[test]
+    fn spans_cover_whole_pages() {
+        let s = |a, b| span(a, b).collect::<alloc::vec::Vec<_>>();
+        assert_eq!(s(0x1000, 512), [0x1000]);
+        assert_eq!(s(0x1000, 4096), [0x1000]);
+        assert_eq!(s(0x1ff0, 0x20), [0x1000, 0x2000]);
+        assert_eq!(s(0x1000, 128 * 1024).len(), 32);
+        assert!(s(0x1000, 0).is_empty());
+        assert!(s(u64::MAX - 10, 100).is_empty());
+    }
+
+    /// The confined storage drivers' rule (#760), against simulated controllers that decode
+    /// their commands as the hardware does.
+    mod storage {
+        use super::*;
+        use crate::{ahci, blk, nvme};
+
+        const NVME: u8 = 0x20;
+        const AHCI: u8 = 0x28;
+        const BASE: u64 = 0x7f0_0000;
+        /// What `iommu_probe::COMMAND_PAGES` allows: 32 bounce pages and the PRP list.
+        const COMMAND_PAGES: usize = 33;
+
+        /// Every page an NVMe controller touches for a read or write: PRP1's, then PRP2 as
+        /// data or as a list read from `list` (NVMe 2.0 4.1.1).
+        fn nvme_touches(sqe: &nvme::Sqe, blk: usize, list: &[u64]) -> alloc::vec::Vec<u64> {
+            let prp1 = u64::from(sqe.0[6]) | u64::from(sqe.0[7]) << 32;
+            let prp2 = u64::from(sqe.0[8]) | u64::from(sqe.0[9]) << 32;
+            let len = ((sqe.0[12] & 0xffff) as usize + 1) * blk;
+            let mut out: alloc::vec::Vec<u64> =
+                span(prp1, len.min(4096 - (prp1 % 4096) as usize)).collect();
+            let rest = len.saturating_sub(4096 - (prp1 % 4096) as usize);
+            if rest > 4096 {
+                out.push(prp2 & !0xfff);
+                out.extend(list.iter().take(rest.div_ceil(4096)));
+            } else if rest > 0 {
+                out.push(prp2 & !0xfff);
+            }
+            out
+        }
+
+        /// Every page an AHCI HBA touches for a command: the command table's PRDT entries
+        /// (AHCI 1.3.1 4.2.3), each a data base and a byte count minus one.
+        fn ahci_touches(c: &ahci::Command) -> alloc::vec::Vec<u64> {
+            let prds = usize::from(u16::from_le_bytes([c.header[2], c.header[3]]));
+            c.table[128..128 + prds * 16]
+                .chunks_exact(16)
+                .flat_map(|p| {
+                    let dba = u64::from_le_bytes(p[..8].try_into().unwrap());
+                    let dbc = u32::from_le_bytes(p[12..16].try_into().unwrap()) & 0x3f_ffff;
+                    span(dba, dbc as usize + 1)
+                })
+                .collect()
+        }
+
+        /// The kernel's per-command sequence: map, run, then clear and invalidate.
+        fn map(s: &mut Sim, d: &Domain, pages: &[u64]) {
+            assert!(pages.len() <= COMMAND_PAGES);
+            for &p in pages {
+                s.set(d, p, true);
+            }
+            s.run(d, Change::Map);
+        }
+
+        fn release(s: &mut Sim, d: &Domain, pages: &[u64]) {
+            for &p in pages {
+                s.set(d, p, false);
+            }
+            s.run(d, Change::Unmap);
+        }
+
+        fn reaches(s: &mut Sim, devfn: u8, pages: &[u64]) -> bool {
+            pages.iter().all(|&p| s.translate(devfn, p) == Some(p))
+        }
+
+        #[test]
+        fn nvme_maps_each_command_and_releases_it() {
+            let (queues, list_at, bounce) = ([BASE, BASE + 4096], BASE + 5 * 4096, BASE + 6 * 4096);
+            for caps in every() {
+                let d = Domain::new(0x20_0000, BASE, BASE + MB, NVME, 1).unwrap();
+                let mut s = Sim::new(caps);
+                s.add(&d);
+                map(&mut s, &d, &queues);
+                for bytes in [512, 4096, 8192, 3 * 4096, 32 * 4096] {
+                    let p = nvme::prp(bounce, bytes, list_at).unwrap();
+                    let sqe = nvme::Sqe::rw(false, 1, 1, 0, (bytes / 512) as u32, &p).unwrap();
+                    let touched = nvme_touches(&sqe, 512, &p.list);
+                    let pages = p.pages();
+                    // Whatever the controller touches is mapped for this command, nothing else.
+                    assert!(touched.iter().all(|t| pages.contains(t)), "{bytes}");
+                    assert_eq!(p.list.is_empty(), !pages.contains(&list_at));
+                    assert!(!reaches(&mut s, NVME, &touched), "{caps:?} {bytes} before");
+                    map(&mut s, &d, &pages);
+                    assert!(reaches(&mut s, NVME, &touched), "{caps:?} {bytes}");
+                    release(&mut s, &d, &pages);
+                    // Edge case 3: a late DMA of the finished command faults on every page.
+                    for t in &touched {
+                        assert_eq!(s.translate(NVME, *t), None, "{caps:?} {bytes} {t:#x}");
+                    }
+                    assert!(reaches(&mut s, NVME, &queues));
+                }
+                // Edge case 1: a forged PRP1 names a page no command maps.
+                let p = nvme::prp(bounce, 512, list_at).unwrap();
+                let mut sqe = nvme::Sqe::rw(false, 1, 1, 0, 1, &p).unwrap();
+                map(&mut s, &d, &p.pages());
+                sqe.0[6] = (BASE + 2 * 4096) as u32;
+                let forged = nvme_touches(&sqe, 512, &[]);
+                assert_eq!(s.translate(NVME, forged[0]), None);
+                release(&mut s, &d, &p.pages());
+            }
+        }
+
+        #[test]
+        fn nvme_largest_command_fits_its_limit() {
+            // Edge case 5: the deepest queue the driver runs is one command, and its largest
+            // transfer (the whole bounce buffer) needs every data page and the list.
+            let bounce = BASE + 6 * 4096;
+            let p = nvme::prp(bounce, 32 * 4096, BASE + 5 * 4096).unwrap();
+            assert_eq!(p.pages().len(), COMMAND_PAGES);
+            let d = Domain::new(0x20_0000, BASE, BASE + MB, NVME, 1).unwrap();
+            assert!(p.pages().iter().all(|&a| d.leaf(a).is_ok()));
+        }
+
+        #[test]
+        fn ahci_maps_each_command_and_releases_it() {
+            let meta = BASE + 0x10_000;
+            let bounce = meta + 4096;
+            let dev = blk::Dev {
+                blk_size: 512,
+                blocks: 1 << 20,
+                read_only: false,
+            };
+            for caps in every() {
+                let d = Domain::new(0x20_0000, BASE, BASE + MB, AHCI, 2).unwrap();
+                let mut s = Sim::new(caps);
+                s.add(&d);
+                map(&mut s, &d, &[meta]);
+                for bytes in [512, 4096, 8192, 128 * 1024] {
+                    let r = ahci::Region {
+                        address: bounce,
+                        bytes,
+                    };
+                    let c = ahci::command(
+                        &dev,
+                        ahci::Operation::Read,
+                        0,
+                        (bytes / 512) as u64,
+                        bytes,
+                        meta + 1280,
+                        &[r],
+                        false,
+                    )
+                    .unwrap()
+                    .unwrap();
+                    let touched = ahci_touches(&c);
+                    let pages: alloc::vec::Vec<u64> = span(r.address, r.bytes).collect();
+                    assert_eq!(touched, pages);
+                    assert!(pages.len() <= COMMAND_PAGES);
+                    map(&mut s, &d, &pages);
+                    assert!(reaches(&mut s, AHCI, &touched), "{caps:?} {bytes}");
+                    release(&mut s, &d, &pages);
+                    for t in &touched {
+                        assert_eq!(s.translate(AHCI, *t), None, "{caps:?} {bytes} {t:#x}");
+                    }
+                    // The metadata page (command list, received FIS, table) stays mapped.
+                    assert!(reaches(&mut s, AHCI, &[meta]));
+                }
+            }
+        }
+
+        #[test]
+        fn a_skipped_invalidation_leaves_the_page_reachable() {
+            // The control for the cases above: a unit that caches the translation keeps it
+            // when the leaf is cleared without the IOTLB invalidation.
+            let d = Domain::new(0x20_0000, BASE, BASE + MB, NVME, 1).unwrap();
+            let mut s = Sim::new(Caps::default());
+            s.add(&d);
+            map(&mut s, &d, &[BASE]);
+            assert!(reaches(&mut s, NVME, &[BASE]));
+            s.set(&d, BASE, false);
+            s.run_steps(&d, &[]);
+            assert!(reaches(&mut s, NVME, &[BASE]));
+        }
     }
 }

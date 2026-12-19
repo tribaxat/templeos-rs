@@ -28,6 +28,10 @@ mod hda;
 mod install;
 #[cfg(debug_assertions)]
 mod iommu_probe;
+/// Release builds have no VT-d fixture: storage stays unconfined.
+#[cfg(not(debug_assertions))]
+#[path = "iommu_probe/off.rs"]
+mod iommu_probe;
 mod job;
 mod journal;
 mod kbd;
@@ -204,6 +208,11 @@ fn main() -> Status {
     install::set_source(boot.install, boot.live);
     task::init();
     pci::set_bus_count();
+    if iommu_probe::STORAGE {
+        // #760: the unit's registers are mapped before the APs share the page tables; a
+        // refusal leaves storage unconfined in this profile, which the drivers log.
+        let _ = iommu_probe::share(&boot, top, false);
+    }
     nvme::attach(&boot); // before the APs share the page tables
     if boot.live {
         log!("ahci: skipped for live session");

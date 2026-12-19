@@ -2,7 +2,7 @@
 //! The development admission assumptions match the NVMe route: firmware has no
 //! command outstanding at ExitBootServices, and the emulated HBA reset stops its
 //! engines before we publish memory. This is NOT a physical-hardware takeover.
-use crate::{dma, log, pci, ramdisk, timer};
+use crate::{dma, iommu_probe, log, pci, ramdisk, timer};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering, compiler_fence};
 use klib::ahci::{self as a, Hba, Operation, Port, PortDma, Region, TaskFile};
@@ -10,13 +10,13 @@ use klib::blk;
 use klib::dma::Owner;
 use klib::dsk::{self, Op, Throw};
 use klib::hc::*;
-use klib::pci::{Bar, Controller};
+use klib::pci::{Bar, Bdf, Controller};
 
 const TRANSFER: usize = 128 * 1024;
 const POLLS: u32 = 10_000_000;
 const ERROR_IS: u32 = (1 << 30) | (1 << 29) | (1 << 28) | (1 << 27) | (1 << 26) | (1 << 24);
 type Result<T> = core::result::Result<T, &'static str>;
-type Attached = (pci::Device, *mut u8, Bar);
+type Attached = (pci::Device, *mut u8, Bar, Bdf);
 
 // SAFETY: attach is on CPU0 before AP startup; start is on Adam before other disk
 // users. Subsequent I/O/forget is CPU0 only, with interrupts off and without yielding,
@@ -43,6 +43,13 @@ struct Ahci {
     layout: PortDma,
     dev: blk::Dev,
     offline: bool,
+    /// Its own VT-d domain in a confined build (#760): the page of the command list, the
+    /// received FIS and the command table stays mapped, bounce pages only while their
+    /// command runs.
+    dma: Option<iommu_probe::Storage>,
+    /// Bounce pages mapped by the largest command so far: whether `forge` aims at a page an
+    /// earlier command had mapped.
+    widest: usize,
 }
 
 /// Map admitted emulated controllers before page tables are shared with APs.
@@ -50,7 +57,7 @@ pub fn attach(boot: &crate::boot::BootInfo) {
     if FAULT.is_some_and(|f| {
         !matches!(
             f,
-            "timeout" | "frozen" | "status" | "short" | "offline" | "flush"
+            "timeout" | "frozen" | "status" | "short" | "offline" | "flush" | "forge"
         )
     }) {
         log!("ahci: refused unknown development fault");
@@ -100,7 +107,7 @@ pub fn attach(boot: &crate::boot::BootInfo) {
                 }
                 let regs = dev.map_bar(5, boot)?;
                 dev.enable_decode()?;
-                Ok((dev, regs, bar))
+                Ok((dev, regs, bar, f.bdf))
             })
         };
         match mapped {
@@ -172,6 +179,7 @@ fn initialize(
     mut pci: pci::Device,
     regs: *mut u8,
     bar: Bar,
+    bdf: Bdf,
 ) -> core::result::Result<Ahci, (pci::Device, &'static str)> {
     let setup = (|| {
         let hba = Hba::decode(
@@ -228,6 +236,21 @@ fn initialize(
         Ok(v) => v,
         Err(e) => return Err((pci, e)),
     };
+    // #760: the controller's own domain, holding only the port's metadata page, before the
+    // HBA may master.
+    let confined = iommu_probe::Storage::attach("ahci", bdf).and_then(|c| {
+        if let Some(c) = &c {
+            c.map(&[layout.command_list.address])?;
+        }
+        Ok(c)
+    });
+    let dma = match confined {
+        Ok(c) => c,
+        Err(e) => {
+            log!("ahci: refused without its IOMMU domain: {e}");
+            return Err((pci, "storage unconfined"));
+        }
+    };
     let program = (|| {
         // Reset must leave both engines stopped before CLB/FB writes.
         if read(regs, bar, port + 0x18)? & 0xc011 != 0 {
@@ -265,6 +288,8 @@ fn initialize(
             read_only: false,
         },
         offline: false,
+        dma,
+        widest: 0,
     };
     let identify = (|| {
         d.start_port()?;
@@ -274,7 +299,7 @@ fn initialize(
         };
         let cmd = a::identify_command(d.layout.command_table.address, buffer, hba.address64)
             .map_err(|_| "identify command")?;
-        d.execute(cmd, None)?;
+        d.execute(cmd, &[buffer], None)?;
         // SAFETY: owned bounce buffer after completed IDENTIFY, exactly 512 bytes.
         let bytes = unsafe { core::slice::from_raw_parts(buffer.address as *const u8, 512) };
         d.dev = a::identify(bytes).map_err(|_| "IDENTIFY geometry/features unsupported")?;
@@ -347,14 +372,71 @@ impl Ahci {
             self.mem.bytes() / 4096
         );
     }
-    fn execute(&mut self, cmd: a::Command, fault: Option<&str>) -> Result<()> {
+    /// Runs `cmd`, whose PRDT names `regions`. In a confined build (#760) their pages are
+    /// mapped before the command is issued and cleared and invalidated after it completed,
+    /// or after bus mastering went off; a fault of the HBA in between fails the command.
+    fn execute(&mut self, cmd: a::Command, regions: &[Region], fault: Option<&str>) -> Result<()> {
+        // `forge` (a read of one page at most): the PRD names the second bounce page, which
+        // this command does not map and an earlier, larger one did.
+        let forged = (fault == Some("forge")).then(|| self.layout.bounce.address + 4096);
+        if let Some(p) = forged {
+            log!("ahci: forging page={p:#x} widest={}", self.widest);
+            iommu_probe::poison(p, 4096);
+        }
+        let r = self.execute_once(cmd, regions, fault, forged);
+        if let Some(p) = forged {
+            match iommu_probe::page_intact(p) {
+                Ok(()) => log!("ahci: forged page unchanged bytes=4096 page={p:#x}"),
+                Err(e) => log!("ahci: forged page {p:#x}: {e}"),
+            }
+        }
+        r
+    }
+
+    fn execute_once(
+        &mut self,
+        cmd: a::Command,
+        regions: &[Region],
+        fault: Option<&str>,
+        forged: Option<u64>,
+    ) -> Result<()> {
         if self.offline {
             return Err("offline");
         }
         if cmd.table.len() > self.layout.command_table.bytes || cmd.bytes > TRANSFER {
             return Err("command extent");
         }
-        let result = (|| {
+        let mut pages = [0; iommu_probe::COMMAND_PAGES];
+        let mut n = 0;
+        for p in regions
+            .iter()
+            .flat_map(|r| klib::vtd::span(r.address, r.bytes))
+        {
+            *pages.get_mut(n).ok_or("command extent")? = p;
+            n += 1;
+        }
+        let pages = &pages[..n];
+        if let Some(Err(e)) = self.dma.as_ref().map(|c| c.map(pages)) {
+            self.fail(e);
+            return Err(e);
+        }
+        self.widest = self.widest.max(n);
+        let result = self.issue(&cmd, fault, forged);
+        if let Err(e) = result {
+            self.fail(e); // bus mastering off before the leaves go
+        }
+        match self.dma.as_ref().map(|c| c.release(pages)) {
+            None | Some(Ok(())) => result,
+            Some(Err(iommu_probe::FAULTED)) => result.and(Err(iommu_probe::FAULTED)),
+            Some(Err(e)) => {
+                self.fail(e);
+                Err(e)
+            }
+        }
+    }
+
+    fn issue(&self, cmd: &a::Command, fault: Option<&str>, forged: Option<u64>) -> Result<()> {
+        {
             let tfd = self.r(0x20)?;
             // QEMU's reset diagnostic before IDENTIFY; QEMU-only admission, see start_port.
             let reset_identify = cmd.table[2] == 0xec && tfd == 0x130;
@@ -382,6 +464,13 @@ impl Ahci {
                     (self.layout.command_table.address as *mut u8)
                         .add(2)
                         .write_volatile(0xff);
+                }
+                if let Some(p) = forged {
+                    // The first PRD's data base, after the driver mapped the pages it named.
+                    (self.layout.command_table.address as *mut u8)
+                        .add(128)
+                        .cast::<u64>()
+                        .write_volatile(p);
                 }
             }
             self.w(0x10, u32::MAX)?;
@@ -422,11 +511,7 @@ impl Ahci {
                 return Err("short transfer");
             }
             Ok(())
-        })();
-        if let Err(e) = result {
-            self.fail(e);
         }
-        result
     }
     fn rw(
         &mut self,
@@ -449,6 +534,10 @@ impl Ahci {
             if write {
                 crate::api::MemCpy(bounce, user, len as i64);
             }
+            let region = Region {
+                bytes: len,
+                ..self.layout.bounce
+            };
             let cmd = a::command(
                 &self.dev,
                 if write {
@@ -460,15 +549,17 @@ impl Ahci {
                 (len / 512) as u64,
                 len,
                 self.layout.command_table.address,
-                &[Region {
-                    bytes: len,
-                    ..self.layout.bounce
-                }],
+                &[region],
                 self.hba.address64,
             )
             .map_err(|_| Throw::BlkDev)?
             .ok_or(Throw::BlkDev)?;
-            let fault = if FAULT != Some("flush") && ARMED.swap(false, Ordering::Relaxed) {
+            // `forge` waits for a read of one page at most, so no forged write reaches the disk.
+            let forgeable = !write && len <= 4096;
+            let fault = if FAULT != Some("flush")
+                && (FAULT != Some("forge") || forgeable)
+                && ARMED.swap(false, Ordering::Relaxed)
+            {
                 FAULT
             } else {
                 None
@@ -476,7 +567,8 @@ impl Ahci {
             if let Some(f) = fault {
                 log!("ahci: injecting fault {f}");
             }
-            self.execute(cmd, fault).map_err(|_| Throw::BlkDev)?;
+            self.execute(cmd, &[region], fault)
+                .map_err(|_| Throw::BlkDev)?;
             if !write {
                 crate::api::MemCpy(user, bounce, len as i64);
             }
@@ -502,7 +594,7 @@ impl Ahci {
             log!("ahci: injecting fault flush");
             "status"
         });
-        self.execute(cmd, fault).map_err(|_| Throw::BlkDev)?;
+        self.execute(cmd, &[], fault).map_err(|_| Throw::BlkDev)?;
         if !FLUSHED.swap(true, Ordering::Relaxed) {
             log!("ahci: FLUSH CACHE EXT completed");
         }
@@ -550,12 +642,12 @@ pub fn start() {
     // SAFETY: sole boot-core handoff before other disk users.
     let attached = unsafe { (&raw mut ATTACHED).replace(Vec::new()) };
     let mut selected = None;
-    for (mut pci, regs, bar) in attached {
+    for (mut pci, regs, bar, bdf) in attached {
         if selected.is_some() {
             let _ = pci.disable();
             continue;
         }
-        match initialize(pci, regs, bar) {
+        match initialize(pci, regs, bar, bdf) {
             Ok(d) => selected = Some(d),
             Err((mut pci, e)) => {
                 let _ = pci.disable();

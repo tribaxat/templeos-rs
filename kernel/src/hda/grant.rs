@@ -4,15 +4,15 @@
 //! never runs an engine itself. With `KERNEL_IOMMU_EDU=qemu` QEMU's edu device holds a second
 //! domain whose leaves include the sentinel (#759). Debug builds with `KERNEL_HDA=qemu` and
 //! `KERNEL_IOMMU=qemu` only (`grant_off.rs` otherwise); `proc::device` decides who holds the
-//! grant and owns its DMA pages.
+//! grant and owns its DMA pages. The VT-d unit and its drained faults belong to
+//! `iommu_probe`'s shared owner, which the confined storage drivers use too (#760).
 mod edu;
 
 use super::{Hda, Result};
-use crate::iommu_probe::Unit;
+use crate::iommu_probe::{self as vtd_unit, with as unit};
 use crate::{dma, log, timer};
-use alloc::collections::VecDeque;
 use klib::dma::Owner;
-use klib::vtd::{self, Fault};
+use klib::vtd;
 
 /// The requester 00:06.0: the VT-d source id, the context entry's devfn and `device_grant`'s
 /// argument (bus << 8 | device << 3 | function).
@@ -36,15 +36,12 @@ pub struct Info {
 
 struct Granted {
     hda: Hda,
-    unit: Unit,
     domain: vtd::Domain,
     bar: u64,
     sentinel: dma::Region,
     /// A page the holder holds, for the edu fixture's cross-domain write.
     granted: Option<u64>,
     edu: Option<edu::Edu>,
-    /// Faults drained from the unit and not yet handed to the scheduler's poll.
-    faults: VecDeque<Fault>,
 }
 
 /// Set once at boot, before any process exists: the device, or why there is none.
@@ -83,35 +80,34 @@ pub fn attach(boot: &crate::boot::BootInfo, top: u64) {
 }
 
 fn admit(boot: &crate::boot::BootInfo, top: u64) -> Result<Granted> {
-    let (mut hda, bar) = super::admit(boot, top, true)?;
-    let mut unit = hda.probe.take().ok_or("no VT-d unit")?;
+    let (mut hda, bar) = super::admit(boot, top, true, true)?;
     hda.quiesce()?;
     let (base, end) = dma::range();
-    unit.enable_root()?;
-    let domain = unit.add_domain(DEVFN, base, end)?;
+    let domain = unit(|u| {
+        u.enable_root()?;
+        u.add_domain(DEVFN, base, end)
+    })?;
     let sentinel = dma::alloc(Owner::Hda, 1).map_err(|_| "sentinel allocation")?;
     poison(&sentinel);
     let edu = if edu::enabled() {
-        Some(edu::attach(boot, &mut unit, sentinel.phys())?)
+        Some(unit(|u| edu::attach(boot, u, sentinel.phys()))?)
     } else {
         None
     };
     Ok(Granted {
         hda,
-        unit,
         domain,
         bar,
         sentinel,
         granted: None,
         edu,
-        faults: VecDeque::new(),
     })
 }
 
 /// The device if translation still enforces its domain; else why not.
 pub fn isolation() -> Result<Info> {
     with(|g| {
-        g.unit.enforced()?;
+        unit(|u| u.enforced())?;
         Ok(Info {
             bar: g.bar,
             bar_bytes: BAR_BYTES,
@@ -123,7 +119,7 @@ pub fn isolation() -> Result<Info> {
 /// Lets the reset controller master the bus: every request faults until `map` adds a leaf.
 pub fn open() -> Result<()> {
     with(|g| {
-        g.unit.enforced()?;
+        unit(|u| u.enforced())?;
         // SAFETY: `quiesce` reset the controller with every engine stopped and BAR0 mapped
         // uncached; MSI is off in the fixture and INTx disabled by enable_decode; the domain
         // that translates every request of this function has no leaf but the holder's.
@@ -135,16 +131,19 @@ pub fn open() -> Result<()> {
 /// unit before the holder learns of them; all or nothing.
 pub fn map(iova: u64, pages: u64) -> Result<()> {
     with(|g| {
-        for i in 0..pages {
-            if let Err(e) = g.unit.set_leaf(&g.domain, iova + i * 4096, true) {
-                for j in 0..i {
-                    let _ = g.unit.set_leaf(&g.domain, iova + j * 4096, false);
+        let d = g.domain;
+        unit(|u| {
+            for i in 0..pages {
+                if let Err(e) = u.set_leaf(&d, iova + i * 4096, true) {
+                    for j in 0..i {
+                        let _ = u.set_leaf(&d, iova + j * 4096, false);
+                    }
+                    u.commit(&d, false)?;
+                    return Err(e);
                 }
-                g.unit.commit(&g.domain, false)?;
-                return Err(e);
             }
-        }
-        g.unit.commit(&g.domain, true)?;
+            u.commit(&d, true)
+        })?;
         g.granted = Some(iova);
         Ok(())
     })
@@ -165,17 +164,23 @@ pub fn close(bufs: &[(u64, u64)]) -> Result<()> {
         };
         // `KERNEL_GRANT_FAULT=wait`: the invalidation of every release that holds buffers
         // never completes, so the first such release quarantines (edge case 5 of #759).
-        if option_env!("KERNEL_GRANT_FAULT") == Some("wait") && !bufs.is_empty() {
-            g.unit.drop_next_wait();
-        }
         g.granted = None;
+        let d = g.domain;
         let mut leaves = Ok(());
-        for &(iova, pages) in bufs {
-            for i in 0..pages {
-                leaves = leaves.and(g.unit.set_leaf(&g.domain, iova + i * 4096, false));
+        let mut flush = Ok(());
+        let shared = unit(|u| {
+            if option_env!("KERNEL_GRANT_FAULT") == Some("wait") && !bufs.is_empty() {
+                u.drop_next_wait();
             }
-        }
-        let flush = g.unit.commit(&g.domain, false);
+            for &(iova, pages) in bufs {
+                for i in 0..pages {
+                    leaves = leaves.and(u.set_leaf(&d, iova + i * 4096, false));
+                }
+            }
+            flush = u.commit(&d, false);
+            Ok(())
+        });
+        let flush = shared.and(flush);
         log!(
             "hda grant: closed stop={stop:?} leaves={leaves:?} iotlb={flush:?} buffers={}",
             bufs.len()
@@ -184,54 +189,27 @@ pub fn close(bufs: &[(u64, u64)]) -> Result<()> {
     })
 }
 
-/// The next pending IOMMU fault. Once the last one drained is handed out, every record the
-/// unit holds is read and cleared at once, and an overflow is logged. The edu fixture takes
-/// its next step here too, since the scheduler calls this between slices.
-pub fn fault() -> Option<Fault> {
-    with(|g| {
+/// The edu fixture's next step; the scheduler calls this between slices, before it takes the
+/// next drained fault from the shared unit.
+pub fn step() {
+    let _ = with(|g| {
         if let Some(e) = g.edu.as_mut() {
             e.step(g.granted);
         }
-        if g.faults.is_empty() {
-            let q = &mut g.faults;
-            if g.unit.take_faults(|f| q.push_back(f)) {
-                log!("iommu: fault overflow: records were lost");
-            }
-        }
-        Ok(g.faults.pop_front())
-    })
-    .ok()
-    .flatten()
+        Ok(())
+    });
 }
 
-/// The pattern of the sentinel page and of every page a release frees: a write the domain
-/// should have refused shows up as a changed byte.
-const POISON: u8 = 0xa5;
-
 /// Fills a region no leaf and no address space maps (the sentinel, or pages after a
-/// successful `close`) with `POISON`.
+/// successful `close`) with the poison pattern.
 pub fn poison(region: &dma::Region) {
-    // SAFETY: the region's own identity-mapped reservation pages, which only this owner
-    // writes; neither the device nor a process reaches them, so the CPU write races nothing.
-    unsafe { (region.phys() as *mut u8).write_bytes(POISON, region.bytes()) };
+    vtd_unit::poison(region.phys(), region.bytes());
 }
 
 /// Whether every byte of the reservation page `page` (the sentinel, or a page a release
-/// freed) still holds `POISON`. Only the fixture's grant uses the reservation in this build.
+/// freed) still holds the poison pattern.
 pub fn page_intact(page: u64) -> Result<()> {
-    let (base, end) = dma::range();
-    if !page.is_multiple_of(4096) || page < base || page >= end {
-        return Err("page outside the reservation");
-    }
-    let p = page as *const u8;
-    for i in 0..4096 {
-        // SAFETY: within an identity-mapped page of the reservation, which the dma module
-        // keeps out of every heap; a read has no effect on its owner.
-        if unsafe { p.wrapping_add(i).read_volatile() } != POISON {
-            return Err("page changed");
-        }
-    }
-    Ok(())
+    vtd_unit::page_intact(page)
 }
 
 impl Hda {

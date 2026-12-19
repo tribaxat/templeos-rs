@@ -591,6 +591,21 @@ pub struct Prp {
     pub list: Vec<u64>,
 }
 
+impl Prp {
+    /// Every page the controller reaches through these PRPs: the first data page, then the
+    /// second one or the list page and the pages it names. What a confined driver maps for
+    /// the command's lifetime (#760).
+    pub fn pages(&self) -> Vec<u64> {
+        let page = |a: u64| a & !(PAGE as u64 - 1);
+        let mut out = alloc::vec![page(self.prp1)];
+        if self.prp2 != 0 {
+            out.push(page(self.prp2));
+        }
+        out.extend(self.list.iter().map(|&a| page(a)));
+        out
+    }
+}
+
 /// The PRPs for `len` bytes at `addr` in a physically contiguous buffer (the driver's
 /// bounce buffer), with a page at `list_at` for a PRP list. One list page is the limit:
 /// a transfer that needs a chained list is refused.
