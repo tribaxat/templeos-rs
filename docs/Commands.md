@@ -537,10 +537,13 @@ py -I tools/scripts/test_gui24_session.py
 # highlighted source and quick-open. Another boot covers find and replace, redo, a typed
 # tab and Save As over an existing file. The others exercise Open, Save As, replacement and dirty prompts,
 # parent input blocking, saved bytes, source locations and stale handles. The second editor starts with
-# "hits.txt:2", is resized and stays open for the final screen hash comparison. The project boot checks
+# "hits.txt:2", is resized and stays open for the final screen hash comparison: the dump at the timeout must
+# equal one of the last four logged hashes, since the fixture keeps logging until QEMU quits (#749).
+# test_ad12_editor_oracle.py checks that comparison without a VM. The project boot checks
 # a 64 KiB CRLF save byte for byte. Other editor boots have a 150 s timeout. Exit 2 means not run.
 # TOS_QEMU_ARGS_BASE overrides "-accel whpx -cpu host".
 py -I tools/scripts/test_ad12_editor.py
+py -I tools/scripts/test_ad12_editor_oracle.py
 # AD12 desktop terminal (#51, #485, docs/AD12-Terminal.md): three modern-profile boots per scale of a KERNEL_NVME=qemu kernel,
 # at 1280x800 and 1920x1080, without a network device, each on target/ad12term/disk-<width>.img installed afresh: the
 # host starts the terminal from the launcher, runs the reference pipeline, cancels a runaway command while Notes

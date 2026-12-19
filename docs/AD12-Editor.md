@@ -132,7 +132,7 @@ In a third boot at each scale the supervisor prepares project w and starts the s
 3. Type x and cut the following space. Cancel a dirty Open, request close with Super+W, click in the parent and type z. Capture the prompt. Alt+F4 closes only that child.
 4. Fail Save As under a missing directory, decline replacement of b.txt and create copy.txt. Type y at the restored cursor and explicitly replace the copy. Type q, cancel Alt+F4, click the parent close button and select Discard.
 5. Verify all three files byte for byte. The copy contains linexy7 on line seven. Check a stale file read, a child destroyed with its parent and a rejected stale parent.
-6. Launch Edit hits.txt:2 in /w. Follow the result, resize to 616 by 376 and check the idle halt, final screen hash and text colours.
+6. Launch Edit hits.txt:2 in /w. Follow the result, resize to 616 by 376 and check the idle halt, final screen hash and text colours. The supervisor logs the hash until the run ends, so the screen dumped at the timeout must equal one of the last four logged hashes (#749).
 
 At each scale the project boot confines Editor to /w and places a matching file in the sibling Edit project. Only the two matches in /w appear. The test switches modes in both directions, selects the second match in src/main.rs, saves its 64 KiB of CRLF text and checks every byte. The supervisor shifts a result in first.rs before Enter. Editor refuses the stale row and quick-opens both files by path.
 

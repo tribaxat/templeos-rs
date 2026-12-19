@@ -734,7 +734,8 @@ def test():
     # --focus stays host-only: GT6 adds nothing to it.
     assert gates(['desktop/src/win.rs'], focus=True) == ['py -I tools/scripts/arch_check.py', 'cargo test -p desktop']
     test_module_users()
-    assert gates(['tools/fixtures/ad12/edit_sup.rs']) == ['cargo fmt', 'py -I tools/scripts/test_ad12_editor.py']
+    assert gates(['tools/fixtures/ad12/edit_sup.rs']) == [
+        'cargo fmt', 'py -I tools/scripts/test_ad12_editor.py', 'py -I tools/scripts/test_ad12_editor_oracle.py']
     assert len(gates(['tools/fixtures/ad6/common.rs'])) > 15
     assert gates(['tools/fixtures/ad6/unknown.rs']) == gates(['tools/fixtures/ad6/common.rs'])
     assert 'py -I tools/scripts/test_ad6_sched.py' in gates(['tools/fixtures/ad6/peer.rs'])
