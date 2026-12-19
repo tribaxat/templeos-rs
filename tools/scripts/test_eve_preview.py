@@ -252,18 +252,18 @@ def keys_for(stage, *, historical_refusal=False):
                    + W(P + 'result 1 refused') + retry + W('panel confirm? Check') + key('ctrl-c')
                    + W(P + 'work cancelled') + close,
         'create': new('Find') + ad.CREATE + '\n' + confirm('Find') + launch_yes('Find') + done + '\x01' + ad.shot('created')
-                  + close + launcher(2, 'Find') + panel + 'new Find\n' + W('panel Create failed')
+                  + close + launcher('Find') + panel + 'new Find\n' + W('panel Create failed')
                   + 'export Find\n' + W('panel exported Find.XFILE') + close,
-        'reboot': launcher(2, 'Find') + ad.RESUME + launcher(2, 'Find') + ad.FAIL + '\n'
+        'reboot': launcher('Find') + ad.RESUME + launcher('Find') + ad.FAIL + '\n'
                   + confirm('Find') + W(P + 'work waiting')
                   + close + panel + 'previous Find\n' + W('panel version 1 active; restored Find revision 1')
                   + 'Find\n' + W(P + 'resume Find') + CHECK + '\n' + W(P + '| notes.txt:2: the needle is here')
                   + W(P + 'work waiting') + close,
         'fault': new('Fix') + BROKEN + '\n' + confirm('Fix') + W(P + 'work waiting') + close
-                 + launcher(2, 'App') + panel + 'Fix\n' + W(P + 'resume Fix') + ad.ad25.PROMPT + '\n'
+                 + launcher('App') + panel + 'Fix\n' + W(P + 'resume Fix') + ad.ad25.PROMPT + '\n'
                  + confirm('Fix') + launch_yes('App') + done + '\x01' + ad.shot('repaired') + close,
         'offline': ad.RESUME + ad.OFFLINE + '\n' + W(P + 'work incomplete model error') + close
-                   + launcher(3, 'Find') + ad.RESUME + 'continue\n' + confirm('Find') + launch_yes('Find') + done + close,
+                   + launcher('Find') + ad.RESUME + 'continue\n' + confirm('Find') + launch_yes('Find') + done + close,
     }
     return stages[stage] + x.quit_vm
 
