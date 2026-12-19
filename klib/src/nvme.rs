@@ -8,7 +8,6 @@
 //! Every value read from the controller is untrusted: bad values return an error and
 //! never panic. No MMIO, DMA or clock is touched here; these are ordinary Rust values
 //! that the kernel driver copies to and from its DMA memory.
-use crate::blk;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -552,15 +551,6 @@ pub fn identify_ns(b: &[u8]) -> Result<Ns, Error> {
 }
 
 impl Ns {
-    /// The namespace as the block layer sees it; requests go through [`blk::Dev::check`].
-    pub fn dev(&self, read_only: bool) -> blk::Dev {
-        blk::Dev {
-            blk_size: self.blk_size,
-            blocks: self.blocks,
-            read_only,
-        }
-    }
-
     /// Blocks one command may move.
     pub fn max_blocks(&self, ctrl: &Ctrl) -> u32 {
         (ctrl.max_transfer / self.blk_size).clamp(1, 65536) as u32
@@ -568,7 +558,7 @@ impl Ns {
 }
 
 /// A request of `count` blocks from `lba` split into commands of at most `max` blocks.
-/// The request has passed [`blk::Dev::check`]; one whose end overflows yields nothing.
+/// The request has passed [`crate::blk::Dev::check`]; one whose end overflows yields nothing.
 pub fn chunks(lba: u64, count: u64, max: u32) -> impl Iterator<Item = (u64, u32)> {
     let max = u64::from(max.max(1));
     let count = if lba.checked_add(count).is_some() {
@@ -643,6 +633,15 @@ pub fn prp(addr: u64, len: usize, list_at: u64) -> Result<Prp, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::blk;
+
+    fn dev(ns: &Ns, read_only: bool) -> blk::Dev {
+        blk::Dev {
+            blk_size: ns.blk_size,
+            blocks: ns.blocks,
+            read_only,
+        }
+    }
     use alloc::vec;
 
     fn cap(mqes: u64, to: u64, dstrd: u64, css: u64, mps_min: u64, mps_max: u64) -> u64 {
@@ -1062,15 +1061,15 @@ mod tests {
             blocks: 100,
             blk_size: 512,
         };
-        let dev = ns.dev(false);
-        assert_eq!(dev.check(96, 4, 2048, true), Ok(2048));
-        assert_eq!(dev.check(97, 4, 2048, false), Err(blk::Error::OutOfRange));
+        let d = dev(&ns, false);
+        assert_eq!(d.check(96, 4, 2048, true), Ok(2048));
+        assert_eq!(d.check(97, 4, 2048, false), Err(blk::Error::OutOfRange));
         assert_eq!(
-            dev.check(u64::MAX, 2, 1024, false),
+            d.check(u64::MAX, 2, 1024, false),
             Err(blk::Error::OutOfRange)
         );
         assert_eq!(
-            ns.dev(true).check(0, 1, 512, true),
+            dev(&ns, true).check(0, 1, 512, true),
             Err(blk::Error::ReadOnly)
         );
         let mut c = identify_ctrl(&ctrl_page()).unwrap();
@@ -1115,8 +1114,7 @@ mod tests {
             assert_eq!(max as usize * blk_size, MAX_TRANSFER);
             // 1 MiB plus one block, starting at an odd LBA.
             let (lba, count) = (7u64, (1 << 20) as u64 / blk_size as u64 + 1);
-            let len = ns
-                .dev(false)
+            let len = dev(&ns, false)
                 .check(lba, count, count as usize * blk_size, false)
                 .unwrap();
             let data: Vec<u8> = (0..len).map(|i| (i * 31 % 251) as u8).collect();
