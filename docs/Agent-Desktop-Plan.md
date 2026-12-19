@@ -150,7 +150,7 @@ Direct API use has separate billing. The phase requires a verdict for both subsc
 
 ### Acceptance
 
-- [ ] **AD34.6 — Repeat the installed development loop ([#627](https://github.com/AMisljenovic/templeos-rs/issues/627)).** Start from a fresh installed Eve image with the AD17 volume. Stop host agents, provider proxies, bridges, model fixtures and build services before boot. QEMU and ordinary internet access remain available. Configure accounts from Eve and verify a live turn with each provider under explicit billing approval.
+- [ ] **AD34.6 — Repeat the installed development loop ([#627](https://github.com/AMisljenovic/templeos-rs/issues/627)).** Start from a fresh installed Eve image with the AD17 volume. Stop host agents, provider proxies, bridges, model fixtures and build services before boot. QEMU and ordinary internet access remain available. Configure accounts from Eve and verify a live turn with each provider under explicit billing approval. The billed run at `b02f0ebf` judged create, fault and repair with `claude-sonnet-5-5` and one `gpt-4.1-mini` turn. The offline control was observed but not judged, and the reboot control was checked only in the unbilled rehearsal ([evidence](AD20-Product.md#direct-providers-without-host-services-627)).
 
 With one direct provider, create, build, test, approve installation and launch an application. Introduce a fault, diagnose it, repair it, rebuild and relaunch. Disconnect the network during a request, confirm the workspace survives and retry after reconnection. Reboot and reopen the project. Record the revision, image, SDK, disabled services and redacted results. Scripted [AD20](AD20-Product.md) remains a regression control. Phase 13.5 passes when all six items have merged evidence.
 
