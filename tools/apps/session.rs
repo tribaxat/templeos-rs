@@ -618,6 +618,17 @@ fn main() -> u32 {
         if cfg!(session_test) && !restarted {
             return 4;
         }
+        // GUI20: the power menu's choice. The call returns only when it failed.
+        if let Some(kind) = power_request(&name[..n as usize]) {
+            let e = power(kind);
+            debug(format!("sup power {kind} {e}").as_bytes());
+            shell_notice(if kind == POWER_COMPAT && e == E_IO {
+                b"Compatibility restart needs an installed system"
+            } else {
+                b"Power off failed"
+            });
+            continue;
+        }
         #[cfg(session_live)]
         if &name[..n as usize] == b"Install" {
             let mut h = [0; 4];

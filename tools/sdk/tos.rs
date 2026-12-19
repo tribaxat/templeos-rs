@@ -650,6 +650,31 @@ pub fn shell_poll(buf: &mut [u8]) -> i64 {
 /// Bytes of a launcher entry at most: a 37-byte name, a NUL and a 75-byte file path.
 pub const ENTRY_MAX: usize = 113;
 
+pub const POWER_OFF: u64 = 0;
+pub const POWER_RESTART: u64 = 1;
+/// Saves `C:/Modern/Profile.TXT` `compatibility` first: an installed QEMU system only, `E_IO`
+/// elsewhere.
+pub const POWER_COMPAT: u64 = 2;
+
+/// Supervisor only (GUI20): commits drive C, then turns the machine off or restarts it. Returns
+/// only on failure: `E_RIGHTS` for any other caller, `E_INVAL` for another kind, `E_IO`.
+pub fn power(kind: u64) -> i64 {
+    sc(63, kind, 0, 0, 0)
+}
+
+/// The kind a [`shell_take`] entry from the desk's power menu asks for, `None` for a launch.
+pub fn power_request(entry: &[u8]) -> Option<u64> {
+    match entry {
+        [0, k @ b'0'..=b'2'] => Some(u64::from(k - b'0')),
+        _ => None,
+    }
+}
+
+/// Declares whether window `h` holds unsaved work, which the power menu asks about first.
+pub fn window_unsaved(h: u64, unsaved: bool) -> i64 {
+    sc(50, h, 6, u64::from(unsaved), 0)
+}
+
 /// Unconfined processes: opens the file at the file service path `path` in the installed
 /// application whose manifest names its ending (`opens=`), the settings' choice when several
 /// do (GUI32). The session supervisor starts it with the path as its argument. E_NOENT

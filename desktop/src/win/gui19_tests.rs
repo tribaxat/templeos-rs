@@ -54,13 +54,14 @@ fn typing_filters_at_once_ignoring_case_anywhere() {
             v("Pad"),
             v("Settings"),
             v("Task manager"),
-            v("Key list")
+            v("Key list"),
+            v("Power")
         ]
     );
     type_text(&mut d, "O");
     assert_eq!(
         shown(&d),
-        [v("Gone"), v("Notes")],
+        [v("Gone"), v("Notes"), v("Power")],
         "inside the name, any case"
     );
     type_text(&mut d, "t");
@@ -132,7 +133,7 @@ fn no_match_and_esc_clears_before_closing() {
     d.key(0x1B, 0);
     assert_eq!(
         (d.chrome(), d.drawer.query(), d.drawer.count()),
-        (Some(Chrome::Launcher), &b""[..], 6)
+        (Some(Chrome::Launcher), &b""[..], 7)
     );
     d.key(0x1B, 0);
     assert_eq!((d.chrome(), d.focus()), (None, Some(a)));
@@ -140,7 +141,7 @@ fn no_match_and_esc_clears_before_closing() {
 
 #[test]
 fn selection_moves_across_row_ends() {
-    // 640 logical pixels: six columns; ten applications and three actions, 13 tiles.
+    // 640 logical pixels: six columns; ten applications and four actions, 14 tiles.
     let names = many(10);
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     let (mut d, _) = open(640, 480, 1, &names);
@@ -159,23 +160,23 @@ fn selection_moves_across_row_ends() {
     assert_eq!(keys(&mut d, K_DOWN, 1), 11);
     assert_eq!(
         keys(&mut d, K_DOWN, 1),
-        12,
+        13,
         "Down above a shorter last row: its last tile"
     );
-    assert_eq!(keys(&mut d, K_DOWN, 1), 12, "the last row stops Down");
-    assert_eq!(keys(&mut d, K_RIGHT, 1), 12, "the last tile stops Right");
-    assert_eq!(keys(&mut d, K_UP, 1), 6);
+    assert_eq!(keys(&mut d, K_DOWN, 1), 13, "the last row stops Down");
+    assert_eq!(keys(&mut d, K_RIGHT, 1), 13, "the last tile stops Right");
+    assert_eq!(keys(&mut d, K_UP, 1), 7);
     d.key(10, 0);
-    assert_eq!(d.take_launch(), Some(v("A06")));
+    assert_eq!(d.take_launch(), Some(v("A07")));
 }
 
 #[test]
 fn more_than_one_screen_scrolls() {
-    // 640x480: six columns of four rows, 24 tiles; 40 applications and three actions.
+    // 640x480: six columns of four rows, 24 tiles; 40 applications and four actions.
     let names = many(40);
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     let (mut d, _) = open(640, 480, 1, &names);
-    assert_eq!((d.drawer_grid(), d.drawer.count()), ((6, 4), 43));
+    assert_eq!((d.drawer_grid(), d.drawer.count()), ((6, 4), 44));
     for _ in 0..3 {
         d.key(K_DOWN, 0);
     }
@@ -286,10 +287,14 @@ fn install_and_removal_refresh_the_open_drawer() {
     assert_eq!(d.drawer.selected(), Some(5));
     // A removal leaves fewer: the selection stays in the list.
     d.set_apps(Vec::new(), false);
-    assert_eq!(shown(&d), [v("Settings"), v("Task manager"), v("Key list")]);
-    assert_eq!(d.drawer.selected(), Some(2));
+    assert_eq!(
+        shown(&d),
+        [v("Settings"), v("Task manager"), v("Key list"), v("Power")]
+    );
+    assert_eq!(d.drawer.selected(), Some(3));
+    // GUI20: the drawer's Power opens the power menu.
     d.key(10, 0);
-    assert_eq!(d.chrome(), Some(Chrome::Keys));
+    assert_eq!(d.chrome(), Some(Chrome::Power));
 }
 
 #[test]

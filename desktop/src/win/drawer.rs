@@ -14,6 +14,8 @@ pub(super) enum Pick {
     Keys,
     /// Empties the recent projects (GUI56).
     ClearRecent,
+    /// Opens the power menu (GUI20).
+    Power,
 }
 
 /// Bytes the search field holds.
@@ -262,6 +264,7 @@ impl Desk {
         }
         rows.push((b"Task manager".to_vec(), Pick::Launch(TASKS.to_vec())));
         rows.push((b"Key list".to_vec(), Pick::Keys));
+        rows.push((b"Power".to_vec(), Pick::Power));
         if !self.panel.recent().is_empty() {
             rows.push((CLEAR_RECENT.to_vec(), Pick::ClearRecent));
         }
@@ -275,6 +278,7 @@ impl Desk {
         match self.drawer.pick(i).cloned() {
             Some(Pick::Launch(entry)) => self.open_app(entry),
             Some(Pick::Keys) => self.set_chrome(Some(Chrome::Keys)),
+            Some(Pick::Power) => self.toggle_power(),
             Some(Pick::ClearRecent) => {
                 self.clear_recent();
                 self.set_chrome(None);

@@ -714,6 +714,7 @@ pub extern "sysv64" fn syscall(f: &mut SysFrame) {
         DEVICE_GRANT => device_grant(a[0], a[1]),
         DMA_ALLOC => dma_alloc(a[0], a[1], a[2]),
         PCI_LIST => pci_list(a[0], a[1]),
+        POWER => power(a[0]),
         _ => Err(E_NOSYS),
     };
     interrupts::disable();

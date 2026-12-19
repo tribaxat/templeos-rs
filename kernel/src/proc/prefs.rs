@@ -9,6 +9,22 @@ pub(super) unsafe fn mounted_display(
     cx: &dsk::Ctx,
     writing: bool,
 ) -> Result<Option<desktop::display::Request>, dsk::Throw> {
+    // SAFETY: the caller's lock, as for `mounted_file`.
+    let file = unsafe { mounted_file(cx, desktop::display::DISPLAY_FILE, writing)? };
+    let parse = |(b, n): ([u8; 512], usize)| desktop::display::parse_display(&b[..n]);
+    file.map(parse).transpose().map_err(|_| dsk::Throw::Drv)
+}
+
+/// `C:/Modern/<file>` as the boot reads it, or with `writing` only the check that a write
+/// keeps it readable there (`desktop::display::modern_path`).
+///
+/// # Safety
+/// The caller holds the drive lock through disk, before any journal writes.
+unsafe fn mounted_file(
+    cx: &dsk::Ctx,
+    file: &[u8],
+    writing: bool,
+) -> Result<Option<([u8; 512], usize)>, dsk::Throw> {
     // SAFETY: let2drv checks the drive and the lock keeps it mounted. Every
     // transfer is one checked block into a private 512-byte buffer.
     unsafe {
@@ -28,10 +44,11 @@ pub(super) unsafe fn mounted_display(
                 )
         };
         if writing {
-            desktop::display::display_path(start, end, true, read).map_err(|_| dsk::Throw::Drv)?;
+            desktop::display::modern_path(file, start, end, true, read)
+                .map_err(|_| dsk::Throw::Drv)?;
             Ok(None)
         } else {
-            desktop::display::stored_request(start, end, read).map_err(|_| dsk::Throw::Drv)
+            desktop::display::stored_file(file, start, end, read).map_err(|_| dsk::Throw::Drv)
         }
     }
 }
@@ -102,7 +119,6 @@ pub(super) fn settings_write(ptr: u64, len: u64) -> Result<i64, i64> {
     // SAFETY: disk supplies Adam's locked context. The device stays mounted
     // throughout this call and both path and data are kernel-owned.
     disk(|cx| unsafe {
-        use crate::journal::{self, Install};
         let bd = dsk::drv_is_writable(cx, b'C')?;
         if request.is_some() {
             // No controller borrow is live. Check C, BDF, namespace and GPT
@@ -113,6 +129,48 @@ pub(super) fn settings_write(ptr: u64, len: u64) -> Result<i64, i64> {
                 return Ok(Err(E_IO));
             }
         }
+        store(cx, bd, path, changed, || {
+            Ok(if let Some(r) = request {
+                display_text(r).into_bytes()
+            } else if path == settings::APPEARANCE {
+                new.appearance()
+            } else if path == settings::KEYS {
+                new.encode_keys()
+            } else if path == settings::INPUT {
+                new.encode_input()?
+            } else {
+                new.encode()
+            })
+        })
+    })??;
+    if changed {
+        // `change` admitted only printable ASCII and a line end.
+        let line = core::str::from_utf8(line.trim_ascii_end()).unwrap_or("?");
+        log!("settings set {line}");
+        if request.is_some() {
+            state().next_display = request;
+        }
+        window::apply_settings(&new, true);
+        state().settings = new;
+    }
+    Ok(0)
+}
+
+/// Writes `bytes()` as the file `path` of drive C in one journal transaction, or with `changed`
+/// clear only checks that drive C is persistent. `Ok(Err)` refuses with nothing written.
+///
+/// # Safety
+/// `disk`'s context, with `bd` drive C's writable device.
+unsafe fn store(
+    cx: &dsk::Ctx,
+    bd: *mut klib::hc::CBlkDev,
+    path: &[u8],
+    changed: bool,
+    bytes: impl FnOnce() -> Result<Vec<u8>, i64>,
+) -> Result<Result<(), i64>, dsk::Throw> {
+    use crate::journal::{self, Install};
+    // SAFETY: the caller's context: the lock keeps drive C mounted for each call.
+    unsafe {
         // Even a no-op requires a persistent drive. The normal disk epilogue
         // releases its empty reservation. RAM C has no journal.
         let required = if changed {
@@ -143,19 +201,9 @@ pub(super) fn settings_write(ptr: u64, len: u64) -> Result<i64, i64> {
         if dsk::is_dir(cx, path)? {
             return Err(dsk::Throw::File);
         }
-        let bytes = if let Some(r) = request {
-            display_text(r).into_bytes()
-        } else if path == settings::APPEARANCE {
-            new.appearance()
-        } else if path == settings::KEYS {
-            new.encode_keys()
-        } else if path == settings::INPUT {
-            match new.encode_input() {
-                Ok(bytes) => bytes,
-                Err(e) => return Ok(Err(e)),
-            }
-        } else {
-            new.encode()
+        let bytes = match bytes() {
+            Ok(b) => b,
+            Err(e) => return Ok(Err(e)),
         };
         if dsk::file_write(cx, path, &bytes, 0, 0)? <= 0 {
             return Err(dsk::Throw::File);
@@ -165,16 +213,35 @@ pub(super) fn settings_write(ptr: u64, len: u64) -> Result<i64, i64> {
             Install::RecoveryPending => Ok(Err(E_RECOVERY)),
             Install::Expired => Err(dsk::Throw::Drv),
         }
-    })??;
-    if changed {
-        // `change` admitted only printable ASCII and a line end.
-        let line = core::str::from_utf8(line.trim_ascii_end()).unwrap_or("?");
-        log!("settings set {line}");
-        if request.is_some() {
-            state().next_display = request;
-        }
-        window::apply_settings(&new, true);
-        state().settings = new;
     }
-    Ok(0)
+}
+
+/// Call 63 (GUI20): the supervisor turns the machine off or restarts it. Each disk call commits
+/// drive C's journal and flushes the device when it ends, and none runs now, so an empty disk
+/// call is the flush the power-off waits for; it refuses with `E_IO` when drive C cannot be
+/// committed. `POWER_COMPAT` first saves `PROFILE_PATH` on an installed QEMU disk, under the
+/// display save's checks (I133): `E_IO` on a live or direct boot. Returns only on failure.
+pub(super) fn power(kind: u64) -> Result<i64, i64> {
+    let kind = power_kind(kind, supervisor().is_ok())?;
+    if kind == POWER_COMPAT {
+        let admitted = state().display_disk;
+        // SAFETY: disk supplies Adam's locked context; path and data are kernel-owned.
+        disk(|cx| unsafe {
+            let bd = dsk::drv_is_writable(cx, b'C')?;
+            crate::nvme::display_target(admitted, bd)?;
+            mounted_file(cx, desktop::display::PROFILE_FILE, true)?;
+            store(cx, bd, PROFILE_PATH, true, || {
+                Ok(b"compatibility\n".to_vec())
+            })
+        })??;
+        log!("power: C:/Modern/Profile.TXT compatibility");
+    }
+    disk(|_| Ok(()))?;
+    log!("power {kind}: drive C committed");
+    if kind != POWER_OFF {
+        crate::acpi::reset();
+    }
+    let Err(why) = crate::acpi::power_off();
+    log!("power off failed: {why}");
+    Err(E_IO)
 }

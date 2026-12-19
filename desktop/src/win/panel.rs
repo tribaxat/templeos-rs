@@ -518,6 +518,7 @@ impl Desk {
                 let py = self.ptr.1 - (self.h - PANEL);
                 (1..=layout.visible)
                     .chain(status.clone())
+                    .chain([self.power_index()])
                     .find(|&i| py >= 0 && self.element(i).contains(self.ptr.0, py))?
             }
             _ => return None,
@@ -525,6 +526,8 @@ impl Desk {
         // An indicator's tip says its state in words (GUI18).
         let label = if let Some(k) = self.indicator(i) {
             self.status.describe(INDICATORS[k]).to_vec()
+        } else if i == self.power_index() {
+            b"Power".to_vec()
         } else if (1..=layout.visible).contains(&i) {
             self.item_label(*self.items().get(i - 1)?)
         } else {
@@ -543,12 +546,17 @@ impl Desk {
         self.damage((0, self.h - PANEL - h, self.w, h));
     }
 
-    pub(super) fn agent_index(&self) -> usize {
+    /// The Power button, just before Agent, the panel's last element (GUI20).
+    pub(super) fn power_index(&self) -> usize {
         self.layout().buttons
             + 1
             + self.status_count()
             + usize::from(self.clock.is_some())
             + usize::from(self.alerts_button())
+    }
+
+    pub(super) fn agent_index(&self) -> usize {
+        self.power_index() + 1
     }
 
     /// The panel's element in the panel's own coordinates.
@@ -563,15 +571,18 @@ impl Desk {
             Rect::new(x, 4, 72, PANEL - 8)
         } else if let Some(k) = self.indicator(i) {
             self.indicator_rect(k)
-        } else if i < self.agent_index() {
+        } else if i < self.power_index() {
             Rect::new(
                 self.w - 4 - AGENT_W - self.clock_room(),
                 4,
                 self.clock_room() - 4,
                 PANEL - 8,
             )
+        } else if i == self.power_index() {
+            Rect::new(self.w - 4 - AGENT_W, 4, POWER_W, PANEL - 8)
         } else {
-            Rect::new(self.w - 4 - AGENT_W, 4, AGENT_W, PANEL - 8)
+            let w = AGENT_W - POWER_W - 4;
+            Rect::new(self.w - 4 - w, 4, w, PANEL - 8)
         }
     }
 
@@ -625,6 +636,7 @@ impl Desk {
                     h,
                 ))
             }
+            Chrome::Power => Some(self.power_box()),
             Chrome::Panel(_) => None,
         }
     }
@@ -693,8 +705,10 @@ impl Desk {
         } else if self.indicator(i).is_some() {
             // Settings has no page per indicator yet (GUI29, #380): its first page opens.
             self.open_app(SETTINGS.to_vec());
-        } else if i < self.agent_index() {
+        } else if i < self.power_index() {
             self.set_chrome(Some(Chrome::Calendar));
+        } else if i == self.power_index() {
+            self.toggle_power();
         } else if self.apps.iter().any(|a| a == AGENT_PANEL) {
             self.open_app(AGENT_PANEL.to_vec());
         } else {
@@ -747,6 +761,7 @@ impl Desk {
                 }
             }
             Chrome::Launcher => self.drawer_key(code, mods),
+            Chrome::Power => self.power_key(code),
             Chrome::More | Chrome::Alerts | Chrome::Menu if esc => self.set_chrome(None),
             Chrome::Menu => {
                 if let Some(i) = self.menu_list.key(code) {
@@ -813,6 +828,11 @@ impl Desk {
                     self.menu_do(i);
                 }
                 self.damage_shell();
+            } else if was == Some(Chrome::Power) {
+                if let Some(i) = self.power_list.click(lx, ly) {
+                    self.power_do(i);
+                }
+                self.damage_shell();
             } else if was == Some(Chrome::Alerts) && silence_button().contains(lx, ly) {
                 self.silence();
             } else if was == Some(Chrome::Agent) && agent_close().contains(lx, ly) {
@@ -836,6 +856,7 @@ impl Desk {
         let layout = self.layout();
         let n = layout.buttons;
         let agent = self.agent_index();
+        let power = self.power_index();
         let hit = (0..=agent).find(|&i| self.element(i).contains(px, panel_y));
         let item = hit
             .filter(|i| (1..=layout.visible).contains(i))
@@ -851,12 +872,13 @@ impl Desk {
             let toggle = (i == 0 && was == Some(Chrome::Launcher))
                 || (i == n && was == Some(Chrome::More))
                 || (i == n + 1 && was == Some(Chrome::Alerts))
-                || (i + 1 == agent && was == Some(Chrome::Calendar))
+                || (i + 1 == power && was == Some(Chrome::Calendar))
+                || (i == power && was == Some(Chrome::Power))
                 || (i == agent && was == Some(Chrome::Agent));
             if !toggle && pressed == 1 {
                 if i == agent {
                     self.activate(self.agent_index());
-                } else if self.clock.is_some() && i + 1 == agent {
+                } else if self.clock.is_some() && i + 1 == power {
                     self.set_chrome(Some(Chrome::Calendar));
                 } else {
                     self.activate(i);

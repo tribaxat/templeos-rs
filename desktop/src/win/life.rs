@@ -104,6 +104,7 @@ impl Desk {
             close_at: None,
             hung: false,
             app: Vec::new(),
+            unsaved: false,
         });
         self.next_id = next;
         self.pixels += w * h;
@@ -165,6 +166,14 @@ impl Desk {
         let win = self.wins.get_mut(slot).and_then(Option::as_mut);
         let win = win.filter(|_| r.iter().all(|&v| v <= MAX_SIDE as u64));
         win.ok_or(E_INVAL)?.text = (r[0] as i64, r[1] as i64, r[2] as i64, r[3] as i64);
+        Ok(())
+    }
+
+    /// Records whether `slot` holds unsaved work (GUI20). `E_INVAL` unless `on` is 0 or 1 and
+    /// `slot` holds a window; nothing changes then.
+    pub fn set_unsaved(&mut self, slot: usize, on: u64) -> Result<(), i64> {
+        let win = self.wins.get_mut(slot).and_then(Option::as_mut);
+        win.filter(|_| on <= 1).ok_or(E_INVAL)?.unsaved = on == 1;
         Ok(())
     }
 
