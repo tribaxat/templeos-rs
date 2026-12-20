@@ -816,8 +816,9 @@ def operator_sender(directory, *, fixture=None):
         pending = directory / 'pending.json'
         with pending.open('xb') as stream:
             stream.write(json.dumps(proposal, ensure_ascii=False).encode())
-        pending.rename(directory / 'proposal.json')
+        # The proposal may be visible before rename returns.
         until = time.monotonic() + 40
+        pending.rename(directory / 'proposal.json')
         if fixture is None:
             print('AD24 proposal ready for operator review', flush=True)
         # The operator publishes a closed database atomically. Never retry admission.
@@ -1218,6 +1219,34 @@ def provider_controls(folder, stage, sample):
         guest.refused(empty.send, session, request)
         if not (stale.ledger.parent / 'input').exists():
             raise AssertionError('stale input consumed')
+
+        # Publication at t=1 becomes visible before rename returns at t=5.
+        rename = Path.rename
+
+        def delayed_return(path, target):
+            result = rename(path, target)
+            now.return_value = 5 if target.name == 'proposal.json' else observed
+            return result
+
+        for observed in (40.9, 41.1):
+            directory = folder / f'publication-{observed}'
+            operator = operator_sender(directory, fixture=(sink, {}))
+            operator.credential = Mock()
+            with (patch.object(time, 'monotonic', return_value=1) as now,
+                  patch.object(Path, 'rename', delayed_return),
+                  patch.object(time, 'sleep', side_effect=authorize),
+                  patch.object(sys.modules[__name__], 'bounded_submit', return_value='ok') as submit):
+                if observed < 41:
+                    guest.require_equal(operator.send(session, request)[0], 'ok', 'timely approval')
+                    submit.assert_called_once()
+                else:
+                    guest.refused(operator.send, session, request)
+                    submit.assert_not_called()
+                    operator.credential.assert_not_called()
+            with closing(sqlite3.connect(operator.ledger)) as db:
+                guest.require_equal(db.execute('SELECT debit FROM approval').fetchone(),
+                                    (cost if observed < 41 else None,), 'publication deadline')
+
         for i, clock in enumerate(([0, 1, 1, 41.1], [0, 1, 1, 40, 41], [0, 1, 1, 40, 40, 41])):
             directory = folder / f'late{i}'
             operator = operator_sender(directory, fixture=(sink, {}))
