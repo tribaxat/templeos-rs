@@ -124,7 +124,18 @@ and arguments before dispatch. Author permits list, read, search, SDK
 documentation, diagnostics, a versioned patch of `main.rs` alone and
 `build App 1`. Every other call is refused before launching a process or
 asking for permission. Neither a saved task nor a new prompt changes the
-mode. Ordinary Agent launches retain their usual tools.
+mode. Both request formats describe the restricted tools and stop at the
+local build. A denied call is recorded as refused on its first save, before
+any admission wait. A restart therefore cannot turn it into an operation
+with unknown effects. Restricted sessions use `Local.AD24` for history.
+Ordinary Agent launches retain their usual tools and `Local.WRK` history.
+
+The preflight first boots a separate copy without the SDK. Even with a
+remote build profile configured, Author must reject that launch and a
+wrong project. Ordinary Agent must still resume the seeded completed task.
+On the SDK copy the restricted launch must start fresh. The synthetic
+session checks the saved refusal at each tool notice, rejects permission
+prompts and checks that the ordinary record stays byte-for-byte unchanged.
 
 These controls do not verify a live consent screen. The Demo sign-in image
 lacks this workspace and toolchain. Do not request consent for the trial

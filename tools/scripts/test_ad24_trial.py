@@ -185,7 +185,7 @@ def check_session_log(log, marker, size):
     check_processes(log, expected)
 
 
-def check_processes(log, expected, patch_notice=None, *, all_agent=False):
+def check_processes(log, expected, *notices, all_agent=False):
     observed = []
     for line in log.splitlines():
         if 'cancelled' in line or 'build failed' in line:
@@ -197,11 +197,11 @@ def check_processes(log, expected, patch_notice=None, *, all_agent=False):
         elif (line.startswith(('nvme: sdk:', START_EVENT, 'app install:'))
               or re.match(r'proc \d+(?: exit |: (?:session |build Build location:|build built:|wasirt:|agent (?:tool|result|exchange) ))', line)):
             observed.append(re.sub(r' after \d+ s$', '', line))
-    if patch_notice is not None:
+    for pid, notice in enumerate(notices, 3):
         # Supervisor stdout can precede, split or follow the two kernel start
         # records. Remove exactly one notice in that window, then compare all else.
-        start = expected.index('proc 3 start: an installed app')
-        observed.pop(observed.index(patch_notice, start, start + 3))
+        start = expected.index(f'proc {pid} start: an installed app')
+        observed.pop(observed.index(notice, start, start + 3))
     guest.require_equal(observed, expected, 'session launches, SDK and build sequence')
 
 
@@ -353,7 +353,15 @@ def host(folder):
     for bad in ([notice] + launch, launch[:4] + [notice] + launch[4:],
                 [launch[0], launch[2], launch[1], notice, *launch[3:]]):
         guest.refused(check_processes, '\n'.join(bad), launch, notice)
-    print('patch announcement ordering, missing and duplicate records PASS')
+    build = 'proc 1: agent tool 2 build App 1 location local deadline 130s'
+    second = ['proc 1: agent exchange 2', 'proc 4 start: an installed app', START_EVENT + '4', 'proc 4 exit 0']
+    first = launch[:1] + [notice] + launch[1:]
+    for position in (1, 2, 3):
+        lines = first + second[:position] + [build] + second[position:]
+        check_processes('\n'.join(lines), launch + second, notice, build)
+    for bad in (second, [build] + second, second + [build], second[:1] + [build, build] + second[1:]):
+        guest.refused(check_processes, '\n'.join(first + bad), launch + second, notice, build)
+    print('patch and build announcement ordering, missing and duplicate records PASS')
     check_refusal(REFUSAL)
     for i in range(len(REFUSAL)):
         guest.refused(check_refusal, REFUSAL[:i] + REFUSAL[i+1:])
@@ -1774,7 +1782,7 @@ class Messages:
             'app install: Author version 1', *start(2), marker, exchanges[0], *start(3),
             'proc 3 exit 0',
             prefix + 'result 1 success', exchanges[1], *start(4),
-            prefix + 'tool 2 build App 1 location local deadline 130s', 'proc 4: ' + guest.LOCATION,
+            'proc 4: ' + guest.LOCATION,
             *start(5), 'proc 5: wasirt: rustc: exit 0', 'proc 5: wasirt: wild: exit 0', 'proc 5 exit 0',
             f"proc 4: build built: Local/App.ELF {len(files['App.ELF'])} bytes; ready to review installation",
             'proc 4 exit 0', prefix + 'result 2 success', exchanges[2], 'proc 2 exit 0', 'proc 1 exit 0']
@@ -1784,7 +1792,8 @@ class Messages:
                     prefix + f'tool {n} {line} location {location} deadline {deadline}s',
                     prefix + f'result {n} refused',
                     prefix + f'exchange {n + 1} inference remote model {endpoint}']
-        check_processes(log, expected, prefix + 'tool 1 ' + self.patch + ' location guest deadline 10s')
+        check_processes(log, expected, prefix + 'tool 1 ' + self.patch + ' location guest deadline 10s',
+                        prefix + 'tool 2 build App 1 location local deadline 130s')
         if prefix + 'end unverified the model claims completion, but no install after the last build' not in log.splitlines():
             raise ValueError('expected build-only end')
 
@@ -1827,10 +1836,12 @@ def plan_controls(stage, sample):
     tool = dict(type='function', name='workspace', strict=True)
     group = dict(type='namespace', name='eve')
     request = dict(model=PLAN_MODEL, stream=True, store=False, parallel_tool_calls=False,
-                   instructions='eve.workspace', input=plan.history,
+                   instructions='eve.workspace patch main.rs build App 1', input=plan.history,
                    tools=[dict(group, tools=[dict(tool, parameters=parameters)])])
     for change in (dict(model='fallback'), dict(store=True), dict(input=[]), dict(parallel_tool_calls=True),
-                   dict(instructions=['eve.workspace']), dict(tools=[dict(group, tools=[tool])]),
+                   dict(instructions=['eve.workspace']), dict(instructions='eve.workspace'),
+                   dict(instructions=request['instructions'] + ' install; test <app>'),
+                   dict(tools=[dict(group, tools=[tool])]),
                    dict(tools=[dict(group, tools=[dict(tool, parameters=dict(parameters, required=[]))])])):
         failed = copy(plan)
         guest.refused(failed.script, request | change)
@@ -1908,7 +1919,8 @@ class PlanMock(Messages):
                                            'parallel_tool_calls'}, 'Responses fields')
         if (request['model'] != PLAN_MODEL or request['store'] is not False or request['stream'] is not True
                 or request['parallel_tool_calls'] is not False or not isinstance(request['instructions'], str)
-                or 'eve.workspace' not in request['instructions']):
+                or not all(t in request['instructions'] for t in ('eve.workspace', 'patch main.rs', 'build App 1'))
+                or re.search(r'\b(install|test|launch|run|procs|log|source)\b', request['instructions'], re.I)):
             raise ValueError('unexpected plan offer')
         group, = request['tools']
         tool, = group['tools']
@@ -2013,8 +2025,17 @@ def plan_preflight(folder, source, session, src, author, params):
     with patch.object(guest.shell, 'DISK', session.disk):
         guest.require_equal(installed(apps, materials()), session.stage['drive'], 'approved inventory')
     shutil.copyfile(FIX / 'sample.rs', src / 'sample.rs')
-    (src / 'Agent.CFG').write_bytes(b'')
+    (src / 'Agent.CFG').write_bytes(b'build 1 2 3 4 5 6 7 8 9\n')
     supervisor = compile_image(src / 'provider.rs', folder / 'Provider.ELF', '--cfg', 'plan_preflight')
+    negative = folder / 'negative.img'
+    shutil.copyfile(session.disk, negative)
+    no_sdk = (f'-accel whpx -cpu host -nic none -drive file={negative.as_posix()},format=raw,if=none,id=nv0 '
+              '-device nvme,serial=ad24plan,id=nvme0,drive=nv0')
+    denied, control = boot(folder, 'negative-control', {'Provider.ELF': supervisor, 'Author.ELF': author},
+                           no_sdk, {'KERNEL_NVME': 'qemu'}, params + ' negative')
+    if 'proc 1: AD24 project, missing SDK and ordinary resume pass' not in denied.splitlines():
+        raise ValueError('missing Author negative controls')
+    guest.require_equal(guest.workspace(negative), materials(), 'negative controls left project unchanged')
     args = (f'-accel whpx -cpu host -nic none -drive file={session.disk.as_posix()},format=raw,if=none,id=nv0 '
             f'-drive file={session.sdk.as_posix()},format=raw,if=none,id=sdk,readonly=on '
             '-device nvme,serial=ad24plan,id=nvme0,drive=nv0 -device nvme-ns,drive=sdk,bus=nvme0,nsid=2')
@@ -2040,7 +2061,8 @@ def plan_preflight(folder, source, session, src, author, params):
     for name in ('main.rs', 'App.ELF', 'Build.REC', 'App.TXT'):
         (folder / name).write_bytes(files[name])
         guest.require_equal(run_kernel.sha256(folder / name), binding['artifacts'][name], 'exported ' + name)
-    proof.update(receipt=binding, stage_sha256=session.approved_sha, project='Local', installed=guest.hashes(apps))
+    proof.update(receipt=binding, stage_sha256=session.approved_sha, project='Local', installed=guest.hashes(apps),
+                 negative=control)
     save(folder, 'plan-preflight', proof)
     print('Local: Author locked, read-only SDK, rustc and wild verified. Offline only.', flush=True)
 

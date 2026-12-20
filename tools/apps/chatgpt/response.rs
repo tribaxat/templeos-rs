@@ -15,11 +15,11 @@ const TOOL: &str = "Invalid ChatGPT workspace call";
 
 // Keep native function provenance and retained results when a user resumes a
 // task. A line of text cannot create a function call in a future request.
-pub fn request(model: &str, work: &Work) -> Result<String> {
+pub fn request(model: &str, work: &Work, system: &str) -> Result<String> {
     let mut out = String::from("{\"model\":");
     quote(&mut out, model);
     out.push_str(r#","store":false,"stream":true,"parallel_tool_calls":false,"tools":[{"type":"namespace","name":"eve","description":"The current Eve project","tools":[{"type":"function","name":"workspace","description":"Run a single Eve tool. Set command to its name and arguments, including patch body lines. Omit @tool and @end.","strict":true,"parameters":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"],"additionalProperties":false}}]}],"instructions":"#);
-    let (_, tools) = agent::SYSTEM.split_once("Tools: ").ok_or(TOOL)?;
+    let (_, tools) = system.split_once("Tools: ").ok_or(TOOL)?;
     quote(
         &mut out,
         &format!(
@@ -625,7 +625,7 @@ mod tests {
             id: "call_A".into(),
             text: "Plan.\n@tool list\n@end".into(),
         });
-        assert!(request("gpt-6.2-sol", &work).is_err());
+        assert!(request("gpt-6.2-sol", &work, agent::SYSTEM).is_err());
         work.msgs.push(Msg::Result(1));
         work.records.push(Record {
             id: 1,
@@ -642,7 +642,7 @@ mod tests {
             payload: "test".into(),
             omitted: false,
         });
-        let req = request("gpt-6.2-sol", &work).unwrap();
+        let req = request("gpt-6.2-sol", &work, agent::SYSTEM).unwrap();
         let data = json(req.as_bytes()).unwrap();
         for removed in [
             "max_output_tokens",
