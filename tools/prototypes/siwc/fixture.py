@@ -1,0 +1,177 @@
+"""Synthetic browser and plan provider. This module is never loaded by --live."""
+import base64
+import hashlib
+from http.client import HTTPConnection
+import json
+import mmap
+import re
+import secrets
+import subprocess
+import time
+from urllib.parse import urlsplit, urlencode
+
+from companion import LOOP, SCOPE, endpoints, fields, response
+
+ISSUER, RESOURCE = endpoints(False)
+CLIENT = 'oaiapp_offline'
+CALLBACK = '/auth/callback'
+TOKEN = '/api/accounts/oauth/token'
+
+
+def require(condition):
+    if not condition:
+        raise ValueError('unexpected fixture input')
+
+
+def encoded(data):
+    return base64.urlsafe_b64encode(data).rstrip(b'=').decode()
+
+
+def signed_segment(value):
+    return encoded(json.dumps(value, separators=(',', ':')).encode())
+
+
+class Provider:
+    def __init__(self, mode, folder):
+        self.mode, self.folder = mode, folder
+        self.turns = self.exchanges = self.renewals = self.revokes = 0
+        self.code = secrets.token_urlsafe()
+        self.access = secrets.token_urlsafe(960)  # deliberately over the API key bound
+        self.refresh = secrets.token_urlsafe()
+        self.samples = [self.code, self.access, self.refresh]
+        self.openssl('genpkey', '-algorithm', 'RSA', '-pkeyopt', 'rsa_keygen_bits:2048', '-out', 'issuer.key')
+        modulus = self.openssl('rsa', '-in', 'issuer.key', '-noout', '-modulus').decode().split('=')[1]
+        self.jwk = dict(kid='test', kty='RSA', alg='RS256', use='sig', n=encoded(bytes.fromhex(modulus)), e='AQAB')
+
+    def openssl(self, *args, data=b''):
+        return subprocess.run(['openssl', *args], cwd=self.folder, check=True, timeout=15,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, input=data).stdout
+
+    def consent(self, server):
+        # Exercise the actual loopback paths with a synthetic browser. Never
+        # follow any absolute redirect, even if a fixture is misconfigured.
+        def browser(method, path, body=None):
+            require(path.startswith('/') and not path.startswith('//'))
+            conn = HTTPConnection(LOOP, server.server_port, timeout=8)
+            try:
+                conn.request(method, path, body, {'Origin': 'http://' + server.authority})
+                result = conn.getresponse()
+                return result.status, result.getheader('Location'), result.read()
+            finally:
+                conn.close()
+        status, _, html = browser('GET', '/')
+        require(status == 200)
+        csrf = re.search(rb'name="csrf" value="([^"]+)"', html)[1].decode()
+        status, url, _ = browser('POST', '/continue', urlencode({'csrf': csrf}))
+        require(status == 303 and url.startswith(ISSUER + '/api/accounts/authorize?'))
+        self.auth = fields(urlsplit(url).query)
+        self.samples.append(self.auth['state'])
+        params = dict(code=self.code, client_id=CLIENT, state=self.auth['state'])
+        if self.mode == 'deny':
+            params = dict(error='access_denied', state=self.auth['state'])
+        require(browser('GET', CALLBACK + '?' + urlencode({**params, 'state': 'wrong'}))[0] == 400)
+        status, dest, _ = browser('GET', CALLBACK + '?' + urlencode(params))
+        require(status == 303 and dest == '/auth/complete')
+        if self.mode == 'state':
+            server.result['state'] = 'stale'
+        require(browser('GET', dest)[0] == 200)
+
+    def jwt(self):
+        now = int(time.time())
+        claims = dict(iss=ISSUER, aud=CLIENT, iat=now, sub='example-test-user',
+                      nonce='stale' if self.mode == 'nonce' else self.auth['nonce'],
+                      exp=now - 1 if self.mode == 'expired' else now + 600)
+        data = signed_segment(dict(alg='RS256', kid='test')) + '.' + signed_segment(claims)
+        sig = self.openssl('dgst', '-sha256', '-sign', 'issuer.key', data=data.encode())
+        if self.mode == 'signature':
+            sig = bytes([sig[0] ^ 1]) + sig[1:]
+        return data + '.' + encoded(sig)
+
+    def grant(self, data):
+        require(data['client_id'] == CLIENT and data['resource'] == RESOURCE)
+        if data['grant_type'] == 'authorization_code':
+            require(self.exchanges == 0 and data['code'] == self.code and
+                    data['redirect_uri'] == self.auth['redirect_uri'] and
+                    encoded(hashlib.sha256(data['code_verifier'].encode()).digest()) == self.auth['code_challenge'])
+            self.exchanges += 1
+            self.samples.append(data['code_verifier'])
+            identity = self.jwt()
+            self.samples.append(identity)
+            extra = dict(id_token=identity)
+        else:
+            require(data['grant_type'] == 'refresh_token' and data['refresh_token'] == self.refresh
+                    and self.exchanges == 1 and self.renewals == 0)
+            self.renewals += 1
+            self.access, self.refresh = secrets.token_urlsafe(960), secrets.token_urlsafe()
+            self.samples.extend([self.access, self.refresh])
+            extra = {}
+        return response(dict(token_type='Bearer', expires_in=3600, scope='openid' if self.mode == 'scope' else SCOPE,
+                             access_token=self.access, refresh_token=self.refresh, **extra))
+
+    def inference(self, headers, body):
+        data = json.loads(body)
+        require(self.turns == 0 and self.renewals == 1 and self.revokes == 0 and
+                headers.get('authorization') == 'Bearer ' + self.access and
+                data == dict(model='gpt-6.2-sol', stream=True, store=False,
+                             input=[dict(role='user', content='Reply with exactly EVE_OK and nothing else.')]))
+        self.turns += 1
+        events = [dict(type='response.created', response=dict(id='r')),
+                  dict(type='response.output_text.delta', delta='EVE_'),
+                  dict(type='response.output_text.delta', delta='OK')]
+        if self.mode == 'limit':
+            events.append(dict(type='response.failed', response=dict(id='r', status='failed',
+                               error=dict(code='subscription_sharing_usage_limit_exceeded'))))
+        else:
+            item = dict(type='message', role='assistant', content=[dict(type='output_text', text='EVE_OK')])
+            events.append(dict(type='response.completed', response=dict(id='r', status='completed', output=[item])))
+        raw = ''.join('event: ' + e['type'] + '\ndata: ' + json.dumps(e) + '\n\n' for e in events).encode()
+        wire = bytearray(b'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n')
+        for i in range(0, len(raw), 47):
+            chunk = raw[i:i+47]
+            wire += b'%x\r\n' % len(chunk) + chunk + b'\r\n'
+        return bytes(wire) + (b'' if self.mode == 'truncated' else b'0\r\n\r\n')
+
+    def handle(self, method, path, headers, body):
+        if path == '/v1/responses':
+            require(headers['host'] == 'api.eve.test' and method == 'POST')
+            return self.inference(headers, body)
+        require(headers['host'] == 'auth.eve.test' and 'authorization' not in headers)
+        if method == 'GET' and path == '/.well-known/openid-configuration':
+            return response(dict(issuer=ISSUER, authorization_endpoint=ISSUER+'/api/accounts/authorize',
+                                 jwks_uri=ISSUER+'/.well-known/jwks.json', token_endpoint=ISSUER+TOKEN,
+                                 revocation_endpoint=ISSUER+'/api/accounts/oauth/revoke'))
+        if method == 'GET' and path == '/.well-known/jwks.json':
+            return response(dict(keys=[self.jwk]))
+        require(method == 'POST' and headers['content-type'] == 'application/x-www-form-urlencoded')
+        data = fields(body.decode('ascii'))
+        if path == TOKEN:
+            return self.grant(data)
+        require(path == '/api/accounts/oauth/revoke' and data == dict(client_id=CLIENT,
+                token_type_hint='refresh_token', token=self.refresh))
+        self.revokes += 1
+        return response(None, 503 if self.mode == 'revoke' else 200)
+
+    def check_artifacts(self, folder):
+        for name in folder.rglob('*'):
+            if name.is_file() and name.stat().st_size:
+                with name.open('rb') as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                    if any(data.find(sample.encode()) != -1 for sample in self.samples):
+                        raise SystemExit(f'Synthetic credential in {name.name}')
+
+    def verify(self, steps):
+        errors = {'cancel': 'Sign-in cancelled', 'deny': 'Sign-in declined', 'state': 'Unmatched browser response',
+                  'signature': 'ID signature rejected', 'nonce': 'Identity could not be verified',
+                  'expired': 'Identity could not be verified', 'scope': 'Plan usage was not approved',
+                  'truncated': 'Invalid HTTP framing', 'limit': 'Provider stopped the test reply',
+                  'revoke': 'Signed out locally. Check revocation in ChatGPT settings.'}
+        before_token = self.mode in ('cancel','deny','state')
+        turn = self.mode in ('offline','truncated','limit','revoke')
+        if ((self.exchanges, self.renewals, self.turns, self.revokes) !=
+                (int(not before_token), int(turn), int(turn), 2 if self.mode == 'revoke' else int(not before_token))):
+            raise SystemExit('Wrong number of OAuth or plan requests')
+        expected = ['siwc stopped ' + errors[self.mode]] if self.mode in errors else []
+        if (['siwc ' + s for s in steps if s.startswith('stopped ')] != expected or
+                ('completed EVE_OK' in steps) != (self.mode in ('offline', 'revoke')) or
+                ('local session cleared' in steps) != (not before_token) or
+                ('revocation confirmed' in steps) != (not before_token and self.mode != 'revoke')):
+            raise SystemExit('Unexpected guest outcome')

@@ -6,6 +6,59 @@ applies to [D34](Agent-Desktop-Plan.md#phase-135-eve-ai-independence)
 at `59ab6f2d` on 2026-12-16. A phone may approve a login once. Eve must
 then maintain the account and run each turn with host services off.
 
+## Direct ChatGPT plan prototype
+
+The [standalone account window](../tools/prototypes/siwc/guest.rs) tests
+[OpenAI's open-source sign-in flow](https://developers.openai.com/siwc/token-sharing-open-source/sign-in).
+This is a separate option from running the Codex app-server. The window
+runs under the modern kernel in QEMU. The installed Agent Panel, SDK and
+release images are unchanged. See the [test commands](Commands.md#chatgpt-plan-prototype).
+
+The [offline screen](screenshots/2026-12-20-104454-siwc-start.png) uses
+a local test issuer, signing key and one restricted QEMU forwarding rule.
+The test browser follows the same loopback routes as the real browser.
+The fixture rotates the refresh token before the first turn. It checks
+which token was used for the request and for sign-out.
+
+For a live run the launcher resolves IPv4 addresses on the host because
+[Eve's resolver](AD13-IP-Stack.md#scope) skips CNAME targets. Eve verifies
+the fixed OpenAI host names with the Mozilla roots. It checks the discovery
+document and fetches the public signing keys over HTTPS.
+
+1. The launcher makes a disposable VM with its own opaque host ID. Eve
+   creates fresh state, nonce and PKCE verifier. It sends the challenge and
+   public authorization parameters over TLS to the [browser helper](../tools/prototypes/siwc/companion.py).
+   The test image trusts a per-run local certificate for this channel alone.
+2. The helper matches the request digest to this VM and offers a browser
+   page on the same computer. Only the user can approve in the real browser.
+   The helper checks the loopback callback and returns the one-time result
+   over the pending connection. It has no model or token endpoint.
+3. [Eve](../tools/prototypes/siwc/oauth.rs) checks state again, exchanges
+   the code with the issued client ID and verifier, and checks the signed
+   identity, issuer, audience, time and nonce. The grant must include
+   `resource.invoke` and `chatgpt.tokens.use.direct`. Identity alone
+   gives no access to inference.
+4. Eve sends [one fixed text request](../tools/prototypes/siwc/turn.rs)
+   to the [public Responses endpoint](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)
+   with storage off and streaming on. No tools, files, previous messages,
+   API keys, alternative providers or automatic retries are involved.
+   The expected text and completed message must match. A late failure or
+   truncated body fails the test.
+5. Eve attempts [revocation](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions#end-the-renewable-session)
+   even when a later check fails. Local session cleanup and remote
+   confirmation have separate results. On an interrupted or unconfirmed
+   sign-out, disconnect the app in ChatGPT settings.
+
+The guest has no persistent data disk. Each run creates a fresh disposable
+installation with a new host ID. Credentials live in memory. The host,
+browser, kernel and live VM memory are trusted. Sign-out ends a renewable
+session and can leave an app registration in ChatGPT settings. Repeated
+live runs may create separate registrations. A product integration still
+needs persistent registration and account selection, refresh across longer
+sessions, model selection, integration with Agent's workspace tools and a
+browser callback solution for standalone hardware. Successful tests here
+do not establish installed, host-independent sign-in.
+
 ## What the installed agent can do
 
 [The agent](../tools/apps/agent.rs) selects a model transport from its
@@ -78,7 +131,7 @@ authentication to continue doing so. OpenAI has never permitted that
 authentication for commercial or hosted services. It recommends migrating
 to [Sign in with ChatGPT](https://developers.openai.com/siwc) for greater
 user visibility and control over usage and offers it for those services.
-Eve has no such integration. Confirm eligibility for any new integration
+Installed Eve has no such integration. Confirm eligibility for any new integration
 before pursuing the protocol below.
 
 **Platform and distribution.** The [installation guide](https://github.com/openai/codex/blob/main/docs/install.md)

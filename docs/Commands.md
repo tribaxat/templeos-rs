@@ -250,6 +250,33 @@ py -I tools/scripts/build_server.py --selftest
 py -I tools/scripts/test_ad14_build.py
 ```
 
+### ChatGPT plan prototype
+
+Run from the repository root with the normal guest build and QEMU tools,
+OpenSSL 3.4 or newer and cached Cargo dependencies. The
+[standalone experiment](AD34-Subscription-Paths.md#direct-chatgpt-plan-prototype)
+uses a fresh RAM image and leaves the installed desktop alone.
+
+```sh
+# No Internet or account. The second command includes a WHPX boot.
+py -I tools/prototypes/siwc/run.py --host
+py -I tools/prototypes/siwc/run.py
+# Choose one of cancel, deny, state, signature, nonce, expired, scope, truncated, limit or revoke.
+py -I tools/prototypes/siwc/run.py --case scope
+# Contact public OpenAI endpoints from the guest without credentials or inference.
+py -I tools/prototypes/siwc/run.py --probe
+```
+
+Only for a separately approved live check, run
+`py -I tools/prototypes/siwc/run.py --live`. Open the printed loopback
+address on the QEMU computer within nine minutes. Choose **Continue with
+ChatGPT**, check the intended account and workspace, then approve plan use
+on OpenAI's site. No one needs to copy codes or tokens. The test uses
+one GPT-6.2 Sol request under the account's [plan and credit settings](https://chatgpt.com/settings/usage).
+It asks for `EVE_OK` and signs out automatically. Confirm both the completed
+reply and revocation in the terminal. A browser redirect alone proves neither.
+Never include this command in automated tests.
+
 ## AD15 agent and AD25 repair
 
 ```sh

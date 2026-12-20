@@ -7,6 +7,8 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-20 10:44:54 | [2026-12-20-104454-siwc-start.png](2026-12-20-104454-siwc-start.png) | bcadf614a18f | `target/siwc/boot-7pwixawh/start.ppm` | Continue with ChatGPT in the one-shot Eve test application. Synthetic account. |
+| 2026-12-20 10:40:55 | [2026-12-20-104055-siwc-start.png](2026-12-20-104055-siwc-start.png) | 4d87af06dd79 | `target/siwc/boot-b641widz/start.ppm` | AD34.5 follow-up. Disposable Eve sign-in prototype with a synthetic account. |
 | 2026-12-19 09:35:17 | [2026-12-19-093517-gui20-power-unsaved-1280.png](2026-12-19-093517-gui20-power-unsaved-1280.png) | 6a4e6d878fbf | `target/gui20/shots/power-unsaved-1280.ppm` | #371 power menu from Super+Esc at scale 1, its question about unsaved work, and the menu from the panel's Power button at scale 2 |
 | 2026-12-19 09:35:17 | [2026-12-19-093517-gui20-power-menu-1920.png](2026-12-19-093517-gui20-power-menu-1920.png) | fe7cf12366ca | `target/gui20/shots/power-menu-1920.ppm` | #371 power menu from Super+Esc at scale 1, its question about unsaved work, and the menu from the panel's Power button at scale 2 |
 | 2026-12-19 09:35:17 | [2026-12-19-093517-gui20-power-menu-1280.png](2026-12-19-093517-gui20-power-menu-1280.png) | a05a5383eb41 | `target/gui20/shots/power-menu-1280.ppm` | #371 power menu from Super+Esc at scale 1, its question about unsaved work, and the menu from the panel's Power button at scale 2 |
