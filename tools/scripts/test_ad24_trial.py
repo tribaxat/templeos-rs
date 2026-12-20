@@ -45,6 +45,13 @@ import test_ad15_agent as agent  # noqa: E402
 import test_ad7_services as ad7  # noqa: E402
 import check_install as ci  # noqa: E402
 import mkimage  # noqa: E402
+# The detached platform imports its own legacy model_server via test_ad15_agent.
+# Load the strict host fixture from the reviewed harness, leaving guest helpers pinned.
+import importlib.util
+spec = importlib.util.spec_from_file_location('trial_model', HERE / 'model_server.py')
+model_server = importlib.util.module_from_spec(spec)
+with patch.object(sys, 'path', sys.path.copy()):
+    spec.loader.exec_module(model_server)
 sys.path.append(str(HERE))
 import test_ad24_guest as guest  # noqa: E402
 import test_ad24_nic as nic  # noqa: E402
@@ -552,7 +559,6 @@ class AnthropicOnce:
         self.post_once = post_once
 
     def send(self, body, estimate):
-        import model_server
         post, self.post_once = self.post_once, None
         if not post or not 0 < estimate <= CAP or self.reserve('anthropic', estimate, CAP) is not True:
             raise ValueError('no available provider reservation')
@@ -637,6 +643,8 @@ class Messages:
             reply = PATCH + sample + '\n@end'
         else:
             reply = self.sender.send(body, self.estimate)
+        if not isinstance(reply, str) or len(reply) > 32768 or len(reply.encode()) > 32768:
+            raise ValueError('oversized provider response')
         match = re.fullmatch(r'(?:[^@\r\n]*\n)*' + re.escape(PATCH) + r'(.+)\n@end\n?', reply, re.S)
         if not match:
             raise ValueError('provider did not return a single creation patch')
@@ -718,7 +726,6 @@ def exercise_provider(folder, source, approved_sha, *, sender=None):
     import socket
     import threading
     import https_server
-    import model_server
 
     if not BASELINE or git('rev-parse', 'HEAD') != BASE or git('status', '--porcelain'):
         raise ValueError('provider session requires detached baseline')
@@ -749,7 +756,7 @@ def exercise_provider(folder, source, approved_sha, *, sender=None):
                     conn, _ = listener.accept()
                     with conn:
                         conn.settimeout(130)
-                        served.append(model_server.Server.handle(self, conn, 'agent'))
+                        served.append(model_server.Server.handle(self, conn, 'agent', strict=True))
                         print('local Messages fixture', served, flush=True)
             except Exception as e:
                 session.cancel()

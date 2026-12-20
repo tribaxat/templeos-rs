@@ -115,6 +115,42 @@ def check(head, body):
     return None
 
 
+def bounded_request(read):
+    """One fixed-length AD24 request. No chunking, folding or pipelining."""
+    data = bytearray()
+    while b'\r\n\r\n' not in data:
+        part = read()
+        if not part or len(data) >= 8192:
+            raise ValueError('missing or oversized headers')
+        data.extend(part)
+    head, _, body = bytes(data).partition(b'\r\n\r\n')
+    if len(head) + 4 > 8192:
+        raise ValueError('oversized headers')
+    length = None
+    for line in head.split(b'\r\n')[1:]:
+        name, sep, value = line.partition(b':')
+        if not sep or not name.replace(b'-', b'').isalnum() or b'\r' in value or b'\n' in value:
+            raise ValueError('invalid header')
+        if name.lower() == b'transfer-encoding':
+            raise ValueError('unsupported transfer encoding')
+        if name.lower() == b'content-length':
+            value = value.strip(b' \t')
+            if length is not None or not value.isdigit() or len(value) > 6:
+                raise ValueError('invalid length')
+            length = int(value)
+    if not length or length > 128 * 1024:
+        raise ValueError('missing or oversized body')
+    payload = bytearray(body)
+    while len(payload) < length:
+        part = read()
+        if not part:
+            raise ValueError('short body')
+        payload.extend(part)
+    if len(payload) != length:
+        raise ValueError('trailing body')
+    return head, bytes(payload)
+
+
 class Server:
     """One listening socket per mode, each served by a thread; `log` records (mode, outcome)."""
 
@@ -143,19 +179,35 @@ class Server:
             finally:
                 conn.close()
 
-    def handle(self, sock, mode):
+    def handle(self, sock, mode, *, strict=False):
         inb, outb = ssl.MemoryBIO(), ssl.MemoryBIO()
         obj = self.ctx.wrap_bio(inb, outb, server_side=True)
         pump = https_server.pump
-        pump(sock, obj, inb, outb, obj.do_handshake)
-        req = b''
-        while b'\r\n\r\n' not in req:
-            req += pump(sock, obj, inb, outb, lambda: obj.read(4096))
-        head, _, body = req.partition(b'\r\n\r\n')
-        length = next((int(l.split(b':', 1)[1]) for l in head.split(b'\r\n')
-                       if l.lower().startswith(b'content-length:')), 0)
-        while len(body) < length:
-            body += pump(sock, obj, inb, outb, lambda: obj.read(4096))
+
+        def read():
+            return pump(sock, obj, inb, outb, lambda: obj.read(4096))
+
+        if strict:
+            # Cover the handshake and every recv inside pump, including trickled TLS records.
+            timer = threading.Timer(30, sock.shutdown, (socket.SHUT_RDWR,))
+            timer.start()
+            try:
+                pump(sock, obj, inb, outb, obj.do_handshake)
+                head, body = bounded_request(read)
+                if obj.pending() or inb.pending:
+                    raise ValueError('trailing request data')
+            finally:
+                timer.cancel()
+        else:
+            pump(sock, obj, inb, outb, obj.do_handshake)
+            req = b''
+            while b'\r\n\r\n' not in req:
+                req += read()
+            head, _, body = req.partition(b'\r\n\r\n')
+            length = next((int(l.split(b':', 1)[1]) for l in head.split(b'\r\n')
+                           if l.lower().startswith(b'content-length:')), 0)
+            while len(body) < length:
+                body += read()
 
         def send(data):
             obj.write(data)
