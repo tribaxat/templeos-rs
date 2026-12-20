@@ -584,7 +584,8 @@ impl Vault {
             return page.draw(c, self.build);
         }
         let title = match (self.stage, self.slot) {
-            (Locking | Result(_), _) | (_, None) => b"Agent accounts  /  signed out".to_vec(),
+            (Locking, _) => b"Agent accounts  /  locking".to_vec(),
+            (Result(_), _) | (_, None) => b"Agent accounts".to_vec(),
             (_, Some(s)) => [provider(s), b"  /  ", host(s), b"  /  account 1"].concat(),
         };
         c.text(8, 8, &title, 64, ui::pal().focus);
@@ -623,7 +624,7 @@ impl Vault {
             Some(s) => ([b"API key: usage billed by ", provider(s), b". Not a subscription."].concat(),
                         [b"Remote at ", host(s), b":443"].concat(),
                         [b"Prompts and tool results go to ", provider(s), b". Tools run in Eve."].concat()),
-            None => (b"none: signed out".to_vec(), b"none".to_vec(), b"nothing".to_vec()),
+            None => (b"none".to_vec(), b"none".to_vec(), b"nothing".to_vec()),
         };
         let build: &[u8] = match self.build {
             b"local" => b"Local in Eve (SDK volume)",
@@ -1111,7 +1112,7 @@ impl App {
         // that Esc just superseded. Only this fixed warning crosses a lock.
         if raw == b"agent native revocation unconfirmed" {
             self.plan_account = None;
-            let message = b"Signed out locally. Disconnect in ChatGPT settings.";
+            let message = b"Remote revocation unconfirmed. Disconnect in ChatGPT settings.";
             if let Some(v) = &mut self.vault { v.say(message); }
             self.note(message);
             report(&[b"panel agent ",raw]);

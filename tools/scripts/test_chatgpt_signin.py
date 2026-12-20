@@ -28,7 +28,9 @@ LOCK = ui.key('ctrl-k') + ui.wait('panel agent agent native locked OpenAI')
 CHOOSE = '4' + ui.wait('panel chatgpt accounts')
 READY = ui.wait('panel chatgpt ready')
 SIGNED_OUT = ui.wait('panel agent agent native chatgpt signed out')
+RESUME = 'panel agent agent request resume'
 RETIRED = 'panel agent agent work incomplete model unavailable: ChatGPT session ended locally; use Ctrl+K'
+REVOCATION_WARNING = 'panel Remote revocation unconfirmed. Disconnect in ChatGPT settings.'
 TASK = 'Use the workspace function once with command list. Reply EVE_OK and mark done. Never read files.\n'
 MODEL = 'gpt-6.2-sol'
 
@@ -64,7 +66,7 @@ def scenario(mode, server):
         status = 'panel agent agent work incomplete model error' if mode == 'cut-refresh' else 'panel agent agent work '
         keys += TASK + ui.wait(status) + shot('reply')
     if mode == 'cut-refresh':
-        return keys + 'resume\n' + ui.wait(RETIRED) + ui.key('ctrl-q')
+        return keys + 'resume\n' + ui.wait(RESUME) + ui.wait(RETIRED) + ui.key('ctrl-q')
     return keys + LOCK + SIGNED_OUT + ui.key('ctrl-q')
 
 
@@ -84,8 +86,10 @@ def judge(mode, server, log, record):
             ad.need(bad, lines, 'panel chatgpt failed')
     elif mode == 'cut-refresh':
         ad.need(bad,lines,'panel chatgpt ready','panel ChatGPT session ended locally.',
-                'panel agent agent native revocation unconfirmed', 'panel agent agent work incomplete model error')
-        ui.ordered(bad, lines, ['panel agent agent native revocation unconfirmed', RETIRED])
+                'panel agent agent work incomplete model error')
+        expected = (REVOCATION_WARNING, 'panel agent agent native revocation unconfirmed', RESUME, RETIRED)
+        if tuple(line for line in lines if line in expected) != expected:
+            bad.append('expected the panel warning and revocation outcome before the resume refusal')
         if (tools or len(calls)!=1 or 'panel agent agent native chatgpt signed out' in lines
                 or 'panel Signed out of ChatGPT.' in lines
                 or any('ChatGPT signed out' in line for line in lines)):
