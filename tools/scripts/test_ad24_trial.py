@@ -715,45 +715,65 @@ def stream_text(data):
             raise ValueError('duplicate stream member')
         return obj
 
+    def invalid_constant(_):
+        raise ValueError('non-finite stream number')
+
     wire = data.decode('utf-8').replace('\r\n', '\n')
     if not wire.endswith('\n\n'):
         raise ValueError('unfinished stream')
-    events = []
+    expected = 'message_start'
+    parts = []
     for frame in wire[:-2].split('\n\n'):
         if frame.startswith(':') and '\n' not in frame:
             continue
         name, payload = frame.split('\n')
         if not name.startswith('event:') or not payload.startswith('data:'):
             raise ValueError('invalid stream data')
-        # SSE removes one optional space after the field separator.
-        if events and events[-1]['type'] in ('message_stop', 'error'):
+        if expected in ('complete', 'failed'):
             raise ValueError('event after terminal frame')
-        event = json.loads(payload[5:].removeprefix(' '), object_pairs_hook=unique_object)
-        guest.require_equal(name[6:].removeprefix(' '), event['type'], 'stream event')
-        if event['type'] != 'ping':
-            events.append(event)
-    if events and events[-1]['type'] == 'error':
-        error = events[-1].get('error')
-        if (not isinstance(error, dict) or not isinstance(error.get('type'), str) or not error['type']
-                or not isinstance(error.get('message'), str)):
-            raise ValueError('invalid provider error')
-        raise ProviderError('provider stream error')
-    kinds = [e['type'] for e in events]
-    if len(events) < 6 or kinds != (['message_start', 'content_block_start'] +
-                                   ['content_block_delta'] * (len(events) - 5) +
-                                   ['content_block_stop', 'message_delta', 'message_stop']):
-        raise ValueError('incomplete text stream')
-    message = events[0]['message']
-    guest.require_equal((message['model'], message['role'], message['content']), (MODEL, 'assistant', []), 'reply')
-    guest.require_equal(events[1]['content_block'], dict(type='text', text=''), 'text block')
-    guest.require_equal(events[-2]['delta']['stop_reason'], 'end_turn', 'completion')
-    for event in events[1:-2]:
-        if type(event['index']) is not int or event['index'] != 0:
+        # SSE removes one optional space after the field separator.
+        event = json.loads(payload[5:].removeprefix(' '), object_pairs_hook=unique_object,
+                           parse_constant=invalid_constant)
+        kind = name[6:].removeprefix(' ')
+        guest.require_equal(kind, event['type'], 'stream event')
+        if kind == 'ping':
+            continue
+        if kind == 'error':
+            error = event.get('error')
+            if (not isinstance(error, dict) or not isinstance(error.get('type'), str) or not error['type']
+                    or not isinstance(error.get('message'), str)):
+                raise ValueError('invalid provider error')
+            expected = 'failed'
+            continue
+        # After the first delta, further deltas may precede the block stop.
+        if not (expected == 'content_block_stop' and kind == 'content_block_delta'):
+            guest.require_equal(kind, expected, 'stream order')
+        if kind.startswith('content_block_') and (type(event['index']) is not int or event['index'] != 0):
             raise ValueError('invalid block index')
-    parts = []
-    for event in events[2:-3]:
-        guest.require_equal(event['delta']['type'], 'text_delta', 'text delta')
-        parts.append(event['delta']['text'])
+        if kind == 'message_start':
+            message = event['message']
+            guest.require_equal((message['model'], message['role'], message['content']), (MODEL, 'assistant', []), 'reply')
+            expected = 'content_block_start'
+        elif kind == 'content_block_start':
+            guest.require_equal(event['content_block'], dict(type='text', text=''), 'text block')
+            expected = 'content_block_delta'
+        elif kind == 'content_block_delta':
+            guest.require_equal(event['delta']['type'], 'text_delta', 'text delta')
+            if not isinstance(event['delta']['text'], str):
+                raise ValueError('invalid delta text')
+            parts.append(event['delta']['text'])
+            expected = 'content_block_stop'
+        elif kind == 'content_block_stop':
+            expected = 'message_delta'
+        elif kind == 'message_delta':
+            guest.require_equal(event['delta']['stop_reason'], 'end_turn', 'completion')
+            expected = 'message_stop'
+        elif kind == 'message_stop':
+            expected = 'complete'
+    if expected == 'failed':
+        raise ProviderError('provider stream error')
+    if expected != 'complete':
+        raise ValueError('incomplete text stream')
     return ''.join(parts)
 
 
@@ -1229,6 +1249,27 @@ def provider_controls(folder, stage, sample):
     for index in (b'false', b'0.0', b'1, "index": 0'):
         guest.refused(stream_text, compact.replace(b'"index": 0', b'"index": ' + index, 1))
     guest.refused(stream_text, compact.replace(b'"stop_reason":', b'"stop_reason": "max_tokens", "stop_reason":'))
+    for constant in (b'NaN', b'Infinity', b'-Infinity'):
+        guest.refused(stream_text, compact.replace(b'"role":', b'"extra": ' + constant + b', "role":'))
+
+    def check_overload(prefix, valid):
+        try:
+            stream_text(prefix + model_server.sse(model_server.OVERLOAD))
+        except ValueError as exc:
+            guest.require_equal(isinstance(exc, ProviderError), valid, 'overload classification')
+        else:
+            raise AssertionError('accepted overload')
+
+    start, block, delta, stop, completion, end = [frame + b'\n\n' for frame in compact[:-2].split(b'\n\n')]
+    prefix_events = b''
+    for frame in (start, block, delta, delta, stop, completion, end):
+        check_overload(prefix_events, True)
+        prefix_events += frame
+    guest.require_equal(stream_text(prefix_events), 'okok', 'repeated text delta')
+    for bad in (block, start + start, start.replace(b'assistant', b'user'), start + block + stop,
+                start + block + delta.replace(b'"ok"', b'false'), prefix_events,
+                prefix_events[:-len(end)].replace(b'end_turn', b'max_tokens')):
+        check_overload(bad, False)
     for suffix in (b'\r\nok', b'Content-Length: 2\r\n' + chunks, b'Content-Length: 2\r\n' * 2 + b'\r\nok',
                    b'Content-Length: 524289\r\n\r\n', chunks + b'1;ext\r\na\r\n0\r\n\r\n',
                    chunks + b'0\r\nTrailer: x\r\n\r\n', chunks + b'80001\r\n',
