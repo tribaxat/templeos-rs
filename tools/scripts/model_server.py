@@ -119,8 +119,10 @@ def bounded_request(read):
     """One fixed-length AD24 request. No chunking, folding or pipelining."""
     data = bytearray()
     while b'\r\n\r\n' not in data:
+        if len(data) >= 8192:
+            raise ValueError('oversized headers')
         part = read()
-        if not part or len(data) >= 8192:
+        if not part:
             raise ValueError('missing or oversized headers')
         data.extend(part)
     head, _, body = bytes(data).partition(b'\r\n\r\n')
@@ -189,11 +191,14 @@ class Server:
 
         if strict:
             # Cover the handshake and every recv inside pump, including trickled TLS records.
+            deadline = time.monotonic() + 30
             timer = threading.Timer(30, sock.shutdown, (socket.SHUT_RDWR,))
             timer.start()
             try:
                 pump(sock, obj, inb, outb, obj.do_handshake)
                 head, body = bounded_request(read)
+                if time.monotonic() >= deadline:
+                    raise ValueError('request deadline expired')
                 if obj.pending() or inb.pending:
                     raise ValueError('trailing request data')
             finally:
