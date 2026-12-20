@@ -1,7 +1,5 @@
-//! GUI29 (#380, docs/AD12-Settings.md). Settings: date and time zone, network
-//! and about pages. Only the copy the session supervisor starts from its fixed
-//! image holds the write right of call 57. Appearance controls (GUI33,
-//! #384) remain a separate follow-up. GUI37 adds input controls.
+//! GUI29 (#380, docs/AD12-Settings.md). Only the copy the session supervisor
+//! starts from its fixed image holds the write right of call 57.
 #![no_std]
 #![no_main]
 extern crate alloc;
@@ -45,6 +43,7 @@ const PAGES: [&str; 7] = [
     "Display",
     "Shortcuts",
 ];
+const APPEARANCE: usize = 3;
 const DISPLAY: usize = 5;
 const SHORTCUTS: usize = 6;
 const INPUT: usize = 4;
@@ -151,7 +150,7 @@ fn lines(page: usize) -> Vec<(&'static str, String)> {
             v
         }
         (NETWORK | ABOUT, None) => say("System totals are unavailable."),
-        _ => say("Theme controls are not available here yet."),
+        _ => Vec::new(),
     }
 }
 
@@ -489,11 +488,45 @@ struct App {
     dirty: bool,
     status: String,
     input_status: &'static str,
+    appearance_status: &'static str,
     display: DisplayPage,
 }
 
 impl App {
+    fn save_step(page: &str, key: &str, next: &str) -> &'static str {
+        let r = settings_write(format!("{key}={next}").as_bytes());
+        debug(format!("settings {page} {key}={next} result {r}").as_bytes());
+        match r {
+            0 => "Saved. It stays after a restart.",
+            E_RIGHTS => "Not allowed. Use the launcher.",
+            E_RECOVERY => "Interrupted. Restart and check.",
+            _ => "Not saved. Nothing changed.",
+        }
+    }
+
+    fn change_appearance(&mut self, row: usize, plus: bool) {
+        // Read again in case another writer committed before its event arrived.
+        ui::load_theme(settings_get);
+        let (theme, accent) = ui::theme();
+        let step = |i: usize, len: usize| (i + if plus { 1 } else { len - 1 }) % len;
+        let (key, next) = if row == 0 {
+            let choices = ui::Theme::ALL;
+            ("theme", choices[step(theme as usize, choices.len())].name())
+        } else {
+            let choices = ui::Accent::ALL;
+            (
+                "accent",
+                choices[step(accent as usize, choices.len())].name(),
+            )
+        };
+        self.appearance_status = Self::save_step("appearance", key, next);
+        ui::load_theme(settings_get);
+    }
+
     fn adjust(&mut self, row: usize, plus: bool, fast: bool) {
+        if self.page == APPEARANCE {
+            return self.change_appearance(row, plus);
+        }
         let Some(value) = input_value(row) else {
             self.input_status = "Cannot read this setting.";
             return;
@@ -520,40 +553,14 @@ impl App {
             };
             (n + direction * amount).clamp(min, max).to_string()
         };
-        let key = INPUT_KEYS[row];
-        let r = settings_write(format!("{key}={next}").as_bytes());
-        self.input_status = match r {
-            0 => "Saved. It stays after a restart.",
-            E_RIGHTS => "Not allowed. Use the launcher.",
-            E_RECOVERY => "Interrupted. Restart and check.",
-            _ => "Not saved. Nothing changed.",
-        };
-        debug(format!("settings input {key}={next} result {r}").as_bytes());
+        self.input_status = Self::save_step("input", INPUT_KEYS[row], &next);
     }
 
-    fn draw_input(&self, c: &mut Canvas) {
-        for (row, label) in ["Layout", "Repeat delay", "Repeat rate", "Pointer speed"]
-            .iter()
-            .enumerate()
-        {
+    fn draw_steps(&self, c: &mut Canvas) {
+        let mut draw_row = |row: usize, label: &str, value: &str| {
             let y = 58 + row as i64 * 38;
-            let value = match input_value(row) {
-                None => "Unavailable".into(),
-                Some(v) => match row {
-                    0 => match v.as_str() {
-                        "us" => "US",
-                        "uk" => "UK",
-                        "de" => "German",
-                        _ => "US Intl",
-                    }
-                    .into(),
-                    1 => format!("{v} ms"),
-                    2 => format!("{v} / sec"),
-                    _ => format!("{v}%"),
-                },
-            };
             c.text(X, y, label.as_bytes(), 16, ui::pal().fg);
-            c.text(X + 188, y, value.as_bytes(), 12, ui::pal().fg);
+            c.text(X + 188, y, value.as_bytes(), 13, ui::pal().fg);
             for plus in [false, true] {
                 ui::button(
                     c,
@@ -563,8 +570,37 @@ impl App {
                     true,
                 );
             }
-        }
-        c.text(X, 204, self.input_status.as_bytes(), 40, ui::pal().fg);
+        };
+        let status = if self.page == APPEARANCE {
+            let (theme, accent) = ui::theme();
+            draw_row(0, "Theme", theme.name());
+            draw_row(1, "Accent", accent.name());
+            self.appearance_status
+        } else {
+            for (row, label) in ["Layout", "Repeat delay", "Repeat rate", "Pointer speed"]
+                .iter()
+                .enumerate()
+            {
+                let value = match input_value(row) {
+                    None => "Unavailable".into(),
+                    Some(v) => match row {
+                        0 => match v.as_str() {
+                            "us" => "US",
+                            "uk" => "UK",
+                            "de" => "German",
+                            _ => "US Intl",
+                        }
+                        .into(),
+                        1 => format!("{v} ms"),
+                        2 => format!("{v} / sec"),
+                        _ => format!("{v}%"),
+                    },
+                };
+                draw_row(row, label, &value);
+            }
+            self.input_status
+        };
+        c.text(X, 204, status.as_bytes(), 40, ui::pal().fg);
         c.text(
             X,
             230,
@@ -602,8 +638,8 @@ impl App {
         list.draw(c, self.focus == F_LIST);
         c.text(X, 16, PAGES[self.page].as_bytes(), 60, ui::pal().fg);
         c.fill(Rect::new(X, 38, 360, 1), ui::pal().edge);
-        if self.page == INPUT {
-            return self.draw_input(c);
+        if matches!(self.page, INPUT | APPEARANCE) {
+            return self.draw_steps(c);
         }
         if self.page == DISPLAY {
             return self.display.draw(c, self.focus);
@@ -673,6 +709,7 @@ fn main() -> u32 {
         dirty: false,
         status: String::new(),
         input_status: "",
+        appearance_status: "",
         display: DisplayPage::new(),
     };
     let mut pressed = false;
@@ -718,6 +755,7 @@ fn main() -> u32 {
         };
         let date = app.page == DATE;
         let input = app.page == INPUT;
+        let appearance = app.page == APPEARANCE;
         let display = app.page == DISPLAY;
         let keys = app.page == SHORTCUTS;
         match ev[0] {
@@ -759,8 +797,8 @@ fn main() -> u32 {
                         app.focus,
                         &[
                             true,
-                            date || input || display || keys,
-                            date || input || display || keys,
+                            date || input || appearance || display || keys,
+                            date || input || appearance || display || keys,
                             input || display,
                             input,
                         ],
@@ -788,7 +826,7 @@ fn main() -> u32 {
                                 app.keys.write(usize::MAX, None, h);
                             }
                         }
-                        focus if input => {
+                        focus if input || appearance => {
                             if matches!(code, K_LEFT | K_RIGHT) {
                                 app.adjust(focus - 1, code == K_RIGHT, mods & ui::SHIFT != 0);
                             }
@@ -850,8 +888,9 @@ fn main() -> u32 {
                             app.focus = 2;
                             app.keys.write(usize::MAX, None, h);
                         }
-                    } else if input {
-                        for row in 0..4 {
+                    } else if input || appearance {
+                        let count = if appearance { 2 } else { INPUT_KEYS.len() };
+                        for row in 0..count {
                             for plus in [false, true] {
                                 if step_button(row, plus).contains(x, y) {
                                     app.focus = row + 1;
