@@ -39,7 +39,12 @@ def git(*args):
 
 
 SESSION = len(sys.argv) == 4 and sys.argv[1] == '--session'
-PLAN = len(sys.argv) == 4 and sys.argv[1] == '--plan-mock'
+PREFLIGHT = len(sys.argv) == 4 and sys.argv[1] == '--plan-preflight'
+if PREFLIGHT:
+    # Set before importing either checkout's helpers. Their Cargo calls inherit
+    # the process environment or copy it for SDK, Author, kernel and selector.
+    os.environ['CARGO_NET_OFFLINE'] = 'true'
+PLAN = PREFLIGHT or (len(sys.argv) == 4 and sys.argv[1] == '--plan-mock')
 ONCE = len(sys.argv) == 6 and sys.argv[1] == '--provider-once'
 PROVIDER = ONCE or (len(sys.argv) in (4, 5) and sys.argv[1] == '--provider-mock')
 REVIEWED = sys.argv[-1] if PROVIDER and len(sys.argv) >= 5 else None
@@ -180,13 +185,15 @@ def check_session_log(log, marker, size):
     check_processes(log, expected)
 
 
-def check_processes(log, expected, patch_notice=None):
+def check_processes(log, expected, patch_notice=None, *, all_agent=False):
     observed = []
     for line in log.splitlines():
         if 'cancelled' in line or 'build failed' in line:
             raise ValueError('cancelled or failed attempt')
         if re.match(r'proc \d+ start:', line):
             observed.append(re.sub(r', \d+ frames of \d+$', '', line))
+        elif all_agent and line.startswith('proc 1: agent '):
+            observed.append(line)
         elif (line.startswith(('nvme: sdk:', START_EVENT, 'app install:'))
               or re.match(r'proc \d+(?: exit |: (?:session |build Build location:|build built:|wasirt:|agent (?:tool|result|exchange) ))', line)):
             observed.append(re.sub(r' after \d+ s$', '', line))
@@ -257,7 +264,7 @@ class Session:
     def consume(self, approved, stock):
         state, self.state = self.state, 'closed'
         guest.require_equal(state, 'built', 'unused session')
-        if self.binding['mode'] == 'plan-mock':
+        if self.binding['mode'] in ('plan-mock', 'plan-preflight'):
             raise ValueError('synthetic plan build is never a candidate')
         guest.require_equal(self.binding, approved, 'controller approval')
         guest.require_equal(run_kernel.sha256(self.disk), approved['final'], 'result disk')
@@ -582,6 +589,7 @@ def exercise_session(folder, source, approved_sha):
     (folder / 'tools/sdk').mkdir()
     shutil.copyfile('tools/sdk/tos.rs', folder / 'tools/sdk/tos.rs')
     shutil.copyfile(FIX / 'session.rs', src / 'session.rs')
+    shutil.copyfile(FIX / 'sample.rs', src / 'sample.rs')
     image = compile_image(src / 'session.rs', folder / 'Session.ELF')
     args = (f'-accel whpx -cpu host -nic none -drive file={session.disk.as_posix()},format=raw,if=none,id=nv0 '
             f'-drive file={sdk.as_posix()},format=raw,if=none,id=sdk,readonly=on '
@@ -1968,6 +1976,80 @@ def exercise_plan(folder, source, approved_sha, session, src, author, params):
     save(folder, 'plan-mock', proof)
 
 
+def plan_preflight(folder, source, session, src, author, params):
+    """Run the production Author locked, with no NIC and no provider input."""
+    apps = {name: (source / name).read_bytes() for name in ('Agent.ELF', 'Wasi.ELF', 'Build.ELF')}
+    with patch.object(guest.shell, 'DISK', session.disk):
+        guest.require_equal(installed(apps, materials()), session.stage['drive'], 'approved inventory')
+    shutil.copyfile(FIX / 'sample.rs', src / 'sample.rs')
+    (src / 'Agent.CFG').write_bytes(b'')
+    supervisor = compile_image(src / 'provider.rs', folder / 'Provider.ELF', '--cfg', 'plan_preflight')
+    args = (f'-accel whpx -cpu host -nic none -drive file={session.disk.as_posix()},format=raw,if=none,id=nv0 '
+            f'-drive file={session.sdk.as_posix()},format=raw,if=none,id=sdk,readonly=on '
+            '-device nvme,serial=ad24plan,id=nvme0,drive=nv0 -device nvme-ns,drive=sdk,bus=nvme0,nsid=2')
+    log, proof = boot(folder, 'provider', {'Provider.ELF': supervisor, 'Author.ELF': author}, args,
+                      {'KERNEL_NVME': 'qemu'}, params)
+    guest.require_equal(proof['qemu'][3:3 + len(args.split())], args.split(), 'locked plan attachments')
+    guest.require_equal(run_kernel.sha256(source / 'disk.img'), session.stage['staged_sha256'], 'original stage')
+    controller = LockedPlan()
+    binding = session.finish(proof, log, controller)
+    guest.refused(session.consume, binding, None)
+    files = session.readback()
+    marker = f'proc 1: session {session.id} attempt 1'
+    for mutation in ('', controller.lock.replace('local', 'remote'), controller.lock + '\nproc 1: agent exchange 1',
+                     controller.lock + '\nproc 5 start: an installed app'):
+        guest.refused(controller.verify, session, log.replace(controller.lock, mutation), marker, files)
+    for mutation in ('', controller.project.replace('Local', 'Demo'), controller.project + '\n' + controller.project):
+        guest.refused(controller.verify, session, log.replace(controller.project, mutation), marker, files)
+    for bad in ({'main.rs': files['main.rs'].replace(b'0 }', b'1 }')},
+                {'App.ELF': files['App.ELF'][:4] + b'\x01' + files['App.ELF'][5:]},
+                {'Build.REC': files['Build.REC'].replace(b' /sdk/rustc.wasm', b'')},
+                {'Build.REC': files['Build.REC'].replace(b' --then /sdk/wild.wasm', b'')}):
+        guest.refused(controller.verify, session, log, marker, files | bad)
+    for name in ('main.rs', 'App.ELF', 'Build.REC', 'App.TXT'):
+        (folder / name).write_bytes(files[name])
+        guest.require_equal(run_kernel.sha256(folder / name), binding['artifacts'][name], 'exported ' + name)
+    proof.update(receipt=binding, stage_sha256=session.approved_sha, project='Local', installed=guest.hashes(apps))
+    save(folder, 'plan-preflight', proof)
+    print('Local: Author locked, read-only SDK, rustc and wild verified. Offline only.', flush=True)
+
+
+class LockedPlan:
+    mode = 'plan-preflight'
+    project = 'proc 1: agent work new Local'
+    lock = 'proc 1: agent native locked none build local'
+    # cf622548 tools/apps/build.rs RUSTC and WILD for App in Local.
+    flags = (b'flags wasi --map /Local=. --map /sdk=L: /sdk/rustc.wasm --edition 2024 --target x86_64-unknown-none '
+             b'-C code-model=small -C relocation-model=pie -C panic=abort -C opt-level=1 -C strip=debuginfo '
+             b'--error-format=short --sysroot /sdk/sysroot --crate-type staticlib -o /tmp/App.a '
+             b'--emit dep-info=/Local/Deps.TMP,link /Local/main.rs --then /sdk/wild.wasm -m elf_x86_64 '
+             b'-u _start /tmp/App.a --as-needed -Bstatic --eh-frame-hdr -z noexecstack --gc-sections -pie '
+             b'-z relro -z now --strip-debug --entry=_start --no-dynamic-linker -o /Local/Link.TMP')
+    events = ()
+    submission = None
+
+    def verify(self, session, log, marker, files):
+        tag = session.id.encode()
+        source = b'#![no_std]\n#![no_main]\nmod tos;\nfn main() -> u32 { tos::debug(b"' + tag + b'"); 0 }\n'
+        guest.require_equal(files['main.rs'], source, 'exact plan sample')
+        guest.require_equal(files['Build.REC'].splitlines()[4:5], [self.flags], 'pinned compiler and linker argv')
+        # The two cf622548 samples checked with klib::elf::check_app differ
+        # only at the 32-byte debug string. Pin every other byte, including
+        # all headers, segments and relocations. Never execute the image.
+        elf = files['App.ELF']
+        guest.require_equal(elf[897:929], tag, 'sample session string')
+        guest.require_equal(guest.digest(elf[:897] + bytes(32) + elf[929:]),
+                            'a86779a94e0804fcc3c428325e443920e10dd164c40520a5252ae6058d4ef60b',
+                            'pinned sample ELF')
+        check_processes(log, [SDK_MOUNT, 'proc 1 start: image 0', START_EVENT + '1',
+            'app install: Author version 1', 'proc 2 start: an installed app', START_EVENT + '2',
+            self.project, self.lock, 'proc 2 exit 0', marker, 'proc 3 start: an installed app', START_EVENT + '3',
+            'proc 3: ' + guest.LOCATION, 'proc 4 start: an installed app', START_EVENT + '4',
+            'proc 4: wasirt: rustc: exit 0', 'proc 4: wasirt: wild: exit 0', 'proc 4 exit 0',
+            f"proc 3: build built: Local/App.ELF {len(files['App.ELF'])} bytes; ready to review installation",
+            'proc 3 exit 0', 'proc 1 exit 0'], all_agent=True)
+
+
 def exercise_provider(folder, source, approved_sha, *, sender=None):
     import socket
     import threading
@@ -1984,7 +2066,7 @@ def exercise_provider(folder, source, approved_sha, *, sender=None):
         # The pinned guest predates the plan adapter. Keep its build cache separate.
         harness = HERE.parent.parent
         with patch.multiple(agent, ROOT=str(harness), GUEST_TARGET=str(harness / 'target/ad24-plan-author')):
-            agent.build_apps('siwc_fixture')
+            agent.build_apps(None if PREFLIGHT else 'siwc_fixture')
     else:
         agent.build_apps('session_test_ca')
     author = (folder / 'Agent.ELF').read_bytes()
@@ -1994,6 +2076,8 @@ def exercise_provider(folder, source, approved_sha, *, sender=None):
     shutil.copyfile('tools/sdk/tos.rs', folder / 'tools/sdk/tos.rs')
     shutil.copyfile(FIX / 'provider.rs', src / 'provider.rs')
     params = f' {session.id} {len(author)} {zlib.crc32(author):08x}'
+    if PREFLIGHT:
+        return plan_preflight(folder, source, session, src, author, params)
     if PLAN:
         return exercise_plan(folder, source, approved_sha, session, src, author, params)
     cfg = f'model 10.0.2.4 8244 tls.test {MODEL}\ntokens 4096\n'
@@ -2081,7 +2165,7 @@ def main():
                 trial(folder, name)
     else:
         raise SystemExit('usage: test_ad24_trial.py [--baseline | --host | --session STAGE_DIR APPROVED_SHA256 | '
-                         '--plan-mock STAGE_DIR APPROVED_SHA256 | '
+                         '--plan-preflight STAGE_DIR APPROVED_SHA256 | --plan-mock STAGE_DIR APPROVED_SHA256 | '
                          '--provider-mock STAGE_DIR APPROVED_SHA256 [REVIEWED_HEAD] | '
                          '--provider-once STAGE_DIR APPROVED_SHA256 NEW_REVIEW_DIR REVIEWED_HEAD]')
 

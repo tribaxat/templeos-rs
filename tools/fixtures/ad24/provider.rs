@@ -2,6 +2,8 @@
 #![no_std]
 #![no_main]
 extern crate alloc;
+#[cfg(plan_preflight)]
+mod sample;
 #[path = "../../sdk/tos.rs"]
 mod tos;
 use alloc::vec::Vec;
@@ -34,7 +36,7 @@ fn main() -> u32 {
     {
         return 2;
     }
-    #[cfg(not(siwc_fixture))]
+    #[cfg(not(any(siwc_fixture, plan_preflight)))]
     if !put(b"Model.KEY", include_bytes!("Fixture.txt")) {
         return 2;
     }
@@ -43,6 +45,66 @@ fn main() -> u32 {
     if launch(&req, 0, &mut h) != 0 {
         return 3;
     }
+    #[cfg(plan_preflight)]
+    {
+        if !locked_local(h[1], h[2]) || wait(h[0]) != 0 {
+            return 10;
+        }
+        for handle in &h[..3] {
+            close(*handle);
+        }
+        return sample::build(id);
+    }
+    #[cfg(not(plan_preflight))]
+    author(h, id)
+}
+
+#[cfg(plan_preflight)]
+fn locked_local(input: u64, output: u64) -> bool {
+    let mut held = Vec::new();
+    let mut chunk = [0; CHUNK];
+    let mut local = false;
+    let mut asked = false;
+    let mut locked = false;
+    loop {
+        let n = recv(output, &mut chunk);
+        if n < 0 {
+            return locked && held.is_empty();
+        }
+        if n == 0 || held.len() + n as usize > 32768 {
+            return false;
+        }
+        held.extend_from_slice(&chunk[..n as usize]);
+        while let Some(i) = held.iter().position(|&b| b == b'\n') {
+            let line = &held[..i];
+            if line.starts_with(b"agent work new ") {
+                if local || line != b"agent work new Local" {
+                    return false;
+                }
+                debug(line);
+                local = true;
+            } else if line == b"agent work waiting no task yet" {
+                if !local || asked || send(input, &[0xff]) < 0 {
+                    return false;
+                }
+                asked = true;
+            } else if line.starts_with(b"agent native ") {
+                if !asked || locked || line != b"agent native locked none build local" {
+                    return false;
+                }
+                debug(line);
+                if send(input, b"quit\n") < 0 {
+                    return false;
+                }
+                locked = true;
+            }
+            held.drain(..=i);
+        }
+    }
+}
+
+#[cfg(not(plan_preflight))]
+fn author(h: [u64; 4], id: &[u8]) -> u32 {
     let mut prompt = [b"Session " as &[u8], id, b". "].concat();
     for path in [&b"Local/Task.txt"[..], b"Local/Device.txt"] {
         let Ok(mut bytes) = read_file(path, 4096) else {
