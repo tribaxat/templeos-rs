@@ -750,24 +750,30 @@ class AnthropicOnce:
 
 def operator_credential():
     """Called only in the admitted worker. Never pass a key through argv or the environment."""
+    if not ONCE:
+        raise ValueError('operator mode required')
     with (Path.home() / '.ad24-once').open('rb') as stream:
         raw = stream.read(515)
-    return raw.removesuffix(b'\n').removesuffix(b'\r').decode('ascii')
+    return (raw[:-2] if raw.endswith(b'\r\n') else raw.removesuffix(b'\n')).decode('ascii')
 
 
-def operator_sender(directory):
+def operator_sender(directory, *, fixture=None):
     # A fresh directory is the attempt marker, including on interruption before debit.
     directory.mkdir(mode=0o700)
     ledger = directory / 'approval.db'
 
     def review(nonce, stage, body, digest, debit):
+        if (directory / 'proposal.json').exists():
+            raise ValueError('proposal already published')
         proposal = dict(session=nonce, stage_sha256=stage, endpoint=ENDPOINT, version=model_server.VERSION,
                         model=MODEL, body=body.decode(), body_sha256=guest.digest(body),
                         approval_sha256=digest, debit_micro_usd=debit)
         pending = directory / 'pending.json'
-        pending.write_bytes(json.dumps(proposal, ensure_ascii=False).encode())
+        with pending.open('xb') as stream:
+            stream.write(json.dumps(proposal, ensure_ascii=False).encode())
         pending.rename(directory / 'proposal.json')
-        print('AD24 proposal ready for operator review', flush=True)
+        if fixture is None:
+            print('AD24 proposal ready for operator review', flush=True)
         # The operator publishes a closed database atomically. Never retry admission.
         until = time.monotonic() + 40
         while not ledger.exists():
@@ -775,7 +781,8 @@ def operator_sender(directory):
                 raise ValueError('missing operator approval')
             time.sleep(0.1)
 
-    return AnthropicOnce(ENDPOINT, MODEL, ledger, operator_credential, review=review)
+    credential = operator_credential if fixture is None else None
+    return AnthropicOnce(ENDPOINT, MODEL, ledger, credential, review=review, fixture=fixture)
 
 
 def mock_approval(path, session, body, lifetime=300):
@@ -1121,6 +1128,42 @@ def provider_controls(folder, stage, sample):
         def approval(name):
             return mock_approval(folder / name, session, body)
 
+        directory = folder / 'operator'
+        operator = operator_sender(directory)
+        try:
+            operator_sender(directory)
+        except FileExistsError:
+            pass
+        else:
+            raise AssertionError('reopened an existing attempt')
+
+        def authorize(_):
+            proposal = json.loads((directory / 'proposal.json').read_bytes())
+            guest.require_equal(proposal['body'].encode(), body, 'published bytes')
+            guest.require_equal(proposal['approval_sha256'], approval_id(session, body), 'published digest')
+            mock_approval(operator.ledger, session, body)
+
+        def synthetic(active, sent, lookup, fixture, deadline):
+            guest.require_equal((active, sent, fixture), (session, body, None), 'operator route')
+            with closing(sqlite3.connect(operator.ledger)) as db:
+                guest.require_equal(db.execute('SELECT debit FROM approval').fetchall(), [(cost,)], 'prior debit')
+            with (patch.object(Path, 'home', return_value=folder),
+                  patch.object(sys.modules[__name__], 'ONCE', True)):
+                (folder / '.ad24-once').write_bytes(b'synthetic\r\n')
+                guest.require_equal(lookup(), 'synthetic', 'file input')
+            return 'synthetic response'
+
+        with (patch.object(time, 'sleep', side_effect=authorize),
+              patch.object(sys.modules[__name__], 'bounded_submit', side_effect=synthetic) as submit_once):
+            guest.require_equal(operator.send(session, request)[0], 'synthetic response', 'operator submission')
+            guest.refused(operator.send, session, request)
+            submit_once.assert_called_once()
+        missing = operator_sender(folder / 'missing')
+        with patch.object(time, 'monotonic', side_effect=[0, 0, 41]):
+            guest.refused(missing.send, session, request)
+        if missing.ledger.exists():
+            raise AssertionError('created an operator approval')
+
         cancelled = copy(session)
 
         def cancel_during_readback():
@@ -1333,20 +1376,20 @@ class Messages:
             body, cost = first_turn(self.session, request)
             sample = '#![no_std]\n#![no_main]\nmod tos;\nfn main() -> u32 { tos::debug(b"' + self.session.id + '"); 0 }'
             with tempfile.TemporaryDirectory() as tmp:
-                path = Path(tmp) / 'mock.db'
-
-                def review(nonce, stage, proposed, digest, debit):
-                    guest.require_equal((nonce, stage, proposed, digest, debit),
-                                        (self.session.id, self.session.approved_sha, body,
-                                         approval_id(self.session, body), cost), 'mock proposal')
-                    mock_approval(path, self.session, body)
+                directory = Path(tmp) / 'review'
 
                 def serve(endpoint, version, sent):
                     guest.require_equal(sent, body, 'approved bytes')
                     return PATCH + sample + '\n@end'
 
-                reply, self.submission = mock_sender(path, serve, review=review, chunked=True).send(self.session, request)
-                with closing(sqlite3.connect(path)) as db:
+                sender = operator_sender(directory, fixture=(serve, dict(chunked=True)))
+                mock_approval(sender.ledger, self.session, body)
+                reply, self.submission = sender.send(self.session, request)
+                proposal = json.loads((directory / 'proposal.json').read_bytes())
+                guest.require_equal(proposal, dict(self.submission, session=self.session.id,
+                                                   stage_sha256=self.session.approved_sha, endpoint=ENDPOINT,
+                                                   version=model_server.VERSION, model=MODEL), 'mock proposal')
+                with closing(sqlite3.connect(sender.ledger)) as db:
                     guest.require_equal(db.execute('SELECT debit FROM approval').fetchall(), [(cost,)], 'mock debit')
         else:
             reply, self.submission = self.sender.send(self.session, request)

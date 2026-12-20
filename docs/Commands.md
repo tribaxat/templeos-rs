@@ -858,6 +858,10 @@ py -I <absolute-path-to-current-test_ad24_trial.py> --session STAGE_DIR APPROVED
 # sender uses a dummy key, temporary approval and in-memory socket only. The isolated
 # worker checks the CPython send audit event without logging its arguments.
 py -I <absolute-path-to-current-test_ad24_trial.py> --provider-mock STAGE_DIR APPROVED_SHA256
+# Operator only after independent review and explicit authorization. Same detached
+# checkout. NEW_REVIEW_DIR must be absent under a private host directory. Follow
+# AD24-First-Driver.md for proposal review, approval and terminal failure handling.
+py -I <absolute-path-to-current-test_ad24_trial.py> --provider-once STAGE_DIR APPROVED_SHA256 NEW_REVIEW_DIR
 # AD22.2a (#760): NVMe (00:04.0) and AHCI (00:05.0) each in its own VT-d domain, debug KERNEL_IOMMU=qemu
 # builds on q35 with intel-iommu. Cases nvme, ahci (confined fixture runs and a forged read that must fault),
 # tcg (the nvme forge under TCG), teardown (timeout faults: offline before release) and noiommu
