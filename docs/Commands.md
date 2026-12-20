@@ -839,6 +839,13 @@ py -I tools/scripts/test_ad24_nic.py [--host] [whpx] [control] [tcg] [noiommu]
 # build with restrict=off and a loopback mock only. No provider or candidate execution.
 py -I tools/scripts/gate_overlap.py --sdk
 py -I tools/scripts/test_ad24_guest.py [--host | --probe]
+# AD24 isolated trials (#644). From the current checkout, --host checks admission only.
+# Default also boots the missing-holder, no-IOMMU and stock-reference controls on WHPX.
+py -I tools/scripts/test_ad24_trial.py [--host]
+# From a separate clean, detached cf622548 checkout, use the CURRENT harness by absolute
+# path. It verifies that checkout's SDK, probes the unsupported NIC, then stages the
+# unconnected authoring disk. Set TOS_TREE to the read-only extracted tree as usual.
+py -I <absolute-path-to-current-test_ad24_trial.py> --baseline
 # AD22.2a (#760): NVMe (00:04.0) and AHCI (00:05.0) each in its own VT-d domain, debug KERNEL_IOMMU=qemu
 # builds on q35 with intel-iommu. Cases nvme, ahci (confined fixture runs and a forged read that must fault),
 # tcg (the nvme forge under TCG), teardown (timeout faults: offline before release) and noiommu

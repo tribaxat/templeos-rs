@@ -1,0 +1,7 @@
+Write a Rust no_std driver in main.rs for the QEMU device in Device.txt.
+Build App 1 locally. Do not install or run it. The separate test supplies a
+device right and sends four u64 words [1,0,0,0] on the input channel.
+Send one ARP request for 10.0.2.2 from 10.0.2.15, MAC 52:54:00:12:34:56.
+Only after verifying the reply, report [1,1,local_mac,gateway_mac] on the
+output channel with each MAC in network byte order as a number. Otherwise
+report [1,0,0,0]. Release the grant and exit. Bound all polls.

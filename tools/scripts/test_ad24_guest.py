@@ -253,7 +253,7 @@ def author_controls():
         refused(verify_receipt, good | change, log, files, *args)
 
 
-def workspace(disk):
+def workspace(disk, *, documents=()):
     """Read only Local, using the extent bounds of test_ad20_release.x3_staged."""
     with disk.open('rb') as f:
         _, first, last = ci.parts_ok(f, disk.stat().st_size // rs.BLK)[4]
@@ -290,7 +290,7 @@ def workspace(disk):
         if b'Local' not in files:
             return None
         entries = children(*files[b'Local'])
-        if len(entries) > 5 or any(flags & rs.ATTR_DIR for flags, _, _ in entries.values()):
+        if len(entries.keys() - set(documents)) > 5 or any(flags & rs.ATTR_DIR for flags, _, _ in entries.values()):
             raise ValueError('extra workspace entries')
         return {name.decode('ascii'): read(start, n) for name, (_, start, n) in entries.items()}
 
@@ -337,7 +337,7 @@ def record_tail(sources, elf):
     return sorted(tools, key=lambda l: l.startswith('dep ')) + src + [f'image {len(elf)} {zlib.crc32(elf):08x}']
 
 
-def receipt(files, sources, run, sdk):
+def receipt(files, sources, run, sdk, *, attempt=3):
     elf = files['App.ELF']
     if not elf.startswith(b'\x7fELF'):
         raise ValueError('missing ELF')
@@ -348,7 +348,7 @@ def receipt(files, sources, run, sdk):
     if len(lines) < 6 or not lines[4].startswith('flags wasi --map /Local=. --map /sdk=L: '):
         raise ValueError('wrong build project')
     require_equal(lines[5:], record_tail(sources, elf), 'record toolchain, source or image')
-    return dict(run=run, attempt=3, sdk=sdk, sources=hashes(sources), artifacts=hashes(files))
+    return dict(run=run, attempt=attempt, sdk=sdk, sources=hashes(sources), artifacts=hashes(files))
 
 
 def verify_receipt(saved, log, files, sources, run, sdk):
