@@ -2253,7 +2253,7 @@ impl Rt {
                         Ok((_, Access::Plan(session))) => {
                             let reason = if let model::Error::Protocol(s) = e { s } else { "ChatGPT unavailable" };
                             if session.invalid {
-                                self.input.lock(&mut self.model, "ChatGPT signed out; use Ctrl+K");
+                                self.input.lock(&mut self.model, "ChatGPT session ended locally; use Ctrl+K");
                                 say("native chatgpt ended");
                                 if self.input.finish_logout()==Some(false) { say("native revocation unconfirmed"); }
                             }

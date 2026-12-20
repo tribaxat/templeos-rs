@@ -28,6 +28,7 @@ LOCK = ui.key('ctrl-k') + ui.wait('panel agent agent native locked OpenAI')
 CHOOSE = '4' + ui.wait('panel chatgpt accounts')
 READY = ui.wait('panel chatgpt ready')
 SIGNED_OUT = ui.wait('panel agent agent native chatgpt signed out')
+RETIRED = 'panel agent agent work incomplete model unavailable: ChatGPT session ended locally; use Ctrl+K'
 TASK = 'Use the workspace function once with command list. Reply EVE_OK and mark done. Never read files.\n'
 MODEL = 'gpt-6.2-sol'
 
@@ -60,9 +61,10 @@ def scenario(mode, server):
         return keys + ui.wait('panel chatgpt failed') + ui.key('ctrl-q')
     keys += READY + shot('ready') + ui.key('esc')
     if mode != 'returning':
-        keys += TASK + ui.wait('panel agent agent work ') + shot('reply')
+        status = 'panel agent agent work incomplete model error' if mode == 'cut-refresh' else 'panel agent agent work '
+        keys += TASK + ui.wait(status) + shot('reply')
     if mode == 'cut-refresh':
-        return keys + ui.key('ctrl-q')
+        return keys + 'resume\n' + ui.wait(RETIRED) + ui.key('ctrl-q')
     return keys + LOCK + SIGNED_OUT + ui.key('ctrl-q')
 
 
@@ -83,8 +85,10 @@ def judge(mode, server, log, record):
     elif mode == 'cut-refresh':
         ad.need(bad,lines,'panel chatgpt ready','panel ChatGPT session ended locally.',
                 'panel agent agent native revocation unconfirmed', 'panel agent agent work incomplete model error')
+        ui.ordered(bad, lines, ['panel agent agent native revocation unconfirmed', RETIRED])
         if (tools or len(calls)!=1 or 'panel agent agent native chatgpt signed out' in lines
-                or 'panel Signed out of ChatGPT.' in lines):
+                or 'panel Signed out of ChatGPT.' in lines
+                or any('ChatGPT signed out' in line for line in lines)):
             bad.append('uncertain credential rotation reported success')
     else:
         ad.need(bad, lines, 'panel chatgpt ready', 'panel agent agent native chatgpt signed out')
