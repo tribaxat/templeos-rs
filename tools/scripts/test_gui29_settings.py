@@ -60,6 +60,15 @@ fn main() -> u32 {
     let mut buf = [0; CHUNK];
     if args().next() == Some(b"writer") {
         let n = stdin(&mut buf);
+        for (key, bad) in [(&b"theme"[..], &b"theme=sepia"[..]),
+                           (&b"accent"[..], &b"accent=pink"[..])] {
+            let mut before = [0; SETTINGS_MAX];
+            let mut after = [0; SETTINGS_MAX];
+            let saved = settings_get(key, &mut before);
+            assert_eq!(settings_write(bad), E_INVAL);
+            assert_eq!(settings_get(key, &mut after), saved);
+            assert_eq!(before, after);
+        }
         assert_eq!(settings_write(b"display=bad"), E_INVAL);
         assert_eq!(settings_write(b"display=1280x800@1\n\r\n"), E_INVAL);
         assert_eq!(settings_write(b"display=1920x1080@3"), E_INVAL);
@@ -211,6 +220,11 @@ def check_client(log, win, page, w, h, px, *, apply=False, scale=None):
         actual = region(212, 12, 360, 84), region(348, 110, 128, 64), region(212, 182, 330, 26)
         assert actual == DISPLAY_FRAMES[page], (page, actual)
         return
+    if page in ('appearance', 'refused'):
+        denied = page == 'refused'
+        assert pixel(570, 260) == (b'\xf2\xf3\xf5' if denied else b'\0\0\0'), page
+        assert pixel(368, 90) == (b'\x17\x80\x3f' if denied else b'\xff\xb0\0'), page
+        return digest(12, 36, 359), digest(52, 118, 542), digest(200, 224, 542)
     if page == 'input':
         # These four value columns exclude focus, the pointer and status text.
         values = tuple(hashlib.sha256(b''.join(pixel(i, j) for j in range(y, y + 26)
@@ -268,7 +282,10 @@ def scenario(boot):
                 + wait(4, 'page 0 focus 1') + shot + key('esc') + '\x01'
                 + 'Settings\n' + wait(5, 'stored Some(330)') + offset('-3')
                 + wait(5, 'write -4 stored Some(330)') + wait(5, 'page 0 focus 1') + shot
-                + key('shift-tab') + key('down') * 4 + wait(5, 'page 4 focus 0')
+                + key('shift-tab') + key('down') * 3 + wait(5, 'page 3 focus 0')
+                + key('tab') + key('right') + wait(5, 'appearance theme=high-contrast result -4')
+                + key('tab') + key('right') + wait(5, 'appearance accent=orange result -4')
+                + wait(5, 'page 3 focus 2') + shot + key('tab') + key('down') + wait(5, 'page 4 focus 0')
                 + key('tab') + key('right') + wait(5, 'input keyboard_layout=uk result -4')
                 + key('esc') + '\x01\x02quit\n')
     if boot == 2:
@@ -281,8 +298,15 @@ def scenario(boot):
                 + key('tab') + key('right') + wait(4, 'input key_repeat_delay_ms=750 result 0')
                 + key('tab') + key('right') + wait(4, 'input key_repeat_rate=12 result 0')
                 + key('tab') + key('right') + wait(4, 'input pointer_speed_percent=105 result 0')
-                + wait(4, 'page 4 focus 4') + shot + key('esc') + '\x01\x02quit\n')
-    return (launch('Settings') + wait(4, 'stored Some(-210)') + key('down') * 4
+                + wait(4, 'page 4 focus 4') + shot + key('tab') + key('up') + wait(4, 'page 3 focus 0')
+                + key('tab') + key('right') + wait(4, 'appearance theme=high-contrast result 0')
+                + key('tab') + key('right') + wait(4, 'appearance accent=orange result 0')
+                + wait(4, 'page 3 focus 2') + shot + key('esc') + '\x01\x02quit\n')
+    return (launch('Settings') + wait(4, 'stored Some(-210)') + key('down') * 3
+            + key('shift-tab') + wait(4, 'page 3 focus 2') + shot
+            + key('left') + wait(4, 'appearance accent=green result 0')
+            + key('shift-tab') + key('left') + wait(4, 'appearance theme=light result 0')
+            + key('shift-tab') + key('down')
             + wait(4, 'page 4 focus 0') + shot + key('esc') + '\x01\x02quit\n')
 
 
@@ -296,7 +320,15 @@ def check(log, boot, shots, size):
                 2: [('0', 'Some(-210)')], 3: []}[boot]
     assert writes == expected, writes
     themes = re.findall(r'^desk theme=(\S+) accent=(\S+)', log, re.M)
-    assert themes and set(themes) == {('light', 'green')}, themes
+    palettes = [('light', 'green'), ('high-contrast', 'green'), ('high-contrast', 'orange')]
+    changes = [pair for i, pair in enumerate(themes) if not i or themes[i - 1] != pair]
+    assert changes == {1: palettes[:1], 2: palettes, 3: palettes[::-1]}[boot], changes
+    appearance = re.findall(r'^proc (\d+): settings appearance (\S+) result (-?\d+)', log, re.M)
+    assert appearance == {
+        1: [('5', 'theme=high-contrast', '-4'), ('5', 'accent=orange', '-4')],
+        2: [('4', 'theme=high-contrast', '0'), ('4', 'accent=orange', '0')],
+        3: [('4', 'accent=green', '0'), ('4', 'theme=light', '0')],
+    }[boot], appearance
     if boot == 2:
         assert 'settings page 2 focus 0' in log
     results = re.findall(r'^proc \d+: settings input (\S+) result (-?\d+)', log, re.M)
@@ -306,12 +338,14 @@ def check(log, boot, shots, size):
                        3: []}[boot], results
     if boot == 3:
         assert 'desk input keyboard_layout=uk ' in log and 'pointer_speed_percent=105' in log
+    readings = {}
     for name, path in shots.items():
         w, h, pixels = ppm(path)
         assert (w, h) == size, path
-        values = check_client(log, 3 if name == 'denied' else 2, name, w, h, pixels)
-        if name == 'input':
-            return values
+        win = 3 if name in ('denied', 'refused') else 2
+        readings[name] = check_client(log, win, name, w, h, pixels)
+    print('appearance frame', readings.get('appearance', readings.get('refused')))
+    return readings
 
 
 def display_scenario(base, esp, image):
@@ -443,7 +477,8 @@ def main():
     os.environ.pop('TOS_RELEASE')
     live_change()
     os.environ['TOS_RELEASE'] = '1'
-    names = {1: ('date', 'denied'), 2: ('date', 'network', 'about', 'input'), 3: ('input',)}
+    names = {1: ('date', 'denied', 'refused'), 2: ('date', 'network', 'about', 'input', 'appearance'),
+             3: ('appearance', 'input')}
     for boot, scale, display, size in [(1, 1, None, (1280, 800)), (2, 2, b'1920x1080\n', (1920, 1080)),
                                        (3, 1, None, (1280, 800))]:
         shots = {n: OUT / f'{n}{scale}.ppm' for n in names[boot]}
@@ -467,7 +502,8 @@ def main():
         if boot == 2:
             saved_values = values
         if boot == 3:
-            assert values == saved_values, 'input controls changed across reboot'
+            assert values['input'] == saved_values['input'], 'input controls changed across reboot'
+            assert values['appearance'][:2] == saved_values['appearance'][:2], 'appearance changed across reboot'
         print(f'ok boot {boot} scale {scale}')
 
 
