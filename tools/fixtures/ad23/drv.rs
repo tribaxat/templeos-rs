@@ -10,7 +10,8 @@
 //!     correction inserts its two steps; the correction is accepted and its rerun matches;
 //!   5 deadline: a passed deadline stops the attempt before its first access;
 //!   6 cancel: reports while holding the grant and waits to be cancelled;
-//!   7 right: pci_list without GRANT_DEVICE; a = its result.
+//!   7 right: pci_list without GRANT_DEVICE; a = its result;
+//!   8 confined: the supervisor's grant was refused; a = pci_list's result.
 //! Every attempt that took the grant closes it when it ends, whatever the result.
 #![no_std]
 #![no_main]
@@ -133,12 +134,52 @@ impl Ctl for Clock {
     }
 }
 
+/// One anonymous page fits exactly 256 records. The next page is unmapped in this
+/// fresh process, so moving the output one record forward distinguishes a lower cap.
+fn arguments(list: &[u64], n: i64) -> bool {
+    let addr = sc(10, 4096, 0, 0); // map_anon
+    if addr <= 0 || !(1..=32).contains(&n) {
+        return false;
+    }
+    let base = addr as u64;
+    // SAFETY: this process alone owns the newly mapped, aligned page until unmap.
+    let page = unsafe { &mut *(base as *mut [u64; 512]) };
+    page.fill(u64::MAX);
+    let zero = sc(PCI_LIST, page.as_mut_ptr() as u64, 0, 0);
+    let untouched = *page == [u64::MAX; 512];
+    let clamp = sc(PCI_LIST, page.as_mut_ptr() as u64, 257, 0);
+    let words = n as usize * 2;
+    let same = page[..words] == list[..words] && page[words..].iter().all(|&w| w == u64::MAX);
+    page.fill(u64::MAX);
+    let short = sc(PCI_LIST, page[2..].as_mut_ptr() as u64, 257, 0);
+    let clean = *page == [u64::MAX; 512];
+    let fault = sc(PCI_LIST, GUARD, 1, 0);
+    let mut o = out();
+    let _ = writeln!(
+        o,
+        "pci_list zero={} untouched={untouched} clamp={} same={same} short={short} clean={clean} unmapped={fault}",
+        zero == n,
+        clamp == n
+    );
+    sc(11, base, 4096, 0) == 0
+        && zero == n
+        && untouched
+        && clamp == n
+        && same
+        && short == E_FAULT
+        && clean
+        && fault == E_FAULT
+}
+
 /// The identity pci_list reports for 00:06.0, after printing every function.
 fn live(print: bool) -> Result<Id, i64> {
     let mut list = [0u64; 64];
     let n = sc(PCI_LIST, list.as_mut_ptr() as u64, 32, 0);
     if n < 0 {
         return Err(n);
+    }
+    if print && !arguments(&list, n) {
+        return Err(E_INVAL);
     }
     let mut found = Err(-9);
     for f in list.chunks(2).take((n as usize).min(32)) {
@@ -264,6 +305,11 @@ fn parse(text: &str) -> Option<Desc<'_>> {
 }
 
 fn case(mode: u64, to: u64, from: u64) -> [u64; 4] {
+    if mode == 8 {
+        let mut list = [u64::MAX; 64];
+        let r = sc(PCI_LIST, list.as_mut_ptr() as u64, 32, 0);
+        return [8, u64::from(list == [u64::MAX; 64]), r as u64, 0];
+    }
     if mode == 7 {
         let r = live(false).err().unwrap_or(0);
         return [7, 1, r as u64, 0];

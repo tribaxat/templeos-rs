@@ -7,8 +7,9 @@ Usage: py -I tools/scripts/test_ad23_workbench.py [--host] [whpx] [tcg]
    which links klib/src/workbench.rs and the generated candidate.
 2. Boots the modern profile of a debug kernel built with KERNEL_HDA=qemu KERNEL_IOMMU=qemu on
    q35 with QEMU's VT-d unit and HD Audio at 00:06.0, as test_ad22_driver.py does.
-3. The oracle is the serial log: the supervisor's test events right, list, stale, good,
-   hypothesis, deadline, cancel, after and peer pass; pci_list names 8086:2668 rev 01 at 00:06.0;
+   A disposable NVMe volume holds the same driver for a confined app_launch.
+3. The oracle is the serial log: the supervisor's test events right, list, confined-grant, confined, stale, good,
+   hypothesis, deadline, cancel, after and peer pass in order; pci_list names all seven q35 functions;
    the stale description is refused and never asks for the grant; the incomplete description
    stops at its poll's bound after its two writes and diverges from the known-good trace where
    the correction inserts its two steps; three successful evidence records match
@@ -22,24 +23,41 @@ import re
 import shutil
 import subprocess
 import sys
+import zlib
+from pathlib import Path
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
 import mkimage  # noqa: E402
+import mknvme_fixture as nvme  # noqa: E402
+import redsea_mkiso  # noqa: E402
 import run_kernel  # noqa: E402
 from tos_ref import ROOT  # noqa: E402
 
 OUT = os.path.join(ROOT, 'target', 'ad23')
+DRIVE = 'target/ad23/driver.img'
 FIX = os.path.join(ROOT, 'tools', 'fixtures')
 RUSTC = shutil.which('rustc') or os.path.expanduser('~/.cargo/bin/rustc' + ('.exe' if os.name == 'nt' else ''))
 IMAGES = [('Sup.ELF', 'ad23/sup.rs'), ('Peer.ELF', 'ad6/peer.rs'), ('Drv.ELF', 'ad23/drv.rs')]
-BUILD = {'KERNEL_HDA': 'qemu', 'KERNEL_IOMMU': 'qemu'}
-TESTS = ['right', 'list', 'stale', 'good', 'hypothesis', 'deadline', 'cancel', 'after', 'peer']
+BUILD = {'KERNEL_HDA': 'qemu', 'KERNEL_IOMMU': 'qemu', 'KERNEL_NVME': 'qemu'}
+TESTS = ['right', 'list', 'confined-grant', 'confined', 'stale', 'good', 'hypothesis', 'deadline', 'cancel', 'after', 'peer']
+ARGS = 'pci_list zero=true untouched=true clamp=true same=true short=-2 clean=true unmapped=-2'
+# live() prints one row per returned record and rejects counts above 32. Both
+# boundary calls compare against that count, so pin the whole scan independently.
+PCI = [
+    'pci 00:00.0 8086:29c0 rev 00 class 060000',
+    'pci 00:01.0 1234:1111 rev 02 class 030000',
+    'pci 00:04.0 1b36:0010 rev 02 class 010802',
+    'pci 00:06.0 8086:2668 rev 01 class 040300',
+    'pci 00:1f.0 8086:2918 rev 02 class 060100',
+    'pci 00:1f.2 8086:2922 rev 02 class 010601',
+    'pci 00:1f.3 8086:2930 rev 02 class 0c0500',
+]
 # good, hypothesis (one grant for the failed attempt and the corrected rerun), deadline, cancel, after
 GRANTS = 5
 STOP = 'hda grant: stopped bme=0 run=0 corb=0 rirb=0 stable=20ms crst=0'
 REQUIRED = [
-    'pci 00:06.0 8086:2668 rev 01 class 040300',
     'wb stale match: the description is for 8086:2668 rev 02 class 040300, the device is '
     '8086:2668 rev 01 class 040300; stop',
     'wb stop timeout step 9 last 00000000',
@@ -74,9 +92,34 @@ def image():
     return path
 
 
-def qemu(case):
+def drive_name(path, root=ROOT):
+    # run_kernel splits on whitespace and starts QEMU in the checkout root.
+    # A junction can put the validated image outside that root.
+    if Path(root, DRIVE).resolve() != path:
+        raise SystemExit('refused: QEMU drive differs from the validated AD23 image')
+    return DRIVE
+
+
+def driver_disk():
+    driver = Path(OUT, 'Drv.ELF').read_bytes()
+    manifest = f'name=Drv\nabi=1\nversion=1\nsize={len(driver)}\ncrc={zlib.crc32(driver):08x}\n'
+    app = [('App.ELF', driver), ('App.TXT', manifest.encode('ascii'))]
+    tree = [('Modern', [('Apps', [('Drv', app)]), ('Files', [('Probe', [])])])]
+    disk = bytearray(nvme.BLOCKS * nvme.BLK)
+    nvme.gpt(disk)
+    volume, _ = redsea_mkiso.build_volume(tree, nvme.P2[0], 8192)
+    start = nvme.P2[0] * nvme.BLK
+    disk[start:start + len(volume)] = volume
+    path = Path(nvme.image_path(Path(OUT, 'driver.img')))
+    name = drive_name(path)
+    path.write_bytes(disk)
+    return name
+
+
+def qemu(case, relative):
     accel = '-accel tcg -cpu max' if case == 'tcg' else '-accel whpx -cpu host'
     return (f'{accel} -M q35 -smp 1 -nic none -device intel-iommu,intremap=off,aw-bits=39'
+            f' -drive file={relative},format=raw,if=none,id=nv0 -device nvme,serial=p7nvme0,drive=nv0,addr=04.0'
             ' -audiodev none,id=snd -device intel-hda,id=hda,bus=pcie.0,addr=06.0,msi=off'
             ' -device hda-duplex,bus=hda.0,cad=0,audiodev=snd')
 
@@ -108,13 +151,17 @@ def known():
 def judge(log, want_trace):
     lines = [l.rstrip('\r') for l in log.splitlines()]
     said = [m.group(1) for m in (re.match(r'proc \d+: (.*)$', l) for l in lines) if m]
-    events = {}
+    observed = []
     for l in lines:
         if l.startswith('@TOS-EVENT\t1\ttest\t'):
-            _, _, _, name, verdict = l.split('\t')
-            events[name] = verdict
-    bad = [f'test {t}: {events.get(t, "missing")}' for t in TESTS if events.get(t) != 'pass']
-    bad += [f'unexpected test {t}' for t in events if t not in TESTS]
+            observed.append(l)
+        elif m := re.match(r'proc \d+: (pci(?:_list)? .*)$', l):
+            observed.append(m.group(1))
+    expected = [f'@TOS-EVENT\t1\ttest\t{t}\tpass' for t in TESTS]
+    expected[1:1] = [ARGS, *PCI]
+    bad = []
+    if observed != expected:
+        bad.append(f'wrong test sequence or PCI listing: {observed}')
     counts = {'start': [], 'end': []}
     for l in lines:
         m = re.match(r'modern counts (start|end): (.*)', l)
@@ -157,7 +204,7 @@ def judge(log, want_trace):
 def boot(case):
     build_fixtures()
     log = run_kernel.run(240, keys=None, image=image(), boot_profile=b'modern', ready=('modern', 1),
-                         qemu_args=qemu(case), build_env=BUILD)
+                         qemu_args=qemu(case, driver_disk()), build_env=BUILD)
     for l in log.splitlines():
         if l.startswith(('hda grant', 'iommu:', 'modern counts', '@TOS-EVENT\t1\ttest\t', 'proc ')):
             print(' ', l.replace('\t', ' '))
@@ -173,6 +220,19 @@ def boot(case):
 
 def host():
     """The oracle refuses logs that miss any required observation."""
+    root = Path(ROOT, 'checkout with spaces').resolve()
+    argv = qemu('whpx', drive_name(root / DRIVE, root)).split()
+    assert argv[argv.index('-drive') + 1] == 'file=target/ad23/driver.img,format=raw,if=none,id=nv0'
+    redirected = root.parent / 'external target/ad23/driver.img'
+    with patch.object(Path, 'resolve', autospec=True, return_value=redirected) as resolve:
+        assert drive_name(redirected, root) == DRIVE
+        resolve.assert_called_once_with(root / DRIVE)
+        try:
+            drive_name(redirected.with_name('other.img'), root)
+        except SystemExit:
+            pass
+        else:
+            raise AssertionError('accepted a mismatched QEMU image')
     trace = known()
     with open(os.path.join(FIX, 'ad23', 'good.evidence'), encoding='ascii') as f:
         ev = [l for l in f.read().split('\n') if l]
@@ -184,10 +244,30 @@ def host():
             'modern counts end: a heap 2', 'modern: every process has ended']
     full += [STOP] * (GRANTS + 1) + ['proc 3 device grant 00:06.0 token 1 bar 0x1'] * GRANTS
     full += ['proc 3 device grant released: 1 pages freed'] * GRANTS
-    full += [f'@TOS-EVENT\t1\ttest\t{t}\tpass' for t in TESTS]
+    events = [f'@TOS-EVENT\t1\ttest\t{t}\tpass' for t in TESTS]
+    full += [events[0], f'proc 4: {ARGS}', *(f'proc 4: {row}' for row in PCI), *events[1:]]
     full += [f'proc 4: {l}' for l in said]
     ok, _ = judge('\n'.join(full), trace)
     assert ok == [], ok
+    for row in PCI:
+        line = f'proc 4: {row}'
+        missing = full.copy()
+        missing.remove(line)
+        assert judge('\n'.join(missing), trace)[0], row
+        duplicate = full.copy()
+        duplicate.insert(full.index(line), line)
+        assert judge('\n'.join(duplicate), trace)[0], row
+    for early in ('list', 'confined'):
+        moved = full.copy()
+        event = events[TESTS.index(early)]
+        moved.remove(event)
+        moved.insert(moved.index(events[0]) + 1, event)
+        assert judge('\n'.join(moved), trace)[0], early
+    for field in ARGS.split()[1:]:
+        assert judge('\n'.join(full).replace(field, field.split('=')[0] + '=wrong'), trace)[0], field
+    for name in ('confined-grant', 'confined'):
+        event = f'@TOS-EVENT\t1\ttest\t{name}\tpass'
+        assert judge('\n'.join(full).replace(event, event[:-4] + 'fail'), trace)[0], name
     for i in range(len(full)):
         if full[i] in full[:i]:
             continue

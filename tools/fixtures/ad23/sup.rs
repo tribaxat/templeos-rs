@@ -12,6 +12,33 @@ const CANCELLED: i64 = -200;
 const PROCESS_GRANT: u64 = 47;
 const GRANT_DEVICE: u64 = 8;
 const DRV: u64 = 2;
+const LAUNCH_CONFINE: u64 = 4;
+
+/// Only app_launch can start a confined process. It loads the same driver from C.
+fn confined() -> bool {
+    let req = b"\x01\0\0\0Drv\0/Probe\0";
+    let mut h = [0u64; 3];
+    let r: i64;
+    // SAFETY: call 22 reads req and writes three handles without SPAWN_STDERR.
+    unsafe {
+        core::arch::asm!("syscall", inlateout("rax") 22u64 => r, in("rdi") req.as_ptr(),
+            in("rsi") req.len(), in("rdx") h.as_mut_ptr(), in("r10") LAUNCH_CONFINE,
+            lateout("rcx") _, lateout("r11") _, options(nostack));
+    }
+    if r != 0 {
+        write_hex(b"confined launch failed ", r as u64);
+        return false;
+    }
+    let grant = sc(PROCESS_GRANT, h[0], GRANT_DEVICE, 0);
+    verdict(b"confined-grant", grant == E_RIGHTS);
+    let mut m = [0; 4];
+    let got = send(h[1], &[8, 0, 0, 0]) == 0 && recv(h[2], &mut m) == 32;
+    close(h[1]);
+    let code = wait(h[0]);
+    close(h[0]);
+    close(h[2]);
+    got && code == 0 && m == [8, 1, E_RIGHTS as u64, 0]
+}
 
 /// D's report in `mode`, granted the device right unless `right` is false, and whether D then
 /// exited 0.
@@ -47,6 +74,7 @@ pub extern "C" fn _start(block: &StartBlock) -> ! {
         run(7, false).is_some_and(|m| m[2] as i64 == E_RIGHTS) && p.alive(),
     );
     verdict(b"list", ok(1) && p.alive());
+    verdict(b"confined", confined() && p.alive());
     verdict(b"stale", ok(3) && p.alive());
     verdict(b"good", ok(2) && p.alive());
     verdict(b"hypothesis", ok(4) && p.alive());
