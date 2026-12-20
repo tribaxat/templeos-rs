@@ -1,0 +1,102 @@
+//! Drive the AD15 agent through its normal commands. Never install the build result.
+#![no_std]
+#![no_main]
+extern crate alloc;
+#[path = "../../sdk/tos.rs"]
+mod tos;
+use alloc::vec::Vec;
+use tos::*;
+
+fn put(name: &[u8], data: &[u8]) -> bool {
+    let Ok(h) = open(name, OPEN_WRITE) else {
+        return false;
+    };
+    let n = write(h, data);
+    close(h) == 0 && n == data.len() as i64
+}
+
+fn main() -> u32 {
+    let mut a = args();
+    let (Some(id), Some(size), Some(crc)) = (a.next(), a.next(), a.next()) else {
+        return 1;
+    };
+    let package = [
+        b"name=Author\nabi=1\nversion=1\nsize=" as &[u8],
+        size,
+        b"\ncrc=",
+        crc,
+        b"\n",
+    ]
+    .concat();
+    if !put(b"Pkg/App.TXT", &package)
+        || app_install(b"Pkg", 1) != 0
+        || !put(b"Agent.CFG", include_bytes!("Agent.CFG"))
+        || !put(b"Model.KEY", include_bytes!("Fixture.txt"))
+    {
+        return 2;
+    }
+    let mut h = [0; 4];
+    let req = [&2u32.to_le_bytes()[..], b"Author\0Local\0/\0"].concat();
+    if launch(&req, 0, &mut h) != 0 {
+        return 3;
+    }
+    let mut prompt = [b"Session " as &[u8], id, b". "].concat();
+    for path in [&b"Local/Task.txt"[..], b"Local/Device.txt"] {
+        let Ok(mut bytes) = read_file(path, 4096) else {
+            return 4;
+        };
+        for b in &mut bytes {
+            if *b == b'\n' {
+                *b = b' ';
+            }
+        }
+        prompt.extend(bytes);
+    }
+    prompt.push(b'\n');
+    debug(&[b"session " as &[u8], id, b" attempt 1"].concat());
+    let mut held = Vec::new();
+    let mut chunk = [0; CHUNK];
+    let mut started = false;
+    let mut stopped = false;
+    loop {
+        let n = recv(h[2], &mut chunk);
+        if n < 0 {
+            break;
+        }
+        held.extend_from_slice(&chunk[..n as usize]);
+        while let Some(i) = held.iter().position(|&b| b == b'\n') {
+            let line = &held[..i];
+            if [
+                b"agent exchange " as &[u8],
+                b"agent tool ",
+                b"agent result ",
+                b"agent work ",
+                b"agent end ",
+            ]
+            .iter()
+            .any(|prefix| line.starts_with(prefix))
+                && line.len() < 250
+            {
+                debug(line);
+            }
+            if line == b"agent work waiting no task yet" && !started {
+                started = true;
+                if send(h[1], &prompt) < 0 {
+                    return 5;
+                }
+            } else if started && !stopped && line.starts_with(b"agent work ") {
+                stopped = true;
+                send(h[1], b"quit\n");
+            }
+            held.drain(..=i);
+        }
+        if held.len() > 32768 {
+            return 6;
+        }
+    }
+    let code = wait(h[0]);
+    for handle in &h[..3] {
+        close(*handle);
+    }
+    if stopped && code == 0 { 0 } else { 7 }
+}

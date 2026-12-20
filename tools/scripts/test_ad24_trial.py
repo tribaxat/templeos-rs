@@ -3,8 +3,11 @@
 The baseline and offline --session attach their pinned target/sdk/sdk.img. The normal run
 exercises the stock reference, missing image and missing VT-d controls only.
 """
+import importlib.util
 import json
-from copy import deepcopy
+from contextlib import closing
+from copy import copy, deepcopy
+import sqlite3
 import os
 from pathlib import Path
 import re
@@ -12,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from threading import Lock
 import uuid
 from unittest.mock import patch
 import zlib
@@ -27,7 +31,8 @@ def git(*args):
 
 
 SESSION = len(sys.argv) == 4 and sys.argv[1] == '--session'
-BASELINE = sys.argv[1:] == ['--baseline'] or SESSION
+PROVIDER = len(sys.argv) == 4 and sys.argv[1] == '--provider-mock'
+BASELINE = sys.argv[1:] == ['--baseline'] or SESSION or PROVIDER
 if BASELINE:
     if git('rev-parse', 'HEAD') != BASE or git('branch', '--show-current') or git('status', '--porcelain'):
         raise SystemExit('run --baseline from a clean detached cf622548 checkout')
@@ -44,6 +49,12 @@ import test_ad15_agent as agent  # noqa: E402
 import test_ad7_services as ad7  # noqa: E402
 import check_install as ci  # noqa: E402
 import mkimage  # noqa: E402
+# The detached platform imports its own legacy model_server via test_ad15_agent.
+# Load the strict host fixture from the reviewed harness, leaving guest helpers pinned.
+spec = importlib.util.spec_from_file_location('trial_model', HERE / 'model_server.py')
+model_server = importlib.util.module_from_spec(spec)
+with patch.object(sys, 'path', sys.path.copy()):
+    spec.loader.exec_module(model_server)
 sys.path.append(str(HERE))
 import test_ad24_guest as guest  # noqa: E402
 import test_ad24_nic as nic  # noqa: E402
@@ -87,7 +98,7 @@ def boot(folder, name, files, args, build, params=''):
     path.write_bytes(guest.scripted_volume(files))
     guest.validate_image(path, files)
     record = {}
-    log = run_kernel.run(240, keys=None, image=str(path), boot_profile=b'modern', ready=('modern', 1),
+    log = run_kernel.run(480 if name == 'provider' else 240, keys=None, image=str(path), boot_profile=b'modern', ready=('modern', 1),
                          qemu_args=args, build_env=build, record=record)
     run = ROOT / record['run']
     meta = json.loads((run / 'run.json').read_bytes())
@@ -138,14 +149,18 @@ def check_session_log(log, marker, size):
                 'proc 3: wasirt: rustc: exit 0', 'proc 3: wasirt: wild: exit 0',
                 'proc 3 exit 0', f'proc 2: build built: Local/App.ELF {size} bytes; ready to review installation',
                 'proc 2 exit 0', 'proc 1 exit 0']
+    check_processes(log, expected)
+
+
+def check_processes(log, expected):
     observed = []
     for line in log.splitlines():
         if 'cancelled' in line or 'build failed' in line:
             raise ValueError('cancelled or failed attempt')
         if re.match(r'proc \d+ start:', line):
             observed.append(re.sub(r', \d+ frames of \d+$', '', line))
-        elif (line.startswith(('nvme: sdk:', START_EVENT))
-              or re.match(r'proc \d+(?: exit |: (?:session |build Build location:|build built:|wasirt:))', line)):
+        elif (line.startswith(('nvme: sdk:', START_EVENT, 'app install:'))
+              or re.match(r'proc \d+(?: exit |: (?:session |build Build location:|build built:|wasirt:|agent (?:tool|result|exchange) ))', line)):
             observed.append(re.sub(r' after \d+ s$', '', line))
     guest.require_equal(observed, expected, 'session launches, SDK and build sequence')
 
@@ -162,6 +177,7 @@ class Session:
         self.attempt = 1
         self.sdk = sdk
         self.disk = folder / 'session.img'
+        self.admission = Lock()
         self.state = 'closed'
         guest.require_equal(self.stage['head'], BASE, 'stage head')
         guest.require_equal(self.stage['pins'], PINS, 'stage pins')
@@ -174,9 +190,10 @@ class Session:
         self.state = 'ready'
 
     def cancel(self):
-        self.state = 'closed'
+        with self.admission:
+            self.state = 'closed'
 
-    def finish(self, proof, log):
+    def finish(self, proof, log, protocol=None):
         state, self.state = self.state, 'closed'
         guest.require_equal(state, 'ready', 'fresh session')
         guest.require_equal(proof['head'], BASE, 'authoring head')
@@ -184,14 +201,19 @@ class Session:
         files = self.readback()
         # The offline supervisor embeds this fresh identifier in both the source
         # and the linked sample. A prior build cannot satisfy a new session.
-        if self.id.encode() not in files['main.rs'] or self.id.encode() not in files['App.ELF']:
+        if protocol is None and (self.id.encode() not in files['main.rs'] or self.id.encode() not in files['App.ELF']):
             raise ValueError('stale offline sample')
         marker = f'proc 1: session {self.id} attempt {self.attempt}'
-        check_session_log(log, marker, len(files['App.ELF']))
+        if protocol is None:
+            check_session_log(log, marker, len(files['App.ELF']))
+        else:
+            protocol.verify(self, log, marker, files)
         self.binding = build_binding(files, self.stage, proof['run'], self.attempt)
         self.binding.update(session=self.id, initial=self.stage['staged_sha256'], final=run_kernel.sha256(self.disk),
                             approved_stage=self.approved_sha, kernel=proof['kernel'], image=proof['image'],
                             serial=proof['serial'], mode='offline')
+        if protocol is not None:
+            self.binding.update(mode=protocol.mode, exchanges=deepcopy(protocol.events))
         self.state = 'built'
         return deepcopy(self.binding)
 
@@ -300,13 +322,14 @@ def host(folder):
     inputs = materials()
     stage = dict(head=BASE, pins=PINS, workspace=guest.hashes(inputs), run='stage', sdk='sdk',
                  image='stage-image', kernel='stage-kernel')
-    def sample(session):
-        sources = {'main.rs': session.id.encode(), 'tos.rs': inputs['tos.rs']}
+    def sample(session, source=None):
+        sources = {'main.rs': source or session.id.encode(), 'tos.rs': inputs['tos.rs']}
         elf = b'\x7fELF' + session.id.encode()
         header = 'build 1\napp App 1\ntarget x86_64-unknown-none\nabi 1\nflags wasi --map /Local=. --map /sdk=L: test\n'
         record = (header + '\n'.join(guest.record_tail(sources, elf)) + '\n').encode()
         return inputs | sources | {'App.ELF': elf, 'Build.REC': record,
                                    'App.TXT': f'name=App\nabi=1\nversion=1\nsize=36\ncrc={zlib.crc32(elf):08x}\n'.encode()}
+    provider_controls(folder, stage, sample)
     sdk = folder / 'sdk.img'
     sdk.write_bytes(b'sdk')
     (folder / 'disk.img').write_bytes(b'clean')
@@ -525,6 +548,424 @@ def exercise_session(folder, source, approved_sha):
     save(folder, 'preflight', proof)
 
 
+MODEL = 'claude-sonnet-5-5'
+ENDPOINT = 'https://api.anthropic.com/v1/messages'
+SYSTEM_SHA = '98dd3ad70d35477915b875f6bae7773020ed212c86ca416d2e26e4af8ad45c24'  # cf622548 agent::SYSTEM
+CAP = 5_000_000  # microdollars per provider, AD20 live ledger
+PATCH = '@tool patch main.rs new\n@with\n'
+
+
+def first_turn(session, request):
+    if session.state != 'ready' or not isinstance(request, dict):
+        raise ValueError('invalid first turn')
+    inputs = materials()
+    guest.check_sources(session.readback(), inputs)
+    system = request.get('system')
+    if not isinstance(system, str) or guest.digest(system.encode()) != SYSTEM_SHA:
+        raise ValueError('unexpected system instructions')
+    expected = dict(model=MODEL, max_tokens=4096, stream=True, system=system,
+                    messages=[dict(role='user', content=prompt(session, inputs))])
+    guest.require_equal(request, expected, 'first turn')
+    if request['stream'] is not True or type(request['max_tokens']) is not int:
+        raise ValueError('invalid request options')
+    body = json.dumps(expected, ensure_ascii=False, separators=(',', ':')).encode()
+    estimate = (len(body) + 1024) * 2 + 4096 * 10
+    if estimate > CAP:
+        raise ValueError('provider estimate exceeds cap')
+    return body, estimate
+
+
+def prompt(session, inputs):
+    return (f'Session {session.id}. ' + ''.join(inputs[n].decode().replace('\n', ' ') for n in DOCS)).rstrip()
+
+
+class AnthropicOnce:
+    """Offline contract only. The harness never provisions a live authorization."""
+
+    def __init__(self, endpoint, model, ledger, sink):
+        guest.require_equal((endpoint, model), (ENDPOINT, MODEL), 'approved provider')
+        self.ledger = ledger
+        self.sink = sink
+
+    def send(self, session, request):
+        body, debit = first_turn(session, request)
+        # One pre-authorized digest. Commit before the sink, even if it later fails.
+        with closing(sqlite3.connect(self.ledger.as_uri() + '?mode=rw', uri=True)) as db:
+            db.execute('PRAGMA synchronous=FULL')
+            # Readback can block. Recheck under the cancellation lock and keep
+            # it through commit, releasing it before the sink can block.
+            with session.admission, db:
+                guest.require_equal(session.state, 'ready', 'active authorization')
+                changed = db.execute('UPDATE approval SET debit=? WHERE digest=? AND debit IS NULL',
+                                     (debit, guest.digest(body)))
+                if changed.rowcount != 1:
+                    raise ValueError('no available provider reservation')
+        return self.sink(ENDPOINT, model_server.VERSION, body), debit
+
+
+def provider_controls(folder, stage, sample):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from unittest.mock import Mock
+
+    def frame(header, data=b'{}'):
+        parts = iter([b'POST /v1/messages HTTP/1.1\r\n' + header + b'\r\n\r\n', data])
+        return model_server.bounded_request(lambda size: next(parts, b''))
+
+    length = b'Content-Length: 2'
+    guest.require_equal(frame(length)[1], b'{}', 'fragmented body')
+    head = b'POST /v1/messages HTTP/1.1\r\nContent-Length: 131072\r\nX-Pad: '
+    head = head.ljust(8192 - 4, b'x')
+    payload = b'x' * 131072
+    parts = iter([head[:4096], head[4096:] + b'\r\n\r', b'\n',
+                  *([b'x' * 4096] * 31), b'x' * 4095, b'x'])
+    read = Mock(side_effect=lambda size: next(parts))
+    guest.require_equal(model_server.bounded_request(read), (head, payload), 'exact frame limits')
+    guest.require_equal([call.args[0] for call in read.call_args_list],
+                        [4096, 4096, 1] + [4096] * 32 + [1], 'remaining read allowances')
+    for header in (b'', b'x:' + b'x' * 8192, b'Content-Length: +2', b'Content-Length: 131073',
+                   length + b'\r\n' + length, length + b'\r\nTransfer-Encoding: chunked'):
+        guest.refused(frame, header)
+    for data in (b'{', b'{}!'):
+        guest.refused(frame, length, data)
+    with (patch.object(model_server.https_server, 'pump', side_effect=[None, b'POST / HTTP/1.1\r\n' + length + b'\r\n\r\n{}']),
+          patch('select.select', return_value=([True], [], [])),
+          patch.object(model_server.time, 'monotonic', side_effect=[0, 30])):
+        server = Mock()
+        try:
+            model_server.Server.handle(server, Mock(), 'agent', strict=True)
+        except ValueError as error:
+            guest.require_equal(str(error), 'request deadline expired', 'aggregate deadline')
+        else:
+            raise AssertionError('late request accepted')
+        server.script.assert_not_called()
+
+    session = Mock(id='a' * 32, state='ready', stage=stage, attempt=1, admission=Lock())
+    session.readback.return_value = materials()
+    protocol = Messages(session)
+    request = dict(model=MODEL, max_tokens=4096, stream=True, system='test',
+                   messages=[dict(role='user', content=protocol.prompt)])
+    with patch.object(sys.modules[__name__], 'SYSTEM_SHA', guest.digest(b'test')):
+        body, cost = first_turn(session, request)
+
+        def approval(name):
+            path = folder / name
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute('CREATE TABLE approval(digest TEXT PRIMARY KEY, debit INTEGER)')
+                db.execute('INSERT INTO approval VALUES (?, NULL)', (guest.digest(body),))
+            return path
+
+        cancelled = copy(session)
+
+        def cancel_during_readback():
+            Session.cancel(cancelled)
+            return session.readback()
+
+        cancelled.readback = cancel_during_readback
+        pending = approval('cancel.db')
+        untouched = Mock()
+        guest.refused(AnthropicOnce(ENDPOINT, MODEL, pending, untouched).send, cancelled, request)
+        untouched.assert_not_called()
+        with closing(sqlite3.connect(pending)) as db:
+            guest.require_equal(db.execute('SELECT debit FROM approval').fetchall(), [(None,)], 'unused approval')
+
+        admitted = copy(session)
+
+        def interrupt(*args):
+            Session.cancel(admitted)
+            raise ValueError('interrupted after commit')
+
+        stopped = Mock(side_effect=interrupt)
+        guest.refused(AnthropicOnce(ENDPOINT, MODEL, pending, stopped).send, admitted, request)
+        guest.refused(AnthropicOnce(ENDPOINT, MODEL, pending, stopped).send, session, request)
+        stopped.assert_called_once_with(ENDPOINT, model_server.VERSION, body)
+        with closing(sqlite3.connect(pending)) as db:
+            guest.require_equal(db.execute('SELECT debit FROM approval').fetchall(), [(cost,)], 'committed debit')
+
+        ledger = approval('race.db')
+        sink = Mock(side_effect=ValueError('interrupted'))
+        guest.refused(AnthropicOnce, 'other', MODEL, ledger, sink)
+        guest.refused(AnthropicOnce, ENDPOINT, 'other', ledger, sink)
+        sender = AnthropicOnce(ENDPOINT, MODEL, ledger, sink)
+        for change in (dict(model='other'), dict(thinking={}), dict(max_tokens=4097), dict(stream=False),
+                       dict(system='wrong'), dict(messages=[dict(role='user', content='stale')])):
+            blocked = Messages(session, sender=sender)
+            guest.refused(sender.send, session, request | change)
+            guest.refused(blocked.script, request | change)
+            guest.refused(blocked.script, request)
+        with patch.object(sys.modules[__name__], 'CAP', cost - 1):
+            guest.refused(sender.send, session, request)
+        sink.assert_not_called()
+
+        start = Barrier(2, timeout=10)
+
+        def compete():
+            # Separate controllers still contend for the same durable approval.
+            contender = copy(session)
+            contender.admission = Lock()
+            start.wait()
+            guest.refused(AnthropicOnce(ENDPOINT, MODEL, ledger, sink).send, contender, request)
+
+        with ThreadPoolExecutor(2) as pool:
+            attempts = [pool.submit(compete) for _ in range(2)]
+            for attempt in attempts:
+                attempt.result()
+        guest.refused(AnthropicOnce(ENDPOINT, MODEL, ledger, sink).send, session, request)
+        sink.assert_called_once_with(ENDPOINT, model_server.VERSION, body)
+        with closing(sqlite3.connect(ledger)) as db:
+            guest.require_equal(db.execute('SELECT debit FROM approval').fetchall(),
+                                [((len(body) + 1024) * 2 + 40960,)], 'retained debit')
+
+        response, _ = protocol.script(request)
+        once = Mock(return_value=response)
+        connected = Messages(session, sender=AnthropicOnce(ENDPOINT, MODEL, approval('ok.db'), once))
+        guest.require_equal(connected.script(request), (response, '0'), 'one-shot response')
+        guest.refused(connected.script, request)
+        once.assert_called_once_with(ENDPOINT, model_server.VERSION, body)
+        for i, reply in enumerate((response + '\n@tool install\n@end', 'é' * 17000 + '\n' + response)):
+            bad = AnthropicOnce(ENDPOINT, MODEL, approval(f'bad{i}.db'), Mock(return_value=reply))
+            guest.refused(Messages(session, sender=bad).script, request)
+
+        def follow(content):
+            return request | {'messages': protocol.history + [dict(role='user', content=content)]}
+
+        session.readback.return_value = materials() | {'main.rs': protocol.source}
+        receipt = patch_result(protocol.patch, protocol.source, 1)
+        for bad in (receipt + '!', receipt.replace('location guest', 'location local')):
+            guest.refused(copy(protocol).script, follow(bad))
+        protocol.script(follow(receipt))
+        receipt = build_result(36, 28, 1, 30)
+        guest.refused(copy(protocol).script, follow(receipt))
+        session.readback.return_value = sample(session, protocol.source)
+        for bad in (receipt + '!', receipt.replace('location local', 'location guest')):
+            guest.refused(copy(protocol).script, follow(bad))
+        guest.require_equal(protocol.script(follow(receipt)), ('@done built', '2'), 'completion')
+        session.state = 'closed'
+        guest.refused(Messages(session).script, request)
+    print('bounded framing, durable one-shot and full tool receipts PASS')
+
+
+def tool_result(call, location, detail, output, secs):
+    # AD15 counts raw stdout before removing the patch tool's "ok" line.
+    raw = ('ok ' + detail + '\n' if location == 'guest' else '') + output
+    shown = re.sub(r'(?m)^@', ' @', output)
+    return (f'@result {call}\nstatus success exit 0 secs {secs} kept {len(raw.encode())} '
+            f'dropped 0 location {location}\n{detail}\n{shown}@end')
+
+
+def patch_result(call, source, secs):
+    lines = source.decode()[:-1].split('\n')
+    diff = '--- main.rs\n+++ main.rs\n@@ line 1 @@\n' + ''.join('+' + line + '\n' for line in lines)
+    data = diff.encode()
+    if len(data) > 4096:
+        diff = data[:4096].decode(errors='ignore') + f'\n[diff cut: 4096 of {len(data)} bytes shown]\n'
+    return tool_result('1 ' + call, 'guest', 'version absent -> ' + agent.fnv(source), diff, secs)
+
+
+def build_result(size, rustc, wild, secs):
+    detail = f'build built: Local/App.ELF {size} bytes; ready to review installation'
+    output = (f'{guest.LOCATION}\nwasirt: rustc: exit 0 after {rustc} s\n'
+              f'wasirt: wild: exit 0 after {wild} s\n{detail}\n')
+    return tool_result('2 build App 1', 'local', detail, output, secs)
+
+
+class Messages:
+    """One source request. Build and stop are local decisions, never model-selected actions."""
+
+    def __init__(self, session, *, sender=None):
+        if sender is not None and not isinstance(sender, AnthropicOnce):
+            raise ValueError('unsupported provider')
+        self.session = session
+        self.sender = sender
+        self.mode = 'provider-mock' if sender is None else 'provider-review'
+        self.events = []
+        self.history = []
+        self.inputs = materials()
+        self.prompt = prompt(session, self.inputs)
+        self.source = None
+        self.closed = False
+
+    def generate(self, request):
+        if self.sender is None:
+            _, self.estimate = first_turn(self.session, request)
+            sample = '#![no_std]\n#![no_main]\nmod tos;\nfn main() -> u32 { tos::debug(b"' + self.session.id + '"); 0 }'
+            reply = PATCH + sample + '\n@end'
+        else:
+            reply, self.estimate = self.sender.send(self.session, request)
+        if not isinstance(reply, str) or len(reply) > 32768 or len(reply.encode()) > 32768:
+            raise ValueError('oversized provider response')
+        match = re.fullmatch(r'(?:[^@\r\n]*\n)*' + re.escape(PATCH) + r'(.+)\n@end\n?', reply, re.S)
+        if not match:
+            raise ValueError('provider did not return a single creation patch')
+        return match[1]
+
+    def script(self, request):
+        if self.closed or self.session.state != 'ready':
+            raise ValueError('closed provider session')
+        self.closed = True  # never retry a failed exchange
+        try:
+            return self.step(request)
+        except Exception:
+            self.session.cancel()
+            raise
+
+    def step(self, request):
+        turn = len(self.events)
+        guest.require_equal(set(request), {'model', 'max_tokens', 'stream', 'system', 'messages'}, 'request fields')
+        if request['stream'] is not True or type(request['max_tokens']) is not int:
+            raise ValueError('invalid Messages options')
+        guest.require_equal((request['model'], request['max_tokens']), (MODEL, 4096), 'model')
+        guest.require_equal(guest.digest(request['system'].encode()), SYSTEM_SHA, 'AD15 instructions')
+        messages = request['messages']
+        guest.require_equal(messages[:-1], self.history, 'conversation prefix')
+        last = messages[-1]
+        guest.require_equal(last, {'role': 'user', 'content': last['content']}, 'user message')
+        current = self.session.readback()
+        if turn == 0:
+            guest.require_equal(last['content'], self.prompt, 'task and session')
+            guest.check_sources(current, self.inputs)
+            code = self.generate(request).rstrip('\n')
+            if not code or len(code.encode()) > 30 << 10 or '\r' in code or '\0' in code or re.search(r'(?m)^\s*@', code):
+                raise ValueError('expected one Rust source without tool directives')
+            self.source = (code + '\n').encode()
+            self.patch = 'patch main.rs new body ' + agent.fnv(b'@with\n' + code.encode())
+            response = PATCH + code + '\n@end'
+        elif turn == 1:
+            self.check_result(last['content'], 10, patch_result, self.patch, self.source)
+            guest.check_sources(current, self.inputs | {'main.rs': self.source})
+            response = '@tool build App 1\n@end'
+        else:
+            guest.require_equal(current['main.rs'], self.source, 'built source')
+            build_binding(current, self.session.stage, self.session.id, self.session.attempt)
+            times = re.search(r'\nwasirt: rustc: exit 0 after ([0-9]{1,3}) s\n'
+                              r'wasirt: wild: exit 0 after ([0-9]{1,3}) s\n', last['content'])
+            if not times or sum(map(int, times.groups())) > 130:
+                raise ValueError('missing or late build steps')
+            self.times = tuple(map(int, times.groups()))
+            self.check_result(last['content'], 130, build_result, len(current['App.ELF']), *self.times)
+            self.result = guest.hashes(current)
+            response = '@done built'
+        self.history = deepcopy(messages) + [{'role': 'assistant', 'content': response}]
+        self.events.append(dict(request=guest.digest(json.dumps(request, sort_keys=True).encode()),
+                                response=guest.digest(response.encode()), workspace=guest.hashes(current)))
+        self.closed = turn == 2
+        return response, str(turn)
+
+    @staticmethod
+    def check_result(content, deadline, render, *args):
+        match = re.search(r'\nstatus success exit 0 secs ([0-9]{1,3}) ', content)
+        if not match or int(match[1]) > deadline:
+            raise ValueError('missing or late tool receipt')
+        guest.require_equal(content, render(*args, int(match[1])), 'complete tool result')
+
+    def verify(self, session, log, marker, files):
+        if self.session is not session or not self.closed or len(self.events) != 3:
+            raise ValueError('incomplete exchange sequence')
+        guest.require_equal(guest.hashes(files), self.result, 'post-shutdown files')
+        guest.require_equal(files['main.rs'], self.source, 'patch readback')
+        for tool, secs in zip(('rustc', 'wild'), self.times):
+            if f'proc 5: wasirt: {tool}: exit 0 after {secs} s' not in log.splitlines():
+                raise ValueError('build timing mismatch')
+        prefix = 'proc 1: agent '
+        exchanges = [prefix + f'exchange {n} inference remote model {MODEL} at tls.test:8244' for n in range(1, 4)]
+
+        def start(pid):
+            return [f'proc {pid} start: an installed app', START_EVENT + str(pid)]
+
+        expected = [SDK_MOUNT, 'proc 1 start: image 0', START_EVENT + '1',
+            'app install: Author version 1', *start(2), marker, exchanges[0], *start(3),
+            prefix + 'tool 1 ' + self.patch + ' location guest deadline 10s', 'proc 3 exit 0',
+            prefix + 'result 1 success', exchanges[1], *start(4),
+            prefix + 'tool 2 build App 1 location local deadline 130s', 'proc 4: ' + guest.LOCATION,
+            *start(5), 'proc 5: wasirt: rustc: exit 0', 'proc 5: wasirt: wild: exit 0', 'proc 5 exit 0',
+            f"proc 4: build built: Local/App.ELF {len(files['App.ELF'])} bytes; ready to review installation",
+            'proc 4 exit 0', prefix + 'result 2 success', exchanges[2], 'proc 2 exit 0', 'proc 1 exit 0']
+        check_processes(log, expected)
+        if prefix + 'end unverified the model claims completion, but no install after the last build' not in log.splitlines():
+            raise ValueError('expected build-only end')
+
+
+def exercise_provider(folder, source, approved_sha, *, sender=None):
+    import socket
+    import threading
+    import https_server
+
+    if not BASELINE or git('rev-parse', 'HEAD') != BASE or git('status', '--porcelain'):
+        raise ValueError('provider session requires detached baseline')
+    guest.require_equal(run_kernel.sha256('tools/sdk/Manifest.TXT'), PINS, 'baseline SDK pins')
+    subprocess.run([sys.executable, '-I', 'tools/scripts/gate_overlap.py', '--sdk'], check=True)
+    sdk = Path('target/sdk/sdk.img')
+    session = Session(folder, source, approved_sha, sdk)
+    agent.OUT = str(folder)
+    agent.build_apps('session_test_ca')
+    author = (folder / 'Agent.ELF').read_bytes()
+    src = folder / 'tools/fixtures/ad24'
+    src.mkdir(parents=True)
+    (folder / 'tools/sdk').mkdir()
+    shutil.copyfile('tools/sdk/tos.rs', folder / 'tools/sdk/tos.rs')
+    shutil.copyfile(FIX / 'provider.rs', src / 'provider.rs')
+    cfg = f'model 10.0.2.4 8244 tls.test {MODEL}\ntokens 4096\n'
+    (src / 'Agent.CFG').write_bytes(cfg.encode())
+    (src / 'Fixture.txt').write_bytes(model_server.KEY.encode())
+    supervisor = compile_image(src / 'provider.rs', folder / 'Provider.ELF')
+    files = {'Provider.ELF': supervisor, 'Author.ELF': author}
+    params = f' {session.id} {len(author)} {zlib.crc32(author):08x}'
+    served = []
+
+    class Listener(Messages):
+        def serve(self):
+            try:
+                for _ in range(3):
+                    conn, _ = listener.accept()
+                    with conn:
+                        conn.settimeout(130)
+                        served.append(model_server.Server.handle(self, conn, 'agent', strict=True))
+                        print('local Messages fixture', served, flush=True)
+            except Exception as e:
+                session.cancel()
+                print('protocol failed', type(e).__name__, len(self.events), flush=True)
+
+    capture = folder / 'provider.pcap'
+    with tempfile.TemporaryDirectory() as tmp, socket.socket() as listener:
+        controller = Listener(session, sender=sender)
+        controller.ctx = https_server.context(tmp, 'good')
+        listener.bind(('127.0.0.1', 0))
+        listener.listen(2)
+        listener.settimeout(150)
+        worker = threading.Thread(target=controller.serve, daemon=True)
+        worker.start()
+        network, backend = guest.restricted_args(listener, capture)
+        args = (network +
+                f' -drive file={session.disk.as_posix()},format=raw,if=none,id=nv0 '
+                f'-drive file={sdk.as_posix()},format=raw,if=none,id=sdk,readonly=on '
+                '-device nvme,serial=ad24provider,id=nvme0,drive=nv0 -device nvme-ns,drive=sdk,bus=nvme0,nsid=2')
+        try:
+            log, proof = boot(folder, 'provider', files, args,
+                              {'KERNEL_NVME': 'qemu', 'KERNEL_NET': 'qemu', 'KERNEL_NET_CASE': 'https'}, params)
+            worker.join(timeout=2)
+            if worker.is_alive():
+                raise ValueError('unfinished protocol')
+        except BaseException:
+            session.cancel()
+            raise
+    print(proof['run'], served)
+    guest.require_equal(served, ['served 0', 'served 1', 'served 2'], 'provider exchanges')
+    guest.require_equal(proof['qemu'][3:3 + len(args.split())], args.split(), 'restricted attachments')
+    if not guest.tcp_evidence(nic.frames(capture) or [], turns=3, controls=False):
+        raise ValueError('expected three connections to the fixed fixture')
+    guest.require_equal(run_kernel.sha256(source / 'disk.img'), session.stage['staged_sha256'], 'original stage')
+    binding = session.finish(proof, log, controller)
+    proof.update(receipt=binding, network=backend, capture=run_kernel.sha256(capture), stage_sha256=approved_sha,
+                 model=MODEL, api_version=model_server.VERSION, estimate_micro_usd=controller.estimate,
+                 source=run_kernel.sha256(FIX / 'provider.rs'), test_ca=run_kernel.sha256('tls/tests/certs/ca.der'))
+    if sender is None:
+        session.consume(binding, None)
+        guest.refused(session.consume, binding, None)
+    save(folder, 'provider', proof)
+    if sender is not None:
+        return session, binding
+
+
 def main():
     for key in list(os.environ):
         if key.startswith('KERNEL_') or key in ('TOS_QEMU_ARGS', 'CARGO_TARGET_DIR'):
@@ -532,7 +973,9 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     folder = Path(tempfile.mkdtemp(dir=OUT))
     print(folder, flush=True)
-    if SESSION:
+    if PROVIDER:
+        exercise_provider(folder, Path(sys.argv[2]), sys.argv[3])
+    elif SESSION:
         exercise_session(folder, Path(sys.argv[2]), sys.argv[3])
     elif BASELINE:
         baseline(folder)
@@ -542,7 +985,7 @@ def main():
             for name in ('absent', 'noiommu', 'reference'):
                 trial(folder, name)
     else:
-        raise SystemExit('usage: test_ad24_trial.py [--baseline | --host | --session STAGE_DIR APPROVED_SHA256]')
+        raise SystemExit('usage: test_ad24_trial.py [--baseline | --host | (--session | --provider-mock) STAGE_DIR APPROVED_SHA256]')
 
 
 if __name__ == '__main__':

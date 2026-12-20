@@ -853,6 +853,9 @@ py -I <absolute-path-to-current-test_ad24_trial.py> --baseline
 # baseline run. Supply the independently retained SHA-256 of that stage.json.
 # Builds a unique sample locally on a fresh disk copy without a NIC or sample launch.
 py -I <absolute-path-to-current-test_ad24_trial.py> --session STAGE_DIR APPROVED_SHA256
+# Same detached checkout and approved inputs. Exercise the AD15 Messages client,
+# guest patch and AD17 build through the restricted synthetic TLS listener only.
+py -I <absolute-path-to-current-test_ad24_trial.py> --provider-mock STAGE_DIR APPROVED_SHA256
 # AD22.2a (#760): NVMe (00:04.0) and AHCI (00:05.0) each in its own VT-d domain, debug KERNEL_IOMMU=qemu
 # builds on q35 with intel-iommu. Cases nvme, ahci (confined fixture runs and a forged read that must fault),
 # tcg (the nvme forge under TCG), teardown (timeout faults: offline before release) and noiommu

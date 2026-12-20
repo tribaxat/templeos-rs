@@ -97,7 +97,7 @@ def transport_ok(log):
         and 'proc 1 exit 0' in lines and 'modern: every process has ended' in lines)
 
 
-def tcp_evidence(frames):
+def tcp_evidence(frames, *, turns=2, controls=True):
     """Require two different guest TCP flows and no handshake on either denied route."""
     guest_ip = bytes([10, 0, 2, 15])
     requests, replies, resets = set(), set(), set()
@@ -121,8 +121,21 @@ def tcp_evidence(frames):
             resets.add((src, sport, dport))
     allowed = {r for r in requests if r[:2] == (bytes([10, 0, 2, 4]), 8244)}
     denied = {(ip, port) for ip, port, _ in requests - allowed}
-    return (len(allowed) == 2 and replies == allowed and requests - allowed <= resets
-            and denied == {(bytes([10, 0, 2, 4]), 8245), (bytes([10, 0, 2, 2]), 8244)})
+    expected = {(bytes([10, 0, 2, 4]), 8245), (bytes([10, 0, 2, 2]), 8244)} if controls else set()
+    return len(allowed) == turns and replies == allowed and requests - allowed <= resets and denied == expected
+
+
+def restricted_args(listener, capture):
+    """One fixed guest endpoint backed by a controller-owned IPv4 loopback listener."""
+    ip, port = listener.getsockname()
+    require_equal(ip, '127.0.0.1', 'listener address')
+    route = f'tcp:10.0.2.4:8244-tcp:127.0.0.1:{port},reconnect-ms=1000'
+    backend = dict(type='user', id='ad13net', restrict=True, ipv6=False, guestfwd=[dict(str=route)])
+    arg = json.dumps(backend, separators=(',', ':'))
+    args = f'-machine pc-i440fx-11.1 -accel whpx -cpu host -nic none -netdev {arg} -device '
+    args += net.DEVICE.format(legacy='on')
+    args += f' -object filter-dump,id=traffic,netdev=ad13net,file={capture.as_posix()}'
+    return args, backend
 
 
 def transport_image():
@@ -177,12 +190,7 @@ def restricted_tls():
                 print('TLS mock:', exc, flush=True)
 
         threading.Thread(target=serve, daemon=True).start()
-        route = f'tcp:10.0.2.4:8244-tcp:127.0.0.1:{listener.getsockname()[1]},reconnect-ms=1000'
-        backend = dict(type='user', id='ad13net', restrict=True, ipv6=False, guestfwd=[dict(str=route)])
-        arg = json.dumps(backend, separators=(',', ':'))
-        args = f'-machine pc-i440fx-11.1 -accel whpx -cpu host -nic none -netdev {arg} -device '
-        args += net.DEVICE.format(legacy='on')
-        args += f' -object filter-dump,id=traffic,netdev=ad13net,file={capture.as_posix()}'
+        args, backend = restricted_args(listener, capture)
         record = {}
         log = run_kernel.run(150, keys=None, image=str(path), boot_profile=b'modern',
                              ready=('modern', 1), qemu_args=args, record=record,
