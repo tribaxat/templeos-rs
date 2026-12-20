@@ -1314,8 +1314,8 @@ def provider_controls(folder, stage, sample):
         server.script.assert_not_called()
 
     session = Mock(id='a' * 32, state='ready', stage=stage, approved_sha='b' * 64, attempt=1, admission=Lock())
+    plan_controls(stage, sample)
     session.readback.return_value = materials()
-    plan_controls(copy(session), sample)
     protocol = Messages(session)
     request = dict(model=MODEL, max_tokens=4096, stream=True, system='test',
                    messages=[dict(role='user', content=protocol.prompt)])
@@ -1778,10 +1778,11 @@ class Messages:
 PLAN_MODEL = 'gpt-6.2-sol'
 
 
-def plan_controls(session, sample):
+def plan_controls(stage, sample):
     from unittest.mock import Mock
 
-    session.readback = Mock(return_value=materials())
+    session = Mock(id='a' * 32, state='ready', stage=stage, attempt=1)
+    session.readback.return_value = materials()
     plan = PlanMock(session)
     request = dict(model=PLAN_MODEL, stream=True, store=False, parallel_tool_calls=False,
                    instructions='eve.workspace', input=plan.history,
