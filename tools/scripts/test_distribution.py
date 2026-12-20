@@ -29,12 +29,27 @@ def scratch(path, *, folder=False):
     return full
 
 
-def blank_disk():
-    import test_install as install
+def preflight(directory, feature, desktop):
+    """Validate the entire selected output set before creating even the install directory."""
     disk = Path('target/install/distribution.img')
-    scratch(disk.parent, folder=True).mkdir(parents=True, exist_ok=True)
-    install.blank(scratch(disk), '512M')
-    return disk.as_posix()
+    scratch(disk.parent, folder=True)
+    scratch(disk)
+    work = disk.with_name('first-use.img')
+    shots = {}
+    if feature:
+        scratch(work)
+        if desktop:
+            out = disk.parent / 'screenshots' / directory.name
+            scratch(out.parent, folder=True)
+            scratch(out, folder=True)
+            for scale in (1, 2):
+                for name in ('launcher', 'recovered', 'saved', 'reopened', 'removed'):
+                    if name == 'removed' and scale == 2:
+                        continue
+                    path = out / f'{name}-{scale}.ppm'
+                    scratch(path)
+                    shots[name, scale] = path
+    return disk, work, shots
 
 
 def check_payload(disk, ram):
@@ -119,13 +134,10 @@ def verify_files(disk, retry, package, stage=None):
             assert (files / 'Sample/notes.txt').read_bytes() == b'offline'
 
 
-def first_use(directory, disk, args, packages):
+def first_use(directory, disk, args, packages, work, shots):
     import run_kernel
     from test_install import need
     desktop = 'Edit' in packages
-    work = disk.with_name('first-use.img')
-    out = disk.parent / directory.name
-    scratch(out, folder=True).mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         fixtures = {stage: interrupted_image(directory, Path(tmp), stage)
                     for stage in ('interrupted', 'committed', 'removed') if desktop}
@@ -136,7 +148,8 @@ def first_use(directory, disk, args, packages):
         quit_vm = '\x01\x02quit\n'
         for scale in (1, 2):
             def capture(name):
-                path = out / f'{name}-{scale}.ppm'
+                path = shots[name, scale]
+                scratch(path.parent, folder=True).mkdir(parents=True, exist_ok=True)
                 scratch(path).unlink(missing_ok=True)
                 return f'\x01\x02screendump {path.as_posix()}\n'
 
@@ -256,18 +269,20 @@ def boot(directory, feature=False):
     if not packages or not all((directory / 'overlay/Modern' / name).is_file()
                                for name in ('Session.ELF', 'Live.ELF')):
         raise SystemExit('expected installed and live supervisors and packages')
+    optional = set(' '.join(dist.OPTIONAL.values()).split())
+    expected = {p.stem for p in packages} - optional
+    disk, work, shots = preflight(directory, feature, 'Edit' in expected)
     base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx')
     install.env()
     os.environ['TOS_RELEASE'] = '1'
-    disk = blank_disk()
+    scratch(disk.parent, folder=True).mkdir(parents=True, exist_ok=True)
+    install.blank(scratch(disk), '512M')
     install_bundle(directory, dist.ROOT / disk, base)
     os.environ['TOS_QEMU_ARGS'] = (f'{base} -cpu host -machine q35 -smp 1 -nic none '
-                                   f'-drive file={disk},format=raw,if=none,id=nv0 '
+                                   f'-drive file={disk.as_posix()},format=raw,if=none,id=nv0 '
                                    '-device nvme,serial=dist0,drive=nv0,bootindex=0')
-    optional = set(' '.join(dist.OPTIONAL.values()).split())
-    expected = {p.stem for p in packages} - optional
     if feature:
-        return first_use(directory, Path(disk), os.environ['TOS_QEMU_ARGS'], expected)
+        return first_use(directory, disk, os.environ['TOS_QEMU_ARGS'], expected, work, shots)
     sample = (directory / 'packages/Edit.XFILE').is_file()
     for first in [True, False]:
         keys = '\x01cat Sample/hello.txt > proof.txt\n' if sample and first else ''
@@ -295,23 +310,52 @@ def check_install_inputs():
         root = Path(tmp).resolve()
         folder = root / 'target/install'
         disk = folder / 'distribution.img'
-        with patch.object(dist, 'ROOT', root), patch.object(install, 'blank') as blank:
-            with patch.object(Path, 'resolve', return_value=root / 'outside'):
-                with TestCase().assertRaisesRegex(SystemExit, 'unsafe scratch'):
-                    blank_disk()
+        bundle = root / 'first-use.img'
+        for name in ('TempleOS.IMG', 'packages/Edit.XFILE', 'overlay/Modern/Session.ELF', 'overlay/Modern/Live.ELF'):
+            path = bundle / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        work = folder / 'first-use.img'
+        out = folder / 'screenshots' / bundle.name
+        module = sys.modules[__name__]
+        with (patch.object(dist, 'ROOT', root), patch.dict(os.environ),
+              patch.object(install, 'blank') as blank, patch.object(module, 'install_bundle') as submit,
+              patch.object(module, 'first_use') as exercise):
+            resolve = Path.resolve
+            _, _, selected = preflight(bundle, True, True)
+            with patch.object(Path, 'mkdir') as mkdir, patch.object(Path, 'unlink') as unlink:
+                for bad in (folder, disk, work, out.parent, out, *(root / p for p in selected.values())):
+                    def redirected(path):
+                        return root / 'outside' if path == bad else resolve(path)
+                    with patch.object(Path, 'resolve', redirected):
+                        with TestCase().assertRaisesRegex(SystemExit, 'unsafe scratch'):
+                            boot(bundle, True)
+                mkdir.assert_not_called()
+                unlink.assert_not_called()
             assert not folder.exists()
             disk.mkdir(parents=True)
             with TestCase().assertRaisesRegex(SystemExit, 'unsafe scratch'):
-                blank_disk()
+                boot(bundle, True)
             disk.rmdir()
             disk.write_bytes(b'keep')
             with patch.object(Path, 'resolve', side_effect=[folder, root / 'outside.img']):
                 with TestCase().assertRaisesRegex(SystemExit, 'unsafe scratch'):
-                    blank_disk()
+                    boot(bundle, True)
+            work.mkdir()
+            with TestCase().assertRaisesRegex(SystemExit, 'unsafe scratch'):
+                boot(bundle, True)
+            work.rmdir()
             blank.assert_not_called()
+            submit.assert_not_called()
+            exercise.assert_not_called()
             assert disk.read_bytes() == b'keep'
-            blank_disk()
+            boot(bundle, True)
             blank.assert_called_once_with(disk, '512M')
+            submit.assert_called_once()
+            exercise.assert_called_once()
+            copy, shots = exercise.call_args.args[-2:]
+            assert root / copy == work and len(shots) == 9
+            assert all(root / path.parent == out for path in shots.values())
 
         ram = root / 'TempleOS.IMG'
         ram.write_bytes(b'one')
