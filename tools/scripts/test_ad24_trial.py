@@ -39,10 +39,11 @@ def git(*args):
 
 
 SESSION = len(sys.argv) == 4 and sys.argv[1] == '--session'
+PLAN = len(sys.argv) == 4 and sys.argv[1] == '--plan-mock'
 ONCE = len(sys.argv) == 6 and sys.argv[1] == '--provider-once'
 PROVIDER = ONCE or (len(sys.argv) in (4, 5) and sys.argv[1] == '--provider-mock')
 REVIEWED = sys.argv[-1] if PROVIDER and len(sys.argv) >= 5 else None
-BASELINE = sys.argv[1:] == ['--baseline'] or SESSION or PROVIDER
+BASELINE = sys.argv[1:] == ['--baseline'] or SESSION or PROVIDER or PLAN
 if BASELINE:
     if git('rev-parse', 'HEAD') != BASE or git('branch', '--show-current') or git('status', '--porcelain'):
         raise SystemExit('run --baseline from a clean detached cf622548 checkout')
@@ -105,8 +106,8 @@ def materials():
     return result
 
 
-def compile_image(src, dest):
-    subprocess.run([nic.RUSTC, *wasi.FLAGS, '-o', dest, src], check=True)
+def compile_image(src, dest, *flags):
+    subprocess.run([nic.RUSTC, *wasi.FLAGS, *flags, '-o', dest, src], check=True)
     return dest.read_bytes()
 
 
@@ -256,6 +257,8 @@ class Session:
     def consume(self, approved, stock):
         state, self.state = self.state, 'closed'
         guest.require_equal(state, 'built', 'unused session')
+        if self.binding['mode'] == 'plan-mock':
+            raise ValueError('synthetic plan build is never a candidate')
         guest.require_equal(self.binding, approved, 'controller approval')
         guest.require_equal(run_kernel.sha256(self.disk), approved['final'], 'result disk')
         guest.require_equal(run_kernel.sha256(self.sdk), approved['sdk'], 'result SDK')
@@ -1311,6 +1314,7 @@ def provider_controls(folder, stage, sample):
         server.script.assert_not_called()
 
     session = Mock(id='a' * 32, state='ready', stage=stage, approved_sha='b' * 64, attempt=1, admission=Lock())
+    plan_controls(stage, sample)
     session.readback.return_value = materials()
     protocol = Messages(session)
     request = dict(model=MODEL, max_tokens=4096, stream=True, system='test',
@@ -1707,25 +1711,31 @@ class Messages:
             self.patch = 'patch main.rs new body ' + agent.fnv(b'@with\n' + code.encode())
             response = PATCH + code + '\n@end'
         elif turn == 1:
-            self.check_result(last['content'], 10, patch_result, self.patch, self.source)
-            guest.check_sources(current, self.inputs | {'main.rs': self.source})
+            self.check_patch(current, last['content'])
             response = '@tool build App 1\n@end'
         else:
-            guest.require_equal(current['main.rs'], self.source, 'built source')
-            build_binding(current, self.session.stage, self.session.id, self.session.attempt)
-            times = re.search(r'\nwasirt: rustc: exit 0 after ([0-9]{1,3}) s\n'
-                              r'wasirt: wild: exit 0 after ([0-9]{1,3}) s\n', last['content'])
-            if not times or sum(map(int, times.groups())) > 130:
-                raise ValueError('missing or late build steps')
-            self.times = tuple(map(int, times.groups()))
-            self.check_result(last['content'], 130, build_result, len(current['App.ELF']), *self.times)
-            self.result = guest.hashes(current)
+            self.check_build(current, last['content'])
             response = '@done built'
         self.history = deepcopy(messages) + [{'role': 'assistant', 'content': response}]
         self.events.append(dict(request=guest.digest(json.dumps(request, sort_keys=True).encode()),
                                 response=guest.digest(response.encode()), workspace=guest.hashes(current)))
         self.closed = turn == 2
         return response, str(turn)
+
+    def check_patch(self, current, content):
+        self.check_result(content, 10, patch_result, self.patch, self.source)
+        guest.check_sources(current, self.inputs | {'main.rs': self.source})
+
+    def check_build(self, current, content):
+        guest.require_equal(current['main.rs'], self.source, 'built source')
+        build_binding(current, self.session.stage, self.session.id, self.session.attempt)
+        times = re.search(r'\nwasirt: rustc: exit 0 after ([0-9]{1,3}) s\n'
+                          r'wasirt: wild: exit 0 after ([0-9]{1,3}) s\n', content)
+        if not times or sum(map(int, times.groups())) > 130:
+            raise ValueError('missing or late build steps')
+        self.times = tuple(map(int, times.groups()))
+        self.check_result(content, 130, build_result, len(current['App.ELF']), *self.times)
+        self.result = guest.hashes(current)
 
     @staticmethod
     def check_result(content, deadline, render, *args):
@@ -1739,12 +1749,15 @@ class Messages:
             raise ValueError('incomplete exchange sequence')
         guest.require_equal(guest.hashes(files), self.result, 'post-shutdown files')
         verify_submission(session, self.submission, self.events[0]['request'])
+        self.verify_build(log, marker, files, f'{MODEL} at tls.test:8244')
+
+    def verify_build(self, log, marker, files, endpoint):
         guest.require_equal(files['main.rs'], self.source, 'patch readback')
         for tool, secs in zip(('rustc', 'wild'), self.times):
             if f'proc 5: wasirt: {tool}: exit 0 after {secs} s' not in log.splitlines():
                 raise ValueError('build timing mismatch')
         prefix = 'proc 1: agent '
-        exchanges = [prefix + f'exchange {n} inference remote model {MODEL} at tls.test:8244' for n in range(1, 4)]
+        exchanges = [prefix + f'exchange {n} inference remote model {endpoint}' for n in range(1, 4)]
 
         def start(pid):
             return [f'proc {pid} start: an installed app', START_EVENT + str(pid)]
@@ -1762,6 +1775,199 @@ class Messages:
             raise ValueError('expected build-only end')
 
 
+PLAN_MODEL = 'gpt-6.2-sol'
+PLAN_ENDPOINT = f'{PLAN_MODEL} at api.openai.com:443 using ChatGPT plan'
+PLAN_FINISH = ('proc 1: agent exchange 3 inference remote model ' + PLAN_ENDPOINT,
+               'proc 1: agent work unverified the model claims completion, but no install after the last build',
+               'proc 1: agent native chatgpt signed out', 'proc 2 exit 0')
+
+
+def check_plan_finish(log):
+    guest.require_equal(tuple(line for line in log.splitlines() if line in PLAN_FINISH),
+                        PLAN_FINISH, 'final plan exchange, work result, sign-out and Author exit')
+
+
+def plan_controls(stage, sample):
+    from unittest.mock import Mock
+
+    session = Mock(id='a' * 32, state='ready', stage=stage, attempt=1)
+    session.readback.return_value = materials()
+    plan = PlanMock(session)
+    parameters = dict(type='object', properties=dict(command=dict(type='string')),
+                      required=['command'], additionalProperties=False)
+    tool = dict(type='function', name='workspace', strict=True)
+    group = dict(type='namespace', name='eve')
+    request = dict(model=PLAN_MODEL, stream=True, store=False, parallel_tool_calls=False,
+                   instructions='eve.workspace', input=plan.history,
+                   tools=[dict(group, tools=[dict(tool, parameters=parameters)])])
+    for change in (dict(model='fallback'), dict(store=True), dict(input=[]), dict(parallel_tool_calls=True),
+                   dict(instructions=['eve.workspace']), dict(tools=[dict(group, tools=[tool])]),
+                   dict(tools=[dict(group, tools=[dict(tool, parameters=dict(parameters, required=[]))])])):
+        failed = copy(plan)
+        guest.refused(failed.script, request | change)
+        guest.refused(failed.script, request)
+    plan.script(request)
+
+    def follow(output):
+        result = dict(type='function_call_output', call_id=plan.history[-1]['call_id'], output=output)
+        return request | dict(input=plan.history + [result])
+
+    session.readback.return_value = materials() | {'main.rs': plan.source}
+    receipt = patch_result(plan.patch, plan.source, 1)
+    stale = follow(receipt)
+    stale['input'][-1]['call_id'] = 'other'
+    guest.refused(copy(plan).script, stale)
+    guest.refused(copy(plan).script, follow(receipt + '!'))
+    plan.script(follow(receipt))
+    receipt = build_result(36, 28, 1, 30)
+    session.readback.return_value = sample(session, plan.source)
+    guest.refused(copy(plan).script, follow(receipt.replace('location local', 'location remote')))
+    plan.script(follow(receipt))
+    guest.refused(plan.script, request)
+    guest.require_equal(len(plan.events), 3, 'bounded plan session')
+    exchange, work, logout, exit_author = PLAN_FINISH
+    check_plan_finish('\n'.join(PLAN_FINISH))
+    for lines in ((logout, exchange, work, exit_author), (exchange, logout, work, exit_author),
+                  (exchange, work, exit_author, logout), (exchange, work, logout, logout, exit_author)):
+        guest.refused(check_plan_finish, '\n'.join(lines))
+    print('synthetic plan calls, stale result and fallback refusals PASS')
+
+
+def plan_response(turn, call):
+    """Synthetic Responses stream. Only completed native calls can select a tool."""
+    rid = f'ad24_{turn}'
+    events = [dict(type='response.created', response=dict(id=rid, status='in_progress', output=[]))]
+    item = dict(id=rid + '_item', status='in_progress')
+    if call:
+        item.update(call, arguments='')
+    else:
+        item.update(type='message', role='assistant', content=[])
+    events.append(dict(type='response.output_item.added', output_index=0, item=item.copy()))
+    fields = dict(item_id=item['id'], output_index=0)
+    if call:
+        args = call['arguments']
+        events.extend([dict(type='response.function_call_arguments.delta', delta=args, **fields),
+                       dict(type='response.function_call_arguments.done', arguments=args, **fields)])
+        item.update(arguments=args)
+    else:
+        text = '@done built'
+        events.extend([dict(type='response.output_text.delta', content_index=0, delta=text, **fields),
+                       dict(type='response.output_text.done', content_index=0, text=text, **fields)])
+        item.update(content=[dict(type='output_text', text=text)])
+    item.update(status='completed')
+    events.append(dict(type='response.output_item.done', output_index=0, item=item))
+    events.append(dict(type='response.completed', response=dict(id=rid, status='completed', output=[item])))
+    data = ''.join('data: ' + json.dumps(event) + '\n\n' for event in events).encode()
+    return b'HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: %d\r\n\r\n' % len(data) + data
+
+
+class PlanMock(Messages):
+    """Offline only. Observe native tool results against the staged disk before advancing."""
+    def __init__(self, session):
+        super().__init__(session)
+        self.mode = 'plan-mock'
+        self.history = [dict(role='user', content=self.prompt)]
+        self.submission = dict(model=PLAN_MODEL, prompt_sha256=guest.digest(self.prompt.encode()))
+
+    def step(self, request):
+        turn = len(self.events)
+        guest.require_equal(set(request), {'model', 'input', 'instructions', 'tools', 'store', 'stream',
+                                           'parallel_tool_calls'}, 'Responses fields')
+        if (request['model'] != PLAN_MODEL or request['store'] is not False or request['stream'] is not True
+                or request['parallel_tool_calls'] is not False or not isinstance(request['instructions'], str)
+                or 'eve.workspace' not in request['instructions']):
+            raise ValueError('unexpected plan offer')
+        group, = request['tools']
+        tool, = group['tools']
+        if (group['type'] != 'namespace' or group['name'] != 'eve' or tool['name'] != 'workspace'
+                or tool['type'] != 'function' or tool['strict'] is not True
+                or tool.get('parameters') != dict(type='object', properties=dict(command=dict(type='string')),
+                                                  required=['command'], additionalProperties=False)
+                or tool['parameters']['additionalProperties'] is not False):
+            raise ValueError('unexpected plan tools')
+        current = self.session.readback()
+        messages = request['input']
+        guest.require_equal(messages[:-1] if turn else messages, self.history, 'plan history')
+        if not turn:
+            guest.check_sources(current, self.inputs)
+            code = '#![no_std]\n#![no_main]\nmod tos;\nfn main() -> u32 { tos::debug(b"' + self.session.id + '"); 0 }'
+            self.source = (code + '\n').encode()
+            self.patch = 'patch main.rs new body ' + agent.fnv(b'@with\n' + code.encode())
+            command = 'patch main.rs new\n@with\n' + code
+        else:
+            result = messages[-1]
+            guest.require_equal(result, dict(type='function_call_output', call_id=self.history[-1]['call_id'],
+                                             output=result['output']), 'native tool result')
+            if turn == 1:
+                self.check_patch(current, result['output'])
+                command = 'build App 1'
+            else:
+                self.check_build(current, result['output'])
+                command = None
+        call = None
+        if command:
+            call = dict(type='function_call', namespace='eve', name='workspace', call_id=f'call_{turn}',
+                        arguments=json.dumps(dict(command=command), separators=(',', ':')))
+            self.history = deepcopy(messages) + [call]
+        reply = plan_response(turn, call)
+        self.events.append(dict(request=guest.digest(json.dumps(request, sort_keys=True).encode()),
+                                response=guest.digest(reply), workspace=guest.hashes(current)))
+        self.closed = turn == 2
+        return reply
+
+    def verify(self, session, log, marker, files):
+        if (self.session is not session or not self.closed or len(self.events) != 3
+                or session.id.encode() not in files['App.ELF']):
+            raise ValueError('incomplete plan session')
+        check_plan_finish(log)
+        guest.require_equal(guest.hashes(files), self.result, 'plan disk after shutdown')
+        self.verify_build(log, marker, files, PLAN_ENDPOINT)
+
+
+def exercise_plan(folder, source, approved_sha, session, src, author, params):
+    sys.path.insert(0, str(HERE.parent / 'prototypes/siwc'))
+    import chatgpt_signin
+
+    controller = PlanMock(session)
+    capture = folder / 'plan.pcap'
+    with chatgpt_signin.serve('offline', {}, ROOT, panel=True) as server:
+        fixture = server.fixture
+
+        def inference(headers, body):
+            if (headers.get('authorization') != 'Bearer ' + fixture.access or fixture.revokes
+                    or fixture.renewals != 1 or headers.get('content-type') != 'application/json'):
+                raise ValueError('unexpected synthetic session')
+            fixture.turns += 1
+            return controller.script(json.loads(body))
+
+        fixture.inference = inference
+        # Agent Panel generation 1, slot 0 and the digest of the empty account list.
+        login = (b'\xfc' + (1).to_bytes(8, 'little') + b'\0' + bytes.fromhex(server.pin)
+                 + guest.digest(b'eve-chatgpt 1\n\n-\n').encode() + PLAN_MODEL.encode())
+        (src / 'Login.bin').write_bytes(login)
+        (src / 'Agent.CFG').write_bytes(b'')
+        supervisor = compile_image(src / 'provider.rs', folder / 'Provider.ELF', '--cfg', 'siwc_fixture')
+        network, backend = guest.restricted_args(server.listener, capture)
+        args = (network + f' -drive file={session.disk.as_posix()},format=raw,if=none,id=nv0 '
+                f'-drive file={session.sdk.as_posix()},format=raw,if=none,id=sdk,readonly=on '
+                '-device nvme,serial=ad24plan,id=nvme0,drive=nv0 -device nvme-ns,drive=sdk,bus=nvme0,nsid=2')
+        log, proof = boot(folder, 'provider', {'Provider.ELF': supervisor, 'Author.ELF': author}, args,
+                          {'KERNEL_NVME': 'qemu', 'KERNEL_NET': 'qemu', 'KERNEL_NET_CASE': 'https'}, params)
+    guest.require_equal((server.failed, server.used, fixture.exchanges, fixture.renewals, fixture.turns, fixture.revokes),
+                        (False, True, 1, 1, 3, 1), 'synthetic plan lifecycle')
+    fixture.check_artifacts(folder)
+    fixture.check_artifacts(ROOT / 'target/runs' / proof['run'])
+    guest.require_equal(proof['qemu'][3:3 + len(args.split())], args.split(), 'restricted plan attachments')
+    if not guest.tcp_evidence(nic.frames(capture) or [], turns=9, controls=False):
+        raise ValueError('unexpected plan connections')
+    guest.require_equal(run_kernel.sha256(source / 'disk.img'), session.stage['staged_sha256'], 'original stage')
+    binding = session.finish(proof, log, controller)
+    guest.refused(session.consume, binding, None)
+    proof.update(receipt=binding, network=backend, capture=run_kernel.sha256(capture), stage_sha256=approved_sha,
+                 model=PLAN_MODEL, source=run_kernel.sha256(FIX / 'provider.rs'))
+    save(folder, 'plan-mock', proof)
+
+
 def exercise_provider(folder, source, approved_sha, *, sender=None):
     import socket
     import threading
@@ -1774,19 +1980,27 @@ def exercise_provider(folder, source, approved_sha, *, sender=None):
     sdk = Path('target/sdk/sdk.img')
     session = Session(folder, source, approved_sha, sdk)
     agent.OUT = str(folder)
-    agent.build_apps('session_test_ca')
+    if PLAN:
+        # The pinned guest predates the plan adapter. Keep its build cache separate.
+        harness = HERE.parent.parent
+        with patch.multiple(agent, ROOT=str(harness), GUEST_TARGET=str(harness / 'target/ad24-plan-author')):
+            agent.build_apps('siwc_fixture')
+    else:
+        agent.build_apps('session_test_ca')
     author = (folder / 'Agent.ELF').read_bytes()
     src = folder / 'tools/fixtures/ad24'
     src.mkdir(parents=True)
     (folder / 'tools/sdk').mkdir()
     shutil.copyfile('tools/sdk/tos.rs', folder / 'tools/sdk/tos.rs')
     shutil.copyfile(FIX / 'provider.rs', src / 'provider.rs')
+    params = f' {session.id} {len(author)} {zlib.crc32(author):08x}'
+    if PLAN:
+        return exercise_plan(folder, source, approved_sha, session, src, author, params)
     cfg = f'model 10.0.2.4 8244 tls.test {MODEL}\ntokens 4096\n'
     (src / 'Agent.CFG').write_bytes(cfg.encode())
     (src / 'Fixture.txt').write_bytes(model_server.KEY.encode())
     supervisor = compile_image(src / 'provider.rs', folder / 'Provider.ELF')
     files = {'Provider.ELF': supervisor, 'Author.ELF': author}
-    params = f' {session.id} {len(author)} {zlib.crc32(author):08x}'
     served = []
 
     class Listener(Messages):
@@ -1854,7 +2068,7 @@ def main():
     if ONCE:
         sender = operator_sender(Path(sys.argv[4]).resolve())
         exercise_provider(folder, Path(sys.argv[2]), sys.argv[3], sender=sender)
-    elif PROVIDER:
+    elif PROVIDER or PLAN:
         exercise_provider(folder, Path(sys.argv[2]), sys.argv[3])
     elif SESSION:
         exercise_session(folder, Path(sys.argv[2]), sys.argv[3])
@@ -1867,6 +2081,7 @@ def main():
                 trial(folder, name)
     else:
         raise SystemExit('usage: test_ad24_trial.py [--baseline | --host | --session STAGE_DIR APPROVED_SHA256 | '
+                         '--plan-mock STAGE_DIR APPROVED_SHA256 | '
                          '--provider-mock STAGE_DIR APPROVED_SHA256 [REVIEWED_HEAD] | '
                          '--provider-once STAGE_DIR APPROVED_SHA256 NEW_REVIEW_DIR REVIEWED_HEAD]')
 
