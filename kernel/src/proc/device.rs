@@ -9,11 +9,12 @@ use klib::grant::{BAR_MAX, Buf, Holder, WINDOW};
 
 pub(super) type DeviceGrant = klib::grant::Grant<dma::Region>;
 
-/// The build's one grantable device: QEMU's RTL8139C+ with `KERNEL_NIC=qemu` (AD24), else HD
-/// Audio, which refuses every grant unless `KERNEL_HDA=qemu` (AD22). `rtl8139` refuses a build
-/// that enables both.
+/// The build's one grantable device: QEMU's RTL8139C+ with `KERNEL_NIC=qemu` (AD24), QEMU's
+/// NVMe controller for the driver process of a `KERNEL_NVME=qemu KERNEL_IOMMU=qemu` build
+/// (#767), else HD Audio, which refuses every grant unless `KERNEL_HDA=qemu` (AD22).
+/// `rtl8139` and `nvme::grant` refuse a build that enables two.
 mod dev {
-    use crate::{dma, hda::grant as hda, rtl8139 as nic};
+    use crate::{dma, hda::grant as hda, nvme::grant as nvme, rtl8139 as nic};
     pub use hda::Info;
     type Result<T> = core::result::Result<T, &'static str>;
 
@@ -21,13 +22,26 @@ mod dev {
         nic::enabled()
     }
 
+    /// The NVMe driver process's build (#767); `nvme::grant` refuses a competing device.
+    pub fn nvme() -> bool {
+        nvme::enabled()
+    }
+
     pub fn sid() -> u16 {
-        if nic() { nic::SID } else { hda::SID }
+        if nic() {
+            nic::SID
+        } else if nvme() {
+            nvme::SID
+        } else {
+            hda::SID
+        }
     }
 
     pub fn owner() -> klib::dma::Owner {
         if nic() {
             nic::OWNER
+        } else if nvme() {
+            nvme::OWNER
         } else {
             klib::dma::Owner::Hda
         }
@@ -36,18 +50,28 @@ mod dev {
     pub fn isolation() -> Result<Info> {
         if nic() {
             nic::isolation()
+        } else if nvme() {
+            nvme::isolation()
         } else {
             hda::isolation()
         }
     }
 
     pub fn open() -> Result<()> {
-        if nic() { nic::open() } else { hda::open() }
+        if nic() {
+            nic::open()
+        } else if nvme() {
+            nvme::open()
+        } else {
+            hda::open()
+        }
     }
 
     pub fn map(iova: u64, pages: u64) -> Result<()> {
         if nic() {
             nic::map(iova, pages)
+        } else if nvme() {
+            nvme::map(iova, pages)
         } else {
             hda::map(iova, pages)
         }
@@ -56,6 +80,8 @@ mod dev {
     pub fn close(bufs: &[(u64, u64)]) -> Result<()> {
         if nic() {
             nic::close(bufs)
+        } else if nvme() {
+            nvme::close(bufs)
         } else {
             hda::close(bufs)
         }
@@ -85,6 +111,7 @@ mod dev {
 pub(super) fn device_grant(bdf: u64, out: u64) -> Result<i64, i64> {
     let k = state();
     writable(k, out, 24)?;
+    let driver = super::storage::is_driver(k, k.current);
     let p = cur(k);
     let pid = p.pid;
     if let Err(e) = klib::grant::may_ask(p.may_drive, p.confine.is_some()) {
@@ -94,6 +121,11 @@ pub(super) fn device_grant(bdf: u64, out: u64) -> Result<i64, i64> {
     let sid = dev::sid();
     if bdf != u64::from(sid) {
         return Err(E_NOENT);
+    }
+    // The NVMe controller serves the boot disk: only the kernel's driver instance takes it.
+    if dev::nvme() && !driver {
+        log!("proc {pid} device grant refused: the NVMe controller is the driver's");
+        return Err(E_RIGHTS);
     }
     if p.handles.free() == 0 {
         return Err(E_LIMIT);
@@ -279,11 +311,11 @@ const FAULT_LINES_MAX: u32 = 64;
 /// requester. A fault of the granted function ends its holder, whose release stops the
 /// device; the faulted page is then checked for the poison pattern. A kernel storage driver
 /// (#760) has no holder: it takes its own faults after each command, so one left here is
-/// late and only logged.
-pub(super) fn poll(k: &mut Kernel) {
+/// late and only logged. Returns whether a fault was drained.
+pub(super) fn poll(k: &mut Kernel) -> bool {
     dev::step();
     let Some(f) = crate::iommu_probe::next_fault() else {
-        return;
+        return false;
     };
     let lines = FAULT_LINES
         .fetch_add(1, Ordering::Relaxed)
@@ -296,16 +328,16 @@ pub(super) fn poll(k: &mut Kernel) {
         log_fault(&f);
     }
     let Some((_, h)) = k.grant.current() else {
-        return;
+        return true;
     };
     if !f.pending() || f.sid() != dev::sid() {
-        return;
+        return true;
     }
     let live = k.procs[h.slot]
         .as_deref()
         .is_some_and(|p| p.pid == h.pid && p.state != State::Ended);
     if !live {
-        return;
+        return true;
     }
     // As `force_end`: no process is on the CPU, and `terminate` must spare none.
     let ran = core::mem::replace(&mut k.current, usize::MAX);
@@ -329,6 +361,7 @@ pub(super) fn poll(k: &mut Kernel) {
         ),
         Err(e) => log!("iommu: faulted page {:#x}: {e}", f.page()),
     }
+    true
 }
 
 fn log_fault(f: &klib::vtd::Fault) {

@@ -837,9 +837,13 @@ py -I tools/scripts/test_ad24_nic.py [--host] [whpx] [control] [tcg] [noiommu]
 # AD22.2a (#760): NVMe (00:04.0) and AHCI (00:05.0) each in its own VT-d domain, debug KERNEL_IOMMU=qemu
 # builds on q35 with intel-iommu. Cases nvme, ahci (confined fixture runs and a forged read that must fault),
 # tcg (the nvme forge under TCG), teardown (timeout faults: offline before release) and noiommu
-# (unconfined compatibility, refused modern); all by default.
-py -I tools/scripts/test_storage_iommu.py [nvme] [ahci] [tcg] [teardown] [noiommu]
-# The durability and AD8 install scenarios with every boot confined the same way.
+# (unconfined compatibility, refused modern); all by default. AD22.2b (#767): driver (the modern profile's
+# NVMe driver process serves drive C; crash, hang and forge fixtures, each a few minutes) and drivertcg
+# (crash under TCG) and durable (an installed disk; the driver crashes during a file write's journal
+# commit and the next boot recovers it).
+py -I tools/scripts/test_storage_iommu.py [nvme] [ahci] [tcg] [teardown] [noiommu] [driver] [drivertcg] [durable]
+# The durability and AD8 install scenarios with every boot confined the same way; their modern boots run
+# the NVMe driver process (#767).
 TOS_STORAGE_IOMMU=1 py -I tools/scripts/test_durable.py
 TOS_STORAGE_IOMMU=1 py -I tools/scripts/test_ad8_install.py
 # QEMU-only virtio-net transport (AD13): one WHPX boot per case on a restricted user-mode network; DHCP,

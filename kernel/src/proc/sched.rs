@@ -206,6 +206,7 @@ pub(super) fn schedule() -> ! {
         crate::net::step(); // one bounded NIC step between slices; a no-op once it ended
         crate::usb::step(); // USB reports to the desk (GUI41)
         poll(state()); // an IOMMU fault ends the device grant's holder (AD22)
+        storage::step(state()); // an ended NVMe driver process is replaced (#767)
         let k = state();
         // The status area's samples (GUI18); the desk repaints only on a change.
         let agent =
@@ -242,7 +243,11 @@ pub(super) fn schedule() -> ! {
             .map(|i| (k.current + i) % MAX_PROCS)
             .find(|&s| runnable(k, s));
         let Some(s) = next else {
-            if k.procs.iter().flatten().all(|p| p.state == State::Ended) {
+            // The NVMe driver, blocked on its requests, ends only after the NIC run (#767).
+            let ended = |(s, p): (usize, &Option<Box<Proc>>)| {
+                p.as_deref().is_none_or(|p| p.state == State::Ended) || storage::is_driver(k, s)
+            };
+            if k.procs.iter().enumerate().all(ended) {
                 if let Some(mut r) = k.relay.take() {
                     r.end(&mut k.chans);
                 }
@@ -260,6 +265,10 @@ pub(super) fn schedule() -> ! {
             // launch: halt until the next tick (GUI11).
             if k.procs.iter().flatten().any(|p| p.waits_input()) {
                 window::idle();
+                continue;
+            }
+            // The NVMe driver process is told to end once it is all that is left (#767).
+            if storage::stop(k) {
                 continue;
             }
             finish()
@@ -439,7 +448,11 @@ pub(super) fn block(w: Wait) {
 /// A timer tick taken in ring 3 (`ring3::fault`), on the process's kernel stack: a process
 /// whose slice is used up goes to the end of the round, and the tick returns when it runs again.
 pub fn tick() {
-    window::tick();
+    // The NVMe driver may run inside an upcall on the load stack, under the disk lock: the
+    // desk's disk work (saves, screenshots) waits for another process's tick (#767).
+    if !storage::driver_runs(state()) {
+        window::tick();
+    }
     let k = state();
     charge_cpu(k, 1);
     if k.slice == 0 {

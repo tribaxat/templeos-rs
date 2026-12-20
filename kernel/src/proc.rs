@@ -31,6 +31,7 @@ mod mem;
 mod net;
 mod prefs;
 mod sched;
+mod storage;
 pub(crate) mod window;
 mod workspace;
 
@@ -300,6 +301,8 @@ struct Kernel {
     busy: u64,
     /// The AD22 device grant: its holder and DMA buffers.
     grant: DeviceGrant,
+    /// The NVMe driver process and its block channel (#767).
+    blk: storage::Driver,
 }
 
 static mut K: Option<Kernel> = None;
@@ -546,7 +549,10 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
         // Polled with HPET deadlines, so interrupts may stay off; the journal of drive C is
         // replayed before it is mounted (I59). Without a disk the file service answers `E_IO`.
         crate::nvme::attach(&boot);
-        crate::nvme::start();
+        // A driver process build (#767) mounts drive C once its driver serves, below.
+        if !storage::enabled(boot.live) {
+            crate::nvme::start();
+        }
     }
     // A `KERNEL_NET=qemu` build: the scheduler runs the NIC's steps between slices (AD13).
     crate::net::attach(&boot);
@@ -591,9 +597,26 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
             t0: crate::timer::hpet(),
             busy: 0,
             grant: DeviceGrant::new(),
+            blk: storage::Driver::default(),
         }))
     };
     log_counts("start");
+    // #767: the driver process is not counted; it ends before the end's counts. Drive C and
+    // the SDK volume mount only once it said hello, before anything reads them.
+    if let Some(h) = storage::start(state(), boot.live) {
+        crate::nvme::mount_served(h, storage::io);
+        if !storage::reap(state()) {
+            refuse(
+                "profile.modern",
+                "the NVMe driver process ended during the mount",
+            );
+        }
+        match crate::nvme::fault() {
+            Some(f @ ("crash" | "hang" | "forge")) => storage::fixture(f),
+            Some(f @ ("crash-data" | "crash-home")) => storage::arm(f),
+            _ => {}
+        }
+    }
     workspace::refresh_apps();
     // SAFETY: disk holds the mounted drive lock through the bounded read.
     let saved_display = disk(|cx| unsafe { mounted_display(cx, false) })
@@ -655,7 +678,9 @@ pub extern "sysv64" fn syscall(f: &mut SysFrame) {
     // kernel's state. `ring3::switch` turns them off; the return path needs them off.
     start_call();
     let a = [f.rdi, f.rsi, f.rdx, f.r10];
+    let refused = storage::refuses(state(), f.rax);
     let r = match f.rax {
+        _ if refused => Err(E_RIGHTS), // the NVMe driver's calls are few (#767)
         EXIT => end(Cause::Exit(a[0] as u32)),
         DEBUG_WRITE => debug_write(a[0], a[1]),
         HANDLE_CLOSE => handle_close(a[0]),
