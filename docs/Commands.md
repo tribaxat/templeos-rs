@@ -4,10 +4,9 @@ Every build, test and run command of the project. Add or change a command here, 
 
 ## Distributions and the host SDK
 
-See [Distribution.md](Distribution.md) for profile contents and boot settings. Run from the repository root with Python, Cargo and rustc on PATH. Modern builds need the installed `x86_64-unknown-none` target. Set `TOS_TREE` to the extracted original source when outside the main checkout. Each build takes a new output directory name under `target/distributions/`. Existing output is preserved.
+See [Distribution.md](Distribution.md) for profile contents and boot settings. Run from the repository root with Python, Cargo and rustc on PATH. Image builds need the installed `x86_64-unknown-none` target. Distribution images do not require the extracted tree. Each build takes a new output directory name under `target/distributions/`. Existing output is preserved.
 
 ```sh
-py -I tools/scripts/distribution.py compatibility compat --boot
 py -I tools/scripts/distribution.py minimal minimal --boot
 py -I tools/scripts/distribution.py desktop desktop --boot
 py -I tools/scripts/distribution.py developer developer --boot
@@ -18,17 +17,20 @@ py -I target/distributions/sdk/build.py target/distributions/sdk/sdk/Hello.rs He
 py -I target/distributions/sdk/build.py target/distributions/sdk/sdk/Hello.rs Hello.XFILE --version 1
 py -I tools/scripts/app_export.py check Hello.XFILE
 
-# Host build and package checks, including all profiles with a fixture base.
+# Host build and package checks for all profiles.
 py -I tools/scripts/test_distribution.py
 # QEMU only. Recreates target/install/distribution.img, installs and boots twice.
-# Requires the UEFI target, QEMU with WHPX and the original tree.
+# Requires the UEFI target and QEMU with WHPX.
+py -I tools/scripts/test_distribution.py --boot target/distributions/minimal
+py -I tools/scripts/test_distribution.py --boot target/distributions/desktop
 py -I tools/scripts/test_distribution.py --boot target/distributions/developer
 # GUI53 uses disposable copies of the installed disk at scales 1 and 2.
+py -I tools/scripts/test_distribution.py --first-use target/distributions/minimal
 py -I tools/scripts/test_distribution.py --first-use target/distributions/desktop
 py -I tools/scripts/test_distribution.py --first-use target/distributions/developer
 ```
 
-With `--boot`, the AD27 builder also writes a QEMU boot medium named `Boot.img` inside the output directory. It requires Python 3.11 or newer, the UEFI target and cached release dependencies. Omit the flag for the RedSea RAM disk alone. The installed-image test uses the boot medium when available. Modern outputs include a packages directory. The optional `--memory MiB` argument applies to binary package builds. The guest compiler still requires the [AD17 SDK volume](AD17-SDK.md).
+With `--boot`, the AD27 builder also writes a QEMU boot medium named `Boot.img` inside the output directory. It requires Python 3.11 or newer, the UEFI target and cached release dependencies. Omit the flag for the RedSea RAM disk alone. The installed-image test builds temporary live media if the directory lacks `Boot.img`. It verifies the installed disk with `check_install.py`. Image outputs include a packages directory. The optional `--memory MiB` argument applies to binary package builds. The guest compiler still requires the [AD17 SDK volume](AD17-SDK.md).
 
 ## Extraction, screenshots, host tools and recovery
 
@@ -700,7 +702,7 @@ py -I tools/scripts/test_power.py
 
 ## NVMe and install
 
-Build the AD27 release medium for QEMU with the UEFI and bare-metal Rust targets installed and the locked crates cached. Set `TOS_TREE` to the read-only extracted tree in a worktree without it. The build replaces only `target/TempleOS.img` as its output and accepts no destination argument. The raw 130 MiB GPT disk has one 128 MiB FAT32 ESP. `EFI/BOOT/BOOTX64.EFI` starts the selector. `E` tries Eve from `EFI/TOS/KERNEL.EFI` and the `TEMPLEOS.IMG` built with `mkimage.py --live`, without mounting NVMe. The release kernel has no Adam (#775): only a `KERNEL_ADAM=dev` build adds `A` (Try Adam). Distribution bundles of `distribution.py --boot` stay `KERNEL_ADAM=dev` media until the Eve installer replaces their `NVMeInstall()` path. Eve starts the [desktop applications](Distribution.md#image-contents) on a fresh 32 MiB RedSea drive C in RAM. The panel warns that changes are lost at power-off. Choose `I` then `Y` at the live menu, or Try Eve, then open the launcher with Super+Space and choose Install. Select a blank QEMU NVMe disk by number, choose `E` for Eve, then press `Y` to install or Esc to cancel. Remove the live image before rebooting the [installed system](P7-Install.md).
+Build the AD27 release medium for QEMU with the UEFI and bare-metal Rust targets installed and the locked crates cached. Set `TOS_TREE` to the read-only extracted tree in a worktree without it. The build replaces only `target/TempleOS.img` as its output and accepts no destination argument. The raw 130 MiB GPT disk has one 128 MiB FAT32 ESP. `EFI/BOOT/BOOTX64.EFI` starts the selector. `E` tries Eve from `EFI/TOS/KERNEL.EFI` and the `TEMPLEOS.IMG` built with `mkimage.py --live`, without mounting NVMe. The release kernel has no Adam (#775): only a `KERNEL_ADAM=dev` build adds `A` (Try Adam). Distribution bundles use the same selector, release kernel settings and Eve installer. Eve starts the [desktop applications](Distribution.md#image-contents) on a fresh 32 MiB RedSea drive C in RAM. The panel warns that changes are lost at power-off. Choose `I` then `Y` at the live menu, or Try Eve, then open the launcher with Super+Space and choose Install. Select a blank QEMU NVMe disk by number, choose `E` for Eve, then press `Y` to install or Esc to cancel. Remove the live image before rebooting the [installed system](P7-Install.md).
 
 Each invocation builds both EFI programs and stages the session in a fresh directory under `target/`. It sets `KERNEL_PRIVATE_MAP=1` so the linker map stays in Cargo's private output directory. Ordinary builds keep `target/kernel.map`. The release script disables PDB generation to omit path-dependent debug identifiers and defaults `SOURCE_DATE_EPOCH` to 1767225600 (2026-01-01 UTC). RedSea tools use this variable as UTC seconds when set and retain local time otherwise. The script replaces the image only after writing it completely and removes its build directory on success or failure.
 
