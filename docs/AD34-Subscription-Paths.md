@@ -1,10 +1,12 @@
 # AD34.5 subscription sign-in inside Eve
 
-Keep both subscription choices unavailable in installed Eve. This
-[assessment](https://github.com/AMisljenovic/templeos-rs/issues/626)
-applies to [D34](Agent-Desktop-Plan.md#phase-135-eve-ai-independence)
-at `59ab6f2d` on 2026-12-16. A phone may approve a login once. Eve must
-then maintain the account and run each turn with host services off.
+The standalone Eve prototype completed a live ChatGPT plan turn in QEMU
+on 2026-12-20. Both subscription choices remain unavailable in the
+installed Agent Panel. The [original assessment](https://github.com/AMisljenovic/templeos-rs/issues/626)
+at `59ab6f2d` on 2026-12-16 covered the two official coding clients.
+[D34](Agent-Desktop-Plan.md#phase-135-eve-ai-independence) permits one
+external login approval. Eve must then maintain the account and run each
+turn with host services off.
 
 ## Direct ChatGPT plan prototype
 
@@ -18,7 +20,8 @@ The [offline screen](screenshots/2026-12-20-104454-siwc-start.png) uses
 a local test issuer, signing key and one restricted QEMU forwarding rule.
 The test browser follows the same loopback routes as the real browser.
 The fixture rotates the refresh token before the first turn. It checks
-which token was used for the request and for sign-out.
+which token was used for the request and for [sign-out](screenshots/2026-12-20-104727-siwc-end.png).
+The screenshots show synthetic data only.
 
 For a live run the launcher resolves IPv4 addresses on the host because
 [Eve's resolver](AD13-IP-Stack.md#scope) skips CNAME targets. Eve verifies
@@ -42,8 +45,11 @@ document and fetches the public signing keys over HTTPS.
    to the [public Responses endpoint](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)
    with storage off and streaming on. No tools, files, previous messages,
    API keys, alternative providers or automatic retries are involved.
-   The expected text and completed message must match. A late failure or
-   truncated body fails the test.
+   Eve checks the expected text from deltas against a completed assistant
+   message in the stream or final output. The created and completed
+   responses must have the same ID. A late failure or truncated body fails
+   the test. This reader accepts one JSON data line per event and checks
+   the full bounded body before reporting success.
 5. Eve attempts [revocation](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions#end-the-renewable-session)
    even when a later check fails. Local session cleanup and remote
    confirmation have separate results. On an interrupted or unconfirmed
@@ -58,6 +64,73 @@ needs persistent registration and account selection, refresh across longer
 sessions, model selection, integration with Agent's workspace tools and a
 browser callback solution for standalone hardware. Successful tests here
 do not establish installed, host-independent sign-in.
+
+### Live QEMU evidence
+
+On `173f88f2`, WHPX run `20261220-110225-5352-0` used GPT-6.2 Sol
+with the user's browser approval. The companion shut down after the
+callback. The guest sent its own token, Responses and revocation requests.
+The only uncommitted diff recorded in the run was the screenshot gallery.
+The RAM image SHA-256 was
+`c2c90ead5ef826d92769c8620c483cc062fba5f48bfd1cc46aa162e2882a24fe`.
+Selected lines of the guest serial log follow.
+
+```text
+proc 1: siwc callback matched
+proc 1: OIDC verified an audience list
+proc 1: siwc identity verified
+proc 1: siwc plan authorized
+proc 1: siwc dispatch once
+proc 1: Responses HTTP 200 media absent
+proc 1: Responses metadata events 1
+proc 1: siwc completed EVE_OK
+proc 1: siwc local session cleared
+proc 1: siwc revocation confirmed
+proc 1: siwc finished
+proc 1 exit 0
+net: pass case=https rx=85 tx=67 freed=25
+```
+
+The [OpenAI client](https://github.com/openai/sign-in-with-chatgpt-devkit/blob/main/packages/local/src/responses.ts)
+allows absent Content-Type on this route. The guest still rejects a
+conflicting media type. One extra metadata event was ignored. Earlier
+tests stopped at the identity check or after HTTP 200 before confirming
+a complete reply. Across the approved attempts, three prompts were
+dispatched and only the last reply was verified. All four token exchanges
+had confirmed revocation. A separate waiting test was cancelled before
+any callback. No live long-term refresh, quota balance or billing total
+was tested.
+
+After the live run, `90299bec` tightened the reply checks. The live
+revision required the exact streamed text and a completion event but
+could accept missing IDs or a missing message snapshot. The revised
+checks were exercised only with synthetic data. No response body was
+retained for replay.
+
+### Offline QEMU evidence
+
+On `90299bec`, run `20261220-110929-36508-0` started with an
+isolated simulated issuer. The guest checked the signature and audience
+list, rotated the synthetic token, sent one request with the replacement,
+verified the completed message and revoked the replacement. It exited
+with status 0. Frame and handle counts returned to their initial values.
+The fixture found none of its sampled credentials in the run artifacts.
+Both window captures matched the archived prototype at 1280 by 800.
+
+The negative scenarios are individual boots. A pass requires a guest
+refusal, the expected request counts at the fixture and clean VM shutdown.
+
+| Scenario | Expected evidence |
+|---|---|
+| Cancel, deny or stale state | No token exchange and no model request |
+| Bad signature, mismatched nonce, expired identity or missing plan access | No model request. The returned refresh token is revoked |
+| Cut token exchange | No model request. The guest reports that remote revocation is unconfirmed |
+| Truncated stream or late limit error | No completed reply even after the expected text arrives |
+| Revocation service unavailable | Two revocation attempts. The local session is cleared and the remote outcome stays unconfirmed |
+
+The Windows QEMU socket backend reported `WSAEventSelect` warnings during
+restricted forwarding. Each successful result required the actual guest
+and fixture checks above. The production client has no such forwarding rule.
 
 ## What the installed agent can do
 
@@ -214,12 +287,12 @@ That integration would need explicit Anthropic authorization covering
 the client, authentication, distribution and ongoing requests. API or
 cloud-provider developer access has separate billing.
 
-## Acceptance if a route becomes viable
+## Acceptance for installed Eve
 
-This was a source and documentation review. No client launch, login,
-account setting, live request or installed boot was tested here. Neither
-blocker depends on obtaining a credential. Recheck provider terms and
-platform support before the following tests for each candidate.
+The original client assessment was a source and documentation review.
+The standalone ChatGPT experiment above covers a single plan turn in a
+disposable guest. Installed accounts still need the following tests.
+Recheck provider terms and platform support for each candidate.
 
 1. Boot installed Eve in QEMU with ordinary internet and all host agents,
    proxies, bridges, model fixtures and build services off. Check that an
