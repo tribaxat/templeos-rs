@@ -25,6 +25,7 @@ import subprocess
 import sys
 import zlib
 from pathlib import Path
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
@@ -35,6 +36,7 @@ import run_kernel  # noqa: E402
 from tos_ref import ROOT  # noqa: E402
 
 OUT = os.path.join(ROOT, 'target', 'ad23')
+DRIVE = 'target/ad23/driver.img'
 FIX = os.path.join(ROOT, 'tools', 'fixtures')
 RUSTC = shutil.which('rustc') or os.path.expanduser('~/.cargo/bin/rustc' + ('.exe' if os.name == 'nt' else ''))
 IMAGES = [('Sup.ELF', 'ad23/sup.rs'), ('Peer.ELF', 'ad6/peer.rs'), ('Drv.ELF', 'ad23/drv.rs')]
@@ -90,6 +92,14 @@ def image():
     return path
 
 
+def drive_name(path, root=ROOT):
+    # run_kernel splits on whitespace and starts QEMU in the checkout root.
+    # A junction can put the validated image outside that root.
+    if Path(root, DRIVE).resolve() != path:
+        raise SystemExit('refused: QEMU drive differs from the validated AD23 image')
+    return DRIVE
+
+
 def driver_disk():
     driver = Path(OUT, 'Drv.ELF').read_bytes()
     manifest = f'name=Drv\nabi=1\nversion=1\nsize={len(driver)}\ncrc={zlib.crc32(driver):08x}\n'
@@ -101,13 +111,12 @@ def driver_disk():
     start = nvme.P2[0] * nvme.BLK
     disk[start:start + len(volume)] = volume
     path = Path(nvme.image_path(Path(OUT, 'driver.img')))
+    name = drive_name(path)
     path.write_bytes(disk)
-    return path
+    return name
 
 
-def qemu(case, disk, root=ROOT):
-    # run_kernel splits on whitespace and starts QEMU in the checkout root.
-    relative = disk.relative_to(Path(root).resolve()).as_posix()
+def qemu(case, relative):
     accel = '-accel tcg -cpu max' if case == 'tcg' else '-accel whpx -cpu host'
     return (f'{accel} -M q35 -smp 1 -nic none -device intel-iommu,intremap=off,aw-bits=39'
             f' -drive file={relative},format=raw,if=none,id=nv0 -device nvme,serial=p7nvme0,drive=nv0,addr=04.0'
@@ -212,8 +221,18 @@ def boot(case):
 def host():
     """The oracle refuses logs that miss any required observation."""
     root = Path(ROOT, 'checkout with spaces').resolve()
-    argv = qemu('whpx', root / 'target/ad23/driver.img', root).split()
+    argv = qemu('whpx', drive_name(root / DRIVE, root)).split()
     assert argv[argv.index('-drive') + 1] == 'file=target/ad23/driver.img,format=raw,if=none,id=nv0'
+    redirected = root.parent / 'external target/ad23/driver.img'
+    with patch.object(Path, 'resolve', autospec=True, return_value=redirected) as resolve:
+        assert drive_name(redirected, root) == DRIVE
+        resolve.assert_called_once_with(root / DRIVE)
+        try:
+            drive_name(redirected.with_name('other.img'), root)
+        except SystemExit:
+            pass
+        else:
+            raise AssertionError('accepted a mismatched QEMU image')
     trace = known()
     with open(os.path.join(FIX, 'ad23', 'good.evidence'), encoding='ascii') as f:
         ev = [l for l in f.read().split('\n') if l]
