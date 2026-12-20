@@ -5,6 +5,8 @@ exercises the stock reference, missing image and missing VT-d controls only.
 """
 import http.client
 import importlib.util
+import multiprocessing
+import time
 import ssl
 import json
 from contextlib import closing
@@ -579,6 +581,62 @@ def first_turn(session, request):
 
 def prompt(session, inputs):
     return (f'Session {session.id}. ' + ''.join(inputs[n].decode().replace('\n', ' ') for n in DOCS)).rstrip()
+
+
+def response_body(stream):
+    """Strict HTTP/1.1 subset. Count status, headers, chunk lines and delimiters together."""
+    remaining = 16384
+    limit = 524288
+
+    def line():
+        nonlocal remaining
+        raw = stream.readline(min(4096, remaining))
+        remaining -= len(raw)
+        if not raw.endswith(b'\r\n') or not re.fullmatch(rb'[\x20-\x7e]*', raw[:-2]):
+            raise ValueError('invalid transfer metadata')
+        return raw[:-2]
+
+    def exact(size):
+        data = stream.read(size)
+        if len(data) != size:
+            raise ValueError('incomplete body')
+        return data
+
+    if not line().startswith(b'HTTP/1.1 200 '):
+        raise ValueError('unexpected HTTP status')
+    headers = {}
+    while field := line():
+        name, colon, value = field.partition(b':')
+        name = name.lower()
+        if not colon or not re.fullmatch(rb'[a-z0-9-]+', name) or name in headers:
+            raise ValueError('invalid or duplicate field')
+        headers[name] = value.strip().lower()
+    if (headers.get(b'content-type', b'').split(b';')[0] != b'text/event-stream'
+            or b'content-encoding' in headers or b'trailer' in headers):
+        raise ValueError('unsupported representation')
+    length = headers.get(b'content-length')
+    coding = headers.get(b'transfer-encoding')
+    if length is not None:
+        if coding is not None or not re.fullmatch(rb'[0-9]{1,6}', length) or int(length) > limit:
+            raise ValueError('invalid body length')
+        return exact(int(length))
+    if coding != b'chunked':
+        raise ValueError('unsupported framing')
+    data = bytearray()
+    while True:
+        token = line()
+        if not re.fullmatch(rb'[0-9a-fA-F]{1,8}', token):
+            raise ValueError('invalid chunk')
+        size = int(token, 16)
+        if not size:
+            if line():
+                raise ValueError('unexpected trailer')
+            return bytes(data)
+        if size > limit - len(data):
+            raise ValueError('oversized body')
+        data.extend(exact(size))
+        if line():
+            raise ValueError('invalid chunk delimiter')
 
 
 def stream_text(data):
