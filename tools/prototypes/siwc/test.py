@@ -63,11 +63,15 @@ class Callback(unittest.TestCase):
                         'Host':host or server.authority, 'Origin':origin or 'http://'+server.authority})
                     reply=conn.getresponse()
                     reply.read()
+                    self.assertEqual(reply.getheader('Referrer-Policy'),
+                                     'same-origin' if path == '/' else 'no-referrer')
                     return reply.status
                 finally:
                     conn.close()
                     task.join(3)
             self.assertEqual(browser('GET','/',host='bad.test'),403)
+            self.assertEqual(browser('GET','/'),200)
+            self.assertEqual(browser('POST','/continue',origin='null'),403)
             self.assertEqual(browser('POST','/continue',origin='https://other.test'),403)
             self.assertEqual(browser('POST','/continue',csrf='stale'),403)
             self.assertEqual(browser('POST','/continue'),303)

@@ -108,7 +108,9 @@ class Browser(BaseHTTPRequestHandler):
     def respond(self, status, body=b'', location=None):
         self.send_response(status)
         self.send_header('Cache-Control', 'no-store')
-        self.send_header('Referrer-Policy', 'no-referrer')
+        # Navigation POSTs need an Origin for the same-site consent check.
+        # Never forward a callback URL or refer the browser across origins.
+        self.send_header('Referrer-Policy', 'same-origin' if self.path == '/' else 'no-referrer')
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
         if location:

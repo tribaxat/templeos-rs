@@ -110,7 +110,7 @@ def boot(folder, mode, record, ca, port, redirect):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     group = parser.add_mutually_exclusive_group()
     group.add_argument('--host', action='store_true', help='offline host tests only')
     group.add_argument('--probe', action='store_true', help='GET public OpenAI metadata and check TLS, no login')
