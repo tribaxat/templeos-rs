@@ -2,6 +2,7 @@
 With --boot <directory> install the distribution on a fresh QEMU disk and boot twice.
 With --first-use <directory> exercise GUI53 at both scales on disposable copies.
 """
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -10,16 +11,43 @@ import subprocess
 import sys
 import tempfile
 from unittest import TestCase
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import app_export
 import distribution as dist
+import check_install as ci
+
+
+def scratch(path, *, folder=False):
+    """Reject redirects and non-files before removing or creating test outputs."""
+    full = dist.ROOT / path
+    if (not full.is_relative_to(dist.ROOT / 'target/install') or full.resolve() != full
+            or full.is_symlink() or (full.exists() and not (full.is_dir() if folder else full.is_file()))):
+        raise SystemExit(f'refused unsafe scratch path: {path}')
+    return full
+
+
+def blank_disk():
+    import test_install as install
+    disk = Path('target/install/distribution.img')
+    scratch(disk.parent, folder=True).mkdir(parents=True, exist_ok=True)
+    install.blank(scratch(disk), '512M')
+    return disk.as_posix()
+
+
+def check_payload(disk, ram):
+    with disk.open('rb') as f:
+        header, why = ci.verify_slot(f, ci.SLOT_A)
+    if not header:
+        raise SystemExit(f'invalid installed slot A: {why}')
+    if header['image_sha'] != hashlib.sha256(ram.read_bytes()).hexdigest():
+        raise SystemExit('installed slot A differs from the bundle RAM disk')
 
 
 def scale_two(disk):
     """Add Display.TXT to the fresh installer FAT32 ESP, never the host ESP."""
-    import check_install as ci
     with disk.open('r+b') as f:
         start = ci.parts_ok(f, disk.stat().st_size // ci.BLK)[0][1]
         bs = ci.read_blocks(f, start, 1)
@@ -97,7 +125,7 @@ def first_use(directory, disk, args, packages):
     desktop = 'Edit' in packages
     work = disk.with_name('first-use.img')
     out = disk.parent / directory.name
-    out.mkdir(exist_ok=True)
+    scratch(out, folder=True).mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         fixtures = {stage: interrupted_image(directory, Path(tmp), stage)
                     for stage in ('interrupted', 'committed', 'removed') if desktop}
@@ -109,7 +137,7 @@ def first_use(directory, disk, args, packages):
         for scale in (1, 2):
             def capture(name):
                 path = out / f'{name}-{scale}.ppm'
-                path.unlink(missing_ok=True)
+                scratch(path).unlink(missing_ok=True)
                 return f'\x01\x02screendump {path.as_posix()}\n'
 
             def fixture(stage, keys=''):
@@ -123,16 +151,18 @@ def first_use(directory, disk, args, packages):
 
             def boot_installed(keys):
                 os.environ['TOS_QEMU_ARGS'] = installed
-                log = run_kernel.run(timeout=180, esp=False, ready=ready, keys=keys + quit_vm)
+                log = run_kernel.run(timeout=180, esp=False, image=str(directory / 'TempleOS.IMG'),
+                                     ready=ready, keys=keys + quit_vm)
                 need(log, 'select: starting slot A', 'boot profile: modern', f'scale {scale},',
                      'modern: session supervisor /Modern/Session.ELF', 'proc 1: start-up Term')
                 return log
 
             for retry in (False, True):
-                work.unlink(missing_ok=True)
-                shutil.copyfile(disk, work)
+                target = scratch(work)
+                target.unlink(missing_ok=True)
+                shutil.copyfile(dist.ROOT / disk, target)
                 if scale == 2:
-                    scale_two(work)
+                    scale_two(target)
                 if not desktop:
                     log = boot_installed('')
                     assert sorted(line.split()[2] for line in log.splitlines()
@@ -214,6 +244,7 @@ def install_bundle(directory, disk, base):
                                                'modern: session supervisor /Modern/Live.ELF', 'install: done'))
                         and 'Try Adam' not in log and 'panic' not in log, log[-3000:])
         release.check.check(disk, root / 'EFI/TOS/KERNEL.EFI', ram)
+        check_payload(disk, ram)
 
 
 def boot(directory, feature=False):
@@ -228,9 +259,7 @@ def boot(directory, feature=False):
     base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx')
     install.env()
     os.environ['TOS_RELEASE'] = '1'
-    Path(install.DIR).mkdir(parents=True, exist_ok=True)
-    disk = 'target/install/distribution.img'
-    install.blank(disk, '512M')
+    disk = blank_disk()
     install_bundle(directory, dist.ROOT / disk, base)
     os.environ['TOS_QEMU_ARGS'] = (f'{base} -cpu host -machine q35 -smp 1 -nic none '
                                    f'-drive file={disk},format=raw,if=none,id=nv0 '
@@ -242,7 +271,8 @@ def boot(directory, feature=False):
     sample = (directory / 'packages/Edit.XFILE').is_file()
     for first in [True, False]:
         keys = '\x01cat Sample/hello.txt > proof.txt\n' if sample and first else ''
-        log = run_kernel.run(timeout=180, keys=keys + '\x01\x02quit\n', ready=('proc 1: ready session', 1), esp=False)
+        log = run_kernel.run(timeout=180, image=str(directory / 'TempleOS.IMG'), keys=keys + '\x01\x02quit\n',
+                             ready=('proc 1: ready session', 1), esp=False)
         install.need(log, 'select: starting slot A', 'boot profile: modern', 'modern: session supervisor /Modern/Session.ELF',
                      'proc 1: start-up Term', 'win 1 open', 'ready session')
         if any(s in log for s in ('panic', ' missing:', 'No tools.')):
@@ -259,7 +289,45 @@ def boot(directory, feature=False):
             print('ok: cat output persisted across reboot')
 
 
+def check_install_inputs():
+    import test_install as install
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp).resolve()
+        folder = root / 'target/install'
+        disk = folder / 'distribution.img'
+        with patch.object(dist, 'ROOT', root), patch.object(install, 'blank') as blank:
+            with patch.object(Path, 'resolve', return_value=root / 'outside'):
+                with TestCase().assertRaisesRegex(SystemExit, 'unsafe scratch'):
+                    blank_disk()
+            assert not folder.exists()
+            disk.mkdir(parents=True)
+            with TestCase().assertRaisesRegex(SystemExit, 'unsafe scratch'):
+                blank_disk()
+            disk.rmdir()
+            disk.write_bytes(b'keep')
+            with patch.object(Path, 'resolve', side_effect=[folder, root / 'outside.img']):
+                with TestCase().assertRaisesRegex(SystemExit, 'unsafe scratch'):
+                    blank_disk()
+            blank.assert_not_called()
+            assert disk.read_bytes() == b'keep'
+            blank_disk()
+            blank.assert_called_once_with(disk, '512M')
+
+        ram = root / 'TempleOS.IMG'
+        ram.write_bytes(b'one')
+        # Compact slot with a valid header and all three payload digests.
+        with patch.multiple(ci, SLOT_A=0, MANIFEST_AT=1, KERNEL_AT=2, IMAGE_AT=3):
+            parts = [b'manifest', b'kernel', b'one']
+            disk.write_bytes(ci.slot_header(1, parts[0], b'', *parts[1:]) +
+                             b''.join(part.ljust(ci.BLK, b'\0') for part in parts))
+            check_payload(disk, ram)
+            ram.write_bytes(b'two')
+            with TestCase().assertRaisesRegex(SystemExit, 'differs from the bundle'):
+                check_payload(disk, ram)
+
+
 def check():
+    check_install_inputs()
     for endings in ['rs', '', None, b'rs', {'rs'}, [None], [[]], ('rs', 'rs'), ('TXT',),
                     ('',), ('toolong99',), tuple('123456789')]:
         with TestCase().assertRaises(SystemExit):
