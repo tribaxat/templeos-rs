@@ -1,19 +1,23 @@
 """A loopback browser callback for the current Eve guest, never a token endpoint.
 
-The companion sees a public PKCE challenge and the one-time callback. The verifier,
-account tokens, prompt and response never go through the live companion.
+Run py -I tools/scripts/chatgpt_signin.py before choosing Ctrl+K, 4 in Eve.
+One approval only. The verifier, account tokens, prompts and responses
+never go through the live companion. No OpenAI session or API key is read.
 """
+import argparse
 from contextlib import contextmanager
 import hashlib
 import hmac
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
+import os
 from pathlib import Path
 import re
 import secrets
 import socket
 import ssl
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -22,6 +26,8 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 LOOP = '127.0.0.1'
 SCOPE = 'openid profile email offline_access resource.invoke chatgpt.tokens.use.direct'
 AGENT = 'TempleOS Eve'
+PANEL_PORT = 47823
+BROWSER_PORT = 47824
 
 
 def fields(text):
@@ -36,12 +42,18 @@ def endpoints(live):
         'https://auth.eve.test', 'https://api.eve.test/v1')
 
 
-def authorization(body, redirect, live):
+def authorization(body, redirect, live, *, returning=False):
     data = fields(body.decode('ascii'))
     issuer, resource = endpoints(live)
-    fixed = dict(client_id='dynamic_agent_client', agent_name_hint=AGENT,
-                 response_type='code', redirect_uri=redirect, resource=resource,
+    fixed = dict(response_type='code', redirect_uri=redirect, resource=resource,
                  scope=SCOPE, code_challenge_method='S256')
+    if returning and data.get('client_id') != 'dynamic_agent_client':
+        client = data.get('client_id', '')
+        if not re.fullmatch(r'[\w.-]{1,256}', client, re.ASCII):
+            raise ValueError('invalid registration')
+        fixed['client_id'] = client
+    else:
+        fixed.update(client_id='dynamic_agent_client', agent_name_hint=AGENT)
     if data.keys() != fixed.keys() | {'state', 'nonce', 'code_challenge', 'ext_agent_host_id'}:
         raise ValueError('unexpected fields')
     if any(data[k] != v for k, v in fixed.items()):
@@ -54,7 +66,7 @@ def authorization(body, redirect, live):
     return data, issuer + '/api/accounts/authorize?' + urlencode(data)
 
 
-def callback(query, state, live):
+def callback(query, state, live, registered='dynamic_agent_client'):
     data = fields(query)
     if not hmac.compare_digest(data.get('state', '').encode(), state.encode()):
         raise ValueError('wrong state')
@@ -62,6 +74,8 @@ def callback(query, state, live):
         raise ValueError('unexpected issuer')
     if 'error' in data:
         return dict(state=state, error='access_denied')
+    if registered != 'dynamic_agent_client' and data.setdefault('client_id', registered) != registered:
+        raise ValueError('mismatched registration')
     if not 0 < len(data.get('code', '')) <= 4096 or not re.fullmatch(r'[\w.-]{1,256}', data.get('client_id', ''), re.ASCII):
         raise ValueError('incomplete callback')
     if data['client_id'] == 'dynamic_agent_client':
@@ -75,7 +89,7 @@ def page(heading, message, csrf=''):
         actions = f'''<form method="post" action="/continue">
         <input type="hidden" name="csrf" value="{csrf}">
         <button type="submit">Continue with ChatGPT</button>
-        <button type="submit" formaction="/cancel">Cancel test</button></form>'''
+        <button type="submit" formaction="/cancel">Cancel sign-in</button></form>'''
     return f"""<!doctype html><html lang="en"><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <title>TempleOS Eve · ChatGPT sign-in</title>
@@ -134,6 +148,18 @@ class Browser(BaseHTTPRequestHandler):
         if self.path == '/':
             if s.started:
                 return self.respond(409, page('Already started', 'Finish in the tab where you began.'))
+            if getattr(s, 'panel', False):
+                use = ('This test will send up to two short requests using a disposable project. '
+                       'Only a file listing is permitted. Eve will sign out after the test.'
+                       if s.smoke else 'Eve sends prompts and tool results, including file contents, to OpenAI. '
+                       'Press Ctrl+K in Agent Panel to sign out.')
+                check = ('Matched the current disposable Eve guest.' if s.smoke else
+                         f'Check that Eve shows the code <strong>{s.tag}</strong>. Continue only if it matches.')
+                return self.respond(200, page('Connect your ChatGPT plan',
+                    check + '<br><br>' + use +
+                    '<br><br>Requests can use plan allowance or eligible credits. '
+                    '<a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">'
+                    'Manage usage</a>.', s.csrf))
             return self.respond(200, page('Check a single reply in Eve',
                 'Sign in on OpenAI’s site and allow plan usage for TempleOS Eve. '
                 'Eve will ask GPT-6.2 Sol to reply EVE_OK once, then sign out. '
@@ -141,7 +167,8 @@ class Browser(BaseHTTPRequestHandler):
                 'No files or API keys are sent. The app registration may remain in ChatGPT settings.', s.csrf))
         if self.path.startswith('/auth/callback?') and s.started and s.result is None:
             try:
-                result = callback(urlsplit(self.path).query, s.fields['state'], s.live)
+                result = callback(urlsplit(self.path).query, s.fields['state'], s.live,
+                                  s.fields.get('client_id','dynamic_agent_client'))
             except (ValueError, UnicodeError):
                 return self.respond(400, page('Sign-in could not be matched', 'Return to the original sign-in window.'))
             s.result = result
@@ -174,19 +201,26 @@ class Browser(BaseHTTPRequestHandler):
         self.respond(303, location=s.authorize)
 
 
-def certificate(folder, live):
-    """Fresh certificate for the local channel. Never install it in any trust store."""
+def certificate(folder, live, *, persistent=False):
+    """Only the live host command keeps a local identity. Never install it in any trust store."""
     hosts = 'DNS:callback.eve.test'
     if not live:
         hosts += ',DNS:auth.eve.test,DNS:api.eve.test'
     def run(*args):
         subprocess.run(['openssl', *args], cwd=folder, check=True, timeout=15,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    run('req', '-new', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256',
-        '-noenc', '-keyout', 'local.key', '-out', 'local.pem', '-subj', '/CN=Eve callback',
-        '-days', '1', '-not_before', time.strftime('%Y%m%d%H%M%SZ', time.gmtime(time.time()-86400)),
-        '-addext', 'basicConstraints=critical,CA:FALSE', '-addext', 'subjectAltName=' + hosts)
-    run('x509', '-in', 'local.pem', '-outform', 'DER', '-out', 'local.der')
+    files = [folder / n for n in ('local.key','local.pem','local.der')]
+    if persistent and any(f.exists() for f in files):
+        if not all(f.is_file() and not f.is_symlink() for f in files):
+            raise SystemExit('Incomplete helper identity. Use a new private directory and pair again.')
+        run('x509', '-checkend', '0', '-noout', '-in', 'local.pem')
+    else:
+        run('req', '-new', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256',
+            '-noenc', '-keyout', 'local.key', '-out', 'local.pem', '-subj', '/CN=Eve callback',
+            '-days', '365' if persistent else '1',
+            '-not_before', time.strftime('%Y%m%d%H%M%SZ', time.gmtime(time.time()-86400)),
+            '-addext', 'basicConstraints=critical,CA:FALSE', '-addext', 'subjectAltName=' + hosts)
+        run('x509', '-in', 'local.pem', '-outform', 'DER', '-out', 'local.der')
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     ctx.load_cert_chain(folder / 'local.pem', folder / 'local.key')
@@ -225,10 +259,10 @@ def response(data, status=200):
 
 
 class Companion:
-    def __init__(self, mode, folder, record, root, browser, listener):
+    def __init__(self, mode, folder, record, root, browser, listener, *, panel=False, persistent=False, smoke=False):
         self.mode, self.live = mode, mode == 'live'
         self.record, self.root = record, root
-        self.ctx = certificate(folder, self.live)
+        self.ctx = certificate(folder, self.live, persistent=persistent)
         self.ca = folder / 'local.der'
         self.stop = threading.Event()
         self.listener = listener
@@ -236,6 +270,11 @@ class Companion:
         self.browser = browser
         self.redirect = browser.server_port
         browser.authority = f'{LOOP}:{self.redirect}'
+        browser.panel, browser.smoke = panel, smoke
+        if panel and self.live:
+            # Route hints only. Guest TLS authenticates the exact public origins.
+            self.hints = {label: socket.getaddrinfo(name,443,socket.AF_INET,socket.SOCK_STREAM)[0][4][0]
+                          for label,name in (('auth_ip','auth.openai.com'),('api_ip','api.openai.com'))}
         browser.live = self.live
         browser.timeout = 0.25
         browser.csrf = secrets.token_urlsafe()
@@ -243,16 +282,26 @@ class Companion:
         browser.started = browser.complete = False
         self.used = self.failed = False
         if not self.live:
-            from fixture import Provider
-            self.fixture = Provider(mode, folder)
+            from fixture import Provider, PanelProvider
+            self.fixture = (PanelProvider if panel else Provider)(mode, folder)
+
+    @property
+    def pin(self):
+        return hashlib.sha256(self.ca.read_bytes()).hexdigest()[:32]
 
     def approve(self, body):
         s = self.browser
-        s.fields, s.authorize = authorization(body, 'http://' + s.authority + '/auth/callback', self.live)
-        serial = self.root / self.record['run'] / 'serial.log'
-        marker = b'proc 1: siwc fingerprint ' + hashlib.sha256(body).hexdigest().encode()
-        if self.used or marker not in serial.read_bytes().splitlines():
+        s.fields, s.authorize = authorization(body, 'http://' + s.authority + '/auth/callback', self.live,
+                                              returning=s.panel)
+        marker = hashlib.sha256(body).hexdigest()
+        s.tag = marker[:8]
+        if self.used:
             raise ValueError('not the pending guest')
+        if not s.panel or (s.smoke and self.live):
+            serial = self.root / self.record['run'] / 'serial.log'
+            expected = rb'proc [0-9]+: siwc fingerprint ' if s.panel else rb'proc 1: siwc fingerprint '
+            if not any(re.fullmatch(expected + marker.encode(), line) for line in serial.read_bytes().splitlines()):
+                raise ValueError('not the pending guest')
         self.used = True
         start = time.monotonic()
         s.expired = lambda: self.stop.is_set() or time.monotonic()-start > (560 if self.live else 25)
@@ -270,7 +319,10 @@ class Companion:
                     break
         if not s.result or s.expired():
             return response({}, 408)
-        return response(s.result)
+        result, s.result = s.result, None
+        if s.panel and self.live:
+            result.update(self.hints)
+        return response(result)
 
     def handle(self, conn):
         method, path, headers, body = request(conn)
@@ -293,6 +345,17 @@ class Companion:
             try:
                 with conn:
                     conn.settimeout(120)
+                    if self.browser.panel and not self.used:
+                        hello = bytearray()
+                        while len(hello) < 6:
+                            part = conn.recv(6-len(hello))
+                            if not part:
+                                break
+                            hello.extend(part)
+                        if hello != b'Eve/1\n':
+                            continue
+                        cert = self.ca.read_bytes()
+                        conn.sendall(len(cert).to_bytes(2, 'big') + cert)
                     with self.ctx.wrap_socket(conn, server_side=True) as secured:
                         negotiated = True
                         payload = self.handle(secured)
@@ -339,13 +402,14 @@ def verify_success(steps, live):
 
 
 @contextmanager
-def serve(mode, record, root):
+def serve(mode, record, root, *, panel=False, folder=None, smoke=False):
     with tempfile.TemporaryDirectory(prefix='eve-siwc-') as tmp, socket.socket() as listener, \
-            Loopback((LOOP, 0), Browser) as browser:
-        listener.bind((LOOP, 0))
+            Loopback((LOOP, BROWSER_PORT if panel else 0), Browser) as browser:
+        listener.bind((LOOP, PANEL_PORT if mode=='live' and panel else 0))
         listener.listen(2)
         listener.settimeout(0.25)
-        channel = Companion(mode, Path(tmp), record, root, browser, listener)
+        channel = Companion(mode, folder or Path(tmp), record, root, browser, listener,
+                            panel=panel, persistent=folder is not None, smoke=smoke)
         thread = threading.Thread(target=channel.serve, daemon=True)
         thread.start()
         try:
@@ -353,3 +417,31 @@ def serve(mode, record, root):
         finally:
             channel.stop.set()
             thread.join(timeout=3)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.parse_args()
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import claude_bridge
+    parent = Path(os.getenv('LOCALAPPDATA') or Path.home()/'.local/state') / 'TempleOS'
+    folder = parent / 'chatgpt-signin'
+    if folder.is_symlink() or folder.is_junction() or claude_bridge.unconfined(folder):
+        raise SystemExit('Use a private local application data directory outside Git.')
+    if not folder.exists():
+        folder.mkdir(parents=True, mode=0o700)
+        claude_bridge.private(str(folder))
+    with serve('live', None, None, panel=True, folder=folder) as channel:
+        print('In Eve, open your project and press Ctrl+K, then 4, then Enter.')
+        print('First pairing only:', ' '.join(re.findall('.{4}', channel.pin)), flush=True)
+        until = time.monotonic()+1200
+        while not channel.stop.wait(.25):
+            if channel.listener.fileno()<0 or channel.failed or time.monotonic()>=until:
+                break
+        if channel.failed or channel.listener.fileno()>=0:
+            raise SystemExit('Sign-in did not complete. Restart this helper before retrying.')
+        print('Browser step finished. Check the account status in Eve.')
+
+
+if __name__=='__main__':
+    main()

@@ -36,7 +36,9 @@ impl Check {
             stopped: Cell::new(false),
         })
     }
-    pub fn ok(&self) -> Result<()> {
+}
+impl crate::wire::Check for Check {
+    fn ok(&self) -> Result<()> {
         if self.window != 0 {
             while let Some(e) = window_event(self.window).map_err(|_| CANCEL)? {
                 if matches!(e, [EV_KEY, 27, ..] | [EV_CLOSE, ..]) {
@@ -356,13 +358,14 @@ fn exchange_code(s: &Services, exchange: Bytes) -> Result<(oauth::Json, Bytes)> 
 }
 
 fn session(p: &mut Panel, s: &Services, keys: oauth::Json) -> Result<()> {
+    use crate::wire::Check as _;
     p.begin()?;
     p.draw(0, "Approve in the browser on this PC. Esc cancels.")?;
     let port = env!("EVE_SIWC_REDIRECT")
         .parse()
         .map_err(|_| "Invalid browser port")?;
     let pending = oauth::Attempt::new(port)?;
-    let body = pending.start(env!("EVE_SIWC_ID"))?;
+    let body = pending.start(env!("EVE_SIWC_ID"), None)?;
     // Bind the helper to the running VM's public authorization request.
     let mut hash = tls::sha256();
     hash.update(&body.0);
@@ -378,7 +381,7 @@ fn session(p: &mut Panel, s: &Services, keys: oauth::Json) -> Result<()> {
     let response = s.callback.request("/start", &body.0, None, &waiting);
     waiting.ok()?;
     let callback = json(&success(response?)?.0)?;
-    let (client, nonce, exchange) = pending.exchange(&callback.0)?;
+    let (client, nonce, exchange) = pending.exchange(&callback.0, None)?;
     drop(callback);
     debug(b"siwc callback matched");
     p.draw(1, "Verifying the signed identity and plan permission...")?;

@@ -894,13 +894,13 @@ fn main() -> u32 {
             debug(&[b"sup ", &p.name[..], format!(" exit {code}").as_bytes()].concat());
             if p.name == PANEL {
                 panels += 1;
-                if !first && !matches!(phase, b"vault" | b"expiry" | b"native") && panels == 1 {
+                if !first && !matches!(phase, b"vault" | b"expiry" | b"native" | b"plan") && panels == 1 {
                     let r = remove(b"Model.KEY");
                     debug(format!("sup model key removed {r}").as_bytes());
                 }
             }
         }
-        if procs.is_empty() && panels == if first || matches!(phase, b"vault" | b"expiry" | b"native") { 1 } else { 2 } {
+        if procs.is_empty() && panels == if first || matches!(phase, b"vault" | b"expiry" | b"native" | b"plan") { 1 } else { 2 } {
             break;
         }
         yield_now();

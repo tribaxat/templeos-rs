@@ -10,7 +10,8 @@ from urllib.parse import urlencode
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import companion as c
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
+import chatgpt_signin as c
 
 
 class Callback(unittest.TestCase):
@@ -52,6 +53,31 @@ class Callback(unittest.TestCase):
             with self.assertRaises(ValueError):
                 c.callback(text,'s',True)
         self.assertNotIn('code', c.callback(valid + '&error=access_denied', 's', True))
+
+    def test_no_registration_switch_on_reauthorization(self):
+        saved = {**self.params, 'client_id': 'oaiapp_saved'}
+        del saved['agent_name_hint']
+        data, url = c.authorization(urlencode(saved).encode(), saved['redirect_uri'], False, returning=True)
+        self.assertNotIn('agent_name_hint', url)
+        result = c.callback('state=s&code=x', 's', False, data['client_id'])
+        self.assertEqual(result['client_id'], 'oaiapp_saved')
+        for change in ('&client_id=other','&client_id=', '&client_id=dynamic_agent_client'):
+            with self.assertRaises(ValueError):
+                c.callback('state=s&code=x' + change, 's', False, data['client_id'])
+        with self.assertRaises(ValueError):
+            c.authorization(urlencode({**saved,'agent_name_hint':'other'}).encode(),
+                            saved['redirect_uri'],False,returning=True)
+
+    def test_host_identity_is_reused_without_reading_account_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            c.certificate(folder, True, persistent=True)
+            old = (folder/'local.der').read_bytes()
+            c.certificate(folder, True, persistent=True)
+            self.assertEqual(old, (folder/'local.der').read_bytes())
+            (folder/'local.pem').unlink()
+            with self.assertRaises(SystemExit):
+                c.certificate(folder, True, persistent=True)
 
     def test_local_origin_expiry_and_replay(self):
         with c.Loopback((c.LOOP,0),c.Browser) as server:

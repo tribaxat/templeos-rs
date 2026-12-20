@@ -47,6 +47,9 @@ def export(kit, apps):
         crate = 'desktop' if module in DESKTOP_MODULES else 'klib'
         shutil.copyfile(ROOT / f'{crate}/src/{module}.rs', kit / f'sdk/shared/{module}.rs')
     sources = [*apps, 'session', 'session_requests']
+    if 'agent' in apps:
+        (kit / 'apps/chatgpt').mkdir()
+        sources.extend('chatgpt/' + name for name in ('mod', 'oauth', 'wire', 'account', 'response', 'panel'))
     if 'build' in apps:
         sources.append('relay')
     for app in sources:

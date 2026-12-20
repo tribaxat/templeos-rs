@@ -1,20 +1,20 @@
 //! Public-client OAuth, with one guest-owned verifier for one authorization.
 //! Only the documented issuer can attest to identity. No Codex session import.
-use crate::{Result, wire::Bytes};
-use alloc::{format, string::String, vec::Vec};
-use core::mem;
-use klib::model::{
+use super::{Result, wire::Bytes};
+use crate::model::{
     json::{self, Value},
     wipe,
 };
+use alloc::{format, string::String, vec::Vec};
+use core::mem;
 use tls::rustls::{ClientConfig, SignatureScheme};
 
-pub const ISSUER: &str = if cfg!(siwc_live) {
+pub const ISSUER: &str = if super::LIVE {
     "https://auth.openai.com"
 } else {
     "https://auth.eve.test"
 };
-pub const RESOURCE: &str = if cfg!(siwc_live) {
+pub const RESOURCE: &str = if super::LIVE {
     "https://api.openai.com/v1"
 } else {
     "https://api.eve.test/v1"
@@ -154,7 +154,7 @@ pub fn number(v: &Value, key: &str) -> Result<u64> {
 
 pub struct Attempt {
     state: Bytes,
-    pub nonce: Bytes,
+    nonce: Bytes,
     verifier: Bytes,
     redirect: String,
 }
@@ -169,10 +169,10 @@ impl Attempt {
         })
     }
 
-    pub fn start(&self, host: &str) -> Result<Bytes> {
-        Ok(form(&[
-            ("client_id", "dynamic_agent_client"),
-            ("agent_name_hint", "TempleOS Eve"),
+    pub fn start(&self, host: &str, registered: Option<&str>) -> Result<Bytes> {
+        let challenge = challenge(&self.verifier.0);
+        let mut fields = alloc::vec![
+            ("client_id", registered.unwrap_or("dynamic_agent_client")),
             ("ext_agent_host_id", host),
             ("response_type", "code"),
             ("redirect_uri", &self.redirect),
@@ -181,21 +181,34 @@ impl Attempt {
             ("state", self.state.text()?),
             ("nonce", self.nonce.text()?),
             ("code_challenge_method", "S256"),
-            ("code_challenge", challenge(&self.verifier.0).text()?),
-        ]))
+            ("code_challenge", challenge.text()?),
+        ];
+        if registered.is_none() {
+            fields.push(("agent_name_hint", "TempleOS Eve"));
+        }
+        Ok(form(&fields))
     }
 
     // Consume the pending attempt, including on denial. A late callback cannot activate it.
-    pub fn exchange(self, callback: &Value) -> Result<(String, Bytes, Bytes)> {
+    pub fn exchange(
+        self,
+        callback: &Value,
+        registered: Option<&str>,
+    ) -> Result<(String, Bytes, Bytes)> {
         if field(callback, "state")? != self.state.text()? {
             return Err("Unmatched browser response");
         }
         if callback.get("error").is_some() {
             return Err("Sign-in declined");
         }
-        let client = field(callback, "client_id")?;
+        let client = match (callback.get("client_id"), registered) {
+            (None, Some(id)) => id,
+            (Some(Value::Str(id)), saved) if saved.is_none_or(|s| s == id) => id.as_str(),
+            _ => return Err("Registration mismatch"),
+        };
         let code = field(callback, "code")?;
-        if client == "dynamic_agent_client"
+        if client.is_empty()
+            || client == "dynamic_agent_client"
             || client.len() > 256
             || code.len() > 4096
             || !client
@@ -248,7 +261,7 @@ pub fn identity(
     nonce: &str,
     now: u64,
     tls: &ClientConfig,
-) -> Result<()> {
+) -> Result<Bytes> {
     let (signed, sig) = jwt.rsplit_once('.').ok_or(ID)?;
     let (header, payload) = signed.split_once('.').ok_or(ID)?;
     let header = json(&decode(header)?.0)?;
@@ -280,11 +293,7 @@ pub fn identity(
     }
     let claims = json(&decode(payload)?.0)?;
     validate_claims(&claims.0, client, nonce, now)?;
-    #[cfg(not(test))]
-    if matches!(claims.0.get("aud"), Some(Value::Arr(_))) {
-        crate::tos::debug(b"OIDC verified an audience list");
-    }
-    Ok(())
+    Ok(Bytes(field(&claims.0, "sub")?.as_bytes().to_vec()))
 }
 
 // OpenID Connect Core 3.1.3.7. A list must contain this issued client.
@@ -369,7 +378,7 @@ mod tests {
     fn no_verifier_or_credentials_in_browser() {
         let a = Attempt::new(1455).unwrap();
         let raw = a
-            .start("urn:uuid:00000000-0000-4000-8000-000000000000")
+            .start("urn:uuid:00000000-0000-4000-8000-000000000000", None)
             .unwrap();
         let text = raw.text().unwrap();
         assert!(text.contains("client_id=dynamic_agent_client"));
@@ -416,8 +425,8 @@ mod tests {
         let state = first.state.text().unwrap();
         let raw = format!(r#"{{"state":"{state}","code":"ok","client_id":"oaiapp_example"}}"#);
         let data = json(raw.as_bytes()).unwrap();
-        assert!(second.exchange(&data.0).is_err());
-        let form = first.exchange(&data.0).unwrap().2;
+        assert!(second.exchange(&data.0, None).is_err());
+        let form = first.exchange(&data.0, None).unwrap().2;
         assert!(
             form.text()
                 .unwrap()
@@ -430,7 +439,7 @@ mod tests {
         ] {
             let a = Attempt::new(3867).unwrap();
             let raw = format!(r#"{{"state":"{}",{fields}}}"#, a.state.text().unwrap());
-            assert!(a.exchange(&json(raw.as_bytes()).unwrap().0).is_err());
+            assert!(a.exchange(&json(raw.as_bytes()).unwrap().0, None).is_err());
         }
         assert!(json(br#"{"state":"a","state":"b"}"#).is_err());
     }
@@ -453,6 +462,34 @@ mod tests {
             assert_eq!(validate_claims(&v.0, "app", "n", 100).is_ok(), valid);
             assert!(validate_claims(&v.0, "app", "wrong", 100).is_err());
             assert!(validate_claims(&v.0, "app", "n", 110).is_err());
+        }
+    }
+
+    #[test]
+    fn reauthorization_never_rebinds_a_registration() {
+        for other in [
+            "",
+            r#","client_id":"another""#,
+            r#","client_id":"known""#,
+            r#","client_id":null"#,
+        ] {
+            let a = Attempt::new(47824).unwrap();
+            let request = a
+                .start(
+                    "urn:uuid:00000000-0000-4000-8000-000000000000",
+                    Some("known"),
+                )
+                .unwrap();
+            assert!(request.text().unwrap().contains("client_id=known"));
+            assert!(!request.text().unwrap().contains("agent_name_hint"));
+            let raw = format!(
+                r#"{{"state":"{}","code":"x"{other}}}"#,
+                a.state.text().unwrap()
+            );
+            let ok = a
+                .exchange(&json(raw.as_bytes()).unwrap().0, Some("known"))
+                .is_ok();
+            assert_eq!(ok, other.is_empty() || other.ends_with("\"known\""));
         }
     }
 

@@ -1,17 +1,17 @@
 //! One bounded HTTP/1.1 exchange on an authenticated TLS connection.
 //! No URL from an HTTP response is ever followed.
-use crate::Result;
+use super::Result;
+use crate::model;
 #[cfg(not(test))]
-use crate::{Check, tos};
+use crate::tos;
 #[cfg(not(test))]
 use alloc::sync::Arc;
 use alloc::{format, vec::Vec};
-use klib::model;
 #[cfg(not(test))]
 use tls::{Client, Error, Transport, rustls};
 
 #[cfg(not(test))]
-const LIMIT: usize = 256 * 1024;
+const LIMIT: usize = 1024 * 1024;
 const BAD: &str = "Invalid HTTP framing";
 
 /// Secrets have no Display or Debug. Also clear transient HTTP and form buffers.
@@ -51,9 +51,14 @@ pub struct Reply {
 }
 
 #[cfg(not(test))]
+pub trait Check {
+    fn ok(&self) -> Result<()>;
+}
+
+#[cfg(not(test))]
 struct Tcp<'a> {
     handles: [u64; 2],
-    check: &'a Check,
+    check: &'a dyn Check,
 }
 
 #[cfg(not(test))]
@@ -103,20 +108,22 @@ impl Endpoint {
         path: &'static str,
         form: &[u8],
         bearer: Option<&Bytes>,
-        check: &Check,
+        check: &dyn Check,
     ) -> Result<Reply> {
-        let handles = loop {
-            check.ok()?;
-            match tos::tcp_connect(self.ip, self.port) {
-                Ok(h) => break h,
-                Err(tos::E_LIMIT) => {
-                    tos::yield_now();
-                }
-                Err(_) => return Err("TCP unavailable"),
-            }
-        };
-        let mut conn = Client::connect(self.config.clone(), self.host, Tcp { handles, check })
-            .map_err(|err| match err {
+        let tcp = connect(self.ip, self.port, check)?;
+        self.send(path, form, bearer, tcp)
+    }
+
+    fn send(
+        &self,
+        path: &'static str,
+        form: &[u8],
+        bearer: Option<&Bytes>,
+        tcp: Tcp<'_>,
+    ) -> Result<Reply> {
+        let check = tcp.check;
+        let mut conn =
+            Client::connect(self.config.clone(), self.host, tcp).map_err(|err| match err {
                 Error::Tls(rustls::Error::InvalidCertificate(_)) => "Certificate rejected",
                 _ => "TLS connection failed",
             })?;
@@ -138,8 +145,10 @@ impl Endpoint {
             ));
         }
         let mut request = Bytes(head.into_bytes());
+        request
+            .0
+            .reserve(form.len() + bearer.map_or(0, |b| b.0.len()) + 128);
         if let Some(token) = bearer {
-            request.0.reserve(token.0.len() + form.len() + 128);
             request
                 .0
                 .extend_from_slice(b"Accept: text/event-stream\r\nAuthorization: Bearer ");
@@ -150,13 +159,17 @@ impl Endpoint {
         request.0.extend_from_slice(form);
         conn.write(&request.0).map_err(|_| "TLS send failed")?;
         drop(request);
-        let mut raw = Bytes(Vec::with_capacity(LIMIT));
+        let mut raw = Bytes(Vec::with_capacity(if bearer.is_none() {
+            64 * 1024
+        } else {
+            LIMIT
+        }));
         loop {
             check.ok()?;
             match conn.read() {
                 Ok(Some(block)) => {
                     let block = Bytes(block);
-                    if block.0.len() > LIMIT - raw.0.len() {
+                    if block.0.len() > raw.0.capacity() - raw.0.len() {
                         return Err("Reply too large");
                     }
                     raw.0.extend_from_slice(&block.0);
@@ -172,6 +185,80 @@ impl Endpoint {
         check.ok()?;
         parse(&raw.0)
     }
+}
+
+#[cfg(not(test))]
+fn connect(ip: [u8; 4], port: u16, check: &dyn Check) -> Result<Tcp<'_>> {
+    loop {
+        check.ok()?;
+        match tos::tcp_connect(ip, port) {
+            Ok(handles) => return Ok(Tcp { handles, check }),
+            Err(tos::E_LIMIT) => {
+                tos::yield_now();
+            }
+            Err(_) => return Err("TCP unavailable"),
+        }
+    }
+}
+
+/// The helper sends only its public certificate before TLS. Verify it against
+/// the host fingerprint entered in the panel before sending any login data.
+/// Its trust store is never used to reach a live provider.
+#[cfg(not(test))]
+#[allow(
+    dead_code,
+    reason = "The standalone prototype embeds its own single-use root"
+)]
+pub fn callback(
+    ip: [u8; 4],
+    port: u16,
+    pin: &[u8],
+    body: &Bytes,
+    check: &dyn Check,
+) -> Result<(Reply, Arc<rustls::ClientConfig>)> {
+    let mut tcp = connect(ip, port, check)?;
+    tcp.send(b"Eve/1\n")
+        .map_err(|_| "Start chatgpt_signin.py on this PC")?;
+    let mut data = [0u8; tos::CHUNK];
+    let mut size = 0;
+    let len = loop {
+        let read = tcp
+            .recv(&mut data[size..])
+            .map_err(|_| "Browser helper unavailable")?;
+        if read == 0 {
+            return Err("Start chatgpt_signin.py on this PC");
+        }
+        size += read;
+        if size < 2 {
+            continue;
+        }
+        let n = usize::from(u16::from_be_bytes([data[0], data[1]]));
+        if n == 0 || n + 2 > data.len() || size > n + 2 {
+            return Err("Invalid pairing certificate");
+        }
+        if size == n + 2 {
+            break n;
+        }
+    };
+    let der = &data[2..len + 2];
+    let mut hash = tls::sha256();
+    hash.update(der);
+    if pin.len() != 16 || &hash.finish().as_ref()[..16] != pin {
+        return Err("Pairing code changed. Press P to pair again.");
+    }
+    let mut roots = rustls::RootCertStore::empty();
+    roots
+        .add(rustls::pki_types::CertificateDer::from(der))
+        .map_err(|_| "Invalid pairing certificate")?;
+    let config = tls::config(roots, tos::clock_time).map_err(|_| "No clock or entropy")?;
+    let local = Endpoint {
+        host: "callback.eve.test",
+        ip,
+        port,
+        config: config.clone(),
+    };
+    let reply = local.send("/start", &body.0, None, tcp)?;
+    Ok((reply, config))
 }
 
 fn split<'a>(data: &'a [u8], delim: &[u8]) -> Result<(&'a [u8], &'a [u8])> {

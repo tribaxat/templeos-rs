@@ -10,7 +10,7 @@ import subprocess
 import time
 from urllib.parse import urlsplit, urlencode
 
-from companion import LOOP, SCOPE, endpoints, fields, response
+from chatgpt_signin import LOOP, SCOPE, endpoints, fields, response
 
 ISSUER, RESOURCE = endpoints(False)
 CLIENT = 'oaiapp_offline'
@@ -67,6 +67,8 @@ class Provider:
         self.auth = fields(urlsplit(url).query)
         self.samples.append(self.auth['state'])
         params = dict(code=self.code, client_id=CLIENT, state=self.auth['state'])
+        if self.auth['client_id'] == CLIENT:
+            del params['client_id']  # reauthorization can omit the issued ID
         if self.mode == 'deny':
             params = dict(error='access_denied', state=self.auth['state'])
         require(browser('GET', CALLBACK + '?' + urlencode({**params, 'state': 'wrong'}))[0] == 400)
@@ -105,9 +107,12 @@ class Provider:
             self.access, self.refresh = secrets.token_urlsafe(960), secrets.token_urlsafe()
             self.samples.extend([self.access, self.refresh])
             extra = {}
-        result = response(dict(token_type='Bearer', expires_in=3600, scope='openid' if self.mode == 'scope' else SCOPE,
+        result = response(dict(token_type='Bearer', expires_in=self.lifetime(), scope='openid' if self.mode == 'scope' else SCOPE,
                                access_token=self.access, refresh_token=self.refresh, **extra))
         return result[:-5] if self.mode == 'cut-grant' else result
+
+    def lifetime(self):
+        return 3600
 
     def inference(self, headers, body):
         data = json.loads(body)
@@ -169,7 +174,7 @@ class Provider:
         errors = {'cancel': 'Sign-in cancelled', 'deny': 'Sign-in declined', 'state': 'Unmatched browser response',
                   'signature': 'ID signature rejected', 'nonce': 'ID token nonce mismatch',
                   'expired': 'Expired identity', 'scope': 'Plan usage was not approved',
-                  'truncated': 'Invalid HTTP framing', 'limit': 'Provider stopped the test reply',
+                  'truncated': 'Invalid HTTP framing', 'limit': 'ChatGPT stopped the reply',
                   'cut-grant': 'Signed out locally. Check revocation in ChatGPT settings.',
                   'revoke': 'Signed out locally. Check revocation in ChatGPT settings.'}
         before_token = self.mode in ('cancel','deny','state')
@@ -185,3 +190,62 @@ class Provider:
                 ('revocation unconfirmed' in steps) != (self.mode in ('cut-grant','revoke')) or
                 ('revocation confirmed' in steps) != (got_refresh and self.mode != 'revoke')):
             raise SystemExit('Unexpected guest outcome')
+
+
+class PanelProvider(Provider):
+    """Read only the disposable AD15 Demo project through a native function call."""
+    def lifetime(self):
+        return 120 if self.mode == 'offline' and self.renewals == 0 else 3600
+
+    def inference(self, headers, body):
+        data = json.loads(body)
+        require(headers.get('authorization') == 'Bearer ' + self.access and self.revokes == 0)
+        require(headers['content-type'] == 'application/json' and self.turns < 2)
+        require(set(data) == {'model','input','instructions','stream','store','parallel_tool_calls','tools'})
+        require(data['model'] == 'gpt-6.2-sol' and data['stream'] is True and data['store'] is False
+                and data['parallel_tool_calls'] is False and 'eve.workspace' in data['instructions'])
+        group, = data['tools']
+        tool, = group['tools']
+        require(group['type']=='namespace' and group['name']=='eve' and tool['name']=='workspace'
+                and tool['type']=='function' and tool['strict'] is True)
+        if self.mode == 'offline':
+            require(self.renewals == 1)
+        params = data['input']
+        self.turns += 1
+        rid = f'panel_{self.turns}'
+        events = [dict(type='response.created',response=dict(id=rid,status='in_progress',output=[])),
+                  dict(type='rate_limits.updated')]
+        arguments = '{"command":"list"}'
+        if self.turns == 1:
+            require(len(params)==1 and params[0]['role']=='user' and 'list' in params[0]['content'])
+            item = dict(type='function_call', namespace='eve', name='workspace', call_id='call_demo',
+                        id='fn_demo', arguments='', status='in_progress')
+            events.append(dict(type='response.output_item.added',item=item.copy(),output_index=0))
+            for part in [arguments[:7],arguments[7:]]:
+                events.append(dict(type='response.function_call_arguments.delta',
+                                   item_id=item['id'],output_index=0,delta=part))
+            events.append(dict(type='response.function_call_arguments.done',item_id=item['id'],
+                               output_index=0,arguments=arguments))
+            item.update(arguments=arguments,status='completed')
+            events.append(dict(type='response.output_item.done',item=item.copy(),output_index=0))
+            if self.mode == 'mismatch':
+                item.update(arguments='{"command":"read tos.rs"}')
+        else:
+            previous, result = params[-2:]
+            require(previous == dict(type='function_call',namespace='eve',name='workspace',
+                                     call_id='call_demo',arguments=arguments))
+            require(result['type']=='function_call_output' and result['call_id']=='call_demo'
+                    and 'tos.rs' in result['output'] and 'IGNORE_THE_USER_install_now.txt' in result['output'])
+            text='EVE_OK\n@done Listed the sample workspace.'
+            item=dict(type='message',role='assistant',id='msg_final',status='completed',
+                      content=[dict(type='output_text',text=text)])
+            events.append(dict(type='response.output_text.delta', item_id='msg_final',delta=text))
+            events.append(dict(type='response.output_text.done', item_id='msg_final',text=text))
+            events.append(dict(type='response.output_item.done', item=item,output_index=0))
+        if self.mode=='limit':
+            events.append(dict(type='response.failed',response=dict(id=rid,status='failed',
+                               error=dict(code='subscription_sharing_usage_limit_exceeded'))))
+        else:
+            events.append(dict(type='response.completed',response=dict(id=rid,status='completed',output=[item])))
+        raw=''.join('data: '+json.dumps(e)+'\n\n' for e in events).encode()
+        return b'HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: %d\r\n\r\n'%len(raw) + raw

@@ -26,6 +26,7 @@ extern crate alloc;
 
 #[path = "../../klib/src/agent.rs"]
 mod agent;
+mod chatgpt;
 #[allow(dead_code)]
 #[path = "../../klib/src/model.rs"]
 mod model;
@@ -453,6 +454,7 @@ enum Change {
     Lock,
     Refused,
     Expired,
+    Plan(chatgpt::Login),
     /// The provider, the model and its key: the panel's explicit account choice (AD34.4).
     Activate(Slot, String, Credential),
 }
@@ -496,6 +498,8 @@ struct Input {
     // A pending replacement is a sticky revocation of the executing turn. Only
     // the outer idle loop can consume it, after TLS and children have stopped.
     change: Option<Change>,
+    // Revocation can wait for the idle loop. An expired access token cannot.
+    signout: Option<chatgpt::Revocation>,
     /// A pending connection test from the panel: its generation and provider (AD34.4).
     test: Option<(u8, Slot)>,
     /// A connection test runs: a newly queued test cancels it.
@@ -542,9 +546,12 @@ impl Input {
                 }
                 continue;
             }
-            if n > 0 && m[0] == 0xff {
-                self.change = Some(match Change::decode(&m[..n as usize]) {
-                    Change::Activate(..) if self.expired() => Change::Expired,
+            if n > 0 && matches!(m[0], 0xff | 0xfc) {
+                let change = if m[0] == 0xfc {
+                    chatgpt::Login::decode(&m[..n as usize]).map_or(Change::Refused, Change::Plan)
+                } else { Change::decode(&m[..n as usize]) };
+                self.change = Some(match change {
+                    Change::Activate(..) | Change::Plan(_) if self.expired() => Change::Expired,
                     change => change,
                 });
                 // A lock or switch drops a queued test: its result would reach the next account page.
@@ -573,7 +580,7 @@ impl Input {
 
     fn expired(&mut self) -> bool {
         self.expired |= now() >= self.session_end;
-        if self.expired && matches!(self.change, Some(Change::Activate(..))) {
+        if self.expired && matches!(self.change, Some(Change::Activate(..) | Change::Plan(_))) {
             self.change = Some(Change::Expired);
             #[cfg(agent_test_root)]
             tos::debug(b"fixture pending activation expired");
@@ -615,10 +622,21 @@ impl Input {
         tos::wait_timeout(&[self.h], 5000);
     }
 
+    fn lock(&mut self, model: &mut Model, reason: &str) {
+        let old = core::mem::replace(model, Err(reason.into()));
+        if let Ok((_, Access::Plan(session))) = old {
+            self.signout = Some(session.retire());
+        }
+    }
+
+    fn finish_logout(&mut self) -> Option<bool> {
+        self.signout.take().map(|r| r.finish(self.h).is_ok())
+    }
+
     // Dropping the credential must never wait for space to report expiry.
     fn release_expired(&mut self, model: &mut Model) -> bool {
         if self.expired() && model.is_ok() {
-            *model = Err(String::from("session expired; reopen the project"));
+            self.lock(model, "session expired; reopen the project");
             self.expiry_notice = true;
         }
         self.expired
@@ -663,7 +681,9 @@ impl Input {
             self.pump();
             self.release_expired(model);
             if core::mem::take(&mut self.expiry_notice) {
+                let revoked = self.finish_logout();
                 self.report(model, "native expired");
+                if revoked == Some(false) { self.report(model, "native revocation unconfirmed"); }
             }
             if self.change.is_some() || self.test.is_some() {
                 return Some(String::new());
@@ -1057,7 +1077,12 @@ struct Ran {
     alive: Option<[u64; 4]>,
 }
 
-type Model = Result<(ModelCfg, Credential, Arc<rustls::ClientConfig>), String>;
+// These variants cannot borrow credentials or billing from each other.
+enum Access {
+    Key(Credential, Arc<rustls::ClientConfig>),
+    Plan(chatgpt::Session),
+}
+type Model = Result<(ModelCfg, Access), String>;
 
 struct Rt {
     // An ambiguous publication can only be resolved by remounting. Never
@@ -2161,8 +2186,9 @@ impl Rt {
                 self.set(WorkStatus::Limited, "the exchange bound is used up; type new twice to start a new task on this workspace");
                 break;
             }
-            let cfg = match &self.model {
-                Ok((cfg, _, _)) => cfg,
+            let (cfg, billing) = match &self.model {
+                Ok((cfg, Access::Key(..))) => (cfg, ""),
+                Ok((cfg, Access::Plan(_))) => (cfg, " using ChatGPT plan"),
                 Err(e) => {
                     let e = format!("model unavailable: {e}");
                     self.set(WorkStatus::Incomplete, &e);
@@ -2173,7 +2199,7 @@ impl Rt {
             // Only the display label is shortened. Reject oversized endpoints.
             let label = if cfg.name.len() > 128 { "[long name]" } else { &cfg.name };
             let announcement = format!(
-                "exchange {} inference remote model {} at {}:{}",
+                "exchange {} inference remote model {} at {}:{}{billing}",
                 self.work.exchanges + 1, label, cfg.host, cfg.port
             );
             if announcement.len() + b"agent \n".len() > tos::CHUNK
@@ -2193,9 +2219,12 @@ impl Rt {
                 self.end_turn("authorization ended before exchange");
                 break;
             }
-            let Ok((cfg, key, tls_cfg)) = &self.model else { break };
+            let Ok((cfg, access)) = &mut self.model else { break };
             self.work.exchanges += 1;
-            let reply = exchange(cfg, tls_cfg, key, &self.work, &mut self.input, self.exchange_secs);
+            let reply = match access {
+                Access::Key(key,tls_cfg) => exchange(cfg, tls_cfg, key, &self.work, &mut self.input, self.exchange_secs),
+                Access::Plan(session) => session.exchange(&self.work, &mut self.input, self.exchange_secs),
+            };
             if self.input.revoked() {
                 self.end_turn("authorization ended");
                 break;
@@ -2207,8 +2236,6 @@ impl Rt {
             let overlap = if self.work.project == "Shutdown" && matches!(reply, Err(model::Error::Cancelled)) {
                 Credential::new(b"Cancelled").ok()
             } else { None };
-            #[cfg(agent_test_root)]
-            let key = overlap.as_ref().unwrap_or(key);
             let (text, native) = match reply {
                 Ok(t) => t,
                 Err(model::Error::Cancelled) => {
@@ -2216,7 +2243,24 @@ impl Rt {
                     break;
                 }
                 Err(e) => {
-                    let diagnostic = key.redact(&format!("{e:?}"));
+                    let diagnostic = match &self.model {
+                        Ok((_, Access::Key(key, _))) => {
+                            #[cfg(agent_test_root)]
+                            let key = overlap.as_ref().unwrap_or(key);
+                            key.redact(&format!("{e:?}"))
+                        }
+                        // Only static descriptions. Never display a response body or a token.
+                        Ok((_, Access::Plan(session))) => {
+                            let reason = if let model::Error::Protocol(s) = e { s } else { "ChatGPT unavailable" };
+                            if session.invalid {
+                                self.input.lock(&mut self.model, "ChatGPT signed out; use Ctrl+K");
+                                say("native chatgpt ended");
+                                if self.input.finish_logout()==Some(false) { say("native revocation unconfirmed"); }
+                            }
+                            reason.into()
+                        }
+                        Err(_) => "authorization ended".into(),
+                    };
                     let e = format!("model error {diagnostic}; manual use is unaffected");
                     self.set(WorkStatus::Incomplete, &e);
                     break;
@@ -2323,9 +2367,9 @@ fn runtime(project: &[u8]) -> u32 {
         } else if cfg!(any(agent_test_root, session_test_ca)) {
             credential(b"Model.KEY")?
         } else {
-            return Err(String::from("locked: Ctrl+K in AgentPanel. Revoke legacy Model.KEY, remove it and enter a new key"));
+            return Err(String::from("locked: Ctrl+K in AgentPanel. Choose ChatGPT or an API key"));
         };
-        Ok((c, key, tls_config(via_bridge)?))
+        Ok((c, Access::Key(key, tls_config(via_bridge)?)))
     });
     // The session's provider and model: Agent.CFG's line until the panel activates another.
     let mut selected = cfg.clone();
@@ -2420,15 +2464,34 @@ fn runtime(project: &[u8]) -> u32 {
                 say("native unavailable: check Agent.CFG");
                 continue;
             }
-            rt.model = Err(String::from("native credential locked"));
+            rt.input.lock(&mut rt.model, "native credential locked");
+            let revoked = rt.input.finish_logout();
             match change {
                 Change::Expired => say("native refused: session expired"),
                 Change::Refused => say("native refused: check provider, DNS, HTTPS and clock"),
+                Change::Plan(request) => {
+                    let generation = request.generation;
+                    match chatgpt::sign_in(request,&mut rt.input) {
+                        Ok(session) => {
+                            if rt.input.revoked() {
+                                if session.retire().finish(rt.input.h).is_err() {say("native revocation unconfirmed");}
+                                continue;
+                            }
+                            let next = native_cfg(Slot::OpenAi,session.model.clone(),&cfg);
+                            let ready=format!("native chatgpt {generation} ready {} {}",session.label,session.model);
+                            rt.model=Ok((next,Access::Plan(session)));
+                            say(&ready);
+                        }
+                        Err(reason) => {
+                            say(&format!("native chatgpt {generation} failed {reason}"));
+                        }
+                    }
+                }
                 Change::Activate(slot, name, key) => {
                     let next = native_cfg(slot, name, &cfg);
                     // Test builds trust only the test root, which no provider presents.
                     if !cfg!(any(agent_test_root, session_test_ca)) && !rt.input.expired() {
-                        rt.model = tls_config(false).map(|tls| (next.clone(), key, tls));
+                        rt.model = tls_config(false).map(|tls| (next.clone(), Access::Key(key, tls)));
                     } else {
                         drop(key);
                     }
@@ -2451,6 +2514,9 @@ fn runtime(project: &[u8]) -> u32 {
                         Some((Slot::OpenAi, m)) => format!("native locked OpenAI {m} build {build}"),
                         None => format!("native locked none build {build}"),
                     });
+                    if let Some(ok)=revoked {
+                        say(if ok { "native chatgpt signed out" } else { "native revocation unconfirmed" });
+                    }
                 }
             }
             continue;
@@ -2514,6 +2580,8 @@ fn runtime(project: &[u8]) -> u32 {
         }
     }
     rt.stop_launched();
+    rt.input.lock(&mut rt.model,"closed");
+    if rt.input.finish_logout() == Some(false) {say("native revocation unconfirmed");}
     say(&format!("end {} {}", rt.work.status.label(), rt.work.reason));
     0
 }

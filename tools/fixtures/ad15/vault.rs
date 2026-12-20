@@ -249,12 +249,15 @@ fn accounts(app: &mut super::App) -> bool {
     typed(app, b"1"); // another provider starts with an empty name
     typed(app, &[b'm'; 65]);
     if selection(app) != openai || !note(app, b"Model name too long") { return false; }
-    // Subscriptions are unavailable and never select API billing.
-    for (k, want) in [(b'3', b"Claude subscription unavailable".as_slice()),
-                      (b'4', b"ChatGPT subscription unavailable")] {
-        app.key(u32::from(k), 0);
-        if selection(app) != openai || !note(app, want) { return false; }
-    }
+    // An unsupported provider and leaving the ChatGPT page preserve the API selection.
+    app.key(51, 0);
+    if selection(app) != openai || !note(app, b"Claude subscription unavailable") {return false;}
+    app.key(52, 0);
+    if !app.vault.as_ref().is_some_and(|v| v.stage == Stage::Plan) {return false;}
+    app.line(b"agent native chatgpt 99 ready stale wrong");
+    if app.plan_account.is_some() {return false;}
+    app.key(27, 0);
+    if selection(app) != openai {return false;}
     // A pasted key is no model name.
     typed(app, b"1sk-proj1\n"); // another provider starts with an empty name
     if selection(app) != openai || !note(app, b"Invalid model name") { return false; }

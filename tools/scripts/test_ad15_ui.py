@@ -905,7 +905,7 @@ def vault(accounts_only=False):
 
 
 def accounts(check, start, sample, ready, close):
-    """AD34.4 (#625): from Agent.CFG's Anthropic line, refuse subscriptions and an invalid model,
+    """AD34.4 (#625): leave the plan page, refuse Claude subscription and an invalid model,
     test offline, cancel and retry, sign in to OpenAI and back to Anthropic, save OpenAI, then
     restart: the session choice is gone and only the saved slot unlocks again."""
     def locked(provider):
@@ -913,7 +913,7 @@ def accounts(check, start, sample, ready, close):
     note = lambda text: wait('panel vault note ' + text)  # noqa: E731
     # Test generations count for the panel's life; its startup self-check uses 1 and 2.
     check('vault', start + locked('Anthropic fixture') + '\x01' + shot('native-accounts') +
-          '3' + note('Claude subscription unavailable') + '4' + note('ChatGPT subscription unavailable') +
+          '3' + note('Claude subscription unavailable') + '4' + wait('panel chatgpt accounts') + key('esc') +
           '1bad model\n' + note('Invalid model name. Previous selection kept.') +
           'c' + note('Offline or unreachable') + '\x01' + shot('native-offline') +
           'c\x01' + key('esc') + note('Test cancelled.') + wait('panel agent agent native test 4 cancelled') +

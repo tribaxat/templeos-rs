@@ -137,7 +137,7 @@ def main():
             raise SystemExit('Public endpoint check failed')
         print('Public checks passed')
         return
-    import companion
+    import chatgpt_signin as companion
     mode = 'live' if args.live else args.case
     with companion.serve(mode, record, ROOT) as server:
         steps = boot(folder, mode, record, server.ca, server.port, server.redirect)

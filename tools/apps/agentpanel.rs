@@ -41,6 +41,11 @@ mod tos;
 #[allow(dead_code)]
 #[path = "../../desktop/src/ui.rs"]
 mod ui;
+#[allow(dead_code, reason = "Agent writes the shared registration format")]
+#[path = "chatgpt/account.rs"]
+mod account;
+#[path = "chatgpt/panel.rs"]
+mod plan;
 
 use alloc::format;
 use alloc::vec::Vec;
@@ -213,7 +218,7 @@ enum Stage {
     // types the code back. Record: possession proved, `y` replaces the slot.
     // Model: the model name is typed (not secret). Testing: a connection test of this
     // generation runs; only its own result is taken (AD34.4).
-    Locking, Choose, Model, Testing(u8), Session, Save, Show, Confirm, Record, Unlock, Forget,
+    Locking, Choose, Plan, Model, Testing(u8), Session, Save, Show, Confirm, Record, Unlock, Forget,
     Activating(bool), Result(&'static [u8]),
 }
 
@@ -252,6 +257,7 @@ fn provider(slot: Slot) -> &'static [u8] {
 // The only outgoing secret is one bounded channel message to our own child.
 struct Vault {
     stage: Stage,
+    plan: Option<plan::Page>,
     /// The provider chosen for the next activation; the agent switches only when one succeeds.
     slot: Option<Slot>,
     model: [u8; MODEL_MAX],
@@ -300,7 +306,7 @@ fn entry(buf: &mut [u8], len: &mut usize, k: u32) -> bool {
 impl Vault {
     fn new(stage: Stage, slot: Option<Slot>) -> Vault {
         Vault {
-            stage, slot, model: [0; MODEL_MAX], model_len: 0, prev: (None, [0; MODEL_MAX], 0),
+            stage, slot, plan: None, model: [0; MODEL_MAX], model_len: 0, prev: (None, [0; MODEL_MAX], 0),
             build: b"none", note: Vec::new(),
             packet: [0; model::KEY_MAX + 2], len: 0, code: [0; 32], typed: [0; 64],
             typed_len: 0, #[cfg(vault_fixture)] withheld: false,
@@ -358,6 +364,14 @@ impl Vault {
     /// Focus loss: secret entry ends; a model entry is dropped, unsubmitted; a test is
     /// cancelled in Agent (`to`).
     fn blur(&mut self, to: u64) {
+        if self.stage == Stage::Plan && let Some(page) = &mut self.plan {
+            if page.pending() {
+                self.lock_plan(to);
+            } else {
+                page.blur();
+            }
+            return;
+        }
         if matches!(self.stage, Stage::Session | Stage::Save | Stage::Confirm | Stage::Record
                     | Stage::Unlock | Stage::Forget) {
             self.finish(b"Entry cancelled on focus loss.");
@@ -384,6 +398,7 @@ impl Vault {
     }
 
     fn finish(&mut self, message: &'static [u8]) {
+        self.plan = None;
         model::wipe(&mut self.packet);
         model::wipe(&mut self.code);
         model::wipe(&mut self.typed);
@@ -416,6 +431,17 @@ impl Vault {
         if sent { self.stage = Stage::Activating(saved); }
     }
 
+    fn lock_plan(&mut self, to: u64) {
+        self.plan = None;
+        if send(to, &[0xff]) == 0 { self.stage = Stage::Locking; }
+        else { self.finish(b"Agent unavailable. Close the project."); }
+    }
+
+    fn confirm(&self) -> bool {
+        matches!(self.stage, Stage::Record | Stage::Forget)
+            || self.plan.as_ref().is_some_and(plan::Page::confirm)
+    }
+
     fn key(&mut self, to: u64, k: u32) {
         use Stage::*;
         let ready = self.slot.is_some() && self.model_len > 0;
@@ -436,9 +462,11 @@ impl Vault {
                 self.slot = Some(slot);
                 self.stage = Model;
             }
-            // AD34.5: no subscription is available in Eve; never fall back to API billing.
             (Choose, 51) => self.say(b"Claude subscription unavailable in Eve. Selection unchanged."),
-            (Choose, 52) => self.say(b"ChatGPT subscription unavailable in Eve. Selection unchanged."),
+            (Choose, 52) => match plan::Page::open() {
+                Ok(page) => { self.plan = Some(page); self.stage = Plan; }
+                Err(reason) => self.say(reason.as_bytes()),
+            },
             (Choose, 109) if self.slot.is_some() => {
                 self.prev = (self.slot, self.model, self.model_len);
                 self.stage = Model;
@@ -552,8 +580,11 @@ impl Vault {
 
     fn draw(&self, c: &mut Canvas<'_>) {
         use Stage::*;
+        if self.stage == Plan && let Some(page) = &self.plan {
+            return page.draw(c, self.build);
+        }
         let title = match (self.stage, self.slot) {
-            (Locking | Result(_), _) | (_, None) => b"Native API accounts  /  signed out".to_vec(),
+            (Locking | Result(_), _) | (_, None) => b"Agent accounts  /  signed out".to_vec(),
             (_, Some(s)) => [provider(s), b"  /  ", host(s), b"  /  account 1"].concat(),
         };
         c.text(8, 8, &title, 64, ui::pal().focus);
@@ -563,7 +594,7 @@ impl Vault {
         let prompt: &[u8] = match self.stage {
             Locking => b"Waiting for Agent to lock...",
             Activating(_) => b"Waiting for Agent...",
-            Choose | Model | Testing(_) => b"",
+            Choose | Plan | Model | Testing(_) => b"",
             Session => b"Session API key. Enter to use until locked or closed.",
             Save => b"New API key. Enter to show a new external unlock code.",
             Show => b"Unlock code shown in a protected window.",
@@ -623,11 +654,14 @@ impl Vault {
         };
         c.text(8, 182, keys, 64, ui::pal().fg);
         c.text(8, 202, b"Esc Stay signed out", 64, ui::pal().dim);
+        ui::button(c, plan::button(), b"4   Continue with ChatGPT", false, true);
+        c.text(278,253,b"Plan access in a host browser",33,ui::pal().dim);
     }
 }
 
 struct App {
     vault: Option<Vault>,
+    plan_account: Option<Vec<u8>>,
     h: u64,
     term: Term,
     history: Term,
@@ -696,7 +730,7 @@ fn number(s: &[u8]) -> Option<u64> {
 impl App {
     fn new(h: u64) -> App {
         App {
-            vault: None,
+            vault: None, plan_account: None,
             h,
             term: Term::new(4, TOP, W as i64 - 8, H as i64 - TOP - 32),
             history: Term::new(4, TOP, W as i64 - 8, H as i64 - TOP - 32),
@@ -815,6 +849,7 @@ impl App {
     }
 
     fn run_agent(&mut self, project: &[u8]) {
+        self.plan_account = None;
         let req = [&2u32.to_le_bytes()[..], b"Agent\0", project, b"\0/\0"].concat();
         let mut h = [0u64; 4];
         let r = launch(&req, 0, &mut h);
@@ -920,6 +955,22 @@ impl App {
             }
             self.vault = None;
         } else if let Some(v) = &mut self.vault {
+            if v.stage == Stage::Plan {
+                let Some(a) = &self.agent else { return };
+                if ctrl && code | 32 == 0x6b {
+                    self.plan_account = None;
+                    v.lock_plan(a.to);
+                } else if self.active && mods & !MOD_SHIFT == 0 && (!v.confirm() || self.armed)
+                    && let Some(page) = &mut v.plan {
+                    match page.key(a.to, code) {
+                        plan::Action::Lock => v.lock_plan(a.to),
+                        plan::Action::Back => { v.stage = Stage::Choose; v.plan = None; }
+                        plan::Action::Done => self.vault = None,
+                        plan::Action::Stay => if page.confirm() { self.armed = false; },
+                    }
+                }
+                return;
+            }
             #[cfg(vault_fixture)]
             if ctrl && matches!(code | 32, 0x6a | 0x6c) && let Some(a) = &self.agent {
                 return fixture::type_sample(v, a.to, code | 32 == 0x6c);
@@ -937,6 +988,7 @@ impl App {
             }
             return;
         } else if ctrl && code | 32 == 0x6b && !self.quitting && let Some(a) = &self.agent {
+            self.plan_account = None;
             control(b"cancel", &self.project);
             let ok = send(a.to, &[0xff]) == 0;
             self.vault = Some(Vault::new(
@@ -1065,7 +1117,26 @@ impl App {
             for i in 1..=4 { self.set(i, b""); }
             self.set(0, if raw.starts_with(b"agent native locked") { b"Native locked" } else { b"Native unavailable" });
         }
+        if matches!(raw, b"agent native chatgpt ended" | b"agent native chatgpt signed out" | b"agent native revocation unconfirmed") {
+            self.plan_account = None;
+            let message: &[u8] = if raw == b"agent native revocation unconfirmed" {
+                b"Signed out locally. Disconnect in ChatGPT settings."
+            } else { b"Signed out of ChatGPT." };
+            if let Some(v)=&mut self.vault { v.say(message); }
+            self.note(message);
+            report(&[b"panel agent ",raw]);
+            return;
+        }
+        if let Some(status) = raw.strip_prefix(b"agent native chatgpt ") {
+            if let Some(v) = &mut self.vault && v.stage == Stage::Plan
+                && let Some(page) = &mut v.plan && let Some(label) = page.reply(status) {
+                self.plan_account = Some(label);
+                self.set(0,b"Using ChatGPT plan");
+            }
+            return;
+        }
         if raw == b"agent native expired" {
+            self.plan_account = None;
             self.set(0, b"Session expired. Reopen the project.");
             if let Some(v) = &mut self.vault {
                 match v.stage {
@@ -1326,6 +1397,7 @@ impl App {
             close(a.proc);
             close(a.to);
             self.detach();
+            self.plan_account = None;
             if let Some(v) = &mut self.vault {
                 match v.stage {
                     Stage::Result(_) => {}
@@ -1395,7 +1467,11 @@ impl App {
         if self.confirm {
             c.outline(Rect::new(2, 2, W as i64 - 4, ui::ROW + 2), 2, ui::pal().focus);
         }
-        let controls = [b"Ctrl+K keys/lock  Ctrl+R raw  ", self.actions.as_slice()].concat();
+        let controls = if let Some(label) = &self.plan_account {
+            [b"ChatGPT plan  ", &label[..label.len().min(31)], b"   Ctrl+K sign out"].concat()
+        } else {
+            [b"Ctrl+K keys/lock  Ctrl+R raw  ", self.actions.as_slice()].concat()
+        };
         let hint: &[u8] = if let Some(notice) = self.settlements.first() {
             notice
         } else if self.agent.is_none() {
@@ -1457,7 +1533,20 @@ fn main() -> u32 {
                 Ok(Some(ev)) => {
                     match ev[0] {
                         EV_KEY => app.key(ev[1], ev[2]),
-                        EV_POINTER | EV_WHEEL if app.vault.is_some() => {}
+                        EV_POINTER if app.vault.is_some() => {
+                            let press = ev[3] & 1 != 0 && app.buttons & 1 == 0;
+                            app.buttons = ev[3];
+                            let (x,y)=(i64::from(ev[1] as i32),i64::from(ev[2] as i32));
+                            if press && let Some(v) = &app.vault {
+                                let key = match v.stage {
+                                    Stage::Choose if plan::button().contains(x,y) => Some(52),
+                                    Stage::Plan => v.plan.as_ref().and_then(|page|page.hit(x,y)),
+                                    _=>None,
+                                };
+                                if let Some(key)=key { app.key(key,0); }
+                            }
+                        }
+                        EV_WHEEL if app.vault.is_some() => {}
                         EV_POINTER => {
                             let (x, y) = (i64::from(ev[1] as i32), i64::from(ev[2] as i32));
                             app.visible().pointer(x, y, ev[3]);
@@ -1498,7 +1587,7 @@ fn main() -> u32 {
             app.draw();
             dirty = false;
         }
-        if (app.confirm || app.vault.as_ref().is_some_and(|v| matches!(v.stage, Stage::Record | Stage::Forget))) && !app.armed {
+        if (app.confirm || app.vault.as_ref().is_some_and(Vault::confirm)) && !app.armed {
             app.arm();
         }
         wait_any(&app.waits()); // until an event, a line or the agent's end (GUI11)
