@@ -178,7 +178,7 @@ def check_session_log(log, marker, size):
     check_processes(log, expected)
 
 
-def check_processes(log, expected):
+def check_processes(log, expected, patch_notice=None):
     observed = []
     for line in log.splitlines():
         if 'cancelled' in line or 'build failed' in line:
@@ -188,6 +188,11 @@ def check_processes(log, expected):
         elif (line.startswith(('nvme: sdk:', START_EVENT, 'app install:'))
               or re.match(r'proc \d+(?: exit |: (?:session |build Build location:|build built:|wasirt:|agent (?:tool|result|exchange) ))', line)):
             observed.append(re.sub(r' after \d+ s$', '', line))
+    if patch_notice is not None:
+        # Supervisor stdout can precede, split or follow the two kernel start
+        # records. Remove exactly one notice in that window, then compare all else.
+        start = expected.index('proc 3 start: an installed app')
+        observed.pop(observed.index(patch_notice, start, start + 3))
     guest.require_equal(observed, expected, 'session launches, SDK and build sequence')
 
 
@@ -325,6 +330,19 @@ def trial(folder, name, *, author=None):
 
 def host(folder):
     """Synthetic record. Never run the sample, even for the positive admission check."""
+    notice = 'proc 1: agent tool 1 patch main.rs new body 425f01d89607bc53 location guest deadline 10s'
+    launch = ['proc 1: agent exchange 1', 'proc 3 start: an installed app', START_EVENT + '3',
+              'proc 3 exit 0', 'proc 1: agent result 1 success']
+    for position in (1, 2, 3):
+        lines = launch[:position] + [notice] + launch[position:]
+        check_processes('\n'.join(lines), launch, notice)
+        for i in (1, 2, 3):
+            guest.refused(check_processes, '\n'.join(lines[:i] + lines[i+1:]), launch, notice)
+            guest.refused(check_processes, '\n'.join(lines[:i+1] + lines[i:]), launch, notice)
+    for bad in ([notice] + launch, launch[:4] + [notice] + launch[4:],
+                [launch[0], launch[2], launch[1], notice, *launch[3:]]):
+        guest.refused(check_processes, '\n'.join(bad), launch, notice)
+    print('patch announcement ordering, missing and duplicate records PASS')
     check_refusal(REFUSAL)
     for i in range(len(REFUSAL)):
         guest.refused(check_refusal, REFUSAL[:i] + REFUSAL[i+1:])
@@ -1582,13 +1600,13 @@ class Messages:
 
         expected = [SDK_MOUNT, 'proc 1 start: image 0', START_EVENT + '1',
             'app install: Author version 1', *start(2), marker, exchanges[0], *start(3),
-            prefix + 'tool 1 ' + self.patch + ' location guest deadline 10s', 'proc 3 exit 0',
+            'proc 3 exit 0',
             prefix + 'result 1 success', exchanges[1], *start(4),
             prefix + 'tool 2 build App 1 location local deadline 130s', 'proc 4: ' + guest.LOCATION,
             *start(5), 'proc 5: wasirt: rustc: exit 0', 'proc 5: wasirt: wild: exit 0', 'proc 5 exit 0',
             f"proc 4: build built: Local/App.ELF {len(files['App.ELF'])} bytes; ready to review installation",
             'proc 4 exit 0', prefix + 'result 2 success', exchanges[2], 'proc 2 exit 0', 'proc 1 exit 0']
-        check_processes(log, expected)
+        check_processes(log, expected, prefix + 'tool 1 ' + self.patch + ' location guest deadline 10s')
         if prefix + 'end unverified the model claims completion, but no install after the last build' not in log.splitlines():
             raise ValueError('expected build-only end')
 
