@@ -50,8 +50,8 @@ DOCS = ('Task.txt', 'Device.txt')
 PINS = '023aea77eedb2a6024bb2da2fc3e294b0624cfe0a7eb8045394255e4bb184723'
 # Read-only 5.03 extraction overlaid with cf622548 patches, zero CDate, 16 MiB free.
 INSTALL_IMAGE = '2370110207a6f165f13818e8b81602fe28db906fd49d254f30138af4b9774ae2'
-INSTALL_END = ['install: done', 'r=1', '@TOS-EVENT\t1\ttest\tTest\tpass', '=== end', 'halted',
-               '@TOS-EVENT\t1\tdiagnostic\tinfo\ttermination.halt\thalt requested']
+HALT = '@TOS-EVENT\t1\tdiagnostic\tinfo\ttermination.halt\thalt requested'
+INSTALL_END = ['install: done', 'r=1', '@TOS-EVENT\t1\ttest\tTest\tpass', '=== end', 'halted', HALT]
 REFUSAL = ['nic grant: refused absent DMAR', 'proc 3 granted device_grant',
            'proc 3 device grant refused: Isolation("absent DMAR")', 'proc 3: nic grant refused fffffffffffffff7',
            'proc 3 exit 0', 'proc 1: trial no reply']
@@ -71,6 +71,12 @@ def compile_image(src, dest):
     return dest.read_bytes()
 
 
+def check_boot_end(result, lines):
+    if result['timed_out'] or result['qemu_exit'] != 1 or 'proc 1 exit 0' not in lines:
+        raise ValueError('incomplete supervisor boot')
+    guest.require_equal([line for line in lines if line][-2:], ['modern: every process has ended', HALT], 'boot completion')
+
+
 def boot(folder, name, files, args, build, params=''):
     launch = ''.join(f'/Modern/{n}{params if i == 0 else ""}\n' for i, n in enumerate(files))
     files = files | {'Run.TXT': launch.encode()}
@@ -88,8 +94,7 @@ def boot(folder, name, files, args, build, params=''):
     guest.require_equal(meta['image']['sha256'], run_kernel.sha256(path), 'image')
     guest.require_equal(meta['image']['sha256'], run_kernel.sha256(run / 'esp/TempleOS.IMG'), 'boot copy')
     guest.require_equal(meta['result']['serial_sha256'], run_kernel.sha256(run / 'serial.log'), 'serial')
-    if meta['result']['timed_out'] or 'modern: every process has ended' not in log.splitlines() or 'proc 1 exit 0' not in log.splitlines():
-        raise ValueError(f'{run.name} incomplete, see serial.log')
+    check_boot_end(meta['result'], log.splitlines())
     return log, dict(run=run.name, head=meta['source']['head'], kernel=meta['build']['kernel_sha256'],
                      files=guest.hashes(files),
                      image=meta['image']['sha256'], serial=meta['result']['serial_sha256'], qemu=meta['qemu']['args'])
@@ -191,10 +196,15 @@ def host(folder):
     for i in range(len(REFUSAL)):
         guest.refused(check_refusal, REFUSAL[:i] + REFUSAL[i+1:])
     completed = dict(timed_out=False, qemu_exit=1)
+    end = ['proc 1 exit 0', 'modern: every process has ended', HALT]
+    check_boot_end(completed, end)
+    for i in range(len(end)):
+        guest.refused(check_boot_end, completed, end[:i] + end[i+1:])
     check_install_end(completed, INSTALL_END)
     for i in range(len(INSTALL_END)):
         guest.refused(check_install_end, completed, INSTALL_END[:i] + INSTALL_END[i+1:])
     for bad in (dict(timed_out=True), dict(qemu_exit=0)):
+        guest.refused(check_boot_end, completed | bad, end)
         guest.refused(check_install_end, completed | bad, INSTALL_END)
     source = dict(source='install.img', sha256=INSTALL_IMAGE)
     slot = dict(image_sha=INSTALL_IMAGE, kernel_sha='kernel')

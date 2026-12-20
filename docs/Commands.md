@@ -839,7 +839,8 @@ py -I tools/scripts/test_ad24_nic.py [--host] [whpx] [control] [tcg] [noiommu]
 # build with restrict=off and a loopback mock only. No provider or candidate execution.
 py -I tools/scripts/gate_overlap.py --sdk
 py -I tools/scripts/test_ad24_guest.py [--host | --probe]
-# AD24 isolated trials (#644). From the current checkout, --host checks admission only.
+# AD24 isolated trials (#644). --host checks admission, boot and installer completion,
+# slot provenance and the holder's grant refusal without launching a VM.
 # Default also boots the missing-holder, no-IOMMU and stock-reference controls on WHPX.
 py -I tools/scripts/test_ad24_trial.py [--host]
 # From a separate clean, detached cf622548 checkout, use the CURRENT harness by absolute
