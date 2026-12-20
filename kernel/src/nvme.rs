@@ -32,6 +32,7 @@ use klib::nvme::{self as n, Ns};
 use klib::nvmedrv::{self as drv, BOUNCE, Ctl, DATA_NSID, Fault, SDK_NSID};
 use klib::pci::{Bdf, Controller};
 
+#[cfg_attr(not(debug_assertions), path = "nvme/grant_off.rs")]
 pub mod grant;
 
 /// DMA pages: admin SQ and CQ, Identify, I/O SQ and CQ, PRP list, then the bounce buffer.
