@@ -267,7 +267,21 @@ fn accounts(app: &mut super::App) -> bool {
     app.line(b"agent native revocation unconfirmed");
     app.line(b"agent native chatgpt 98 ready stale wrong");
     app.line(b"agent native locked OpenAI fixture-o build local");
-    if app.plan_account.is_some() || selection(app)!=openai || !note(app,b"Signed out locally.") {return false;}
+    let warning = b"Remote revocation unconfirmed. Disconnect in ChatGPT settings.";
+    if app.plan_account.is_some() || selection(app) != openai
+        || !app.vault.as_ref().is_some_and(|v| v.note.as_slice() == warning) { return false; }
+    let size = app.size;
+    app.resize(480, size.1);
+    let displayed = [b"[", warning.as_slice(), b"]"].concat();
+    for transcript in [&app.history, &app.term] {
+        let matches = (transcript.first()..transcript.done().saturating_sub(1)).any(|line| {
+            let Some((first, _)) = transcript.line(line) else { return false };
+            let Some((second, _)) = transcript.line(line + 1) else { return false };
+            first.len() == transcript.cols() && [first, second].concat() == displayed
+        });
+        if !matches { return false; }
+    }
+    app.resize(size.0, size.1);
     // A pasted key is no model name.
     typed(app, b"1sk-proj1\n"); // another provider starts with an empty name
     if selection(app) != openai || !note(app, b"Invalid model name") { return false; }

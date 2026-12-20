@@ -63,6 +63,7 @@ const W: usize = 560;
 const H: usize = 360;
 const LABELS: [&[u8]; 7] = [b"Status", b"Plan", b"Running", b"Result", b"Build", b"Project", b"Budget"];
 const TOP: i64 = 8 + 8 * ui::ROW;
+const REVOCATION_WARNING: &[u8] = b"Remote revocation unconfirmed. Disconnect in ChatGPT settings.";
 /// Messages read per turn, so a flood cannot hold off the window.
 const READS: usize = 16;
 /// A line of the agent longer than this is cut.
@@ -578,7 +579,7 @@ impl Vault {
         }
     }
 
-    fn draw(&self, c: &mut Canvas<'_>) {
+    fn draw(&self, c: &mut Canvas<'_>, width: usize) {
         use Stage::*;
         if self.stage == Plan && let Some(page) = &self.plan {
             return page.draw(c, self.build);
@@ -590,7 +591,7 @@ impl Vault {
         };
         c.text(8, 8, &title, 64, ui::pal().focus);
         if matches!(self.stage, Choose | Model | Testing(_)) {
-            return self.draw_account(c);
+            return self.draw_account(c, width);
         }
         let prompt: &[u8] = match self.stage {
             Locking => b"Waiting for Agent to lock...",
@@ -617,7 +618,7 @@ impl Vault {
 
     /// The account page: what the next sign-in selects, how it is billed, where inference
     /// and builds run, the last outcome and the keys.
-    fn draw_account(&self, c: &mut Canvas<'_>) {
+    fn draw_account(&self, c: &mut Canvas<'_>, width: usize) {
         use Stage::*;
         let model: &[u8] = if self.model_len > 0 { &self.model[..self.model_len] } else { b"-" };
         let (billing, inference, sent) = match self.slot {
@@ -642,7 +643,14 @@ impl Vault {
             Testing(_) => b"Testing DNS and TLS. No key is sent. Any key cancels.",
             _ => &self.note,
         };
-        c.text(8, 140, prompt, 64, ui::pal().focus);
+        let cols = width.saturating_sub(16) / 8;
+        if prompt == REVOCATION_WARNING && c.width(prompt) > (cols * 8) as i64 {
+            let (outcome, action) = prompt.split_at(b"Remote revocation unconfirmed.".len());
+            c.text(8, 130, outcome, cols, ui::pal().focus);
+            c.text(8, 130 + ui::ROW, action.trim_ascii_start(), cols, ui::pal().focus);
+        } else {
+            c.text(8, 140, prompt, cols, ui::pal().focus);
+        }
         if self.stage == Model {
             c.text(8, 162, &self.model[..self.model_len], 64, ui::pal().fg);
             return;
@@ -654,7 +662,7 @@ impl Vault {
             b"c Test  Enter Session  s Save  u Unlock  f Forget"
         };
         c.text(8, 182, keys, 64, ui::pal().fg);
-        c.text(8, 202, b"Esc Stay signed out", 64, ui::pal().dim);
+        c.text(8, 202, b"Esc Close accounts", 64, ui::pal().dim);
         ui::button(c, plan::button(), b"4   Continue with ChatGPT", false, true);
         c.text(278,253,b"Plan access in a host browser",33,ui::pal().dim);
     }
@@ -1112,9 +1120,8 @@ impl App {
         // that Esc just superseded. Only this fixed warning crosses a lock.
         if raw == b"agent native revocation unconfirmed" {
             self.plan_account = None;
-            let message = b"Remote revocation unconfirmed. Disconnect in ChatGPT settings.";
-            if let Some(v) = &mut self.vault { v.say(message); }
-            self.note(message);
+            if let Some(v) = &mut self.vault { v.say(REVOCATION_WARNING); }
+            self.note(REVOCATION_WARNING);
             report(&[b"panel agent ",raw]);
             return;
         }
@@ -1460,8 +1467,10 @@ impl App {
     fn resize(&mut self, w: usize, h: usize) {
         self.notice_drawn = false;
         self.size = (w, h);
-        self.term.set_height(h as i64 - TOP - 32);
-        self.history.set_height(h as i64 - TOP - 32);
+        let transcript_width = w.min(W).saturating_sub(8) as i64;
+        let transcript_height = h as i64 - TOP - 32;
+        self.term.set_size(transcript_width, transcript_height, (0, 0));
+        self.history.set_size(transcript_width, transcript_height, (0, 0));
         self.field.r = field_rect(h);
     }
 
@@ -1472,7 +1481,7 @@ impl App {
         let Some(c) = Canvas::new(&mut px, w) else { return };
         let mut c = c.styled(&mut self.look, 1);
         if let Some(v) = &self.vault {
-            v.draw(&mut c);
+            v.draw(&mut c, w);
             if let Some(notice) = self.settlements.first() {
                 c.text(8, 226, notice, w.saturating_sub(16) / 8, ui::pal().focus);
             }
