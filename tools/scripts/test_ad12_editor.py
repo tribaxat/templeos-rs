@@ -103,6 +103,8 @@ def build():
                '-C', 'relocation-model=pie', '-C', 'panic=abort', '-C', 'link-arg=--entry=_start',
                '-C', 'link-arg=--no-dynamic-linker', '-C', 'link-arg=-pie', '-C', 'strip=debuginfo',
                '-C', 'opt-level=2', '-o', os.path.join(OUT, elf), src] + look
+        if elf == 'Edit.ELF':
+            cmd += ['--cfg', 'editor_resize_test']
         subprocess.run(cmd, check=True, cwd=ROOT)
     with open(os.path.join(OUT, 'Edit.ELF'), 'rb') as f:
         return f.read()
@@ -250,6 +252,8 @@ def judge(log, shot, size):
     if 'refused: CPU lacks' in log:
         return [], next((ln for ln in log.splitlines() if ln.startswith('modern CPU:')), 'CPU check refused')
     fails = [] if 'test\tedit.setup\tpass' in log else ['test edit.setup did not pass']
+    if 'edit resize retry passed' not in log:
+        fails.append('missing editor resize retry check')
     # The editor waits on its window and the supervisor on the editor: the idle desk halts (GUI11).
     for need in ('modern input: PS/2 keyboard and mouse on interrupts', 'nvme: 1 of 6 partitions mounted',
                  'modern idle: the processor halts until input'):

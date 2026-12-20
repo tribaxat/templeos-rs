@@ -1583,6 +1583,18 @@ impl App {
         }
     }
     fn draw(&mut self) {
+        let h = self.h;
+        let r = self.present(|| window_event(h));
+        if r < 0 {
+            debug(&[&b"draw failed "[..], &num(r)].concat());
+        }
+    }
+
+    fn present(&mut self, _event: impl FnMut() -> Result<Option<[u32; 4]>, i64>) -> i64 {
+        self.frame()
+    }
+
+    fn frame(&mut self) -> i64 {
         self.px.fill(ui::pal().bg);
         let (w, h) = self.size;
         let unsaved = self.unsaved();
@@ -1591,7 +1603,7 @@ impl App {
             self.declared = unsaved;
         }
         let Some(c) = Canvas::new(&mut self.px, w) else {
-            return;
+            return E_INVAL;
         };
         let mut c = c.styled(&mut self.look, 1);
         let cols = (w / 8).saturating_sub(1);
@@ -1645,10 +1657,7 @@ impl App {
             c.text(4, 4, &title, cols, ui::pal().fg);
         }
         c.text(4, h as i64 - 22, &self.status, cols, ui::pal().fg);
-        let r = window_draw(self.h, 0, 0, w as u32, &self.px);
-        if r < 0 {
-            debug(&[&b"draw failed "[..], &num(r)].concat());
-        }
+        window_draw(self.h, 0, 0, w as u32, &self.px)
     }
 }
 
@@ -1686,6 +1695,18 @@ fn main() -> u32 {
         draft_err: false,
     };
     app.layout();
+    #[cfg(editor_resize_test)]
+    {
+        // The real surface is W by H. Give the renderer its pre-shrink
+        // geometry and deliver the resize only after the copy is refused.
+        assert_eq!(app.present(|| panic!()), 0);
+        app.resize(W + 8, H);
+        assert_eq!(app.present(|| Ok(None)), E_INVAL);
+        let mut resize = Some([EV_RESIZE, W as u32, H as u32, 0]);
+        assert_eq!(app.present(|| Ok(resize.take())), 0);
+        assert_eq!(app.size, (W, H));
+        debug(b"edit resize retry passed");
+    }
     match args().nth(1) {
         Some(a) => {
             if let Some((p, l, c)) = location(a) {
