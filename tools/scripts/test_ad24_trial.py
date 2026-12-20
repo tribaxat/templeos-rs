@@ -127,6 +127,29 @@ def build_binding(files, stage, active_run, attempt):
     return binding
 
 
+SDK_MOUNT = 'nvme: sdk: 1 of 1 partitions mounted read-only'
+START_EVENT = '@TOS-EVENT\t1\tdiagnostic\tinfo\tproc.start\t'
+
+
+def check_session_log(log, marker, size):
+    expected = [SDK_MOUNT, 'proc 1 start: image 0', START_EVENT + '1', marker,
+                'proc 2 start: an installed app', START_EVENT + '2', 'proc 2: ' + guest.LOCATION,
+                'proc 3 start: an installed app', START_EVENT + '3',
+                'proc 3: wasirt: rustc: exit 0', 'proc 3: wasirt: wild: exit 0',
+                'proc 3 exit 0', f'proc 2: build built: Local/App.ELF {size} bytes; ready to review installation',
+                'proc 2 exit 0', 'proc 1 exit 0']
+    observed = []
+    for line in log.splitlines():
+        if 'cancelled' in line or 'build failed' in line:
+            raise ValueError('cancelled or failed attempt')
+        if re.match(r'proc \d+ start:', line):
+            observed.append(re.sub(r', \d+ frames of \d+$', '', line))
+        elif (line.startswith(('nvme: sdk:', START_EVENT))
+              or re.match(r'proc \d+(?: exit |: (?:session |build Build location:|build built:|wasirt:))', line)):
+            observed.append(re.sub(r' after \d+ s$', '', line))
+    guest.require_equal(observed, expected, 'session launches, SDK and build sequence')
+
+
 class Session:
     """One fresh attempt per staged copy. Only the controller retains this object."""
 
@@ -164,14 +187,7 @@ class Session:
         if self.id.encode() not in files['main.rs'] or self.id.encode() not in files['App.ELF']:
             raise ValueError('stale offline sample')
         marker = f'proc 1: session {self.id} attempt {self.attempt}'
-        size = len(files['App.ELF'])
-        expected = [marker, 'proc 3: wasirt: rustc: exit 0', 'proc 3: wasirt: wild: exit 0',
-                    'proc 3 exit 0', f'proc 2: build built: Local/App.ELF {size} bytes; ready to review installation',
-                    'proc 2 exit 0', 'proc 1 exit 0']
-        lines = [re.sub(r' after \d+ s$', '', line) for line in log.splitlines()]
-        if any('cancelled' in line or 'build failed' in line for line in lines):
-            raise ValueError('cancelled or failed attempt')
-        guest.require_equal([line for line in lines if line in expected], expected, 'local build sequence')
+        check_session_log(log, marker, len(files['App.ELF']))
         self.binding = build_binding(files, self.stage, proof['run'], self.attempt)
         self.binding.update(session=self.id, initial=self.stage['staged_sha256'], final=run_kernel.sha256(self.disk),
                             approved_stage=self.approved_sha, kernel=proof['kernel'], image=proof['image'],
@@ -305,7 +321,11 @@ def host(folder):
             return Session(Path(tempfile.mkdtemp(dir=folder)), folder, approved, sdk)
 
     def transcript(session):
-        return (f'proc 1: session {session.id} attempt 1\nproc 3: wasirt: rustc: exit 0 after 2 s\n'
+        return (f'{SDK_MOUNT}\nproc 1 start: image 0, 36 frames of 4096\n{START_EVENT}1\n'
+                f'proc 1: session {session.id} attempt 1\n'
+                f'proc 2 start: an installed app, 48 frames of 4096\n{START_EVENT}2\nproc 2: {guest.LOCATION}\n'
+                f'proc 3 start: an installed app, 551 frames of 262144\n{START_EVENT}3\n'
+                'proc 3: wasirt: rustc: exit 0 after 2 s\n'
                 'proc 3: wasirt: wild: exit 0 after 1 s\nproc 3 exit 0\n'
                 'proc 2: build built: Local/App.ELF 36 bytes; ready to review installation\n'
                 'proc 2 exit 0\nproc 1 exit 0')
@@ -322,6 +342,12 @@ def host(folder):
           patch.object(run_kernel, 'run') as runner):
         first = begin()
         read.return_value = sample(first)
+        log = transcript(first)
+        for invalid in (log + '\nproc 4 start: an installed app', log + '\n' + START_EVENT + '4',
+                        log.replace(SDK_MOUNT, ''), log.replace('read-only', 'writable'),
+                        log.replace(guest.LOCATION, ''), log.replace('SDK drive L', 'SDK drive C'),
+                        log.replace('proc 2 start:', 'proc 3 start:')):
+            guest.refused(check_session_log, invalid, f'proc 1: session {first.id} attempt 1', 36)
         good = first.finish(proof, transcript(first))
         guest.require_equal(first.consume(good, b'stock'), sample(first)['App.ELF'], 'readback')
         guest.refused(first.consume, good, b'stock')

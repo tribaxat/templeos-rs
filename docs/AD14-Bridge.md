@@ -83,7 +83,7 @@ Why both: the bridge must listen on the host's loopback (below), where every loc
 
 ## Where it listens
 
-`serve` binds `127.0.0.1` only, port 47821 by default (`bridge::PORT`). QEMU's user network with `restrict=off` lets the guest reach the host's loopback as 10.0.2.2, as AD13's tests use it; no other interface and no other machine can reach the bridge. `restrict=on` refuses the guest that path, and `guestfwd` carries one connection only.
+`serve` binds `127.0.0.1` only, port 47821 by default (`bridge::PORT`). QEMU's user network with `restrict=off` lets the guest reach the host's loopback as 10.0.2.2, as AD13's tests use it. No other interface or machine can reach the bridge. `restrict=on` refuses that direct path. A non-reconnecting socket forward is limited to one connection. The [AD24 offline TLS fixture](AD24-First-Driver.md#restricted-mock-transport-and-offline-session-preflight) used `guestfwd` with `reconnect-ms=1000` for two successive connections to a loopback mock on Windows QEMU 11.1.0. That fixture did not exercise the bridge protocol or a live provider.
 
 ## What a request may be
 

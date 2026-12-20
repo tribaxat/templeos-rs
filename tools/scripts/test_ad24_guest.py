@@ -125,21 +125,28 @@ def tcp_evidence(frames):
             and denied == {(bytes([10, 0, 2, 4]), 8245), (bytes([10, 0, 2, 2]), 8244)})
 
 
+def transport_image():
+    import test_ad13_https as https
+    OUT.mkdir(parents=True, exist_ok=True)
+    folder = Path(tempfile.mkdtemp(dir=OUT))
+    elf = folder / 'Transport.ELF'
+    https.build_app('tools/fixtures/ad24/transport.rs', str(elf))
+    path = folder / 'transport.img'
+    files = {'Run.TXT': b'/Modern/Transport.ELF\n', 'Transport.ELF': elf.read_bytes()}
+    path.write_bytes(scripted_volume(files))
+    validate_image(path, files)
+    return path
+
+
 def restricted_tls():
     """One synthetic listener. Each turn needs a new TCP accept and TLS handshake."""
     import socket
     import threading
     import https_server
-    import test_ad13_https as https
-    mem.OUT = str(OUT)
-    https.build_app('tools/fixtures/ad24/transport.rs', 'Transport.ELF')
-    folder = Path(tempfile.mkdtemp(dir=OUT))
+    path = transport_image()
+    folder = path.parent
     print('transport evidence', folder, flush=True)
-    path = folder / 'transport.img'
     capture = folder / 'transport.pcap'
-    files = {'Run.TXT': b'/Modern/Transport.ELF\n', 'Transport.ELF': (OUT / 'Transport.ELF').read_bytes()}
-    path.write_bytes(scripted_volume(files))
-    validate_image(path, files)
     served = []
     with tempfile.TemporaryDirectory() as tmp, socket.socket() as listener:
         ctx = https_server.context(tmp, 'good')
@@ -242,6 +249,8 @@ def trial_ok(revision, receipt, candidate, log, frames):
 def host():
     if not __debug__:
         raise SystemExit('controls require Python assertions')
+    transport_controls()
+
     def packet(ip, port, client, reply=False, reset=False):
         src = bytes([10, 0, 2, 15]) + client.to_bytes(2, 'big')
         dst = bytes([10, 0, 2, ip]) + port.to_bytes(2, 'big')
@@ -298,6 +307,36 @@ def refused(fn, *args):
     except (ValueError, KeyError):
         return
     raise AssertionError(f'{fn.__name__} accepted invalid evidence')
+
+
+def transport_controls():
+    import test_ad13_https as https
+
+    class Launched(Exception):
+        pass
+
+    with (tempfile.TemporaryDirectory() as tmp,
+          patch.object(sys.modules[__name__], 'OUT', Path(tmp)),
+          patch('https_server.context'), patch('threading.Thread.start'),
+          patch('socket.socket') as sock,
+          patch.object(run_kernel, 'run', side_effect=Launched) as runner,
+          patch.object(https, 'build_app') as build):
+        sock.return_value.__enter__.return_value.getsockname.return_value = ('127.0.0.1', 12345)
+        images = []
+        for body in (b'first probe', b'second probe'):
+            build.side_effect = lambda src, elf, data=body: Path(elf).write_bytes(data)
+            try:
+                restricted_tls()
+            except Launched:
+                pass
+            runner.assert_called_once()
+            path = Path(runner.call_args.kwargs['image'])
+            runner.reset_mock()
+            assert build.call_args.args[1] == str(path.parent / 'Transport.ELF')
+            images.append((path, body))
+        assert images[0][0].parent != images[1][0].parent
+        for path, body in images:
+            validate_image(path, {'Run.TXT': b'/Modern/Transport.ELF\n', 'Transport.ELF': body})
 
 
 def boot_controls(folder, phase):
