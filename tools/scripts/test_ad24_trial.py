@@ -39,6 +39,8 @@ import run_kernel  # noqa: E402
 import test_ad17_wasi as wasi  # noqa: E402
 import test_ad15_agent as agent  # noqa: E402
 import test_ad7_services as ad7  # noqa: E402
+import check_install as ci  # noqa: E402
+import mkimage  # noqa: E402
 sys.path.append(str(HERE))
 import test_ad24_guest as guest  # noqa: E402
 import test_ad24_nic as nic  # noqa: E402
@@ -46,6 +48,13 @@ import test_ad24_nic as nic  # noqa: E402
 OUT = ROOT / 'target/ad24trial'
 DOCS = ('Task.txt', 'Device.txt')
 PINS = '023aea77eedb2a6024bb2da2fc3e294b0624cfe0a7eb8045394255e4bb184723'
+# Read-only 5.03 extraction overlaid with cf622548 patches, zero CDate, 16 MiB free.
+INSTALL_IMAGE = '2370110207a6f165f13818e8b81602fe28db906fd49d254f30138af4b9774ae2'
+INSTALL_END = ['install: done', 'r=1', '@TOS-EVENT\t1\ttest\tTest\tpass', '=== end', 'halted',
+               '@TOS-EVENT\t1\tdiagnostic\tinfo\ttermination.halt\thalt requested']
+REFUSAL = ['nic grant: refused absent DMAR', 'proc 3 granted device_grant',
+           'proc 3 device grant refused: Isolation("absent DMAR")', 'proc 3: nic grant refused fffffffffffffff7',
+           'proc 3 exit 0', 'proc 1: trial no reply']
 
 
 def materials():
@@ -114,6 +123,10 @@ def admit(files, stage, active_run, attempt, approved, stock):
     return outputs['App.ELF']
 
 
+def check_refusal(lines):
+    guest.require_equal([line for line in lines if line in REFUSAL], REFUSAL, 'holder DMAR refusal')
+
+
 def trial(folder, name, *, author=None):
     binding = None
     if name == 'unsupported' and BASELINE:
@@ -166,14 +179,30 @@ def trial(folder, name, *, author=None):
         expected = 'no reply' if name == 'noiommu' else name
         if frames or 'proc 1: trial ' + expected not in lines or ' device grant 00:07.0 ' in log:
             raise ValueError(f'{name}: expected refusal and no frames')
-        if name == 'noiommu' and 'nic grant: refused absent DMAR' not in lines:
-            raise ValueError('missing DMAR refusal')
+        if name == 'noiommu':
+            check_refusal(lines)
     proof.update(capture=run_kernel.sha256(pcap), arp=nic.arps(frames))
     save(folder, name, proof)
 
 
 def host(folder):
     """Synthetic record. Never run the sample, even for the positive admission check."""
+    check_refusal(REFUSAL)
+    for i in range(len(REFUSAL)):
+        guest.refused(check_refusal, REFUSAL[:i] + REFUSAL[i+1:])
+    completed = dict(timed_out=False, qemu_exit=1)
+    check_install_end(completed, INSTALL_END)
+    for i in range(len(INSTALL_END)):
+        guest.refused(check_install_end, completed, INSTALL_END[:i] + INSTALL_END[i+1:])
+    for bad in (dict(timed_out=True), dict(qemu_exit=0)):
+        guest.refused(check_install_end, completed | bad, INSTALL_END)
+    source = dict(source='install.img', sha256=INSTALL_IMAGE)
+    slot = dict(image_sha=INSTALL_IMAGE, kernel_sha='kernel')
+    check_provenance(source, 'install.img', slot, 'kernel')
+    for bad in (dict(source='cache'), dict(sha256='other')):
+        guest.refused(check_provenance, source | bad, 'install.img', slot, 'kernel')
+    for bad in (dict(image_sha='other'), dict(kernel_sha='other')):
+        guest.refused(check_provenance, source, 'install.img', slot | bad, 'kernel')
     inputs = materials()
     stage = dict(head=BASE, pins=PINS, workspace=guest.hashes(inputs), run='stage', sdk='sdk',
                  image='stage-image', kernel='stage-kernel')
@@ -226,6 +255,36 @@ def installed(apps, inputs):
     return actual
 
 
+def check_install_end(result, lines):
+    if result['timed_out'] or result['qemu_exit'] != 1:
+        raise ValueError('installer did not exit through QEMU debug exit')
+    guest.require_equal([line for line in lines if line][-len(INSTALL_END):], INSTALL_END, 'installer completion')
+
+
+def check_provenance(image, path, slot, kernel):
+    guest.require_equal(image, dict(source=str(path), sha256=INSTALL_IMAGE), 'installer source')
+    guest.require_equal(slot['image_sha'], INSTALL_IMAGE, 'slot A image')
+    guest.require_equal(slot['kernel_sha'], kernel, 'slot A kernel')
+
+
+def installed_slot(disk, image, run):
+    meta = json.loads((run / 'run.json').read_bytes())
+    guest.require_equal(meta['source']['head'], BASE, 'installer commit')
+    guest.require_equal(meta['id'], run.name, 'install run')
+    guest.require_equal(run_kernel.sha256(run / 'serial.log'), meta['result']['serial_sha256'], 'install log')
+    check_install_end(meta['result'], run_kernel.read_log(run / 'serial.log').splitlines())
+    guest.require_equal(run_kernel.sha256(run / 'esp/TempleOS.IMG'), INSTALL_IMAGE, 'installer boot copy')
+    kernel = (run / 'esp/EFI/BOOT/BOOTX64.EFI').read_bytes()
+    guest.require_equal(guest.digest(kernel), meta['build']['kernel_sha256'], 'installer kernel')
+    with disk.open('rb') as f:
+        ci.parts_ok(f, disk.stat().st_size // ci.BLK)
+        # Checks the payload digests, installer manifest, empty B and confirmed A state.
+        ci.check_slots(f, kernel, image.stat().st_size)
+        slot = ci.parse_slot_header(ci.read_blocks(f, ci.SLOT_A, 1))
+    check_provenance(meta['image'], image, slot, guest.digest(kernel))
+    return dict(run=run.name, serial=meta['result']['serial_sha256'], image=meta['image'], slot_a=slot)
+
+
 def baseline(folder):
     inputs = materials()
     guest.require_equal(run_kernel.sha256('tools/sdk/Manifest.TXT'), PINS, 'baseline SDK pins')
@@ -235,15 +294,22 @@ def baseline(folder):
     trial(folder, 'unsupported')
     # No agent or authoring disk is attached during the preceding hardware control.
     disk = folder / 'disk.img'
+    tree = Path(os.environ.get('TOS_TREE', ROOT / 'extracted/TempleOS'))
+    rs = mkimage.redsea_mkiso
+    files = mkimage.merge(rs.scan(str(tree)), rs.scan('patches'))
+    image = folder / 'install.img'
+    image.write_bytes(rs.build_volume(files, 0, 32768, date=0)[0])
+    guest.require_equal(run_kernel.sha256(image), INSTALL_IMAGE, 'pinned installer bytes')
     subprocess.run([ad7.QEMU_IMG, 'create', '-f', 'raw', disk, '512M'], check=True)
     test = folder / 'Install.HC'
     test.write_text('"r=%d\\n",NVMeInstall();\n', encoding='ascii', newline='\n')
     drive = f'-accel whpx -cpu host -nic none -drive file={disk.as_posix()},format=raw,if=none,id=nv0 '
     install = {}
-    log = run_kernel.run(180, keys=None, test=str(test), record=install, build_env={'KERNEL_NVME': 'qemu'},
-                         qemu_args=drive + '-device nvme,serial=ad24stage,drive=nv0')
-    if 'install: done' not in log or 'r=1' not in log:
-        raise ValueError('failed to install disposable baseline')
+    run_kernel.run(180, keys=None, test=str(test), image=str(image), record=install,
+                   build_env={'KERNEL_NVME': 'qemu'}, qemu_args=drive + '-device nvme,serial=ad24stage,drive=nv0')
+    run = ROOT / install['run']
+    installer = installed_slot(disk, image, run)
+    installed_sha = run_kernel.sha256(disk)
     guest.shell.DISK = disk
     guest.require_equal(guest.shell.live_volume(), {}, 'fresh disk')
     agent.OUT = wasi.OUT = str(folder)
@@ -266,8 +332,10 @@ def baseline(folder):
         raise ValueError('missing author setup')
     guest.check_sources(guest.workspace(disk), inputs)
     guest.require_equal(run_kernel.sha256(sdk), sdk_hash, 'SDK after staging')
+    guest.require_equal(installed_slot(disk, image, run), installer, 'slot A after staging')
     proof.update(workspace=guest.hashes(inputs), sdk=sdk_hash, drive=installed(apps, inputs),
-                 install=Path(install['run']).name, unsupported=json.loads((folder / 'unsupported.json').read_bytes())['run'],
+                 install=run.name, installer=installer, installed_sha256=installed_sha, staged_sha256=run_kernel.sha256(disk),
+                 unsupported=json.loads((folder / 'unsupported.json').read_bytes())['run'],
                  pins=run_kernel.sha256('tools/sdk/Manifest.TXT'), setup=run_kernel.sha256(src / 'setup.rs'))
     save(folder, 'stage', proof)
 
