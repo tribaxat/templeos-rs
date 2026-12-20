@@ -261,12 +261,13 @@ def exit_controls(app, base):
                '\x05proc 3: queue shrink\n' + key('alt-shift-left'))
     log = run_kernel.run(timeout=60, keys=actions, ready=('modern', 1), image=image(app, 'exit'),
                          boot_profile=b'modern\n', boot_display=CASES[0][1], qemu_args=base)
-    stable, _, resized = log.partition('proc 3: ready exit-resize')
-    resized, done, _ = resized.partition('proc 1: exit controls done')
+    stable, _, remaining = log.partition('proc 3: ready exit-resize')
+    # Completion bounds the required events, but errors count through shutdown.
+    resized, done, _ = remaining.partition('proc 1: exit controls done')
     if (runtime_errors(stable) != ["the log has 'draw failed'"] or stable.count('draw failed') != 1
-            or not re.search(r'proc 2: draw failed -8.*proc 2: bye', stable, re.S)):
+            or not re.search(r'^proc 2: draw failed -8\r?$.*^proc 2: bye\r?$', stable, re.M | re.S)):
         raise SystemExit('stable Escape did not report the refused draw before exit')
-    if not done or runtime_errors(resized) or 'proc 3: bye' not in resized or 'size 632x400' not in resized:
+    if not done or runtime_errors(remaining) or 'proc 3: bye' not in resized or 'size 632x400' not in resized:
         raise SystemExit('Escape with a queued resize failed')
     print('ok   Escape reports only the stable refusal')
 

@@ -607,6 +607,7 @@ py -I tools/scripts/test_ad12_shell.py
 py -I tools/scripts/test_gui24_session.py
 # AD12 editor (#52, #366, #386, #578, #580, #698, docs/AD12-Editor.md). Two setup boots install
 # target/ad12edit/disk.img. The full run adds fourteen boots per scale at 1280x800 and 1920x1080 without networking.
+# One extra default boot checks Escape after a refused draw with and without a queued resize (60-second timeout).
 # --drafts adds nine per scale (20 total). Test two journal cuts and reboots, guarded initialization,
 # fragmented refusal, autosave, collision, legacy recovery and confirmed orphan removal (180 s per boot).
 # --recover adds two per scale (6 total), GUI71 recovery (600 s timeout)
