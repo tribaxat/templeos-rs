@@ -935,6 +935,10 @@ py -I <absolute-path-to-current-test_ad24_trial.py> --session STAGE_DIR APPROVED
 # worker checks the CPython send audit event without logging its arguments.
 # Add the full harness commit ID to exercise the operator provenance checks offline.
 py -I <absolute-path-to-current-test_ad24_trial.py> --provider-mock STAGE_DIR APPROVED_SHA256 [REVIEWED_HEAD]
+# From that detached baseline, boot the production Author locked with no NIC.
+# Verify the installed Local project and tools, then build a disposable sample.
+# The output directory holds plan-preflight.json, main.rs, App.TXT, Build.REC and App.ELF.
+py -I <absolute-path-to-current-test_ad24_trial.py> --plan-preflight STAGE_DIR APPROVED_SHA256
 # Offline only, from the same detached baseline with an approved stage. Exercise the
 # Agent Panel ChatGPT adapter, synthetic sign-in, native patch and local build.
 # The synthetic receipt cannot authorize a trial. No account or browser is needed.

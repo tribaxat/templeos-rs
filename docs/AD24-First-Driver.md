@@ -107,6 +107,22 @@ The worker requires isolated Python with tracing, profiling and HTTP debug outpu
 
 ### ChatGPT plan control
 
+Before any consent request, run `--plan-preflight` from the detached baseline.
+It checks the copied disk against the approved stage, including the installed
+Agent, wasi and build binaries and the inputs in `Local`. It boots without a
+NIC and launches the current production Author on that project. Author must
+report that it is locked and sees the local SDK. After Author exits, the
+supervisor builds a session-specific sample through the installed tools.
+The host checks the process sequence, reads the disk after shutdown and
+exports the source, manifest, build record and ELF alongside the receipt.
+The sample cannot be admitted as a candidate.
+
+This proves local build readiness only. The separate mock below tests
+synthetic sign-out. Neither control verifies a live consent screen or
+enforces a live model's tool choices. The Demo sign-in image lacks this
+workspace and toolchain. Do not request consent for the trial until a
+reviewed live entry point covers those gaps.
+
 The [offline plan command](Commands.md#durability-ahci-usb-audio-and-the-network-device)
 uses the [Agent Panel adapter](AD34-Subscription-Paths.md#agent-panel) on a fresh
 copy of the baseline stage. The pinned baseline predates that adapter. The
