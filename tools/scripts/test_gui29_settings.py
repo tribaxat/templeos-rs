@@ -206,8 +206,8 @@ def check_client(log, win, page, w, h, px, *, apply=False, scale=None):
         at = 3 * scale * ((top + j) * w + left + i)
         return px[at:at + 3]
 
-    def digest(y, end, right):
-        rows = b''.join(pixel(i, j) for j in range(y, end) for i in range(212, right))
+    def digest(y, end, right, start=212):
+        rows = b''.join(pixel(i, j) for j in range(y, end) for i in range(start, right))
         return hashlib.sha256(rows).hexdigest()[:16]
 
     def region(x, y, width, height):
@@ -224,7 +224,14 @@ def check_client(log, win, page, w, h, px, *, apply=False, scale=None):
         denied = page == 'refused'
         assert pixel(570, 260) == (b'\xf2\xf3\xf5' if denied else b'\0\0\0'), page
         assert pixel(368, 90) == (b'\x17\x80\x3f' if denied else b'\xff\xb0\0'), page
-        return digest(12, 36, 359), digest(52, 118, 542), digest(200, 224, 542)
+        # Heading, both controls clear of the pointer, and status before the
+        # notification area. The reboot has the saved rows and an empty status.
+        actual = digest(12, 36, 359), digest(52, 118, 542, 350), digest(200, 224, 438)
+        expected = (('d6d212d981c8973a', '52aa20b01f12b74b', '66f32bc58a7c0145') if denied else
+                    ('2761efdac0078422', 'd0bfa7b729c078ff',
+                     '219e6485a9dc6c15' if scale == 2 else '7996a87256099d65'))
+        assert actual == expected, (page, actual)
+        return
     if page == 'input':
         # These four value columns exclude focus, the pointer and status text.
         values = tuple(hashlib.sha256(b''.join(pixel(i, j) for j in range(y, y + 26)
@@ -338,14 +345,15 @@ def check(log, boot, shots, size):
                        3: []}[boot], results
     if boot == 3:
         assert 'desk input keyboard_layout=uk ' in log and 'pointer_speed_percent=105' in log
-    readings = {}
+    input_values = None
     for name, path in shots.items():
         w, h, pixels = ppm(path)
         assert (w, h) == size, path
         win = 3 if name in ('denied', 'refused') else 2
-        readings[name] = check_client(log, win, name, w, h, pixels)
-    print('appearance frame', readings.get('appearance', readings.get('refused')))
-    return readings
+        values = check_client(log, win, name, w, h, pixels)
+        if name == 'input':
+            input_values = values
+    return input_values
 
 
 def display_scenario(base, esp, image):
@@ -502,8 +510,7 @@ def main():
         if boot == 2:
             saved_values = values
         if boot == 3:
-            assert values['input'] == saved_values['input'], 'input controls changed across reboot'
-            assert values['appearance'][:2] == saved_values['appearance'][:2], 'appearance changed across reboot'
+            assert values == saved_values, 'input controls changed across reboot'
         print(f'ok boot {boot} scale {scale}')
 
 

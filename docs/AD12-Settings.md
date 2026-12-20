@@ -1,6 +1,6 @@
 # AD12: the Settings application (GUI29)
 
-Status: issue #380, split by page. Display, date and time, network and about are implemented. Installed applications with removal and system updates and slots (AD19) follow in later pull requests. Settings loads the [GUI33 palette](AD12-Look.md#themes-gui33) on launch and on event 7. Keyboard and pointer controls (#388) are implemented. Appearance controls remain a separate follow-up. Claimed for QEMU only (D16).
+Issue #380 is split by page. Display, Appearance, Keyboard and pointer (#388), Date and time, Network and About are implemented. Installed applications with removal and system updates and slots (AD19) follow in later pull requests. Claimed for QEMU only (D16).
 
 | File | What |
 |---|---|
@@ -25,6 +25,8 @@ Event 7 refreshes the saved label and palette. Once the user edits the field, th
 
 **About.** The system name, uptime, free memory, processes and the free and total space of drive C, from call 45.
 
+**Appearance.** Use minus and plus or Tab to a row and press Left or Right. Theme cycles through dark, light and high contrast. Accent cycles through blue, green, orange and purple. Each step saves immediately through call 57. Settings reads the [GUI33 palette](AD12-Look.md#themes-gui33) through call 56 on launch, after each attempt and on event 7. The labels and colours follow the saved choices even when a write fails.
+
 **Keyboard and pointer.** Use the minus and plus buttons or Tab to a row and press Left or Right. Layout cycles through US, UK, German and US International. Repeat delay changes in 250 ms steps, repeat rate by one per second and pointer speed by five percentage points. Shift with an arrow selects the minimum or maximum delay or rate, or moves pointer speed by 50 points. Each change saves immediately. The page reads the [effective values](AD12-Shell.md#keyboard-and-pointer-gui37) after each attempt and on event 7.
 
 ## Display
@@ -48,6 +50,8 @@ Three release desktop boots follow on the same disk with `-nic none`.
 1. Scale 1. Settings from the launcher reads `+00:00`. The application itself refuses `+15:00` before any call, with the store unchanged (`settings write -8 stored Some(0)`); `test_gui28_settings.py` covers the kernel's own validation of call 57. `+5:30` is saved (`Some(330)`). `Settings` typed in Term reads `+05:30`; its `-3` returns `E_RIGHTS` and the store stays at 330.
 2. Scale 2, the same disk. Settings reads `+05:30` after the reboot, saves `-3:30`, and shows the network and about pages.
 3. Scale 1. Settings reads `-3:30`.
+
+The granted probe also checks that invalid theme and accent names leave both readings unchanged. On boot 1 the Term copy must keep light and green after two refused writes. On boot 2 the launcher copy saves high contrast and orange. Boot 3 checks the same Appearance rows and palette before stepping back to light and green.
 
 The Term copy on boot 1 must also be refused a layout change. On boot 2 the launcher copy saves UK, 750 ms, 12 repeats per second and 105% pointer speed. Boot 3 compares the four displayed values with boot 2. Separately, `test_gui37_input.py` selects settings on blank journaled disks at both scales, then checks the resulting characters, dead keys, USB repeat and pointer movement.
 
