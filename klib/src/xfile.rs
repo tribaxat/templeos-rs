@@ -7,6 +7,7 @@
 //! XFILE 1
 //! member App.TXT <size>        then exactly <size> bytes
 //! member App.ELF <size>        ...
+//! member Icon.RAW 5120         optional 16 and 32 pixel RGBA rasters
 //! member Build.REC <size>      optional, with the sources that follow it
 //! member src/<name> <size>     the record's sources, in ascending name order
 //! sha256 <64 lowercase hex digits over every byte before this line>
@@ -37,6 +38,23 @@ pub struct Package<'a> {
     pub sources: Vec<(&'a [u8], &'a [u8])>,
 }
 
+impl<'a> Package<'a> {
+    /// A source-bearing import checkpoints the exact installed artwork alongside
+    /// the build inputs. An unreferenced member never becomes a project file.
+    pub fn revision_files(&self, referenced: bool) -> Result<Vec<app::File<'a>>, i64> {
+        let mut files = alloc::vec![
+            (&b"App.TXT"[..], self.manifest),
+            (&b"App.ELF"[..], self.image),
+            (pkg::NAME, self.record.ok_or(E_INVAL)?)
+        ];
+        if referenced && let Some(icon) = self.icon {
+            files.push((app::ICON_FILE, icon));
+        }
+        files.extend(self.sources.iter().copied());
+        Ok(files)
+    }
+}
+
 fn hex(d: &[u8]) -> alloc::string::String {
     d.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -44,7 +62,9 @@ fn hex(d: &[u8]) -> alloc::string::String {
 /// The package of `p`, sources in the order given (the caller sorts them). `E_LIMIT` past
 /// [`MAX`] bytes or [`SOURCES_MAX`] sources.
 pub fn pack(p: &Package<'_>) -> Result<Vec<u8>, i64> {
-    if p.sources.len() > SOURCES_MAX {
+    if p.sources.len() + usize::from(p.icon.is_some()) > SOURCES_MAX
+        || (p.icon.is_some() && p.sources.iter().any(|(n, _)| *n == app::ICON_FILE))
+    {
         return Err(E_LIMIT); // `unpack` would refuse it
     }
     let mut out = MAGIC.to_vec();
@@ -128,7 +148,8 @@ pub fn unpack(bytes: &[u8]) -> Result<Package<'_>, i64> {
     let (_, manifest, rest) = member(rest, Some(b"App.TXT"))?;
     let (_, image, mut rest) = member(rest, Some(b"App.ELF"))?;
     // The framing and digest remain mandatory even for an unusable raster.
-    let icon = if rest.starts_with(b"member Icon.RAW ") {
+    let has_icon = rest.starts_with(b"member Icon.RAW ");
+    let icon = if has_icon {
         let (_, data, more) = member(rest, Some(app::ICON_FILE))?;
         rest = more;
         (data.len() == app::ICON_BYTES).then_some(data)
@@ -144,7 +165,8 @@ pub fn unpack(bytes: &[u8]) -> Result<Package<'_>, i64> {
             if sources
                 .last()
                 .is_some_and(|&(m, _): &(&[u8], &[u8])| m >= n)
-                || sources.len() == SOURCES_MAX
+                || sources.len() + usize::from(has_icon) == SOURCES_MAX
+                || (has_icon && n == app::ICON_FILE)
             {
                 return Err(E_INVAL);
             }
@@ -185,6 +207,29 @@ mod tests {
             format!("sha256 {}\n", hex(&crate::update::sha256(body))).as_bytes(),
         ]
         .concat()
+    }
+
+    #[test]
+    fn gui34_revision_bound() {
+        let names: Vec<_> = (0..SOURCES_MAX)
+            .map(|i| format!("s{i:02}").into_bytes())
+            .collect();
+        let bytes = alloc::vec![7; app::ICON_BYTES];
+        let mut p = Package {
+            manifest: b"icon=Icon.RAW\n",
+            image: b"elf",
+            record: Some(b"record"),
+            icon: Some(&bytes),
+            sources: names.iter().map(|n| (n.as_slice(), &b"x"[..])).collect(),
+        };
+        assert_eq!(pack(&p), Err(E_LIMIT));
+        p.sources.pop();
+        let file = pack(&p).unwrap();
+        let imported = unpack(&file).unwrap();
+        let files = imported.revision_files(true).unwrap();
+        assert_eq!(files.len(), 32);
+        assert_eq!(files[3], (app::ICON_FILE, bytes.as_slice()));
+        assert_eq!(imported.revision_files(false).unwrap().len(), 31);
     }
 
     #[test]

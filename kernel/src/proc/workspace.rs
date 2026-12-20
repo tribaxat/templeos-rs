@@ -629,15 +629,7 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64, deadline: u64) -> Resu
                 None => project_files(&p)?,
             };
             let view = match &pack {
-                Some(k) => {
-                    let mut f = alloc::vec![
-                        (MANIFEST, text),
-                        (&b"App.ELF"[..], image),
-                        (pkg::NAME, &t[..])
-                    ];
-                    f.extend(k.sources.iter().copied());
-                    f
-                }
+                Some(k) => k.revision_files(m.icon)?,
                 None => view(&own),
             };
             // A package carries exactly the record's sources; a project may hold more files.
@@ -701,11 +693,24 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64, deadline: u64) -> Resu
             return Ok(Err(e));
         }
         room(cx, need + DIR_SLACK)?;
-        let device = if let Some((to, contents, copy)) = &checkpoint {
-            let bd = dsk::drv_is_writable(cx, b'C')?;
-            if !crate::journal::begin_install(bd, (need + copy + 2 * DIR_SLACK) as usize) {
-                return Ok(Err(E_LIMIT));
-            }
+        // A split commit after the first rename would hide the active version.
+        // Reserve the payload, directory growth, existing entries and bitmap
+        // before any write. The ordinary disk commit releases this reservation.
+        let bd = dsk::drv_is_writable(cx, b'C')?;
+        let (_, _, sectors) = dsk::red_sea_free(cx, b'C')?;
+        let bitmap = usize::try_from(sectors)
+            .map_err(|_| dsk::Throw::Drv)?
+            .div_ceil(4096);
+        let extra = checkpoint
+            .as_ref()
+            .map_or(0, |(_, _, copy)| copy + DIR_SLACK);
+        let required = (need + DIR_SLACK + extra) as usize + bitmap;
+        let reserved = crate::journal::reserve_files(bd, required);
+        // Live RAM has no journal. Guarded publication always requires one.
+        if reserved == Some(false) || (checkpoint.is_some() && reserved.is_none()) {
+            return Ok(Err(E_LIMIT));
+        }
+        let device = if let Some((to, contents, _)) = &checkpoint {
             if let Err(e) = write_all(cx, to, &view(contents), false)? {
                 return Ok(Err(e));
             }

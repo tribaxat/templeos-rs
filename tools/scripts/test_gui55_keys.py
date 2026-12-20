@@ -122,12 +122,13 @@ def host_tests():
                     'settings::', 'win::tests::key_'], cwd=ROOT, check=True)
 
 
-def disk():
+def disk(journal_blocks=2048):
     """A blank journaled C, kept between the two boots."""
     start = mksdk.START
     volume, _ = redsea_mkiso.build_volume([], start, 8192)
     journal = start + len(volume) // 512
-    parts = [(start, journal - 1), (journal, journal + 63)]
+    # GUI56 also uses this disk and installs the editor in one transaction.
+    parts = [(start, journal - 1), (journal, journal + journal_blocks - 1)]
     entries = bytearray(mksdk.gpt(nvme.BLOCKS, parts)[2])
     entries[128:144] = uuid.UUID(check_install.JOURNAL_TYPE).bytes_le
     path = os.path.join(OUT, 'c.img')

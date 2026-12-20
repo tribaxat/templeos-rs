@@ -1,5 +1,7 @@
 """GUI34 icons, legacy and malformed hints, refresh while Edit is open, at both scales."""
+import hashlib
 import os
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -43,6 +45,9 @@ def check(scale, size):
         assert (w, h) == size and len(pixels) == w*h*3
         panel = pixels[-28*scale*w*3:]
         body = pixels[:-28*scale*w*3]
+        # The dedicated launch button is the rightmost 64 pixels before the margin.
+        shield = b''.join(panel[3*(row*w-65*scale):3*(row*w-49*scale)] for row in range(1, 28*scale+1))
+        assert bytes.fromhex('165688') in shield, 'Agent launch button has no winged shield'
         paper = bytes.fromhex('e0f5ff')
         folder = bytes.fromhex('46b8ef')
         if name == 'drawer':
@@ -74,23 +79,61 @@ def product(directory):
 
 
 def interrupted(args):
-    # Version 1 was reinstalled from its export. Interrupt version 2 before commit.
-    for mode, fault in [('cut', 'data'), ('recover', None)]:
+    # Keep the installed volume intact on an otherwise identical short-journal disk.
+    small = OUT / 'short'
+    small.mkdir(exist_ok=True)
+    gui55.OUT = str(small)
+    gui55.disk(64)
+    offset = gui55.mksdk.START * 512
+    with (OUT / 'c.img').open('rb') as src, (small / 'c.img').open('r+b') as dst:
+        src.seek(offset)
+        dst.seek(offset)
+        volume, _ = gui55.redsea_mkiso.build_volume([], gui55.mksdk.START, 8192)
+        dst.write(src.read(len(volume)))
+    for mode, fault in [('short', None), ('cut', 'data'), ('recover', None),
+                        ('cut', 'commit'), ('published', None)]:
+        case = fault or mode
+        drive = args.replace('gui34/c.img', 'gui34/short/c.img') if mode == 'short' else args
         log = run_kernel.run(timeout=180, keys=None, image=pins.image(mode), boot_profile=b'modern\n',
-                             ready=('modern', 1), qemu_args=args,
+                             ready=('modern', 1), qemu_args=drive,
                              build_env={'KERNEL_NVME': 'qemu', 'KERNEL_JOURNAL_FAULT': fault},
                              finish_after=None if fault else 'proc 1: gui34 done',
-                             shot=None if fault else str(OUT / 'recover.ppm'))
-        (OUT / f'{mode}.log').write_text(log, encoding='utf-8', newline='\n')
+                             shot=None if fault else str(OUT / f'{case}.ppm'))
+        (OUT / f'{case}.log').write_text(log, encoding='utf-8', newline='\n')
         if fault:
-            assert 'gui34 cutting install' in log and 'journal: fault data stops the machine' in log
+            assert 'gui34 cutting install' in log and f'journal: fault {fault} stops the machine' in log
         else:
             assert 'proc 1: gui34 pass' in log and 'win screen hash' in log
         assert 'gui34 fail' not in log
-        print(f'GUI34 {mode} passed')
+        print(f'GUI34 {case} passed')
+
+
+def host():
+    sources = [(f's{i:02}', b'x') for i in range(29)]
+    for icon, count in [(None, 29), (bytes(5120), 28)]:
+        data = xfile.pack(b'm', b'i', b'r', sources[:count], icon=icon)
+        assert len(xfile.unpack(data)) == 32
+        body = data[:-72] + b'member src/z 0\n'
+        try:
+            xfile.unpack(body + f'sha256 {hashlib.sha256(body).hexdigest()}\n'.encode())
+        except SystemExit as e:
+            assert '32 checkpoint members' in str(e)
+        else:
+            raise AssertionError('accepted an oversized checkpoint')
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp, 'oversize.XFILE')
+        with path.open('wb') as f:
+            f.truncate((4 << 20) + 1)
+        result = subprocess.run([sys.executable, '-I', app_export.__file__, 'check', str(path)],
+                                capture_output=True, text=True)
+        assert result.returncode and 'exceeds 4 MiB' in result.stderr
+    print('GUI34 host package bounds passed')
 
 
 def main():
+    host()
+    if sys.argv[1:] == ['--host']:
+        return
     if len(sys.argv) == 3 and sys.argv[1] == '--product':
         return product(Path(sys.argv[2]))
     OUT.mkdir(parents=True, exist_ok=True)

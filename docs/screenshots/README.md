@@ -8,6 +8,8 @@ For older images without a matching source, “commit” marks the first commit 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
 | 2026-12-21 03:09:46 | [2026-12-21-030946-ad24-panel.png](2026-12-21-030946-ad24-panel.png) | fc9624c8e830 | `target/ad24trial/tmpjinismg1/panel.ppm` | Offline Local build-only status at 4e34d271 after ignored account and task inputs. No NIC or sign-in. |
+| 2026-12-20 18:50:31 | [2026-12-20-185031-ad12-shell-switch2.png](2026-12-20-185031-ad12-shell-switch2.png) | a69c44c93e09 | `target/gui34/switch2.ppm` | #385 Scale 2. Dedicated Agent shield and label beside the status area. |
+| 2026-12-20 18:49:19 | [2026-12-20-184919-ad12-shell-switch1.png](2026-12-20-184919-ad12-shell-switch1.png) | 0ba90cbc8eac | `target/gui34/switch1.ppm` | #385 Scale 1. The dedicated Agent button now pairs its label with the winged shield. |
 | 2026-12-20 18:34:37 | [2026-12-20-183437-ad12-shell-remove2.png](2026-12-20-183437-ad12-shell-remove2.png) | 1bb7178bb1bb | `target/gui34/remove2.ppm` | #385 Scale 2. App-owned rasters, launcher and shield. Edit changes to a folder and then loses its icon while open. |
 | 2026-12-20 18:34:34 | [2026-12-20-183434-ad12-shell-replace2.png](2026-12-20-183434-ad12-shell-replace2.png) | 27f4acf7b954 | `target/gui34/replace2.ppm` | #385 Scale 2. App-owned rasters, launcher and shield. Edit changes to a folder and then loses its icon while open. |
 | 2026-12-20 18:34:18 | [2026-12-20-183418-ad12-shell-switch2.png](2026-12-20-183418-ad12-shell-switch2.png) | e245495b01fd | `target/gui34/switch2.ppm` | #385 Scale 2. App-owned rasters, launcher and shield. Edit changes to a folder and then loses its icon while open. |

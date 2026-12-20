@@ -152,8 +152,17 @@ fn main() -> u32 {
     };
     if let (Some(_), Some(size), Some(crc)) = params {
         window_title(w, b"Icon catalogue");
-        let ok = if params.0 == Some(b"recover") {
-            export(b"Edit/recover.XFILE") && same_export(b"Edit/one.XFILE", b"Edit/recover.XFILE")
+        let ok = if matches!(params.0, Some(b"recover" | b"published" | b"short")) {
+            let expected: &[u8] = if params.0 == Some(b"published") {
+                b"Edit/two.XFILE"
+            } else {
+                b"Edit/one.XFILE"
+            };
+            let mut out = [0; 4];
+            (params.0 != Some(b"short") || app_install(b"Edit/two.XFILE", 1 << 62) == E_LIMIT)
+                && export(b"Edit/recover.XFILE")
+                && same_export(expected, b"Edit/recover.XFILE")
+                && app_spawn(b"Edit", 0, &mut out) == 0
         } else {
             supervisor(w, size, crc)
         };

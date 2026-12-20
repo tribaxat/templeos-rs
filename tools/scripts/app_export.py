@@ -112,7 +112,9 @@ if __name__ == '__main__':
     if len(sys.argv) == 5 and sys.argv[1] == 'export':
         export(*sys.argv[2:])
     elif len(sys.argv) == 3 and sys.argv[1] == 'check':
-        for n, d in unpack(open(sys.argv[2], 'rb').read()):
+        with open(sys.argv[2], 'rb') as package:
+            members = unpack(package.read((4 << 20) + 1))
+        for n, d in members:
             print(f'{n} {len(d)} bytes, CRC-32 {zlib.crc32(d):08x}')
     else:
         raise SystemExit(__doc__)

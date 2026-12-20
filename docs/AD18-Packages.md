@@ -90,7 +90,9 @@ sha256 <64 hex digits>         over every byte before this line
 
 The [manifest](AD8-Install.md#the-manifest) selects `Icon.RAW`. Installation ignores a missing or wrong-length raster and never substitutes a staging file for a missing member. The package framing and digest remain mandatory. The journal moves the installed icon to `Prev.RAW` with its version. Rollback swaps the pair, and export reads the installed copy independently of the source checkpoint.
 
-A package without `Build.REC` holds no sources, and one with it holds exactly the record's sources, at most 29: the install's checkpoint holds them with the three other members, within the 32 files a checkpoint copies and restores. Any other order, name, count, size or digest is `E_INVAL`; `app_export` refuses an application whose record lists more than 29 sources with `E_LIMIT`.
+A package without `Build.REC` holds no sources. An imported build checkpoints the manifest, image, record, validated artwork and sources. The 32-file limit permits 29 sources without an icon and 28 with one. An icon member and a source named `Icon.RAW` cannot coexist. The host checker bounds the package at 4 MiB and stops before copying a 33rd member.
+
+Before moving the active version, the kernel reserves one journal transaction for the installed payload, bitmap and directory updates. A short journal returns `E_LIMIT` with the old application intact. A cut before the durable header keeps the old version. After publication, recovery replays the new version including its icon.
 
 | No. | Call | Meaning |
 |---|---|---|

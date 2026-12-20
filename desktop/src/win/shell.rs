@@ -74,7 +74,17 @@ impl Desk {
             );
         }
         let agent = self.agent_index();
-        ui::button(c, self.element(agent), b"Agent", at == Some(agent), true);
+        let button = self.element(agent);
+        c.chrome(button, ui::pal().bg, at == Some(agent));
+        let (x, y, _, h) = button.parts();
+        self.symbol(
+            c.pixels(),
+            icons::Symbol::Agent,
+            x + 3,
+            y + (h - 16) / 2,
+            ui::pal().fg,
+        );
+        c.text(x + 21, y + (h - LINE) / 2, b"Agent", 5, ui::pal().fg);
         let power = self.power_index();
         let open = self.chrome == Some(Chrome::Power);
         let r = self.element(power);
