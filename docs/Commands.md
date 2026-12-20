@@ -834,6 +834,11 @@ py -I tools/scripts/test_ad23_workbench.py [--host] [whpx] [tcg]
 # target/ad24/CASE.pcap. Cases whpx and control (a build without KERNEL_NIC: the arp case must fail) by
 # default, tcg and noiommu too; about a minute each; --host checks the oracle only.
 py -I tools/scripts/test_ad24_nic.py [--host] [whpx] [control] [tcg] [noiommu]
+# AD24 offline controls (#644). --host uses synthetic observations. --probe tests restricted
+# guestfwd cmd on WHPX (blocked on Windows QEMU 11.1). Default runs the AD15 local scripted
+# build with restrict=off and a loopback mock only. No provider or candidate execution.
+py -I tools/scripts/gate_overlap.py --sdk
+py -I tools/scripts/test_ad24_guest.py [--host | --probe]
 # AD22.2a (#760): NVMe (00:04.0) and AHCI (00:05.0) each in its own VT-d domain, debug KERNEL_IOMMU=qemu
 # builds on q35 with intel-iommu. Cases nvme, ahci (confined fixture runs and a forged read that must fault),
 # tcg (the nvme forge under TCG), teardown (timeout faults: offline before release) and noiommu
