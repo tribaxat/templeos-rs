@@ -121,7 +121,7 @@ def bounded_request(read):
     while b'\r\n\r\n' not in data:
         if len(data) >= 8192:
             raise ValueError('oversized headers')
-        part = read()
+        part = read(min(4096, 8192 - len(data)))
         if not part:
             raise ValueError('missing or oversized headers')
         data.extend(part)
@@ -144,7 +144,7 @@ def bounded_request(read):
         raise ValueError('missing or oversized body')
     payload = bytearray(body)
     while len(payload) < length:
-        part = read()
+        part = read(min(4096, length - len(payload)))
         if not part:
             raise ValueError('short body')
         payload.extend(part)
@@ -186,8 +186,8 @@ class Server:
         obj = self.ctx.wrap_bio(inb, outb, server_side=True)
         pump = https_server.pump
 
-        def read():
-            return pump(sock, obj, inb, outb, lambda: obj.read(4096))
+        def read(size=4096):
+            return pump(sock, obj, inb, outb, lambda: obj.read(size))
 
         if strict:
             # guestfwd reconnects while the guest is building. Bound idle time by

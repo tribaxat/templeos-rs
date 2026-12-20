@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from threading import Lock
 import uuid
 from unittest.mock import patch
 import zlib
@@ -176,6 +177,7 @@ class Session:
         self.attempt = 1
         self.sdk = sdk
         self.disk = folder / 'session.img'
+        self.admission = Lock()
         self.state = 'closed'
         guest.require_equal(self.stage['head'], BASE, 'stage head')
         guest.require_equal(self.stage['pins'], PINS, 'stage pins')
@@ -188,7 +190,8 @@ class Session:
         self.state = 'ready'
 
     def cancel(self):
-        self.state = 'closed'
+        with self.admission:
+            self.state = 'closed'
 
     def finish(self, proof, log, protocol=None):
         state, self.state = self.state, 'closed'
@@ -589,7 +592,10 @@ class AnthropicOnce:
         # One pre-authorized digest. Commit before the sink, even if it later fails.
         with closing(sqlite3.connect(self.ledger.as_uri() + '?mode=rw', uri=True)) as db:
             db.execute('PRAGMA synchronous=FULL')
-            with db:
+            # Readback can block. Recheck under the cancellation lock and keep
+            # it through commit, releasing it before the sink can block.
+            with session.admission, db:
+                guest.require_equal(session.state, 'ready', 'active authorization')
                 changed = db.execute('UPDATE approval SET debit=? WHERE digest=? AND debit IS NULL',
                                      (debit, guest.digest(body)))
                 if changed.rowcount != 1:
@@ -604,10 +610,19 @@ def provider_controls(folder, stage, sample):
 
     def frame(header, data=b'{}'):
         parts = iter([b'POST /v1/messages HTTP/1.1\r\n' + header + b'\r\n\r\n', data])
-        return model_server.bounded_request(lambda: next(parts, b''))
+        return model_server.bounded_request(lambda size: next(parts, b''))
 
     length = b'Content-Length: 2'
     guest.require_equal(frame(length)[1], b'{}', 'fragmented body')
+    head = b'POST /v1/messages HTTP/1.1\r\nContent-Length: 131072\r\nX-Pad: '
+    head = head.ljust(8192 - 4, b'x')
+    payload = b'x' * 131072
+    parts = iter([head[:4096], head[4096:] + b'\r\n\r', b'\n',
+                  *([b'x' * 4096] * 31), b'x' * 4095, b'x'])
+    read = Mock(side_effect=lambda size: next(parts))
+    guest.require_equal(model_server.bounded_request(read), (head, payload), 'exact frame limits')
+    guest.require_equal([call.args[0] for call in read.call_args_list],
+                        [4096, 4096, 1] + [4096] * 32 + [1], 'remaining read allowances')
     for header in (b'', b'x:' + b'x' * 8192, b'Content-Length: +2', b'Content-Length: 131073',
                    length + b'\r\n' + length, length + b'\r\nTransfer-Encoding: chunked'):
         guest.refused(frame, header)
@@ -625,7 +640,7 @@ def provider_controls(folder, stage, sample):
             raise AssertionError('late request accepted')
         server.script.assert_not_called()
 
-    session = Mock(id='a' * 32, state='ready', stage=stage, attempt=1)
+    session = Mock(id='a' * 32, state='ready', stage=stage, attempt=1, admission=Lock())
     session.readback.return_value = materials()
     protocol = Messages(session)
     request = dict(model=MODEL, max_tokens=4096, stream=True, system='test',
@@ -639,6 +654,33 @@ def provider_controls(folder, stage, sample):
                 db.execute('CREATE TABLE approval(digest TEXT PRIMARY KEY, debit INTEGER)')
                 db.execute('INSERT INTO approval VALUES (?, NULL)', (guest.digest(body),))
             return path
+
+        cancelled = copy(session)
+
+        def cancel_during_readback():
+            Session.cancel(cancelled)
+            return session.readback()
+
+        cancelled.readback = cancel_during_readback
+        pending = approval('cancel.db')
+        untouched = Mock()
+        guest.refused(AnthropicOnce(ENDPOINT, MODEL, pending, untouched).send, cancelled, request)
+        untouched.assert_not_called()
+        with closing(sqlite3.connect(pending)) as db:
+            guest.require_equal(db.execute('SELECT debit FROM approval').fetchall(), [(None,)], 'unused approval')
+
+        admitted = copy(session)
+
+        def interrupt(*args):
+            Session.cancel(admitted)
+            raise ValueError('interrupted after commit')
+
+        stopped = Mock(side_effect=interrupt)
+        guest.refused(AnthropicOnce(ENDPOINT, MODEL, pending, stopped).send, admitted, request)
+        guest.refused(AnthropicOnce(ENDPOINT, MODEL, pending, stopped).send, session, request)
+        stopped.assert_called_once_with(ENDPOINT, model_server.VERSION, body)
+        with closing(sqlite3.connect(pending)) as db:
+            guest.require_equal(db.execute('SELECT debit FROM approval').fetchall(), [(cost,)], 'committed debit')
 
         ledger = approval('race.db')
         sink = Mock(side_effect=ValueError('interrupted'))
@@ -658,8 +700,11 @@ def provider_controls(folder, stage, sample):
         start = Barrier(2, timeout=10)
 
         def compete():
+            # Separate controllers still contend for the same durable approval.
+            contender = copy(session)
+            contender.admission = Lock()
             start.wait()
-            guest.refused(AnthropicOnce(ENDPOINT, MODEL, ledger, sink).send, session, request)
+            guest.refused(AnthropicOnce(ENDPOINT, MODEL, ledger, sink).send, contender, request)
 
         with ThreadPoolExecutor(2) as pool:
             attempts = [pool.submit(compete) for _ in range(2)]
