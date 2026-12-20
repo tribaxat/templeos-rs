@@ -802,13 +802,18 @@ def guard_submission(sentinel, deadline):
         os._exit(124)
 
 
-def submit_worker(body, credential, fixture, result, deadline):
+def submit_worker(body, credential, fixture, result, deadline, permission):
     """Only this spawned process acquires a key. Never propagate exception details."""
     try:
         parent = multiprocessing.parent_process()
         if parent is None or not parent.is_alive():
             return
         Thread(target=guard_submission, args=(parent.sentinel, deadline), daemon=True).start()
+        # EOF is refusal, including a partially completed spawn whose controller
+        # cannot yet see the child handle. The watchdog covers this wait too.
+        with permission:
+            if permission.recv_bytes(1) != b'1' or not parent.is_alive():
+                return
         if sys.gettrace() or sys.getprofile() or not sys.flags.isolated or time.monotonic() >= deadline:
             return
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -867,11 +872,18 @@ def submit_worker(body, credential, fixture, result, deadline):
 def bounded_submit(session, body, credential, fixture, deadline):
     ctx = multiprocessing.get_context('spawn')
     result = ctx.RawArray('B', 32769)
-    process = ctx.Process(target=submit_worker, args=(body, credential, fixture, result, deadline), daemon=True)
     if time.monotonic() >= deadline or session.state != 'ready':
         raise ValueError('submission cancelled')
-    process.start()
+    reader, writer = ctx.Pipe(duplex=False)
+    process = ctx.Process(target=submit_worker, args=(body, credential, fixture, result, deadline, reader), daemon=True)
     try:
+        process.start()
+        reader.close()
+        with session.admission:
+            if session.state != 'ready' or time.monotonic() >= deadline:
+                raise ValueError('submission cancelled during startup')
+            writer.send_bytes(b'1')
+        writer.close()
         while session.state == 'ready':
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -886,9 +898,12 @@ def bounded_submit(session, body, credential, fixture, deadline):
                 break
         raise ValueError('submission failed')
     finally:
-        if process.is_alive():
-            process.kill()
-        process.join()
+        writer.close()
+        reader.close()
+        if process.pid is not None:
+            if process.is_alive():
+                process.kill()
+            process.join()
         process.close()
 
 
@@ -906,12 +921,25 @@ def doomed_controller(path, request, stage, phase, notify):
 
     session = Mock(id='a' * 32, state='ready', stage=stage, approved_sha='b' * 64, admission=Lock())
     session.readback.return_value = materials()
-    if phase == 'credential':
+    if phase in ('startup', 'credential'):
         sender = AnthropicOnce(ENDPOINT, MODEL, path, partial(blocked_credential, notify))
     else:
         sender = mock_sender(path, Mock(return_value='synthetic'), slow=True, notify=notify)
     with patch.dict(globals(), SYSTEM_SHA=guest.digest(b'test'), SUBMISSION_SECS=8):
-        sender.send(session, request)
+        if phase == 'startup':
+            process = multiprocessing.get_context('spawn').Process
+            start = process.start
+
+            def pause(child):
+                start(child)
+                child.join(1)
+                notify.send('startup')
+                child.join(10)
+
+            with patch.object(process, 'start', pause):
+                sender.send(session, request)
+        else:
+            sender.send(session, request)
 
 
 def check_controller_death(path, request, stage, phase):
@@ -944,25 +972,61 @@ def check_controller_death(path, request, stage, phase):
             controller.close()
 
 
+def check_interrupted_start(path, session, request, created):
+    from functools import partial
+
+    ctx = multiprocessing.get_context('spawn')
+    start = ctx.Process.start
+    reader, writer = ctx.Pipe(duplex=False)
+    with reader, writer:
+        def interrupt(child):
+            if created:
+                start(child)
+                # Allow the worker to run before start() returns to the caller.
+                child.join(1)
+                if not child.is_alive():
+                    raise AssertionError('worker exited before startup interruption')
+            raise KeyboardInterrupt
+
+        sender = AnthropicOnce(ENDPOINT, MODEL, path, partial(blocked_credential, writer))
+        before = time.monotonic()
+        with patch.object(ctx.Process, 'start', interrupt):
+            try:
+                sender.send(session, request)
+            except KeyboardInterrupt:
+                pass  # the controller stays alive
+            else:
+                raise AssertionError('startup interrupt lost')
+        if reader.poll() or multiprocessing.active_children() or time.monotonic() - before > 6:
+            raise AssertionError('interrupted startup reached lookup or leaked a worker')
+        print(f'start interrupted created={created}, no lookup or child, elapsed={time.monotonic() - before:.3f}s')
+
+
 def check_worker_deadline(body):
     # A passive parent never calls bounded_submit's kill path.
     ctx = multiprocessing.get_context('spawn')
-    for fixture in (None, ('synthetic', {'slow': True})):
+    for grant, fixture in ((False, None), (True, None), (True, ('synthetic', {'slow': True}))):
         result = ctx.RawArray('B', 32769)
         deadline = time.monotonic() + 3
-        worker = ctx.Process(target=submit_worker, args=(body, blocked_credential, fixture, result, deadline))
-        worker.start()
+        reader, writer = ctx.Pipe(duplex=False)
+        worker = ctx.Process(target=submit_worker, args=(body, blocked_credential, fixture, result, deadline, reader))
         try:
+            worker.start()
+            reader.close()
+            if grant:
+                writer.send_bytes(b'1')
             worker.join(5)
             guest.require_equal(worker.exitcode, 124, 'worker-enforced expiry')
-            if (fixture is None and result[0] != 1) or (fixture is not None and not 2 <= result[0] < 255):
+            if (fixture is None and result[0] != int(grant)) or (fixture is not None and not 2 <= result[0] < 255):
                 raise AssertionError('worker did not reach the expected phase')
         finally:
+            writer.close()
+            reader.close()
             if worker.is_alive():
                 worker.kill()
                 worker.join(2)
             worker.close()
-    print('worker deadline stopped lookup and progressing response with passive controller')
+    print('worker deadline stopped startup wait, lookup and progressing response with passive controller')
 
 
 def provider_controls(folder, stage, sample):
@@ -1159,15 +1223,18 @@ def provider_controls(folder, stage, sample):
         if len(progress) != 2 or progress[0] != 1 or progress[1] < 2:
             raise AssertionError(f'unexpected timeout phases {progress}')
         print('credential and progressing response workers reaped, debits retained', progress)
-        for phase in ('credential', 'response'):
+        for phase in ('before-start', 'after-start', 'startup', 'credential', 'response'):
             path = approval(f'death-{phase}.db')
-            check_controller_death(path, request, stage, phase)
+            if phase in ('before-start', 'after-start'):
+                check_interrupted_start(path, session, request, phase == 'after-start')
+            else:
+                check_controller_death(path, request, stage, phase)
             replay = Mock()
             guest.refused(mock_sender(path, replay).send, session, request)
             replay.assert_not_called()
             with closing(sqlite3.connect(path)) as db:
                 guest.require_equal(db.execute('SELECT debit FROM approval').fetchall(), [(cost,)], 'orphan debit')
-        print('controller death retained both debits and refused replay')
+        print('startup interruption and controller death retained all five debits and refused replay')
         check_worker_deadline(body)
         print('isolated HTTP sender observed dummy key in audit event, tracing and profiling disabled')
 
