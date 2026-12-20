@@ -113,7 +113,12 @@ impl Desk {
             };
             c.fill(Rect::new(0, 0, self.w, PANEL), ui::pal().panel_bg);
             c.fill(Rect::new(0, 0, self.w, 1), ui::pal().edge);
-            ui::button(c, self.element(0), b"Apps", at == Some(0), true);
+            let apps = self.element(0);
+            if at == Some(0) {
+                c.chrome(apps, ui::pal().bg, true);
+            }
+            let (x, _, w, _) = apps.parts();
+            self.launcher(c.pixels(), x + (w - 24) / 2, (PANEL - 24) / 2);
             for n in 1..=4 {
                 let r = self.workspace_button(n);
                 let (x, _, width, _) = r.parts();

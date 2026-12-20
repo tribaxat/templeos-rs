@@ -31,6 +31,7 @@ const DIGEST_LINE: usize = 72;
 pub struct Package<'a> {
     pub manifest: &'a [u8],
     pub image: &'a [u8],
+    pub icon: Option<&'a [u8]>,
     pub record: Option<&'a [u8]>,
     /// Each source's name, without `src/`, and its content.
     pub sources: Vec<(&'a [u8], &'a [u8])>,
@@ -55,6 +56,9 @@ pub fn pack(p: &Package<'_>) -> Result<Vec<u8>, i64> {
     };
     add(b"App.TXT", p.manifest);
     add(b"App.ELF", p.image);
+    if let Some(data) = p.icon {
+        add(app::ICON_FILE, data);
+    }
     if let Some(r) = p.record {
         add(pkg::NAME, r);
         for (n, d) in &p.sources {
@@ -123,6 +127,14 @@ pub fn unpack(bytes: &[u8]) -> Result<Package<'_>, i64> {
     let rest = body.strip_prefix(MAGIC).ok_or(E_INVAL)?;
     let (_, manifest, rest) = member(rest, Some(b"App.TXT"))?;
     let (_, image, mut rest) = member(rest, Some(b"App.ELF"))?;
+    // The framing and digest remain mandatory even for an unusable raster.
+    let icon = if rest.starts_with(b"member Icon.RAW ") {
+        let (_, data, more) = member(rest, Some(app::ICON_FILE))?;
+        rest = more;
+        (data.len() == app::ICON_BYTES).then_some(data)
+    } else {
+        None
+    };
     let (mut record, mut sources) = (None, Vec::new());
     if !rest.is_empty() {
         let (_, r, more) = member(rest, Some(pkg::NAME))?;
@@ -146,6 +158,7 @@ pub fn unpack(bytes: &[u8]) -> Result<Package<'_>, i64> {
     Ok(Package {
         manifest,
         image,
+        icon,
         record,
         sources,
     })
@@ -158,6 +171,7 @@ mod tests {
     fn sample() -> Vec<u8> {
         let p = Package {
             manifest: b"name=Tally\n",
+            icon: None,
             image: b"\x7fELF\nmember x 1\n",
             record: Some(b"build 1\n"),
             sources: alloc::vec![(&b"main.rs"[..], &b"fn main"[..]), (b"tos.rs", b"")],
@@ -171,6 +185,25 @@ mod tests {
             format!("sha256 {}\n", hex(&crate::update::sha256(body))).as_bytes(),
         ]
         .concat()
+    }
+
+    #[test]
+    fn gui34_icon_members() {
+        for len in [0, app::ICON_BYTES - 1, app::ICON_BYTES, app::ICON_BYTES + 1] {
+            let data = alloc::vec![123;len];
+            let bytes = pack(&Package {
+                manifest: b"icon=Icon.RAW\n",
+                image: b"elf",
+                icon: Some(&data),
+                record: None,
+                sources: Vec::new(),
+            })
+            .unwrap();
+            let p = unpack(&bytes).unwrap();
+            assert_eq!(p.icon, (len == app::ICON_BYTES).then_some(data.as_slice()));
+            assert_eq!(p.image, b"elf");
+            assert!(unpack(&bytes[..bytes.len() - 1]).is_err());
+        }
     }
 
     #[test]
@@ -196,6 +229,7 @@ mod tests {
         // Without a record there are no sources.
         let bare = pack(&Package {
             manifest: b"m",
+            icon: None,
             image: b"i",
             record: None,
             sources: alloc::vec![(&b"x.rs"[..], &b""[..])],
@@ -249,6 +283,7 @@ mod tests {
             unpack(
                 &pack(&Package {
                     manifest: b"m",
+                    icon: None,
                     image: b"i",
                     record: Some(b"r"),
                     sources,
@@ -265,6 +300,7 @@ mod tests {
             .collect();
         let full = pack(&Package {
             manifest: b"m",
+            icon: None,
             image: b"i",
             record: Some(b"r"),
             sources,
@@ -276,6 +312,7 @@ mod tests {
         assert_eq!(
             pack(&Package {
                 manifest: b"m",
+                icon: None,
                 image: b"i",
                 record: Some(b"r"),
                 sources
@@ -284,6 +321,7 @@ mod tests {
         );
         let big = Package {
             manifest: b"m",
+            icon: None,
             image: &alloc::vec![0; MAX],
             record: None,
             sources: Vec::new(),

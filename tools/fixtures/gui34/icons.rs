@@ -10,6 +10,18 @@ mod tos;
 use tos::*;
 
 fn install(name: &[u8], size: &[u8], crc: &[u8], version: u8, hint: &[u8]) -> bool {
+    let art: &[u8] = match hint {
+        b"editor" => include_bytes!("../../../desktop/src/win/Edit.raw"),
+        b"folder" => include_bytes!("../../../desktop/src/win/Files.raw"),
+        b"terminal" => include_bytes!("../../../desktop/src/win/Term.raw"),
+        b"cut" => &[42; 12],
+        _ => &[],
+    };
+    let hint = if art.is_empty() {
+        hint
+    } else {
+        b"icon=Icon.RAW\n"
+    };
     let m = [
         b"name=",
         name,
@@ -26,6 +38,15 @@ fn install(name: &[u8], size: &[u8], crc: &[u8], version: u8, hint: &[u8]) -> bo
     if !matches!(project_create(name), 0 | E_EXIST) {
         return false;
     }
+    if !art.is_empty() {
+        let Ok(h) = open(&[name, b"/Icon.RAW"].concat(), OPEN_WRITE) else {
+            return false;
+        };
+        let n = write(h, art);
+        if close(h) != 0 || n != art.len() as i64 {
+            return false;
+        }
+    }
     let Ok(h) = open(&[name, b"/App.TXT"].concat(), OPEN_WRITE) else {
         return false;
     };
@@ -33,18 +54,38 @@ fn install(name: &[u8], size: &[u8], crc: &[u8], version: u8, hint: &[u8]) -> bo
     close(h) == 0 && n == m.len() as i64 && app_install(name, 1) == 0
 }
 
+fn export(to: &[u8]) -> bool {
+    sc(
+        52,
+        b"Edit".as_ptr() as u64,
+        4,
+        to.as_ptr() as u64,
+        to.len() as u64,
+    ) > 0
+}
+
+fn same_export(first: &[u8], second: &[u8]) -> bool {
+    let Ok(a) = read_file(first, 4 << 20) else {
+        return false;
+    };
+    read_file(second, 4 << 20).is_ok_and(|b| a == b)
+}
+
 fn supervisor(w: u64, size: &[u8], crc: &[u8]) -> bool {
     for (name, hint) in [
-        (&b"Edit"[..], &b"icon=Editor\n"[..]),
+        (&b"Edit"[..], &b"editor"[..]),
         (b"Legacy", b""),
         (b"Broken", b"icon=Files:99\n"),
-        (b"Cut", b"icon=Term"),
-        (b"Files", b"icon=Files\n"),
-        (b"Term", b"icon=Terminal\n"),
+        (b"Cut", b"cut"),
+        (b"Files", b"folder"),
+        (b"Term", b"terminal"),
     ] {
         if !install(name, size, crc, b'1', hint) {
             return false;
         }
+    }
+    if !export(b"Edit/one.XFILE") {
+        return false;
     }
     debug(b"gui34 ready");
     loop {
@@ -64,12 +105,24 @@ fn supervisor(w: u64, size: &[u8], crc: &[u8]) -> bool {
         while let Ok(Some(ev)) = window_event(w) {
             if ev[0] == EV_KEY && ev[2] == 0 {
                 let (version, hint) = match ev[1] {
-                    114 => (b'2', &b"icon=Files\n"[..]),
+                    114 => (b'2', &b"folder"[..]),
                     110 => (b'3', &b""[..]),
-                    113 => return true,
+                    113 => {
+                        // Restore the icon, remove the actual app and reinstall the older export.
+                        return sc(51, b"Edit".as_ptr() as u64, 4, 0, 0) == 2
+                            && export(b"Edit/rollback.XFILE")
+                            && same_export(b"Edit/two.XFILE", b"Edit/rollback.XFILE")
+                            && app_remove(b"Edit") == 0
+                            && app_install(b"Edit/one.XFILE", 1 << 62) == 0
+                            && export(b"Edit/reinstall.XFILE")
+                            && same_export(b"Edit/one.XFILE", b"Edit/reinstall.XFILE");
+                    }
                     _ => continue,
                 };
                 if !install(b"Edit", size, crc, version, hint) {
+                    return false;
+                }
+                if version == b'2' && !export(b"Edit/two.XFILE") {
                     return false;
                 }
                 debug(&[&b"gui34 version "[..], &[version]].concat());
@@ -82,6 +135,12 @@ fn supervisor(w: u64, size: &[u8], crc: &[u8]) -> bool {
 fn main() -> u32 {
     let mut argv = args();
     let params = (argv.next(), argv.next(), argv.next());
+    if params.0 == Some(b"cut") {
+        debug(b"gui34 cutting install");
+        app_install(b"Edit/two.XFILE", 1 << 62);
+        debug(b"gui34 fail");
+        return 1;
+    }
     // Keep Edit's title visible behind the supervisor during live updates.
     let (width, height) = if params.2.is_some() {
         (200, 40)
@@ -93,7 +152,11 @@ fn main() -> u32 {
     };
     if let (Some(_), Some(size), Some(crc)) = params {
         window_title(w, b"Icon catalogue");
-        let ok = supervisor(w, size, crc);
+        let ok = if params.0 == Some(b"recover") {
+            export(b"Edit/recover.XFILE") && same_export(b"Edit/one.XFILE", b"Edit/recover.XFILE")
+        } else {
+            supervisor(w, size, crc)
+        };
         debug(if ok { b"gui34 pass" } else { b"gui34 fail" });
         debug(b"gui34 done");
         debug(b"screen");

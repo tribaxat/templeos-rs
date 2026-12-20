@@ -105,6 +105,13 @@ impl Drawer {
         self.top
     }
 
+    pub(super) fn icon_target(&self, i: usize) -> Option<&[u8]> {
+        match self.pick(i)? {
+            Pick::Launch(entry) => entry.split(|&b| b == 0).next(),
+            _ => None,
+        }
+    }
+
     /// The shown entry `i`'s action.
     pub(super) fn pick(&self, i: usize) -> Option<&Pick> {
         self.shown.get(i).map(|&e| &self.entries[e].1)
@@ -370,18 +377,19 @@ impl Desk {
             let (col, row) = ((i % cols) as i64, (i / cols - self.drawer.top()) as i64);
             let at = (gx + col * TILE_W, GRID_Y + row * TILE_H, TILE_W, TILE_H);
             let sel = self.drawer.selected() == Some(i);
-            self.draw_box(s, look, at, |c| draw_tile(self, c, label, sel));
+            let target = self.drawer.icon_target(i);
+            self.draw_box(s, look, at, |c| draw_tile(self, c, label, target, sel));
         }
     }
 }
 
 /// Keep the original initial for applications without artwork.
-fn draw_tile(d: &Desk, c: &mut Canvas, label: &[u8], selected: bool) {
+fn draw_tile(d: &Desk, c: &mut Canvas, label: &[u8], target: Option<&[u8]>, selected: bool) {
     let pal = ui::pal();
     if selected {
         c.round(Rect::new(2, 2, TILE_W - 4, TILE_H - 4), 6, pal.sel);
     }
-    if !d.app_icon(c.pixels(), label, (TILE_W - 32) / 2, 14, 32) {
+    if !target.is_some_and(|name| d.app_icon(c.pixels(), name, (TILE_W - 32) / 2, 14, 32)) {
         let ix = (TILE_W - ICON) / 2;
         c.round(Rect::new(ix, 6, ICON, ICON), 8, pal.focus);
         let letter = [label.first().map_or(b'?', u8::to_ascii_uppercase)];

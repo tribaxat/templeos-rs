@@ -1,11 +1,10 @@
-//! GUI34. Layout matches tools/scripts/gui34_icons.ps1. Each application has
-//! 16, 32 and 64 px RGBA rasters, then each symbol has 16 and 32 px coverage.
+//! GUI34: two fixed rasters per asset. Larger displays sample the larger raster.
 use super::*;
 use crate::{app::Icon, look::Target};
 
 const MASK: usize = 16 * 16 + 32 * 32;
-const APP: usize = (MASK + 64 * 64) * 4;
-const RAW: &[u8; 3 * APP + 9 * MASK] = include_bytes!("icons.raw");
+const MARK: usize = (24 * 24 + 48 * 48) * 4;
+const RAW: &[u8; MARK + 8 * MASK] = include_bytes!("icons.raw");
 
 #[derive(Clone, Copy)]
 pub(super) enum Symbol {
@@ -15,20 +14,9 @@ pub(super) enum Symbol {
     Restore,
     Network,
     Update,
-    Agent,
     Bell,
     Check,
-}
-
-fn raster(bytes: &[u8], side: usize, rgba: bool) -> Option<&[u8]> {
-    let channels = if rgba { 4 } else { 1 };
-    let start = match side {
-        16 => 0,
-        32 => 16 * 16,
-        64 if rgba => MASK,
-        _ => return None,
-    } * channels;
-    bytes.get(start..start + side * side * channels)
+    Agent,
 }
 
 impl Desk {
@@ -51,30 +39,60 @@ impl Desk {
         let Some((_, icon)) = self.icons.iter().find(|(n, _)| n == name) else {
             return false;
         };
-        let k = self.scale as i64;
-        let side = size * self.scale;
-        let start = *icon as usize * APP;
-        let Some(data) = raster(&RAW[start..start + APP], side, true) else {
-            return false;
-        };
-        for (i, p) in data.as_chunks::<4>().0.iter().enumerate() {
-            s.blend(
-                x * k + (i % side) as i64,
-                y * k + (i / side) as i64,
-                u32::from_be_bytes([0, p[0], p[1], p[2]]),
-                p[3],
-            );
-        }
+
+        self.paint(s, (x, y), size, icon.bytes(), None);
         true
     }
 
+    pub(super) fn launcher(&self, s: &mut Surface, x: i64, y: i64) {
+        self.paint(s, (x, y), 24, &RAW[..MARK], None);
+    }
+
     pub(super) fn symbol(&self, s: &mut Surface, icon: Symbol, x: i64, y: i64, fg: u32) {
+        if matches!(icon, Symbol::Agent) {
+            self.paint(s, (x, y), 16, include_bytes!("AgentPanel.raw"), None);
+            return;
+        }
+        let start = MARK + icon as usize * MASK;
+        self.paint(s, (x, y), 16, &RAW[start..start + MASK], Some(fg));
+    }
+
+    // Only the launcher uses a 24/48 pair. Sample at pixel centres, with no
+    // per-frame allocation or guest image decoder.
+    fn paint(
+        &self,
+        s: &mut Surface,
+        (x, y): (i64, i64),
+        size: usize,
+        bytes: &[u8],
+        ink: Option<u32>,
+    ) {
+        let base = if size == 24 { 24 } else { 16 };
+        let channels = if ink.is_some() { 1 } else { 4 };
+        let split = base * base * channels;
+        if bytes.len() != 5 * split {
+            return;
+        }
+        let side = size * self.scale;
+        let (src, data) = if side == base {
+            (base, &bytes[..split])
+        } else {
+            (2 * base, &bytes[split..])
+        };
+        let sample = |v: usize| (2 * v + 1) * src / (2 * side);
         let k = self.scale as i64;
-        let side = 16 * self.scale;
-        let start = 3 * APP + icon as usize * MASK;
-        if let Some(data) = raster(&RAW[start..start + MASK], side, false) {
-            for (i, &a) in data.iter().enumerate() {
-                s.blend(x * k + (i % side) as i64, y * k + (i / side) as i64, fg, a);
+        for row in 0..side {
+            let start = sample(row) * src;
+            for col in 0..side {
+                let i = (start + sample(col)) * channels;
+                let (rgb, alpha) = match ink {
+                    Some(fg) => (fg, data[i]),
+                    None => (
+                        u32::from_be_bytes([0, data[i], data[i + 1], data[i + 2]]),
+                        data[i + 3],
+                    ),
+                };
+                s.blend(x * k + col as i64, y * k + row as i64, rgb, alpha);
             }
         }
     }
@@ -102,20 +120,5 @@ impl Desk {
             usize::try_from((w - 28) / look::CELL).unwrap_or(0),
             if enabled { ui::pal().fg } else { ui::pal().dim },
         );
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn gui34_bounds() {
-        for side in [16, 32, 64] {
-            let data = raster(RAW, side, true).unwrap();
-            assert_eq!(data.len(), side * side * 4);
-            assert!(raster(&RAW[..data.len() - 1], side, true).is_none());
-        }
-        assert!(raster(RAW, usize::MAX, true).is_none());
-        assert!(raster(RAW, 64, false).is_none());
     }
 }

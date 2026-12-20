@@ -2,7 +2,7 @@
 
 The [host SDK and image builder](Distribution.md) also produce binary-only packages with this format. They omit the optional build record and source members.
 
-Status: issue [#63](https://github.com/AMisljenovic/templeos-rs/issues/63) (AD18), decisions D27 and I116 in section 10 of [RustPort-Plan.md](RustPort-Plan.md). Implemented and run in QEMU by `py -I tools/scripts/test_ad18_packages.py`: the build record, the install check, revisions, the previous version (call 51 `app_previous`), and the export as one `.XFILE` package (D27), made in the guest by call 52 `app_export`, installed from one file, and rebuilt from its sources in a blank VM to the same bytes. The package's icon waits for GUI34, and installing a package by opening it in the file manager is GUI32's.
+Status: issue [#63](https://github.com/AMisljenovic/templeos-rs/issues/63) (AD18), decisions D27 and I116 in section 10 of [RustPort-Plan.md](RustPort-Plan.md). Implemented and run in QEMU by `py -I tools/scripts/test_ad18_packages.py`: the build record, the install check, revisions, the previous version (call 51 `app_previous`), and the export as one `.XFILE` package (D27), made in the guest by call 52 `app_export`, installed from one file, and rebuilt from its sources in a blank VM to the same bytes. GUI34 adds an optional icon, and installing a package by opening it in the file manager is GUI32's.
 
 The services extend AD8's ([AD8-Install.md](AD8-Install.md)): the same directories, the same manifest and the same one-call transactions (I59).
 
@@ -82,10 +82,13 @@ D27 makes the export one file with the extension `.XFILE` (`klib::xfile`, at mos
 XFILE 1
 member App.TXT <size>          then exactly <size> bytes: the manifest
 member App.ELF <size>          the image, the static PIE ELF of D15
+member Icon.RAW 5120           optional 16 and 32 pixel RGBA rasters
 member Build.REC <size>        the build record, for an application installed with one
 member src/<name> <size>       the record's sources, in ascending name order
 sha256 <64 hex digits>         over every byte before this line
 ```
+
+The [manifest](AD8-Install.md#the-manifest) selects `Icon.RAW`. Installation ignores a missing or wrong-length raster and never substitutes a staging file for a missing member. The package framing and digest remain mandatory. The journal moves the installed icon to `Prev.RAW` with its version. Rollback swaps the pair, and export reads the installed copy independently of the source checkpoint.
 
 A package without `Build.REC` holds no sources, and one with it holds exactly the record's sources, at most 29: the install's checkpoint holds them with the three other members, within the 32 files a checkpoint copies and restores. Any other order, name, count, size or digest is `E_INVAL`; `app_export` refuses an application whose record lists more than 29 sources with `E_LIMIT`.
 
@@ -120,7 +123,7 @@ Every normal boot also needs the kernel's counts equal at its start and end, eve
 
 * Sources are bound by size and CRC-32, as AD8 binds the image. A stronger digest would add no protection inside the guest: the record lies in the same project as the sources, so any process that can change a source can rewrite the record to match. The check detects a change after the build, not a forger. Transport is covered by the package's SHA-256 (D27). `build` is a plain guest application with no digest crate, which is why its record uses the CRC-32 that AD8's manifest already uses. The toolchain and dependencies are bound by the SDK manifest's SHA-256 values, copied.
 * One previous version is kept. Older versions live on as checkpoints of the project, from which they can be rebuilt; there is no call that installs from a checkpoint.
-* A package reaches another VM as a file; this system has no transfer of its own besides the file service, so the scenario's supervisor writes it there. The package's icon waits for GUI34.
+* A package reaches another VM as a file; this system has no transfer of its own besides the file service, so the scenario's supervisor writes it there. GUI34 includes the installed artwork in that file.
 * A package carries the sources and the record of one revision, not the project's history; the checkpoints stay on drive C.
 * A package adds member headers and a digest line to the image, so an application whose image lies within a few hundred bytes of the 4 MiB install bound installs but does not export (`E_LIMIT`).
 * The project of a package's path receives the revision checkpoint of the package's members, whatever it held before; the supervisor chooses that path.

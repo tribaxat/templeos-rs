@@ -17,12 +17,16 @@ def name_ok(n):
     return bool(NAME.fullmatch(n)) and not n.lower().endswith('.z')
 
 
-def pack(manifest, image, record, sources):
+def pack(manifest, image, record, sources, *, icon=None):
     """The package bytes (klib::xfile::pack): sources [(name, bytes)] in name order."""
     if len(sources) > 29:
         raise SystemExit(f'{len(sources)} sources, more than a package carries (29)')
     out = b'XFILE 1\n'
     members = [('App.TXT', manifest), ('App.ELF', image)]
+    if icon is not None:
+        if len(icon) != (16**2 + 32**2)*4:
+            raise SystemExit('expected 16 and 32 pixel RGBA rasters')
+        members.append(('Icon.RAW', icon))
     if record is not None:
         members += [('Build.REC', record)] + [('src/' + n, d) for n, d in sorted(sources)]
     for n, d in members:
@@ -46,6 +50,8 @@ def unpack(data):
         out.append((m[1].decode(), rest[end + 1:end + 1 + int(m[2])]))
         rest = rest[end + 1 + int(m[2]):]
     names = [n for n, _ in out]
+    if names[2:3] == ['Icon.RAW']:
+        names.pop(2)
     srcs = names[3:]
     sizes = dict(out)
     # The bounds of klib::xfile::unpack: 29 sources (with the three other members, the 32 files of a
@@ -57,7 +63,7 @@ def unpack(data):
     return out
 
 
-def binary(name, version, image, memory=16, *, opens=()):
+def binary(name, version, image, memory=16, *, opens=(), icon=None):
     """Make a binary-only ABI 1 package. The guest loader checks the image at install."""
     if not name_ok(name) or not 1 <= version <= 0xffffffff or not 16 <= memory <= 0xffffffff:
         raise SystemExit('invalid name, version or memory grant')
@@ -70,7 +76,9 @@ def binary(name, version, image, memory=16, *, opens=()):
         raise SystemExit('invalid file endings')
     if opens:
         manifest += ('opens=' + ','.join(opens) + '\n').encode('ascii')
-    data = pack(manifest, image, None, [])
+    if icon is not None:
+        manifest += b'icon=Icon.RAW\n'
+    data = pack(manifest, image, None, [], icon=icon)
     if len(data) > 4 << 20:
         raise SystemExit(f'{name} exceeds the 4 MiB package bound')
     return data

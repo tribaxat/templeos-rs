@@ -47,7 +47,7 @@ Version 2 (X2, #321, I90) may add one sixth line, last, `memory=<MiB>`: the memo
 
 Any version may add a line, after `memory` when that is present: `opens=<ending>[,<ending>...]` (GUI32, #383), the file endings the application opens. It names 1 to 8 distinct endings, each 1 to 8 bytes of `a-z 0-9`, separated by commas without spaces. A manifest without it opens no file type. [AD12-Shell.md](AD12-Shell.md#file-types-gui32) describes how `app_open` chooses among the installed applications that name an ending.
 
-An optional final line, `icon=Editor`, `icon=Files` or `icon=Terminal`, selects [shell artwork](AD12-Shell.md#application-icons-gui34) (GUI34, #385). Within the 256-byte manifest limit an unrecognised or incomplete `icon=` value is ignored, including a missing final line feed on this hint alone. Extra lines still fail validation. The hint never names a guest file or changes the image or memory checks.
+An optional final line `icon=Icon.RAW` requests [shell artwork](AD12-Shell.md#application-icons-gui34) (GUI34, #385). The fixed filename selects the project's own file or the [package member](AD18-Packages.md). Its 5,120 bytes are two consecutive 16×16 and 32×32 straight RGBA rasters, top row first, with no headers or padding. A missing file, wrong length or unsupported hint leaves the app launchable with the default appearance. The 256-byte manifest limit, image checks and memory grant still apply.
 
 ## Atomicity and recovery
 

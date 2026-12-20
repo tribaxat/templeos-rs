@@ -280,11 +280,11 @@ The supervisor's `shell.install`, `shell.clock`, `shell.clipboard_guard`, `shell
 
 ## Application icons (GUI34)
 
-The [manifest](AD8-Install.md#the-manifest) can select Editor, Files or Terminal artwork. The shell uses the same validated application name as panel pins. A title alone cannot claim an icon. The drawer uses 32 logical pixels and task buttons, title bars and Alt+Tab rows use 16 to fit the existing compact controls. At scale 2 the renderer selects the next raster. A missing icon preserves the initial in the drawer and the text-only layout elsewhere.
+The [manifest](AD8-Install.md#the-manifest) can reference two RGBA rasters supplied by the application. Drawer rows use their launch target, so an app named Power cannot change the system action. The shell uses the same validated application name as panel pins. A title alone cannot claim an icon. The drawer uses 32 logical pixels and task buttons, title bars and Alt+Tab rows use 16 to fit the existing compact controls. At scale 2 the renderer selects the next raster. A missing icon preserves the initial in the drawer and the text-only layout elsewhere.
 
 At boot, install, rollback and removal the kernel supplies a fresh icon list from its validated catalogue. Replacing the list invalidates the desk, including windows already open. A committed removal drops the name even if the directory scan fails.
 
-The [host conversion command](Commands.md) reads the D30 prototype paths and writes straight RGBA at 16, 32 and 64 pixels per app, followed by 16 and 32 pixel coverage masks for the window controls, status indicators and notification and power dialogs. The guest checks the embedded byte count at compile time and selects bounded slices by size. The masks take their colours from the active palette.
+The [host conversion command](Commands.md) reads the D30 prototype paths and the transparent sword and scales mark. It supplies two rasters each for Edit, Files, Term and AgentPanel. The launcher uses a 24/48 pixel pair. Title buttons, notifications, power dialogs and network and update indicators use 16/32 pixel coverage masks tinted with the active palette. Agent uses its winged shield. At larger scales the compositor samples the larger raster at destination pixel centres without allocating a resized copy. Up to 64 apps can contribute 320 KiB of pixel data in total.
 
 ## Tests
 

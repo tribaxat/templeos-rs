@@ -26,7 +26,8 @@ const MANIFEST: &[u8] = b"App.TXT";
 const SOURCE: &[u8] = b"Source.TXT";
 /// Each file of an installed application and the name it keeps when a newer version replaces
 /// it (AD18, I116): one previous version, which `app_previous` swaps back in.
-const KEPT: [(&[u8], &[u8]); 4] = [
+const KEPT: [(&[u8], &[u8]); 5] = [
+    (app::ICON_FILE, b"Prev.RAW"),
     (b"App.ELF", b"Prev.ELF"),
     (MANIFEST, b"Prev.TXT"),
     (SOURCE, b"Prev.SRC"),
@@ -377,7 +378,7 @@ fn check(m: &app::Manifest, image: impl klib::elf::Src) -> Result<(), i64> {
 /// The installed image of `name`, checked against its manifest and the name; read from the
 /// file a window at a time, never whole (X1). With it the bound its manifest grants, in frames
 /// (X2).
-fn installed(name: &[u8]) -> Result<(ImageFile, u64, Option<app::Icon>), i64> {
+fn installed(name: &[u8]) -> Result<(ImageFile, u64, bool), i64> {
     let dir = [APPS, name, b"/"].concat();
     let text = read_file(&[&dir[..], MANIFEST].concat(), app::MANIFEST_MAX)?;
     let mut image = ImageFile::open(&[&dir[..], b"App.ELF"].concat(), APP_MAX)?;
@@ -387,6 +388,10 @@ fn installed(name: &[u8]) -> Result<(ImageFile, u64, Option<app::Icon>), i64> {
         return Err(E_INVAL);
     }
     Ok((image, u64::from(m.memory) * (1 << 20) / 4096, m.icon))
+}
+
+fn read_icon(dir: &[u8]) -> Option<app::Icon> {
+    app::Icon::new(read_file(&[dir, app::ICON_FILE].concat(), app::ICON_BYTES).ok()?)
 }
 
 fn product_session() -> bool {
@@ -450,7 +455,7 @@ pub(super) fn refresh_apps() {
                 let Ok((_, _, icon)) = installed(n) else {
                     return false;
                 };
-                if let Some(i) = icon {
+                if icon && let Some(i) = read_icon(&[APPS, n, b"/"].concat()) {
                     icons.push((n.to_vec(), i));
                 }
                 true
@@ -596,7 +601,21 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64, deadline: u64) -> Resu
         return Err(E_INVAL);
     }
     // The installed files' blocks: the image, the manifest, the record and the source record.
+    // Never fill a missing package member from a stale staging project.
+    let local_icon = if m.icon && pack.is_none() {
+        read_icon(&[FILES_DIR, &p, b"/"].concat())
+    } else {
+        None
+    };
+    let icon = if m.icon {
+        pack.as_ref()
+            .and_then(|k| k.icon)
+            .or_else(|| local_icon.as_ref().map(app::Icon::bytes))
+    } else {
+        None
+    };
     let need = blocks(image.len())
+        + icon.map_or(0, |data| blocks(data.len()))
         + blocks(text.len())
         + record.as_ref().map_or(0, |t| blocks(t.len()))
         + 1;
@@ -669,6 +688,9 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64, deadline: u64) -> Resu
         (MANIFEST, text),
         (SOURCE, &source[..]),
     ];
+    if let Some(data) = icon {
+        files.push((app::ICON_FILE, data));
+    }
     if let Some(t) = record {
         files.push((pkg::NAME, t));
     }
@@ -780,7 +802,9 @@ pub(super) fn app_export(ptr: u64, len: u64, to: u64, tlen: u64) -> Result<i64, 
             .filter_map(|s| files.iter().find(|(n, _)| &n[..] == s.name).cloned())
             .collect();
     }
+    let icon = if m.icon { read_icon(&dir) } else { None };
     let package = xfile::Package {
+        icon: icon.as_ref().map(app::Icon::bytes),
         manifest: &text,
         image: &image,
         record: record.as_deref(),

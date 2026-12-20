@@ -23,9 +23,61 @@ fn desk() -> Desk {
 }
 
 #[test]
+fn gui34_high_scale_controls() {
+    assert_eq!(display::ui_scale(2560, 1600), 3);
+    for k in 3..=display::MAX_SCALE {
+        let mut d = Desk::new(2560, 1600, k);
+        let mut pixels = vec![0; 256 * 256];
+        let mut s = Surface::new(256, 256, 256, true, &mut pixels).unwrap();
+        let blank = s.hash();
+        for symbol in [
+            icons::Symbol::Close,
+            icons::Symbol::Agent,
+            icons::Symbol::Network,
+        ] {
+            s.fill(0, 0, 256, 256, 0);
+            d.symbol(&mut s, symbol, 0, 0, 0xffffff);
+            assert_ne!(blank, s.hash());
+        }
+        s.fill(0, 0, 256, 256, 0);
+        d.launcher(&mut s, 0, 0);
+        assert_ne!(blank, s.hash());
+        let icons = (0..crate::app::APP_DIRS)
+            .map(|i| {
+                (
+                    alloc::format!("App{i}").into_bytes(),
+                    crate::app::Icon::new(vec![255; crate::app::ICON_BYTES]).unwrap(),
+                )
+            })
+            .collect();
+        d.set_icons(icons);
+        for side in [16, 32] {
+            s.fill(0, 0, 256, 256, 0);
+            assert!(d.app_icon(&mut s, b"App63", 0, 0, side));
+            assert_eq!(s.get(side * k - 1, side * k - 1), 0xffffff);
+        }
+    }
+}
+
+#[test]
+fn gui34_action_identity() {
+    let mut d = desk();
+    d.set_apps(vec![b"Power".to_vec()], false);
+    let targets: Vec<_> = d
+        .drawer
+        .shown()
+        .enumerate()
+        .filter(|(_, label)| *label == b"Power")
+        .map(|(i, _)| d.drawer.icon_target(i))
+        .collect();
+    assert_eq!(targets, [Some(&b"Power"[..]), None]);
+}
+
+#[test]
 fn gui34_catalogue_refresh_repaints_existing_windows() {
     use crate::app::Icon;
-    for k in [1, 2] {
+    let editor_icon = || Icon::new(include_bytes!("Edit.raw").to_vec()).unwrap();
+    for k in [1, 2, 3] {
         let (w, h) = (640 * k, 480 * k);
         let mut px = vec![0; w * h];
         let mut s = Surface::new(w, h, w, true, &mut px).unwrap();
@@ -37,16 +89,19 @@ fn gui34_catalogue_refresh_repaints_existing_windows() {
             s.hash()
         };
         let legacy = frame(&mut d);
-        d.set_icons(vec![(b"Edit".to_vec(), Icon::Editor)]);
+        d.set_icons(vec![(b"Edit".to_vec(), editor_icon())]);
         let editor = frame(&mut d);
         assert_ne!(editor, legacy);
-        d.set_icons(vec![(b"Edit".to_vec(), Icon::Files)]);
+        d.set_icons(vec![(
+            b"Edit".to_vec(),
+            Icon::new(include_bytes!("Files.raw").to_vec()).unwrap(),
+        )]);
         let files = frame(&mut d);
         assert_ne!(files, editor);
         assert_ne!(files, legacy);
         d.set_icons(Vec::new());
         assert_eq!(frame(&mut d), legacy);
-        d.set_icons(vec![(b"Edit".to_vec(), Icon::Editor)]);
+        d.set_icons(vec![(b"Edit".to_vec(), editor_icon())]);
         assert_eq!(frame(&mut d), editor);
         d.app_removed(b"Edit");
         assert_eq!(frame(&mut d), legacy);
@@ -2624,7 +2679,9 @@ fn shell_composition() {
     let tb = TASK_X as usize + TASK_W as usize + 12;
     assert_eq!(s.get(tb, bar), ui::FOCUS, "b's task has the focus bar");
     assert_ne!(s.get(TASK_X as usize + 12, bar), ui::FOCUS);
-    assert_eq!(s.get(4, 480 - PANEL as usize + 14), ui::EDGE);
+    let middle = 480 - usize::try_from(PANEL).unwrap() / 2;
+    assert_eq!(s.get(4, middle), PANEL_BG);
+    assert!((8..56).any(|x| s.get(x, middle) != PANEL_BG));
     // The focused window's frame is lighter, the other's is not.
     let (wa, wb) = (d.window(a).unwrap(), d.window(b).unwrap());
     let frame = |w: &Window| (w.x as usize + 1, (w.y + TITLE + 2) as usize);
