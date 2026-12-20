@@ -78,7 +78,7 @@ class Provider:
 
     def jwt(self):
         now = int(time.time())
-        claims = dict(iss=ISSUER, aud=CLIENT, iat=now, sub='example-test-user',
+        claims = dict(iss=ISSUER, aud=[CLIENT], iat=now, sub='example-test-user',
                       nonce='stale' if self.mode == 'nonce' else self.auth['nonce'],
                       exp=now - 1 if self.mode == 'expired' else now + 600)
         data = signed_segment(dict(alg='RS256', kid='test')) + '.' + signed_segment(claims)
@@ -105,8 +105,9 @@ class Provider:
             self.access, self.refresh = secrets.token_urlsafe(960), secrets.token_urlsafe()
             self.samples.extend([self.access, self.refresh])
             extra = {}
-        return response(dict(token_type='Bearer', expires_in=3600, scope='openid' if self.mode == 'scope' else SCOPE,
-                             access_token=self.access, refresh_token=self.refresh, **extra))
+        result = response(dict(token_type='Bearer', expires_in=3600, scope='openid' if self.mode == 'scope' else SCOPE,
+                               access_token=self.access, refresh_token=self.refresh, **extra))
+        return result[:-5] if self.mode == 'cut-grant' else result
 
     def inference(self, headers, body):
         data = json.loads(body)
@@ -160,18 +161,21 @@ class Provider:
 
     def verify(self, steps):
         errors = {'cancel': 'Sign-in cancelled', 'deny': 'Sign-in declined', 'state': 'Unmatched browser response',
-                  'signature': 'ID signature rejected', 'nonce': 'Identity could not be verified',
-                  'expired': 'Identity could not be verified', 'scope': 'Plan usage was not approved',
+                  'signature': 'ID signature rejected', 'nonce': 'ID token nonce mismatch',
+                  'expired': 'Expired identity', 'scope': 'Plan usage was not approved',
                   'truncated': 'Invalid HTTP framing', 'limit': 'Provider stopped the test reply',
+                  'cut-grant': 'Signed out locally. Check revocation in ChatGPT settings.',
                   'revoke': 'Signed out locally. Check revocation in ChatGPT settings.'}
         before_token = self.mode in ('cancel','deny','state')
         turn = self.mode in ('offline','truncated','limit','revoke')
+        got_refresh = not before_token and self.mode != 'cut-grant'
         if ((self.exchanges, self.renewals, self.turns, self.revokes) !=
-                (int(not before_token), int(turn), int(turn), 2 if self.mode == 'revoke' else int(not before_token))):
+                (int(not before_token), int(turn), int(turn), 2 if self.mode == 'revoke' else int(got_refresh))):
             raise SystemExit('Wrong number of OAuth or plan requests')
         expected = ['siwc stopped ' + errors[self.mode]] if self.mode in errors else []
         if (['siwc ' + s for s in steps if s.startswith('stopped ')] != expected or
                 ('completed EVE_OK' in steps) != (self.mode in ('offline', 'revoke')) or
                 ('local session cleared' in steps) != (not before_token) or
-                ('revocation confirmed' in steps) != (not before_token and self.mode != 'revoke')):
+                ('revocation unconfirmed' in steps) != (self.mode in ('cut-grant','revoke')) or
+                ('revocation confirmed' in steps) != (got_refresh and self.mode != 'revoke')):
             raise SystemExit('Unexpected guest outcome')

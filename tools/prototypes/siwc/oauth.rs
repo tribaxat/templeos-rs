@@ -252,15 +252,18 @@ pub fn identity(
     let (signed, sig) = jwt.rsplit_once('.').ok_or(ID)?;
     let (header, payload) = signed.split_once('.').ok_or(ID)?;
     let header = json(&decode(header)?.0)?;
-    if field(&header.0, "alg")? != "RS256" || header.0.get("crit").is_some() {
+    if field(&header.0, "alg").map_err(|_| "Missing signing algorithm")? != "RS256"
+        || header.0.get("crit").is_some()
+    {
         return Err(ID);
     }
-    let kid = field(&header.0, "kid")?;
+    let kid = field(&header.0, "kid").map_err(|_| "Missing signing key ID")?;
     let Some(Value::Arr(set)) = keys.get("keys") else {
         return Err(ID);
     };
     let mut matches = set.iter().filter(|k| field(k, "kid") == Ok(kid));
-    let der = public_key(matches.next().ok_or(ID)?)?;
+    let der = public_key(matches.next().ok_or("Unrecognized signing key")?)
+        .map_err(|_| "Unsupported signing key")?;
     if matches.next().is_some() {
         return Err(ID);
     }
@@ -276,17 +279,47 @@ pub fn identity(
         return Err("ID signature rejected");
     }
     let claims = json(&decode(payload)?.0)?;
-    let c = &claims.0;
-    if field(c, "iss")? != ISSUER
-        || field(c, "aud")? != client
-        || field(c, "nonce")? != nonce
-        || number(c, "exp")? <= now
-        || number(c, "iat")? > now.saturating_add(5)
-        || (c.get("nbf").is_some() && number(c, "nbf")? > now.saturating_add(5))
-        || (c.get("azp").is_some() && field(c, "azp")? != client)
-        || field(c, "sub")?.len() > 256
+    validate_claims(&claims.0, client, nonce, now)?;
+    #[cfg(not(test))]
+    if matches!(claims.0.get("aud"), Some(Value::Arr(_))) {
+        crate::tos::debug(b"OIDC verified an audience list");
+    }
+    Ok(())
+}
+
+// OpenID Connect Core 3.1.3.7. A list must contain this issued client.
+// With several audiences also require the authorized party to match.
+fn validate_claims(c: &Value, client: &str, nonce: &str, now: u64) -> Result<()> {
+    if field(c, "iss") != Ok(ISSUER) {
+        return Err("Unexpected ID token issuer");
+    }
+    let multiple = match c.get("aud") {
+        Some(Value::Str(s)) if s == client => false,
+        Some(Value::Arr(a))
+            if a.iter().all(|x| x.str().is_some_and(|s| !s.is_empty()))
+                && a.iter().any(|x| x.str() == Some(client)) =>
+        {
+            a.len() > 1
+        }
+        _ => return Err("ID token audience mismatch"),
+    };
+    if (multiple || c.get("azp").is_some()) && field(c, "azp") != Ok(client) {
+        return Err("ID token authorized party mismatch");
+    }
+    if field(c, "nonce") != Ok(nonce) {
+        return Err("ID token nonce mismatch");
+    }
+    if number(c, "exp").map_err(|_| "Invalid expiry time")? <= now {
+        return Err("Expired identity");
+    }
+    if number(c, "iat").map_err(|_| "Invalid issue time")? > now.saturating_add(5)
+        || (c.get("nbf").is_some()
+            && number(c, "nbf").map_err(|_| "Invalid activation time")? > now.saturating_add(5))
     {
-        return Err(ID);
+        return Err("Identity is not yet valid");
+    }
+    if field(c, "sub").map_err(|_| "Missing subject")?.len() > 256 {
+        return Err("Invalid subject");
     }
     Ok(())
 }
@@ -300,7 +333,7 @@ pub fn token(set: &Value, key: &str) -> Result<Bytes> {
 }
 
 pub fn plan(set: &Value) -> Result<Bytes> {
-    let scopes = field(set, "scope")?;
+    let scopes = field(set, "scope").map_err(|_| DENIED)?;
     if !["chatgpt.tokens.use.direct", "resource.invoke"]
         .iter()
         .all(|wanted| scopes.split_ascii_whitespace().any(|s| s == *wanted))
@@ -401,6 +434,28 @@ mod tests {
         }
         assert!(json(br#"{"state":"a","state":"b"}"#).is_err());
     }
+    #[test]
+    fn audience_forms_and_authorized_party() {
+        for (claims, valid) in [
+            (r#""aud":"app""#, true),
+            (r#""aud":["app"]"#, true),
+            (r#""aud":["other","app"],"azp":"app""#, true),
+            (r#""aud":["app","other"]"#, false),
+            (r#""aud":["other"],"azp":"app""#, false),
+            (r#""aud":"app","azp":"other""#, false),
+            (r#""aud":[] "#, false),
+            (r#""aud":[4,"app"],"azp":"app""#, false),
+        ] {
+            let raw = format!(
+                r#"{{"iss":"{ISSUER}","nonce":"n","exp":110,"iat":99,"sub":"x",{claims}}}"#
+            );
+            let v = json(raw.as_bytes()).unwrap();
+            assert_eq!(validate_claims(&v.0, "app", "n", 100).is_ok(), valid);
+            assert!(validate_claims(&v.0, "app", "wrong", 100).is_err());
+            assert!(validate_claims(&v.0, "app", "n", 110).is_err());
+        }
+    }
+
     #[test]
     fn identity_is_not_consent() {
         for scope in [

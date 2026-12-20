@@ -22,6 +22,15 @@ class Callback(unittest.TestCase):
                            code_challenge=secrets.token_urlsafe(),
                            redirect_uri='http://127.0.0.1:1455/auth/callback')
 
+    def test_late_failure_and_out_of_order_results(self):
+        valid = ['start', 'issuer verified', 'key set received', 'ready', 'waiting', 'callback matched',
+                 'identity verified', 'plan authorized', 'dispatch once', 'completed EVE_OK',
+                 'local session cleared', 'revocation confirmed', 'finished']
+        c.verify_success(valid, True)
+        for bad in (valid + ['stopped'], valid[:-1], valid[:8] + valid[7:], valid[::-1], valid[:4] + valid[5:]):
+            with self.assertRaises(SystemExit):
+                c.verify_success(bad, True)
+
     def test_binding(self):
         def validate(params):
             return c.authorization(urlencode(params).encode(), self.params['redirect_uri'], False)

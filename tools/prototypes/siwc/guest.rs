@@ -312,7 +312,9 @@ fn keys(s: &Services, h: u64) -> Result<oauth::Json> {
     Ok(keys)
 }
 
-fn revoke(s: &Services, client: &str, refresh: &Bytes) -> Result<()> {
+const UNCERTAIN: &str = "Signed out locally. Check revocation in ChatGPT settings.";
+
+fn revoke(s: &Services, window: u64, client: &str, refresh: &Bytes) -> Result<()> {
     let data = form(&[
         ("client_id", client),
         ("token_type_hint", "refresh_token"),
@@ -320,7 +322,17 @@ fn revoke(s: &Services, client: &str, refresh: &Bytes) -> Result<()> {
     ]);
     for attempt in 0..2 {
         if attempt > 0 {
-            wait_timeout(&[], 1000);
+            // Wait on a valid handle. Window events must not skip the backoff.
+            let until = now()?.saturating_add(2);
+            while now()? < until {
+                match wait_timeout(&[window], 1000) {
+                    1 => break,
+                    0 => {
+                        let _ = window_event(window);
+                    }
+                    _ => return Err(UNCERTAIN),
+                }
+            }
         }
         match s.auth.request(REVOKE, &data.0, None, &Check::new(0, 35)?) {
             Ok(r) if r.status == 200 && r.body.0.is_empty() => return Ok(()),
@@ -328,7 +340,17 @@ fn revoke(s: &Services, client: &str, refresh: &Bytes) -> Result<()> {
             _ => {}
         }
     }
-    Err("Signed out locally. Check revocation in ChatGPT settings.")
+    Err(UNCERTAIN)
+}
+
+fn exchange_code(s: &Services, exchange: Bytes) -> Result<(oauth::Json, Bytes)> {
+    let grant = success(
+        s.auth
+            .request(TOKEN, &exchange.0, None, &Check::new(0, 45)?)?,
+    )?;
+    let token = json(&grant.0)?;
+    let refresh = oauth::token(&token.0, "refresh_token")?;
+    Ok((token, refresh))
 }
 
 fn session(p: &mut Panel, s: &Services, keys: oauth::Json) -> Result<()> {
@@ -362,18 +384,18 @@ fn session(p: &mut Panel, s: &Services, keys: oauth::Json) -> Result<()> {
     // Browser approval has now been consumed. Keep a separate, bounded
     // post-approval deadline while the guest makes successive TLS connections.
     let authorized = Check::new(p.h, 115)?;
-    let grant = success(
-        s.auth
-            .request(TOKEN, &exchange.0, None, &Check::new(0, 45)?)?,
-    )?;
-    drop(exchange);
-    let token = json(&grant.0)?;
-    drop(grant);
-    let mut refresh = oauth::token(&token.0, "refresh_token")?;
+    let (token, mut refresh) = exchange_code(s, exchange).map_err(|_| {
+        // The issuer may have accepted the code before a transport failure.
+        // Do not retry or claim revocation without the renewable credential.
+        debug(b"siwc exchange unconfirmed");
+        debug(b"siwc local session cleared");
+        debug(b"siwc revocation unconfirmed");
+        UNCERTAIN
+    })?;
     let outcome = (|| {
         authorized.ok()?;
         oauth::identity(
-            field(&token.0, "id_token")?,
+            field(&token.0, "id_token").map_err(|_| "No identity token")?,
             &keys.0,
             &client,
             nonce.text()?,
@@ -422,7 +444,7 @@ fn session(p: &mut Panel, s: &Services, keys: oauth::Json) -> Result<()> {
         Ok(())
     })();
     drop(token);
-    let revoked = revoke(s, &client, &refresh);
+    let revoked = revoke(s, p.h, &client, &refresh);
     drop(refresh);
     debug(b"siwc local session cleared");
     if revoked.is_ok() {
@@ -430,7 +452,7 @@ fn session(p: &mut Panel, s: &Services, keys: oauth::Json) -> Result<()> {
     } else {
         debug(b"siwc revocation unconfirmed");
     }
-    revoked?;
+    revoked.map_err(|_| UNCERTAIN)?;
     outcome
 }
 

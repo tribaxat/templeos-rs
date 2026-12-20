@@ -103,8 +103,10 @@ def boot(folder, mode, record, ca, port, redirect):
              if s.startswith('proc 1: siwc ') and 'fingerprint' not in s]
     for step in steps:
         print('Eve:', step)
-    if not all(s in log for s in ('modern: every process has ended', 'net: stopped status=0',
-                                  'net: pass case=https', 'proc 1: siwc finished')):
+    expected_exit = 0 if mode in ('live', 'offline', 'probe') else 1
+    if ([s for s in log.splitlines() if s.startswith('proc 1 exit ')] != [f'proc 1 exit {expected_exit}']
+            or not all(s in log for s in ('modern: every process has ended', 'net: stopped status=0',
+                                         'net: pass case=https', 'proc 1: siwc finished'))):
         raise SystemExit('Guest run incomplete')
     return steps
 
@@ -116,7 +118,7 @@ def main():
     group.add_argument('--probe', action='store_true', help='GET public OpenAI metadata and check TLS, no login')
     group.add_argument('--live', action='store_true', help='browser consent for one real ChatGPT plan request')
     group.add_argument('--case', default='offline', choices=['offline','cancel','deny','state','signature',
-                         'nonce','expired','scope','truncated','limit','revoke'])
+                         'nonce','expired','scope','cut-grant','truncated','limit','revoke'])
     args = parser.parse_args()
     os.chdir(ROOT)
     OUT.mkdir(parents=True, exist_ok=True)

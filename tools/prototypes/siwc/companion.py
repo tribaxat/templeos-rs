@@ -319,13 +319,23 @@ class Companion:
     def verify(self, steps):
         if self.failed:
             raise SystemExit('Companion failed')
+        if self.mode in ('offline','live'):
+            verify_success(steps, self.live)
         if not self.live:
             self.fixture.verify(steps)
             self.fixture.check_artifacts(self.root / self.record['run'])
-        elif (steps.count('dispatch once') != 1 or 'completed EVE_OK' not in steps
-              or 'revocation confirmed' not in steps or 'local session cleared' not in steps):
-            raise SystemExit('Live run did not confirm a reply and sign-out')
         print('Passed:', self.mode, flush=True)
+
+
+def verify_success(steps, live):
+    expected = ['start', 'issuer verified', 'key set received', 'ready', 'waiting',
+                'callback matched', 'identity verified', 'plan authorized']
+    if not live:
+        expected.append('synthetic refresh rotated')
+    expected += ['dispatch once', 'completed EVE_OK', 'local session cleared',
+                 'revocation confirmed', 'finished']
+    if steps != expected:
+        raise SystemExit('Expected exactly one complete sign-in, reply and sign-out')
 
 
 @contextmanager
