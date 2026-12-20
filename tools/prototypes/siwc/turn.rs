@@ -24,6 +24,9 @@ fn snapshot(item: &Value, answer: &str) -> Result<bool> {
     match field(item, "type")? {
         "reasoning" => Ok(false),
         "message" if field(item, "role")? == "assistant" => {
+            if item.get("status").is_some() && field(item, "status")? != "completed" {
+                return Err(BAD);
+            }
             let Some(Value::Arr(parts)) = item.get("content") else {
                 return Err(BAD);
             };
@@ -94,10 +97,11 @@ pub fn completed(reply: &Reply) -> Result<()> {
         if done && kind.starts_with("response.") {
             return Err("Late response event");
         }
-        if let Some(outer) = v.get("response_id") {
-            if !id.is_empty() && outer.str() != Some(&id) {
-                return Err("Response ID mismatch");
-            }
+        if let Some(outer) = v.get("response_id")
+            && !id.is_empty()
+            && outer.str() != Some(&id)
+        {
+            return Err("Response ID mismatch");
         }
         match kind {
             "response.created" => {
@@ -106,9 +110,12 @@ pub fn completed(reply: &Reply) -> Result<()> {
                 }
                 let r = v.get("response").ok_or(BAD)?;
                 id.push_str(field(r, "id")?);
+                if v.get("response_id").is_some() && field(v, "response_id")? != id {
+                    return Err("Response ID mismatch");
+                }
             }
             "response.output_text.delta" => {
-                if text_done || message_done {
+                if id.is_empty() || text_done || message_done {
                     return Err(BAD);
                 }
                 answer.push_str(v.get("delta").and_then(Value::str).ok_or(BAD)?);
@@ -132,7 +139,7 @@ pub fn completed(reply: &Reply) -> Result<()> {
             }
             "response.completed" => {
                 let r = v.get("response").ok_or(BAD)?;
-                if !id.is_empty() && field(r, "id")? != id {
+                if id.is_empty() || field(r, "id")? != id {
                     return Err("Response ID mismatch");
                 }
                 if field(r, "status")? != "completed"
@@ -143,11 +150,11 @@ pub fn completed(reply: &Reply) -> Result<()> {
                 if answer.trim() != "EVE_OK" {
                     return Err("Expected reply text missing");
                 }
+                let mut shown = false;
                 if let Some(output) = r.get("output") {
                     let Value::Arr(items) = output else {
                         return Err(BAD);
                     };
-                    let mut shown = false;
                     for item in items {
                         if snapshot(item, &answer)? {
                             if shown {
@@ -156,9 +163,9 @@ pub fn completed(reply: &Reply) -> Result<()> {
                             shown = true;
                         }
                     }
-                    if !items.is_empty() && !shown && !message_done {
-                        return Err(BAD);
-                    }
+                }
+                if !shown && !message_done {
+                    return Err("Missing completed assistant message");
                 }
                 done = true;
             }
@@ -249,6 +256,20 @@ mod tests {
         let end = r#"{"type":"response.completed","response":{"id":"r","status":"completed","output":[]}}"#;
         let separate = format!("{before}data: {item}\n\ndata: {end}\n\n");
         assert!(accept(&separate));
+        assert!(!accept(&format!("{before}data: {end}\n\n")));
+        assert!(!accept(&separate.replace("\"id\":\"r\",", "")));
+        assert!(!accept(separate.split_once("\n\n").unwrap().1));
+        assert!(!accept(
+            &separate.replace("\"delta\":", "\"response_id\":\"other\",\"delta\":")
+        ));
+        assert!(!accept(&separate.replace(
+            "\"output\":[]",
+            "\"output\":[{\"type\":\"function_call\"}]"
+        )));
+        assert!(!accept(&separate.replace(
+            "\"role\":\"assistant\"",
+            "\"role\":\"assistant\",\"status\":\"incomplete\""
+        )));
         assert!(!accept(
             &separate.replace("\"text\":\"EVE_OK\"", "\"text\":\"other\"")
         ));
