@@ -7,7 +7,8 @@ Usage: py -I tools/scripts/test_ad23_workbench.py [--host] [whpx] [tcg]
    which links klib/src/workbench.rs and the generated candidate.
 2. Boots the modern profile of a debug kernel built with KERNEL_HDA=qemu KERNEL_IOMMU=qemu on
    q35 with QEMU's VT-d unit and HD Audio at 00:06.0, as test_ad22_driver.py does.
-3. The oracle is the serial log: the supervisor's test events right, list, stale, good,
+   A disposable NVMe volume holds the same driver for a confined app_launch.
+3. The oracle is the serial log: the supervisor's test events right, list, confined-grant, confined, stale, good,
    hypothesis, deadline, cancel, after and peer pass; pci_list names 8086:2668 rev 01 at 00:06.0;
    the stale description is refused and never asks for the grant; the incomplete description
    stops at its poll's bound after its two writes and diverges from the known-good trace where
@@ -22,10 +23,14 @@ import re
 import shutil
 import subprocess
 import sys
+import zlib
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
 import mkimage  # noqa: E402
+import mknvme_fixture as nvme  # noqa: E402
+import redsea_mkiso  # noqa: E402
 import run_kernel  # noqa: E402
 from tos_ref import ROOT  # noqa: E402
 
@@ -33,8 +38,9 @@ OUT = os.path.join(ROOT, 'target', 'ad23')
 FIX = os.path.join(ROOT, 'tools', 'fixtures')
 RUSTC = shutil.which('rustc') or os.path.expanduser('~/.cargo/bin/rustc' + ('.exe' if os.name == 'nt' else ''))
 IMAGES = [('Sup.ELF', 'ad23/sup.rs'), ('Peer.ELF', 'ad6/peer.rs'), ('Drv.ELF', 'ad23/drv.rs')]
-BUILD = {'KERNEL_HDA': 'qemu', 'KERNEL_IOMMU': 'qemu'}
-TESTS = ['right', 'list', 'stale', 'good', 'hypothesis', 'deadline', 'cancel', 'after', 'peer']
+BUILD = {'KERNEL_HDA': 'qemu', 'KERNEL_IOMMU': 'qemu', 'KERNEL_NVME': 'qemu'}
+TESTS = ['right', 'list', 'confined-grant', 'confined', 'stale', 'good', 'hypothesis', 'deadline', 'cancel', 'after', 'peer']
+ARGS = 'pci_list zero=true untouched=true clamp=true same=true short=-2 clean=true unmapped=-2'
 # good, hypothesis (one grant for the failed attempt and the corrected rerun), deadline, cancel, after
 GRANTS = 5
 STOP = 'hda grant: stopped bme=0 run=0 corb=0 rirb=0 stable=20ms crst=0'
@@ -74,9 +80,25 @@ def image():
     return path
 
 
+def driver_disk():
+    driver = Path(OUT, 'Drv.ELF').read_bytes()
+    manifest = f'name=Drv\nabi=1\nversion=1\nsize={len(driver)}\ncrc={zlib.crc32(driver):08x}\n'
+    app = [('App.ELF', driver), ('App.TXT', manifest.encode('ascii'))]
+    tree = [('Modern', [('Apps', [('Drv', app)]), ('Files', [('Probe', [])])])]
+    disk = bytearray(nvme.BLOCKS * nvme.BLK)
+    nvme.gpt(disk)
+    volume, _ = redsea_mkiso.build_volume(tree, nvme.P2[0], 8192)
+    start = nvme.P2[0] * nvme.BLK
+    disk[start:start + len(volume)] = volume
+    path = Path(nvme.image_path(Path(OUT, 'driver.img')))
+    path.write_bytes(disk)
+    return path.as_posix()
+
+
 def qemu(case):
     accel = '-accel tcg -cpu max' if case == 'tcg' else '-accel whpx -cpu host'
     return (f'{accel} -M q35 -smp 1 -nic none -device intel-iommu,intremap=off,aw-bits=39'
+            f' -drive file={driver_disk()},format=raw,if=none,id=nv0 -device nvme,serial=p7nvme0,drive=nv0,addr=04.0'
             ' -audiodev none,id=snd -device intel-hda,id=hda,bus=pcie.0,addr=06.0,msi=off'
             ' -device hda-duplex,bus=hda.0,cad=0,audiodev=snd')
 
@@ -112,9 +134,12 @@ def judge(log, want_trace):
     for l in lines:
         if l.startswith('@TOS-EVENT\t1\ttest\t'):
             _, _, _, name, verdict = l.split('\t')
-            events[name] = verdict
+            events[name] = 'duplicate' if name in events else verdict
     bad = [f'test {t}: {events.get(t, "missing")}' for t in TESTS if events.get(t) != 'pass']
     bad += [f'unexpected test {t}' for t in events if t not in TESTS]
+    args = [l for l in said if l.startswith('pci_list ')]
+    if args != [ARGS]:
+        bad.append(f'wrong pci_list evidence: {args}')
     counts = {'start': [], 'end': []}
     for l in lines:
         m = re.match(r'modern counts (start|end): (.*)', l)
@@ -179,7 +204,7 @@ def host():
     failed = ['evidence hda-bringup 1 fnv 0', 'device x', 'result stop timeout step 9 last 00000000']
     failed += [l for l in ev if l.startswith('t ')][:8] + ['t 9 p 0068 2 00000000 n=64', 'end']
     deadline = ['evidence hda-bringup 2 fnv 0', 'device x', 'result stop cancelled step 1', 'end']
-    said = REQUIRED + ev + failed + ev + deadline + ev
+    said = [ARGS] + REQUIRED + ev + failed + ev + deadline + ev
     full = ['modern counts start: a heap 1',
             'modern counts end: a heap 2', 'modern: every process has ended']
     full += [STOP] * (GRANTS + 1) + ['proc 3 device grant 00:06.0 token 1 bar 0x1'] * GRANTS
@@ -188,6 +213,11 @@ def host():
     full += [f'proc 4: {l}' for l in said]
     ok, _ = judge('\n'.join(full), trace)
     assert ok == [], ok
+    for field in ARGS.split()[1:]:
+        assert judge('\n'.join(full).replace(field, field.split('=')[0] + '=wrong'), trace)[0], field
+    for name in ('confined-grant', 'confined'):
+        event = f'@TOS-EVENT\t1\ttest\t{name}\tpass'
+        assert judge('\n'.join(full).replace(event, event[:-4] + 'fail'), trace)[0], name
     for i in range(len(full)):
         if full[i] in full[:i]:
             continue
