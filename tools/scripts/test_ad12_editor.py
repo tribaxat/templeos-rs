@@ -118,7 +118,11 @@ def image(app, scenario=''):
     for elf, _ in BUILDS:
         shutil.copyfile(os.path.join(OUT, elf), os.path.join(over, 'Modern', elf))
     with open(os.path.join(over, 'Modern', 'Run.TXT'), 'w', newline='\n') as f:
-        f.write(f'/Modern/EditSup.ELF {len(app)} {zlib.crc32(app):08x}{scenario}\n/Modern/Edit.ELF\n')
+        if scenario == 'exit':
+            for mode in ('supervisor', 'stable', 'resize'):
+                f.write(f'/Modern/Edit.ELF exit-{mode}\n')
+        else:
+            f.write(f'/Modern/EditSup.ELF {len(app)} {zlib.crc32(app):08x}{scenario}\n/Modern/Edit.ELF\n')
     path = os.path.join(OUT, f'{scenario.strip().capitalize()}.IMG' if scenario else 'TempleOS.IMG')
     with open(path, 'wb') as f:
         f.write(mkimage.build_image([tree, os.path.join(ROOT, 'patches'), over]))
@@ -247,6 +251,26 @@ def screen_mismatch(size, dumped_size, digest, logged):
     return None
 
 
+def runtime_errors(log):
+    return [f'the log has {bad!r}' for bad in ('halted', 'panic', 'draw failed') if bad in log]
+
+
+def exit_controls(app, base):
+    """Two real Escape exits. Only the first should trip the ordinary log judge."""
+    actions = ('\x05proc 2: ready exit-stable\n' + key('esc') + '\x05proc 3: ready exit-resize\n' + key('esc') +
+               '\x05proc 3: queue shrink\n' + key('alt-shift-left'))
+    log = run_kernel.run(timeout=60, keys=actions, ready=('modern', 1), image=image(app, 'exit'),
+                         boot_profile=b'modern\n', boot_display=CASES[0][1], qemu_args=base)
+    stable, _, resized = log.partition('proc 3: ready exit-resize')
+    resized, done, _ = resized.partition('proc 1: exit controls done')
+    if (runtime_errors(stable) != ["the log has 'draw failed'"] or stable.count('draw failed') != 1
+            or not re.search(r'proc 2: draw failed -8.*proc 2: bye', stable, re.S)):
+        raise SystemExit('stable Escape did not report the refused draw before exit')
+    if not done or runtime_errors(resized) or 'proc 3: bye' not in resized or 'size 632x400' not in resized:
+        raise SystemExit('Escape with a queued resize failed')
+    print('ok   Escape reports only the stable refusal')
+
+
 def judge(log, shot, size):
     """(failures, not_run)."""
     if 'refused: CPU lacks' in log:
@@ -300,9 +324,7 @@ def judge(log, shot, size):
     first = shell_at >= 0 and re.compile(r'^proc 1: launched Edit\r?$', re.M).search(log, shell_at)
     if not first or log.find('proc 1: edit exit', first.end()) < 0:
         fails.append("'proc 1: launched Edit' missing between 'shell launch Edit' and 'edit exit'")
-    for bad in ('halted', 'panic', 'draw failed'):
-        if bad in log:
-            fails.append(f'the log has {bad!r}')
+    fails.extend(runtime_errors(log))
     m = re.findall(r'^win screen hash ([0-9a-f]{16})\r?$', log, re.M)
     if not m:
         fails.append('no screen hash')
@@ -753,6 +775,8 @@ def main():
               'KERNEL_AD5'):
         os.environ.pop(k, None)
     os.environ['KERNEL_NVME'] = 'qemu'
+    if not sys.argv[1:]:
+        exit_controls(app, base)
     cases = []
     if sys.argv[1:] in ([], ['--drafts']):
         drafts = {mode: image(app, ' ' + mode) for mode in DRAFTS}

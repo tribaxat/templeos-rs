@@ -1716,6 +1716,16 @@ impl App {
 }
 
 fn main() -> u32 {
+    #[cfg(editor_resize_test)]
+    if args().next() == Some(b"exit-supervisor") {
+        for image in [1, 2] {
+            let mut child = [0; 4];
+            assert_eq!(spawn(image, 0, &mut child), 0);
+            assert_eq!(wait(child[0]), 0);
+        }
+        debug(b"exit controls done");
+        return 0;
+    }
     let Ok(h) = window_create(W as u64, H as u64) else {
         return 1;
     };
@@ -1750,6 +1760,25 @@ fn main() -> u32 {
         draft_err: false,
     };
     app.layout();
+    #[cfg(editor_resize_test)]
+    if let Some(mode @ (b"exit-stable" | b"exit-resize")) = args().next() {
+        while let Ok(Some(_)) = window_event(h) {}
+        app.resize(W + 8, H);
+        app.draw();
+        assert!(app.rejected_size);
+        debug(&[&b"ready "[..], mode].concat());
+        assert_eq!(wait_any(&[h]), 0);
+        let Ok(Some(ev @ [EV_KEY, ESC, ..])) = app.event() else {
+            panic!("expected Escape");
+        };
+        if mode == b"exit-resize" {
+            // Hold Escape until the host has queued a shrink behind it.
+            debug(b"queue shrink");
+            assert_eq!(wait_any(&[h]), 0);
+        }
+        app.input(ev);
+        panic!("Escape did not exit");
+    }
     #[cfg(editor_resize_test)]
     if args().nth(1).is_none() {
         // The real surface is W by H. A stale width forces a real refusal.
