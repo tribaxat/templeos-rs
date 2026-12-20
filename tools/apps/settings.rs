@@ -488,19 +488,30 @@ struct App {
     dirty: bool,
     status: String,
     input_status: &'static str,
-    appearance_status: &'static str,
+    appearance_result: Option<i64>,
     display: DisplayPage,
 }
 
 impl App {
-    fn save_step(page: &str, key: &str, next: &str) -> &'static str {
+    fn save_step(page: &str, key: &str, next: &str) -> i64 {
         let r = settings_write(format!("{key}={next}").as_bytes());
         debug(format!("settings {page} {key}={next} result {r}").as_bytes());
+        r
+    }
+
+    fn step_status(r: i64) -> &'static str {
         match r {
             0 => "Saved. It stays after a restart.",
             E_RIGHTS => "Not allowed. Use the launcher.",
             E_RECOVERY => "Interrupted. Restart and check.",
             _ => "Not saved. Nothing changed.",
+        }
+    }
+
+    fn record_appearance(&mut self, result: i64) {
+        // A pending journal entry can still replay even if a repeated step fails.
+        if self.appearance_result != Some(E_RECOVERY) {
+            self.appearance_result = Some(result);
         }
     }
 
@@ -519,7 +530,7 @@ impl App {
                 choices[step(accent as usize, choices.len())].name(),
             )
         };
-        self.appearance_status = Self::save_step("appearance", key, next);
+        self.record_appearance(Self::save_step("appearance", key, next));
         ui::load_theme(settings_get);
     }
 
@@ -553,7 +564,7 @@ impl App {
             };
             (n + direction * amount).clamp(min, max).to_string()
         };
-        self.input_status = Self::save_step("input", INPUT_KEYS[row], &next);
+        self.input_status = Self::step_status(Self::save_step("input", INPUT_KEYS[row], &next));
     }
 
     fn draw_steps(&self, c: &mut Canvas) {
@@ -575,7 +586,7 @@ impl App {
             let (theme, accent) = ui::theme();
             draw_row(0, "Theme", theme.name());
             draw_row(1, "Accent", accent.name());
-            self.appearance_status
+            self.appearance_result.map_or("", Self::step_status)
         } else {
             for (row, label) in ["Layout", "Repeat delay", "Repeat rate", "Pointer speed"]
                 .iter()
@@ -709,9 +720,15 @@ fn main() -> u32 {
         dirty: false,
         status: String::new(),
         input_status: "",
-        appearance_status: "",
+        appearance_result: None,
         display: DisplayPage::new(),
     };
+    #[cfg(gui29_probe)]
+    {
+        app.record_appearance(E_RECOVERY);
+        app.record_appearance(E_IO);
+        assert_eq!(app.appearance_result, Some(E_RECOVERY));
+    }
     let mut pressed = false;
     loop {
         pixels.fill(ui::pal().bg);
@@ -775,6 +792,14 @@ fn main() -> u32 {
                     app.status.clear();
                 }
                 app.saved = current;
+                #[cfg(gui29_probe)]
+                {
+                    assert_eq!(
+                        app.appearance_result.map_or("", App::step_status),
+                        "Interrupted. Restart and check."
+                    );
+                    debug(b"appearance recovery retained");
+                }
             }
             EV_RESIZE => {
                 (w, h) = (ev[1] as usize, ev[2] as usize);

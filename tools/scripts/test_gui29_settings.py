@@ -56,18 +56,27 @@ fn write(line: &[u8]) {
     for handle in &h[..3] { close(*handle); }
 }
 
+fn check_appearance() {
+    for (key, expected) in [(&b"theme"[..], &b"theme=light\n"[..]),
+                            (&b"accent"[..], &b"accent=green\n"[..])] {
+        let mut buf = [0; SETTINGS_MAX];
+        assert_eq!(settings_get(key, &mut buf), expected.len() as i64);
+        assert_eq!(&buf[..expected.len()], expected);
+    }
+}
+
 fn main() -> u32 {
     let mut buf = [0; CHUNK];
     if args().next() == Some(b"writer") {
         let n = stdin(&mut buf);
-        for (key, bad) in [(&b"theme"[..], &b"theme=sepia"[..]),
-                           (&b"accent"[..], &b"accent=pink"[..])] {
-            let mut before = [0; SETTINGS_MAX];
-            let mut after = [0; SETTINGS_MAX];
-            let saved = settings_get(key, &mut before);
-            assert_eq!(settings_write(bad), E_INVAL);
-            assert_eq!(settings_get(key, &mut after), saved);
-            assert_eq!(before, after);
+        // The supervisor starts this writer after seeing the light green frame.
+        if n > 0 && &buf[..n as usize] == b"utc_offset_minutes=330" {
+            for bad in [&b"theme=sepia"[..], &b"accent=pink"[..]] {
+                check_appearance();
+                assert_eq!(settings_write(bad), E_INVAL);
+                check_appearance();
+            }
+            debug(b"invalid appearance rejected");
         }
         assert_eq!(settings_write(b"display=bad"), E_INVAL);
         assert_eq!(settings_write(b"display=1280x800@1\n\r\n"), E_INVAL);
@@ -273,6 +282,8 @@ def live_change():
         assert expected == f'{fnv(px):016x}', (page, 'not the composed frame')
         check_client(log, 1, page, w, h, px, apply=page == 'date')
     assert 'proc 1: clean refreshed' in log
+    assert 'proc 2: appearance recovery retained' in log
+    assert 'invalid appearance rejected' in log
     print('ok live palette, pending Apply and focused clean refresh')
 
 

@@ -25,7 +25,7 @@ Event 7 refreshes the saved label and palette. Once the user edits the field, th
 
 **About.** The system name, uptime, free memory, processes and the free and total space of drive C, from call 45.
 
-**Appearance.** Use minus and plus or Tab to a row and press Left or Right. Theme cycles through dark, light and high contrast. Accent cycles through blue, green, orange and purple. Each step saves immediately through call 57. Settings reads the [GUI33 palette](AD12-Look.md#themes-gui33) through call 56 on launch, after each attempt and on event 7. The labels and colours follow the saved choices even when a write fails.
+**Appearance.** Use minus and plus or Tab to a row and press Left or Right. Theme cycles through dark, light and high contrast. Accent cycles through blue, green, orange and purple. Each step saves immediately through call 57. Settings reads the [GUI33 palette](AD12-Look.md#themes-gui33) through call 56 on launch, after each attempt and on event 7. If a write is interrupted, the labels and colours still show the current session values. The page keeps “Interrupted. Restart and check.” for the rest of that Settings instance because [journal recovery](AD12-Shell.md#settings-gui28) can apply the change on restart.
 
 **Keyboard and pointer.** Use the minus and plus buttons or Tab to a row and press Left or Right. Layout cycles through US, UK, German and US International. Repeat delay changes in 250 ms steps, repeat rate by one per second and pointer speed by five percentage points. Shift with an arrow selects the minimum or maximum delay or rate, or moves pointer speed by 50 points. Each change saves immediately. The page reads the [effective values](AD12-Shell.md#keyboard-and-pointer-gui37) after each attempt and on event 7.
 
@@ -51,7 +51,7 @@ Three release desktop boots follow on the same disk with `-nic none`.
 2. Scale 2, the same disk. Settings reads `+05:30` after the reboot, saves `-3:30`, and shows the network and about pages.
 3. Scale 1. Settings reads `-3:30`.
 
-The granted probe also checks that invalid theme and accent names leave both readings unchanged. On boot 1 the Term copy must keep light and green after two refused writes. On boot 2 the launcher copy saves high contrast and orange. Boot 3 checks the same Appearance rows and palette before stepping back to light and green.
+The probe feeds `E_RECOVERY` followed by `E_IO` to the Appearance result handler and checks that the restart instruction survives event 7. The granted writer checks both the light theme and green accent before and after each invalid name. On boot 1 the Term copy must keep light and green after two refused writes. On boot 2 the launcher copy saves high contrast and orange. Boot 3 checks the same Appearance rows and palette before stepping back to light and green.
 
 The Term copy on boot 1 must also be refused a layout change. On boot 2 the launcher copy saves UK, 750 ms, 12 repeats per second and 105% pointer speed. Boot 3 compares the four displayed values with boot 2. Separately, `test_gui37_input.py` selects settings on blank journaled disks at both scales, then checks the resulting characters, dead keys, USB repeat and pointer movement.
 
