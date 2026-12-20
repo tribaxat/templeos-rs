@@ -416,7 +416,7 @@ impl Session {
         }
         #[cfg(siwc_smoke)]
         if id.is_some()
-            && (self.sent != 1 || !matches!(agent::responses_parts(&text), Some((_, "list"))))
+            && (self.sent != 1 || !matches!(crate::agent::responses_parts(&text), Some((_, "list"))))
         {
             return Err("The live check only allows one list");
         }
