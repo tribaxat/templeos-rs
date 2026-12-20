@@ -30,7 +30,6 @@ mod tos;
 #[path = "../../desktop/src/ui.rs"]
 mod ui;
 
-use alloc::collections::VecDeque;
 use alloc::vec;
 use alloc::vec::Vec;
 use edit::{TextArea, location};
@@ -350,7 +349,7 @@ impl Project {
 
 struct App {
     h: u64,
-    pending: VecDeque<[u32; 4]>,
+    rejected_size: bool,
     /// The content's width and height, and its pixels.
     size: (usize, usize),
     px: Vec<u32>,
@@ -468,6 +467,7 @@ impl App {
     }
 
     fn resize(&mut self, w: usize, h: usize) {
+        self.rejected_size = false;
         self.size = (w, h);
         self.px = vec![0; w * h];
         self.layout();
@@ -594,7 +594,10 @@ impl App {
             while let Some(ev) = self.event()? {
                 self.service_deadline();
                 match ev[0] {
-                    EV_RESIZE => self.resize(ev[1] as usize, ev[2] as usize),
+                    EV_RESIZE => {
+                        repaint |= self.rejected_size;
+                        self.resize(ev[1] as usize, ev[2] as usize);
+                    }
                     EV_FOCUS => self.active = ev[1] == 1,
                     EV_SETTINGS => {
                         repaint |= ui::load_theme(settings_get);
@@ -689,7 +692,12 @@ impl App {
                 armed = true;
             }
             let handles = [child, self.h];
-            let r = if let Some(ms) = self.service_deadline() {
+            let delay = self.service_deadline();
+            // Either repaint or autosave may have raced another parent resize.
+            if self.rejected_size {
+                continue;
+            }
+            let r = if let Some(ms) = delay {
                 let ready = wait_timeout(&handles, ms);
                 if ready == handles.len() as i64 {
                     self.autosave();
@@ -1584,44 +1592,39 @@ impl App {
             e => self.clipboard(e),
         }
     }
-    fn draw(&mut self) {
-        let h = self.h;
-        let r = self.present(|| window_event(h));
+    fn report_draw(r: i64) {
         if r < 0 {
             debug(&[&b"draw failed "[..], &num(r)].concat());
         }
     }
 
-    fn event(&mut self) -> Result<Option<[u32; 4]>, i64> {
-        match self.pending.pop_front() {
-            Some(ev) => Ok(Some(ev)),
-            None => window_event(self.h),
+    fn draw(&mut self) {
+        // Keep dispatching input against its original layout until Resize.
+        // Desk may coalesce several resizes, even a shrink followed by a grow.
+        if !self.rejected_size {
+            let r = self.frame();
+            self.rejected_size = r == E_INVAL;
+            if !self.rejected_size {
+                Self::report_draw(r);
+            }
         }
     }
 
-    fn present(&mut self, mut event: impl FnMut() -> Result<Option<[u32; 4]>, i64>) -> i64 {
-        let mut result = self.frame();
-        // Desk queues the resize before refusing the old rectangle. Look
-        // through at most one input queue plus the separate settings wake.
-        // Leave intervening input for the normal (possibly modal) loop.
-        for _ in self.pending.len()..65 {
-            if result != E_INVAL {
-                break;
-            }
-            let Ok(Some(ev)) = event() else { break };
-            if ev[0] != EV_RESIZE {
-                self.pending.push_back(ev);
-                continue;
-            }
-            let (w, h) = (ev[1] as usize, ev[2] as usize);
-            if w >= self.size.0 && h >= self.size.1 {
-                self.pending.push_back(ev);
-                break;
-            }
-            self.resize(w, h);
-            result = self.frame();
+    fn event(&mut self) -> Result<Option<[u32; 4]>, i64> {
+        let event = window_event(self.h);
+        if !matches!(event, Ok(Some(_))) {
+            Self::report_draw(self.settled_draw());
         }
-        result
+        event
+    }
+
+    // No resize accounted for the refusal. Report it once before waiting.
+    fn settled_draw(&mut self) -> i64 {
+        if core::mem::take(&mut self.rejected_size) {
+            E_INVAL
+        } else {
+            0
+        }
     }
 
     fn frame(&mut self) -> i64 {
@@ -1699,7 +1702,7 @@ fn main() -> u32 {
     let cwd = cwd().unwrap_or(b"/").to_vec();
     let mut app = App {
         h,
-        pending: VecDeque::new(),
+        rejected_size: false,
         size: (W, H),
         px: vec![0; W * H],
         look: Look::new(
@@ -1728,20 +1731,58 @@ fn main() -> u32 {
     app.layout();
     #[cfg(editor_resize_test)]
     if args().nth(1).is_none() {
-        // The real surface is W by H. Give the renderer its pre-shrink
-        // geometry and deliver the resize only after the copy is refused.
-        assert_eq!(app.present(|| panic!()), 0);
+        // The real surface is W by H. A stale width forces a real refusal.
+        assert_eq!(app.frame(), 0);
         app.resize(W + 8, H);
-        assert_eq!(app.present(|| Ok(None)), E_INVAL);
-        let key = [EV_KEY, 97, 0, 0];
-        let mut events = [key, [EV_RESIZE, W as u32, H as u32, 0]].into_iter();
-        assert_eq!(app.present(|| Ok(events.next())), 0);
-        assert_eq!(app.size, (W, H));
-        assert_eq!(app.event(), Ok(Some(key)));
+        app.draw();
+        assert_eq!(app.settled_draw(), E_INVAL);
+        assert_eq!(app.settled_draw(), 0);
         app.h = u64::MAX;
-        assert_eq!(app.present(|| panic!()), E_BADHANDLE);
+        assert_eq!(app.frame(), E_BADHANDLE);
         app.h = h;
-        debug(b"edit resize retry passed");
+
+        app.path = b"/test".to_vec();
+        app.key(b'f' as u32, MOD_CTRL);
+        app.resize(W + 16, H);
+        app.draw();
+        assert!(app.rejected_size);
+        // The first shrink ends a full queue. Another key precedes the
+        // second shrink. A click at y=340 changes target only after it.
+        for _ in 0..63 {
+            app.input([EV_FOCUS, 1, 0, 0]);
+            app.draw();
+        }
+        app.input([EV_RESIZE, W as u32 + 8, H as u32, 0]);
+        assert!(!app.rejected_size);
+        app.draw();
+        assert!(app.rejected_size);
+        app.input([EV_KEY, 9, 0, 0]);
+        app.input([EV_POINTER, 80, 340, 1]);
+        app.input([EV_POINTER, 80, 340, 0]);
+        assert_eq!(app.bar.as_ref().map(|b| b.focus), Some(2));
+        app.input([EV_RESIZE, W as u32, H as u32 - 8, 0]);
+        app.draw();
+        assert!(!app.rejected_size);
+        app.input([EV_POINTER, 80, 340, 1]);
+        app.input([EV_POINTER, 80, 340, 0]);
+        app.input([EV_KEY, 97, 0, 0]);
+        assert!(app.bar.as_ref().is_some_and(|b| b.find.text() == b"a"));
+        app.bar = None;
+        app.path.clear();
+
+        // A coalesced grow can supersede the shrink before the next poll.
+        app.resize(W + 8, H);
+        app.draw();
+        assert!(app.rejected_size);
+        app.input([EV_RESIZE, W as u32 + 16, H as u32, 0]);
+        assert!(!app.rejected_size);
+        app.draw();
+        assert!(app.rejected_size);
+        app.input([EV_RESIZE, W as u32, H as u32, 0]);
+        app.draw();
+        assert!(!app.rejected_size);
+        assert_eq!(app.size, (W, H));
+        debug(b"edit ordered resize retry passed");
     }
     match args().nth(1) {
         Some(a) => {
@@ -1801,24 +1842,30 @@ fn main() -> u32 {
                 Err(_) => return 1,
             }
         };
+        app.input(ev);
+    }
+}
+
+impl App {
+    fn input(&mut self, ev: [u32; 4]) {
         match ev[0] {
-            EV_KEY => app.key(ev[1], ev[2]),
-            EV_POINTER => app.pointer(i64::from(ev[1] as i32), i64::from(ev[2] as i32), ev[3]),
+            EV_KEY => self.key(ev[1], ev[2]),
+            EV_POINTER => self.pointer(i64::from(ev[1] as i32), i64::from(ev[2] as i32), ev[3]),
             EV_WHEEL => {
                 let (x, y, dz) = (
                     i64::from(ev[1] as i32),
                     i64::from(ev[2] as i32),
                     ev[3] as i32,
                 );
-                if let Some(o) = &mut app.orphans {
+                if let Some(o) = &mut self.orphans {
                     o.list.wheel(dz);
-                } else if app.project.is_none() && app.area.r.contains(x, y) {
-                    app.area.wheel(dz);
+                } else if self.project.is_none() && self.area.r.contains(x, y) {
+                    self.area.wheel(dz);
                 }
             }
-            EV_FOCUS => app.active = ev[1] == 1,
-            EV_RESIZE => app.resize(ev[1] as usize, ev[2] as usize),
-            EV_CLOSE => app.key(ESC, 0),
+            EV_FOCUS => self.active = ev[1] == 1,
+            EV_RESIZE => self.resize(ev[1] as usize, ev[2] as usize),
+            EV_CLOSE => self.key(ESC, 0),
             EV_SETTINGS => {
                 ui::load_theme(settings_get);
             }
