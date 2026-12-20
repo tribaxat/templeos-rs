@@ -197,11 +197,13 @@ def check_processes(log, expected, *notices, all_agent=False):
         elif (line.startswith(('nvme: sdk:', START_EVENT, 'app install:'))
               or re.match(r'proc \d+(?: exit |: (?:session |build Build location:|build built:|wasirt:|agent (?:tool|result|exchange) ))', line)):
             observed.append(re.sub(r' after \d+ s$', '', line))
-    for pid, notice in enumerate(notices, 3):
-        # Supervisor stdout can precede, split or follow the two kernel start
-        # records. Remove exactly one notice in that window, then compare all else.
-        start = expected.index(f'proc {pid} start: an installed app')
-        observed.pop(observed.index(notice, start, start + 3))
+    for n, notice in enumerate(notices, 1):
+        # The supervisor drains Agent stdout independently of kernel events.
+        # Remove one notice inside its own exchange, preserving all other order.
+        exchange = next(line for line in expected if line.split()[:5] == ['proc', '1:', 'agent', 'exchange', str(n)])
+        start = observed.index(exchange) + 1
+        end = observed.index(f'proc 1: agent result {n} success', start)
+        observed.pop(observed.index(notice, start, end))
     guest.require_equal(observed, expected, 'session launches, SDK and build sequence')
 
 
@@ -344,19 +346,20 @@ def host(folder):
     notice = 'proc 1: agent tool 1 patch main.rs new body 425f01d89607bc53 location guest deadline 10s'
     launch = ['proc 1: agent exchange 1', 'proc 3 start: an installed app', START_EVENT + '3',
               'proc 3 exit 0', 'proc 1: agent result 1 success']
-    for position in (1, 2, 3):
+    for position in (1, 2, 3, 4):
         lines = launch[:position] + [notice] + launch[position:]
         check_processes('\n'.join(lines), launch, notice)
         for i in (1, 2, 3):
             guest.refused(check_processes, '\n'.join(lines[:i] + lines[i+1:]), launch, notice)
             guest.refused(check_processes, '\n'.join(lines[:i+1] + lines[i:]), launch, notice)
-    for bad in ([notice] + launch, launch[:4] + [notice] + launch[4:],
+    for bad in ([notice] + launch, launch + [notice], launch, launch[:1] + [notice, notice] + launch[1:],
                 [launch[0], launch[2], launch[1], notice, *launch[3:]]):
         guest.refused(check_processes, '\n'.join(bad), launch, notice)
     build = 'proc 1: agent tool 2 build App 1 location local deadline 130s'
-    second = ['proc 1: agent exchange 2', 'proc 4 start: an installed app', START_EVENT + '4', 'proc 4 exit 0']
+    second = ['proc 1: agent exchange 2', 'proc 4 start: an installed app', START_EVENT + '4',
+              'proc 4: ' + guest.LOCATION, 'proc 4 exit 0', 'proc 1: agent result 2 success']
     first = launch[:1] + [notice] + launch[1:]
-    for position in (1, 2, 3):
+    for position in range(1, len(second)):
         lines = first + second[:position] + [build] + second[position:]
         check_processes('\n'.join(lines), launch + second, notice, build)
     for bad in (second, [build] + second, second + [build], second[:1] + [build, build] + second[1:]):
@@ -2039,6 +2042,14 @@ def plan_preflight(folder, source, session, src, author, params):
     args = (f'-accel whpx -cpu host -nic none -drive file={session.disk.as_posix()},format=raw,if=none,id=nv0 '
             f'-drive file={session.sdk.as_posix()},format=raw,if=none,id=sdk,readonly=on '
             '-device nvme,serial=ad24plan,id=nvme0,drive=nv0 -device nvme-ns,drive=sdk,bus=nvme0,nsid=2')
+    restore = folder / 'restore.img'
+    shutil.copyfile(session.disk, restore)
+    restored, history = boot(folder, 'history-control', {'Provider.ELF': supervisor, 'Author.ELF': author},
+                             args.replace(session.disk.as_posix(), restore.as_posix()),
+                             {'KERNEL_NVME': 'qemu'}, params + ' restore')
+    if 'proc 1: AD24 rejected ordinary history and resumed marked history' not in restored.splitlines():
+        raise ValueError('missing Author history controls')
+    guest.require_equal(guest.workspace(restore), materials(), 'history controls left project unchanged')
     log, proof = boot(folder, 'provider', {'Provider.ELF': supervisor, 'Author.ELF': author}, args,
                       {'KERNEL_NVME': 'qemu'}, params)
     guest.require_equal(proof['qemu'][3:3 + len(args.split())], args.split(), 'locked plan attachments')
@@ -2062,7 +2073,7 @@ def plan_preflight(folder, source, session, src, author, params):
         (folder / name).write_bytes(files[name])
         guest.require_equal(run_kernel.sha256(folder / name), binding['artifacts'][name], 'exported ' + name)
     proof.update(receipt=binding, stage_sha256=session.approved_sha, project='Local', installed=guest.hashes(apps),
-                 negative=control)
+                 negative=control, history=history)
     save(folder, 'plan-preflight', proof)
     print('Local: Author locked, read-only SDK, rustc and wild verified. Offline only.', flush=True)
 

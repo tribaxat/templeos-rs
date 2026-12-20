@@ -127,15 +127,22 @@ asking for permission. Neither a saved task nor a new prompt changes the
 mode. Both request formats describe the restricted tools and stop at the
 local build. A denied call is recorded as refused on its first save, before
 any admission wait. A restart therefore cannot turn it into an operation
-with unknown effects. Restricted sessions use `Local.AD24` for history.
-Ordinary Agent launches retain their usual tools and `Local.WRK` history.
+with unknown effects. Restricted sessions use `Local.AD24` for history and
+require the `ad24-local 1` header before decoding a record. This replaces
+the ordinary header without changing the size bound. The marker distinguishes
+formats and does not authenticate the disk. Ordinary Agent launches retain
+their usual tools and `Local.WRK` format.
 
 The preflight first boots a separate copy without the SDK. Even with a
 remote build profile configured, Author must reject that launch and a
 wrong project. Ordinary Agent must still resume the seeded completed task.
-On the SDK copy the restricted launch must start fresh. The synthetic
+On a separate SDK copy, Author must reject ordinary history placed at
+`Local.AD24` unchanged, resume a marked record and resume its own rewrite.
+On the clean SDK copy the restricted launch must start fresh. The synthetic
 session checks the saved refusal at each tool notice, rejects permission
 prompts and checks that the ordinary record stays byte-for-byte unchanged.
+Patch and build notices must each appear once between the corresponding
+exchange and result. Kernel events keep their own strict order.
 
 These controls do not verify a live consent screen. The Demo sign-in image
 lacks this workspace and toolchain. Do not request consent for the trial

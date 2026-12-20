@@ -936,7 +936,8 @@ py -I <absolute-path-to-current-test_ad24_trial.py> --session STAGE_DIR APPROVED
 # Add the full harness commit ID to exercise the operator provenance checks offline.
 py -I <absolute-path-to-current-test_ad24_trial.py> --provider-mock STAGE_DIR APPROVED_SHA256 [REVIEWED_HEAD]
 # From that detached baseline, check wrong project, no SDK and ordinary resume
-# on a separate copy, then boot the production Author locked with no NIC.
+# on a separate copy. Check restricted history rejection and resume on another
+# copy, then boot the production Author locked with no NIC.
 # Verify the installed Local project and tools, then build a disposable sample.
 # The output directory holds plan-preflight.json, main.rs, App.TXT, Build.REC and App.ELF.
 py -I <absolute-path-to-current-test_ad24_trial.py> --plan-preflight STAGE_DIR APPROVED_SHA256

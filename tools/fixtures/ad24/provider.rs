@@ -63,8 +63,10 @@ fn main() -> u32 {
     #[cfg(not(any(siwc_fixture, plan_preflight)))]
     let req = [&2u32.to_le_bytes()[..], b"Author\0Local\0/\0"].concat();
     #[cfg(plan_preflight)]
-    if a.next() == Some(b"negative") {
-        return negative(&req);
+    match a.next() {
+        Some(b"negative") => return negative(&req),
+        Some(b"restore") => return restore(&req),
+        _ => {}
     }
     if launch(&req, 0, &mut h) != 0 {
         return 3;
@@ -100,37 +102,74 @@ fn negative(req: &[u8]) -> u32 {
             0,
         ),
     ] {
-        let mut h = [0; 4];
-        if launch(args, 0, &mut h) != 0 || (code == 0 && send(h[1], b"quit\n") < 0) {
+        if !check_author(args, expected, code) {
             return 14;
-        }
-        let mut out = Vec::new();
-        let mut buf = [0; CHUNK];
-        loop {
-            let n = recv(h[2], &mut buf);
-            if n < 0 {
-                break;
-            }
-            if n == 0 || out.len() + n as usize > 32768 {
-                return 15;
-            }
-            out.extend_from_slice(&buf[..n as usize]);
-        }
-        if wait(h[0]) != code
-            || (if code == 0 {
-                !out.starts_with(expected)
-            } else {
-                out != expected || !ordinary_intact()
-            })
-        {
-            return 16;
-        }
-        for handle in &h[..3] {
-            close(*handle);
         }
     }
     debug(b"AD24 project, missing SDK and ordinary resume pass");
     0
+}
+
+#[cfg(plan_preflight)]
+fn restore(req: &[u8]) -> u32 {
+    let path = b"Local.AD24";
+    if !put(path, ORDINARY)
+        || !check_author(
+            req,
+            b"agent AD24 build-only Local\nagent retained state unusable: expected AD24 build-only record; nothing was changed\n",
+            4,
+        )
+        || read_file(path, 512).as_deref() != Ok(ORDINARY)
+    {
+        return 18;
+    }
+    let mut marked = ORDINARY.to_vec();
+    marked[..13].copy_from_slice(b"ad24-local 1\n");
+    if !put(path, &marked) {
+        return 19;
+    }
+    // The second launch reads the record rewritten by production Author.
+    for _ in 0..2 {
+        if !check_author(req, b"agent AD24 build-only Local\nagent resume Local: 1 invocations, 1 exchanges, 0 interrupted\n", 0)
+            || !ordinary_intact() {
+            return 20;
+        }
+    }
+    debug(b"AD24 rejected ordinary history and resumed marked history");
+    0
+}
+
+#[cfg(plan_preflight)]
+fn check_author(args: &[u8], expected: &[u8], code: i64) -> bool {
+    let mut h = [0; 4];
+    if launch(args, 0, &mut h) != 0 || (code == 0 && send(h[1], b"quit\n") < 0) {
+        return false;
+    }
+    let mut out = Vec::new();
+    let mut buf = [0; CHUNK];
+    loop {
+        let n = recv(h[2], &mut buf);
+        if n < 0 {
+            break;
+        }
+        if n == 0 || out.len() + n as usize > 32768 {
+            return false;
+        }
+        out.extend_from_slice(&buf[..n as usize]);
+    }
+    if wait(h[0]) != code
+        || (if code == 0 {
+            !out.starts_with(expected)
+        } else {
+            out != expected || !ordinary_intact()
+        })
+    {
+        return false;
+    }
+    for handle in &h[..3] {
+        close(*handle);
+    }
+    true
 }
 
 #[cfg(plan_preflight)]
@@ -227,7 +266,10 @@ fn author(h: [u64; 4], id: &[u8]) -> u32 {
                     };
                     let record =
                         [b"\nrec " as &[u8], id, b" ", name, b" refused - 0 0 0 "].concat();
-                    if !ordinary_intact() || !state.windows(record.len()).any(|w| w == record) {
+                    if !ordinary_intact()
+                        || !state.starts_with(b"ad24-local 1\n")
+                        || !state.windows(record.len()).any(|w| w == record)
+                    {
                         return 12;
                     }
                 }

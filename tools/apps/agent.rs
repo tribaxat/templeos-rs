@@ -103,6 +103,20 @@ fn get(name: &[u8]) -> Result<Option<Vec<u8>>, i64> {
 // publish an empty file after a refused append.
 const _: () = assert!(agent::STATE_MAX <= tos::FILES_BYTES);
 
+// Swap only the format tag, keeping Work's size limit and canonical checks.
+const WORK_TAG: &[u8; 13] = b"agent-work 1\n";
+const AD24_TAG: &[u8; 13] = b"ad24-local 1\n";
+
+fn load_work(mut bytes: Vec<u8>, ad24: bool) -> Result<Work, agent::Corrupt> {
+    if ad24 {
+        if !bytes.starts_with(AD24_TAG) {
+            return Err(agent::Corrupt("expected AD24 build-only record"));
+        }
+        bytes[..AD24_TAG.len()].copy_from_slice(WORK_TAG);
+    }
+    Work::load(&bytes)
+}
+
 // ---- The confined file tools ----
 
 type ToolResult = Result<(String, String), (Status, String)>;
@@ -1355,7 +1369,13 @@ impl Rt {
             encoded = candidate.save();
         }
         match encoded {
-            Some(bytes) => {
+            Some(mut bytes) => {
+                if self.ad24 {
+                    if !bytes.starts_with(WORK_TAG) {
+                        return Err(String::from("state not saved: unknown work format"));
+                    }
+                    bytes[..WORK_TAG.len()].copy_from_slice(AD24_TAG);
+                }
                 let file = (name.as_slice(), bytes.as_slice());
                 let set = [file];
                 // Duplicate targets force an actual call 40 refusal before
@@ -2437,7 +2457,7 @@ fn runtime(project: &[u8], ad24: bool) -> u32 {
     }
     match get(&rt.state_name()) {
         Ok(None) => say(&format!("work new {project}")),
-        Ok(Some(b)) => match Work::load(&b) {
+        Ok(Some(b)) => match load_work(b, ad24) {
             Ok(w) if w.project == project => {
                 rt.work = w;
                 let n = rt.work.interrupted();
