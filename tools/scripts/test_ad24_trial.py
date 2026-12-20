@@ -27,7 +27,8 @@ def git(*args):
 
 
 SESSION = len(sys.argv) == 4 and sys.argv[1] == '--session'
-BASELINE = sys.argv[1:] == ['--baseline'] or SESSION
+PROVIDER = len(sys.argv) == 4 and sys.argv[1] == '--provider-mock'
+BASELINE = sys.argv[1:] == ['--baseline'] or SESSION or PROVIDER
 if BASELINE:
     if git('rev-parse', 'HEAD') != BASE or git('branch', '--show-current') or git('status', '--porcelain'):
         raise SystemExit('run --baseline from a clean detached cf622548 checkout')
@@ -87,7 +88,7 @@ def boot(folder, name, files, args, build, params=''):
     path.write_bytes(guest.scripted_volume(files))
     guest.validate_image(path, files)
     record = {}
-    log = run_kernel.run(240, keys=None, image=str(path), boot_profile=b'modern', ready=('modern', 1),
+    log = run_kernel.run(480 if name == 'provider' else 240, keys=None, image=str(path), boot_profile=b'modern', ready=('modern', 1),
                          qemu_args=args, build_env=build, record=record)
     run = ROOT / record['run']
     meta = json.loads((run / 'run.json').read_bytes())
@@ -138,14 +139,18 @@ def check_session_log(log, marker, size):
                 'proc 3: wasirt: rustc: exit 0', 'proc 3: wasirt: wild: exit 0',
                 'proc 3 exit 0', f'proc 2: build built: Local/App.ELF {size} bytes; ready to review installation',
                 'proc 2 exit 0', 'proc 1 exit 0']
+    check_processes(log, expected)
+
+
+def check_processes(log, expected):
     observed = []
     for line in log.splitlines():
         if 'cancelled' in line or 'build failed' in line:
             raise ValueError('cancelled or failed attempt')
         if re.match(r'proc \d+ start:', line):
             observed.append(re.sub(r', \d+ frames of \d+$', '', line))
-        elif (line.startswith(('nvme: sdk:', START_EVENT))
-              or re.match(r'proc \d+(?: exit |: (?:session |build Build location:|build built:|wasirt:))', line)):
+        elif (line.startswith(('nvme: sdk:', START_EVENT, 'app install:'))
+              or re.match(r'proc \d+(?: exit |: (?:session |build Build location:|build built:|wasirt:|agent (?:tool|result|exchange) ))', line)):
             observed.append(re.sub(r' after \d+ s$', '', line))
     guest.require_equal(observed, expected, 'session launches, SDK and build sequence')
 
@@ -176,7 +181,7 @@ class Session:
     def cancel(self):
         self.state = 'closed'
 
-    def finish(self, proof, log):
+    def finish(self, proof, log, protocol=None):
         state, self.state = self.state, 'closed'
         guest.require_equal(state, 'ready', 'fresh session')
         guest.require_equal(proof['head'], BASE, 'authoring head')
@@ -184,14 +189,19 @@ class Session:
         files = self.readback()
         # The offline supervisor embeds this fresh identifier in both the source
         # and the linked sample. A prior build cannot satisfy a new session.
-        if self.id.encode() not in files['main.rs'] or self.id.encode() not in files['App.ELF']:
+        if protocol is None and (self.id.encode() not in files['main.rs'] or self.id.encode() not in files['App.ELF']):
             raise ValueError('stale offline sample')
         marker = f'proc 1: session {self.id} attempt {self.attempt}'
-        check_session_log(log, marker, len(files['App.ELF']))
+        if protocol is None:
+            check_session_log(log, marker, len(files['App.ELF']))
+        else:
+            protocol.verify(self, log, marker, files)
         self.binding = build_binding(files, self.stage, proof['run'], self.attempt)
         self.binding.update(session=self.id, initial=self.stage['staged_sha256'], final=run_kernel.sha256(self.disk),
                             approved_stage=self.approved_sha, kernel=proof['kernel'], image=proof['image'],
                             serial=proof['serial'], mode='offline')
+        if protocol is not None:
+            self.binding.update(mode=protocol.mode, exchanges=deepcopy(protocol.events))
         self.state = 'built'
         return deepcopy(self.binding)
 
@@ -276,6 +286,7 @@ def trial(folder, name, *, author=None):
 
 def host(folder):
     """Synthetic record. Never run the sample, even for the positive admission check."""
+    provider_controls()
     check_refusal(REFUSAL)
     for i in range(len(REFUSAL)):
         guest.refused(check_refusal, REFUSAL[:i] + REFUSAL[i+1:])
@@ -525,6 +536,266 @@ def exercise_session(folder, source, approved_sha):
     save(folder, 'preflight', proof)
 
 
+MODEL = 'claude-sonnet-5-5'
+ENDPOINT = 'https://api.anthropic.com/v1/messages'
+SYSTEM_SHA = '98dd3ad70d35477915b875f6bae7773020ed212c86ca416d2e26e4af8ad45c24'  # cf622548 agent::SYSTEM
+CAP = 5_000_000  # microdollars per provider, AD20 live ledger
+PATCH = '@tool patch main.rs new\n@with\n'
+
+
+class AnthropicOnce:
+    """Trusted host integration point. No profile lookup, file access, redirect or retry."""
+
+    def __init__(self, endpoint, model, reserve, post_once):
+        guest.require_equal((endpoint, model), (ENDPOINT, MODEL), 'approved provider')
+        self.reserve = reserve
+        self.post_once = post_once
+
+    def send(self, body, estimate):
+        import model_server
+        post, self.post_once = self.post_once, None
+        if not post or not 0 < estimate <= CAP or self.reserve('anthropic', estimate, CAP) is not True:
+            raise ValueError('no available provider reservation')
+        # The reviewed host adapter owns authentication and returns the completed
+        # text of one streamed Messages response. It never receives guest headers.
+        return post(ENDPOINT, model_server.VERSION, body)
+
+
+def provider_controls():
+    from unittest.mock import Mock
+    reserve, post = Mock(return_value=True), Mock(return_value='completed')
+    guest.refused(AnthropicOnce, 'https://api.openai.com/v1/responses', MODEL, reserve, post)
+    guest.refused(AnthropicOnce, ENDPOINT, 'other', reserve, post)
+    guest.refused(AnthropicOnce(ENDPOINT, MODEL, reserve, post).send, b'{}', CAP + 1)
+    reserve.return_value = False
+    guest.refused(AnthropicOnce(ENDPOINT, MODEL, reserve, post).send, b'{}', 100)
+    post.assert_not_called()
+    reserve.return_value = True
+    sender = AnthropicOnce(ENDPOINT, MODEL, reserve, post)
+    post.side_effect = ValueError('interrupted')
+    guest.refused(sender.send, b'{}', 100)
+    guest.refused(sender.send, b'{}', 100)
+    post.assert_called_once()
+
+    session = Mock(id='a' * 32, state='ready')
+    session.readback.return_value = materials()
+    protocol = Messages(session)
+    request = dict(model=MODEL, max_tokens=4096, stream=True, system='test',
+                   messages=[dict(role='user', content=protocol.prompt)])
+    with patch.object(sys.modules[__name__], 'SYSTEM_SHA', guest.digest(b'test')):
+        for change in (dict(model='other'), dict(thinking={}), dict(max_tokens=4097), dict(stream=False),
+                       dict(system='wrong'), dict(messages=[dict(role='user', content='stale')])):
+            blocked = Messages(session)
+            guest.refused(blocked.script, request | change)
+            guest.refused(blocked.script, request)
+        response, _ = protocol.script(request)
+        guest.refused(protocol.script, request)  # repeated first request
+        once = Mock(return_value=response)
+        connected = Messages(session, sender=AnthropicOnce(ENDPOINT, MODEL, reserve, once))
+        guest.require_equal(connected.script(request), (response, '0'), 'one-shot response')
+        guest.refused(connected.script, request)
+        once.assert_called_once()
+        guest.require_equal(once.call_args.args[0], ENDPOINT, 'endpoint')
+        guest.require_equal(json.loads(once.call_args.args[2]), request, 'provider body')
+        reserve.assert_called_with('anthropic', connected.estimate, CAP)
+        failed = Messages(session)
+        failed.script(request)
+        guest.refused(failed.script, request | {'messages': failed.history + [dict(role='user', content='cancelled')]})
+        guest.refused(failed.script, request)
+        bad = AnthropicOnce(ENDPOINT, MODEL, reserve, Mock(return_value=response + '\n@tool install\n@end'))
+        guest.refused(Messages(session, sender=bad).script, request)
+        session.state = 'closed'
+        guest.refused(Messages(session).script, request)
+    print('provider policy, estimate, one-shot and transcript controls PASS')
+
+
+class Messages:
+    """One source request. Build and stop are local decisions, never model-selected actions."""
+
+    def __init__(self, session, *, sender=None):
+        if sender is not None and not isinstance(sender, AnthropicOnce):
+            raise ValueError('unsupported provider')
+        self.session = session
+        self.sender = sender
+        self.mode = 'provider-mock' if sender is None else 'provider-review'
+        self.events = []
+        self.history = []
+        self.inputs = materials()
+        self.prompt = (f'Session {session.id}. ' +
+                       ''.join(self.inputs[n].decode().replace('\n', ' ') for n in DOCS)).rstrip()
+        self.source = None
+        self.closed = False
+
+    def generate(self, request):
+        body = json.dumps(request, ensure_ascii=False, separators=(',', ':')).encode()
+        # AD20 rates, microdollars. Charge an input token per byte plus framing.
+        self.estimate = (len(body) + 1024) * 2 + 4096 * 10
+        if self.estimate > CAP:
+            raise ValueError('provider estimate exceeds cap')
+        if self.sender is None:
+            sample = '#![no_std]\n#![no_main]\nmod tos;\nfn main() -> u32 { tos::debug(b"' + self.session.id + '"); 0 }'
+            reply = PATCH + sample + '\n@end'
+        else:
+            reply = self.sender.send(body, self.estimate)
+        match = re.fullmatch(r'(?:[^@\r\n]*\n)*' + re.escape(PATCH) + r'(.+)\n@end\n?', reply, re.S)
+        if not match:
+            raise ValueError('provider did not return a single creation patch')
+        return match[1]
+
+    def script(self, request):
+        if self.closed or self.session.state != 'ready':
+            raise ValueError('closed provider session')
+        self.closed = True  # never retry a failed exchange
+        try:
+            return self.step(request)
+        except Exception:
+            self.session.cancel()
+            raise
+
+    def step(self, request):
+        turn = len(self.events)
+        guest.require_equal(set(request), {'model', 'max_tokens', 'stream', 'system', 'messages'}, 'request fields')
+        if request['stream'] is not True or type(request['max_tokens']) is not int:
+            raise ValueError('invalid Messages options')
+        guest.require_equal((request['model'], request['max_tokens']), (MODEL, 4096), 'model')
+        guest.require_equal(guest.digest(request['system'].encode()), SYSTEM_SHA, 'AD15 instructions')
+        messages = request['messages']
+        guest.require_equal(messages[:-1], self.history, 'conversation prefix')
+        last = messages[-1]
+        guest.require_equal(last, {'role': 'user', 'content': last['content']}, 'user message')
+        current = self.session.readback()
+        if turn == 0:
+            guest.require_equal(last['content'], self.prompt, 'task and session')
+            guest.check_sources(current, self.inputs)
+            code = self.generate(request).rstrip('\n')
+            if not code or len(code.encode()) > 30 << 10 or '\r' in code or '\0' in code or re.search(r'(?m)^\s*@', code):
+                raise ValueError('expected one Rust source without tool directives')
+            self.source = (code + '\n').encode()
+            self.patch = 'patch main.rs new body ' + agent.fnv(b'@with\n' + code.encode())
+            response = PATCH + code + '\n@end'
+        elif turn == 1:
+            if not last['content'].startswith('@result 1 ' + self.patch + '\nstatus success exit 0 '):
+                raise ValueError('missing patch receipt')
+            guest.check_sources(current, self.inputs | {'main.rs': self.source})
+            response = '@tool build App 1\n@end'
+        else:
+            if not last['content'].startswith('@result 2 build App 1\nstatus success exit 0 '):
+                raise ValueError('missing build receipt')
+            guest.require_equal(current['main.rs'], self.source, 'built source')
+            self.result = guest.hashes(current)
+            response = '@done built'
+        self.history = deepcopy(messages) + [{'role': 'assistant', 'content': response}]
+        self.events.append(dict(request=guest.digest(json.dumps(request, sort_keys=True).encode()),
+                                response=guest.digest(response.encode()), workspace=guest.hashes(current)))
+        self.closed = turn == 2
+        return response, str(turn)
+
+    def verify(self, session, log, marker, files):
+        if self.session is not session or not self.closed or len(self.events) != 3:
+            raise ValueError('incomplete exchange sequence')
+        guest.require_equal(guest.hashes(files), self.result, 'post-shutdown files')
+        guest.require_equal(files['main.rs'], self.source, 'patch readback')
+        prefix = 'proc 1: agent '
+        exchanges = [prefix + f'exchange {n} inference remote model {MODEL} at tls.test:8244' for n in range(1, 4)]
+
+        def start(pid):
+            return [f'proc {pid} start: an installed app', START_EVENT + str(pid)]
+
+        expected = [SDK_MOUNT, 'proc 1 start: image 0', START_EVENT + '1',
+            'app install: Author version 1', *start(2), marker, exchanges[0], *start(3),
+            prefix + 'tool 1 ' + self.patch + ' location guest deadline 10s', 'proc 3 exit 0',
+            prefix + 'result 1 success', exchanges[1], *start(4),
+            prefix + 'tool 2 build App 1 location local deadline 130s', 'proc 4: ' + guest.LOCATION,
+            *start(5), 'proc 5: wasirt: rustc: exit 0', 'proc 5: wasirt: wild: exit 0', 'proc 5 exit 0',
+            f"proc 4: build built: Local/App.ELF {len(files['App.ELF'])} bytes; ready to review installation",
+            'proc 4 exit 0', prefix + 'result 2 success', exchanges[2], 'proc 2 exit 0', 'proc 1 exit 0']
+        check_processes(log, expected)
+        if prefix + 'end unverified the model claims completion, but no install after the last build' not in log.splitlines():
+            raise ValueError('expected build-only end')
+
+
+def exercise_provider(folder, source, approved_sha, *, sender=None):
+    import socket
+    import threading
+    import https_server
+    import model_server
+
+    if not BASELINE or git('rev-parse', 'HEAD') != BASE or git('status', '--porcelain'):
+        raise ValueError('provider session requires detached baseline')
+    guest.require_equal(run_kernel.sha256('tools/sdk/Manifest.TXT'), PINS, 'baseline SDK pins')
+    subprocess.run([sys.executable, '-I', 'tools/scripts/gate_overlap.py', '--sdk'], check=True)
+    sdk = Path('target/sdk/sdk.img')
+    session = Session(folder, source, approved_sha, sdk)
+    agent.OUT = str(folder)
+    agent.build_apps('session_test_ca')
+    author = (folder / 'Agent.ELF').read_bytes()
+    src = folder / 'tools/fixtures/ad24'
+    src.mkdir(parents=True)
+    (folder / 'tools/sdk').mkdir()
+    shutil.copyfile('tools/sdk/tos.rs', folder / 'tools/sdk/tos.rs')
+    shutil.copyfile(FIX / 'provider.rs', src / 'provider.rs')
+    cfg = f'model 10.0.2.4 8244 tls.test {MODEL}\ntokens 4096\n'
+    (src / 'Agent.CFG').write_bytes(cfg.encode())
+    (src / 'Fixture.txt').write_bytes(model_server.KEY.encode())
+    supervisor = compile_image(src / 'provider.rs', folder / 'Provider.ELF')
+    files = {'Provider.ELF': supervisor, 'Author.ELF': author}
+    params = f' {session.id} {len(author)} {zlib.crc32(author):08x}'
+    served = []
+
+    class Listener(Messages):
+        def serve(self):
+            try:
+                for _ in range(3):
+                    conn, _ = listener.accept()
+                    with conn:
+                        conn.settimeout(130)
+                        served.append(model_server.Server.handle(self, conn, 'agent'))
+                        print('local Messages fixture', served, flush=True)
+            except Exception as e:
+                session.cancel()
+                print('protocol failed', type(e).__name__, len(self.events), flush=True)
+
+    capture = folder / 'provider.pcap'
+    with tempfile.TemporaryDirectory() as tmp, socket.socket() as listener:
+        controller = Listener(session, sender=sender)
+        controller.ctx = https_server.context(tmp, 'good')
+        listener.bind(('127.0.0.1', 0))
+        listener.listen(2)
+        listener.settimeout(150)
+        worker = threading.Thread(target=controller.serve, daemon=True)
+        worker.start()
+        network, backend = guest.restricted_args(listener, capture)
+        args = (network +
+                f' -drive file={session.disk.as_posix()},format=raw,if=none,id=nv0 '
+                f'-drive file={sdk.as_posix()},format=raw,if=none,id=sdk,readonly=on '
+                '-device nvme,serial=ad24provider,id=nvme0,drive=nv0 -device nvme-ns,drive=sdk,bus=nvme0,nsid=2')
+        try:
+            log, proof = boot(folder, 'provider', files, args,
+                              {'KERNEL_NVME': 'qemu', 'KERNEL_NET': 'qemu', 'KERNEL_NET_CASE': 'https'}, params)
+            worker.join(timeout=2)
+            if worker.is_alive():
+                raise ValueError('unfinished protocol')
+        except BaseException:
+            session.cancel()
+            raise
+    print(proof['run'], served)
+    guest.require_equal(served, ['served 0', 'served 1', 'served 2'], 'provider exchanges')
+    guest.require_equal(proof['qemu'][3:3 + len(args.split())], args.split(), 'restricted attachments')
+    if not guest.tcp_evidence(nic.frames(capture) or [], turns=3, controls=False):
+        raise ValueError('expected three connections to the fixed fixture')
+    guest.require_equal(run_kernel.sha256(source / 'disk.img'), session.stage['staged_sha256'], 'original stage')
+    binding = session.finish(proof, log, controller)
+    proof.update(receipt=binding, network=backend, capture=run_kernel.sha256(capture), stage_sha256=approved_sha,
+                 model=MODEL, api_version=model_server.VERSION, estimate_micro_usd=controller.estimate,
+                 source=run_kernel.sha256(FIX / 'provider.rs'), test_ca=run_kernel.sha256('tls/tests/certs/ca.der'))
+    if sender is None:
+        session.consume(binding, None)
+        guest.refused(session.consume, binding, None)
+    save(folder, 'provider', proof)
+    if sender is not None:
+        return session, binding
+
+
 def main():
     for key in list(os.environ):
         if key.startswith('KERNEL_') or key in ('TOS_QEMU_ARGS', 'CARGO_TARGET_DIR'):
@@ -532,7 +803,9 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     folder = Path(tempfile.mkdtemp(dir=OUT))
     print(folder, flush=True)
-    if SESSION:
+    if PROVIDER:
+        exercise_provider(folder, Path(sys.argv[2]), sys.argv[3])
+    elif SESSION:
         exercise_session(folder, Path(sys.argv[2]), sys.argv[3])
     elif BASELINE:
         baseline(folder)
@@ -542,7 +815,7 @@ def main():
             for name in ('absent', 'noiommu', 'reference'):
                 trial(folder, name)
     else:
-        raise SystemExit('usage: test_ad24_trial.py [--baseline | --host | --session STAGE_DIR APPROVED_SHA256]')
+        raise SystemExit('usage: test_ad24_trial.py [--baseline | --host | (--session | --provider-mock) STAGE_DIR APPROVED_SHA256]')
 
 
 if __name__ == '__main__':
