@@ -6,6 +6,7 @@ exercises the stock reference, missing image and missing VT-d controls only.
 import http.client
 import importlib.util
 import multiprocessing
+from multiprocessing.connection import wait
 import time
 import ssl
 import json
@@ -19,7 +20,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from threading import Lock
+from threading import Lock, Thread
 import uuid
 from unittest.mock import patch
 import zlib
@@ -757,13 +758,16 @@ def mock_sender(path, sink, *, review=None, **options):
     return AnthropicOnce(ENDPOINT, MODEL, path, None, review=review, fixture=(sink, options))
 
 
-def fixture_stream(reply, key, result, *, status=200, truncate=False, echo=False, chunked=False, slow=False):
+def fixture_stream(reply, key, result, *, status=200, truncate=False, echo=False, chunked=False, slow=False,
+                   notify=None):
     from io import BytesIO
 
     class Progress(BytesIO):
         def readline(self, size=-1):
             time.sleep(0.15)
             result[0] += 1
+            if notify is not None and result[0] == 2:
+                notify.send('response')
             return super().readline(size)
 
     sse = model_server.sse
@@ -787,9 +791,24 @@ def fixture_stream(reply, key, result, *, status=200, truncate=False, echo=False
     return (Progress if slow else BytesIO)(wire + (data[:-1] if truncate else data))
 
 
+def guard_submission(sentinel, deadline):
+    """The spawning process may disappear without running bounded_submit's finally."""
+    try:
+        while (remaining := deadline - time.monotonic()) > 0:
+            if wait([sentinel], timeout=remaining):
+                os._exit(125)
+    finally:
+        # No cleanup callbacks or waiting for a blocked credential or socket thread.
+        os._exit(124)
+
+
 def submit_worker(body, credential, fixture, result, deadline):
     """Only this spawned process acquires a key. Never propagate exception details."""
     try:
+        parent = multiprocessing.parent_process()
+        if parent is None or not parent.is_alive():
+            return
+        Thread(target=guard_submission, args=(parent.sentinel, deadline), daemon=True).start()
         if sys.gettrace() or sys.getprofile() or not sys.flags.isolated or time.monotonic() >= deadline:
             return
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -812,12 +831,14 @@ def submit_worker(body, credential, fixture, result, deadline):
                 guest.require_equal((conn.host, context.check_hostname, context.verify_mode),
                                     ('api.anthropic.com', True, ssl.CERT_REQUIRED), 'verified host')
             else:
+                if time.monotonic() >= deadline or not parent.is_alive():
+                    return
                 result[0] = 1
                 key = credential()
             if (not isinstance(key, str) or key == model_server.KEY or not re.fullmatch(r'[!-~]{1,512}', key)
                     or key.encode() in body):
                 return
-            if time.monotonic() >= deadline:
+            if time.monotonic() >= deadline or not parent.is_alive():
                 return
             conn.request('POST', '/v1/messages', body, {
                 'Content-Type': 'application/json', 'anthropic-version': model_server.VERSION, 'x-api-key': key})
@@ -857,6 +878,8 @@ def bounded_submit(session, body, credential, fixture, deadline):
                 raise TimeoutError(result[0])
             process.join(min(0.05, remaining))
             if process.exitcode is not None:
+                if process.exitcode == 124 or time.monotonic() >= deadline:
+                    raise TimeoutError(result[0])
                 if (process.exitcode == 0 and result[0] == 255 and time.monotonic() < deadline
                         and session.state == 'ready'):
                     return bytes(result[1:]).rstrip(b'\0').decode()
@@ -869,9 +892,77 @@ def bounded_submit(session, body, credential, fixture, deadline):
         process.close()
 
 
-def blocked_credential():
+def blocked_credential(notify=None):
+    if notify is not None:
+        notify.send('credential')
     time.sleep(60)
     raise ValueError('unexpected return')
+
+
+def doomed_controller(path, request, stage, phase, notify):
+    """Run the real admission and spawn path in a disposable controller."""
+    from functools import partial
+    from unittest.mock import Mock
+
+    session = Mock(id='a' * 32, state='ready', stage=stage, approved_sha='b' * 64, admission=Lock())
+    session.readback.return_value = materials()
+    if phase == 'credential':
+        sender = AnthropicOnce(ENDPOINT, MODEL, path, partial(blocked_credential, notify))
+    else:
+        sender = mock_sender(path, Mock(return_value='synthetic'), slow=True, notify=notify)
+    with patch.dict(globals(), SYSTEM_SHA=guest.digest(b'test'), SUBMISSION_SECS=8):
+        sender.send(session, request)
+
+
+def check_controller_death(path, request, stage, phase):
+    ctx = multiprocessing.get_context('spawn')
+    # Once the controller is killed only the worker holds the writer. EOF proves
+    # the blocked operation ended, without PID polling or PID reuse races.
+    reader, writer = ctx.Pipe(duplex=False)
+    with reader, writer:
+        controller = ctx.Process(target=doomed_controller, args=(path, request, stage, phase, writer))
+        controller.start()
+        writer.close()
+        try:
+            if not reader.poll(12) or reader.recv() != phase:
+                raise AssertionError('worker did not reach ' + phase)
+            start = time.monotonic()
+            controller.kill()
+            controller.join(2)
+            if controller.is_alive() or not reader.poll(2):
+                raise AssertionError('worker survived controller death during ' + phase)
+            try:
+                reader.recv()
+            except EOFError:
+                print(f'{phase}: controller killed, worker pipe closed in {time.monotonic() - start:.3f}s')
+            else:
+                raise AssertionError('unexpected worker message')
+        finally:
+            if controller.is_alive():
+                controller.kill()
+                controller.join(2)
+            controller.close()
+
+
+def check_worker_deadline(body):
+    # A passive parent never calls bounded_submit's kill path.
+    ctx = multiprocessing.get_context('spawn')
+    for fixture in (None, ('synthetic', {'slow': True})):
+        result = ctx.RawArray('B', 32769)
+        deadline = time.monotonic() + 3
+        worker = ctx.Process(target=submit_worker, args=(body, blocked_credential, fixture, result, deadline))
+        worker.start()
+        try:
+            worker.join(5)
+            guest.require_equal(worker.exitcode, 124, 'worker-enforced expiry')
+            if (fixture is None and result[0] != 1) or (fixture is not None and not 2 <= result[0] < 255):
+                raise AssertionError('worker did not reach the expected phase')
+        finally:
+            if worker.is_alive():
+                worker.kill()
+                worker.join(2)
+            worker.close()
+    print('worker deadline stopped lookup and progressing response with passive controller')
 
 
 def provider_controls(folder, stage, sample):
@@ -1068,6 +1159,16 @@ def provider_controls(folder, stage, sample):
         if len(progress) != 2 or progress[0] != 1 or progress[1] < 2:
             raise AssertionError(f'unexpected timeout phases {progress}')
         print('credential and progressing response workers reaped, debits retained', progress)
+        for phase in ('credential', 'response'):
+            path = approval(f'death-{phase}.db')
+            check_controller_death(path, request, stage, phase)
+            replay = Mock()
+            guest.refused(mock_sender(path, replay).send, session, request)
+            replay.assert_not_called()
+            with closing(sqlite3.connect(path)) as db:
+                guest.require_equal(db.execute('SELECT debit FROM approval').fetchall(), [(cost,)], 'orphan debit')
+        print('controller death retained both debits and refused replay')
+        check_worker_deadline(body)
         print('isolated HTTP sender observed dummy key in audit event, tracing and profiling disabled')
 
         def follow(content):
