@@ -1107,6 +1107,16 @@ impl App {
 
     /// One line of the agent's standard output.
     fn line(&mut self, raw: &[u8]) {
+        // Keep a failed revocation visible even when it belongs to a login
+        // that Esc just superseded. Only this fixed warning crosses a lock.
+        if raw == b"agent native revocation unconfirmed" {
+            self.plan_account = None;
+            let message = b"Signed out locally. Disconnect in ChatGPT settings.";
+            if let Some(v) = &mut self.vault { v.say(message); }
+            self.note(message);
+            report(&[b"panel agent ",raw]);
+            return;
+        }
         // Drain old output so a blocked writer can observe revocation. Nothing
         // from that turn may enter the view, logs or confirmation state.
         if self.vault.as_ref().is_some_and(|v| v.stage == Stage::Locking) {
@@ -1117,14 +1127,19 @@ impl App {
             for i in 1..=4 { self.set(i, b""); }
             self.set(0, if raw.starts_with(b"agent native locked") { b"Native locked" } else { b"Native unavailable" });
         }
-        if matches!(raw, b"agent native chatgpt ended" | b"agent native chatgpt signed out" | b"agent native revocation unconfirmed") {
+        if matches!(raw, b"agent native chatgpt ended" | b"agent native chatgpt signed out") {
             self.plan_account = None;
-            let message: &[u8] = if raw == b"agent native revocation unconfirmed" {
-                b"Signed out locally. Disconnect in ChatGPT settings."
-            } else { b"Signed out of ChatGPT." };
+            let message = b"Signed out of ChatGPT.";
             if let Some(v)=&mut self.vault { v.say(message); }
             self.note(message);
             report(&[b"panel agent ",raw]);
+            return;
+        }
+        if raw == b"agent native refused: session expired" &&
+            let Some(v) = &mut self.vault && v.stage == Stage::Plan {
+            self.plan_account=None;
+            v.finish(b"Session expired. Reopen the project.");
+            report(&[b"panel chatgpt expired"]);
             return;
         }
         if let Some(status) = raw.strip_prefix(b"agent native chatgpt ") {
@@ -1165,6 +1180,10 @@ impl App {
             }
         }
         report(&[b"panel agent ", &clean(raw)]);
+        if raw.starts_with(b"agent model unavailable: locked: Ctrl+K") {
+            self.history.push(b"Ctrl+K opens accounts and sign-in.\n",false);
+            return;
+        }
         let Some(l) = raw.strip_prefix(b"agent ") else {
             return self.term.push(&[raw, b"\n"].concat(), true);
         };

@@ -2,6 +2,11 @@
 from http.client import HTTPConnection
 from pathlib import Path
 import secrets
+import socket
+import ssl
+import struct
+import time
+from unittest.mock import patch
 import sys
 import tempfile
 import threading
@@ -128,6 +133,45 @@ class Callback(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     server.approve(urlencode(self.params).encode())
                 self.assertFalse(server.used)
+
+    def test_live_helper_releases_ports_when_guest_leaves(self):
+        # Only the local browser and certificate paths. No real provider
+        # resolution or redirect. Exercise two successive, separate listeners.
+        def local(*args):
+            return [(socket.AF_INET, socket.SOCK_STREAM,0,'',('127.0.0.1',443))]
+        saved = socket.getaddrinfo
+        def resolver(name,*args):
+            return local() if name in ('auth.openai.com','api.openai.com') else saved(name,*args)
+        with patch.object(socket,'getaddrinfo',resolver):
+            # Do not conflict with another developer's active panel sign-in.
+            with socket.socket() as a,socket.socket() as b:
+                a.bind((c.LOOP,0))
+                b.bind((c.LOOP,0))
+                port, browser = a.getsockname()[1], b.getsockname()[1]
+            redirect=f'http://{c.LOOP}:{browser}/auth/callback'
+            body=urlencode({**self.params,'resource':'https://api.openai.com/v1',
+                            'redirect_uri':redirect}).encode()
+            with patch.object(c,'PANEL_PORT',port),patch.object(c,'BROWSER_PORT',browser):
+                for _ in range(2):
+                    with c.serve('live',None,None,panel=True) as server:
+                        with socket.create_connection((c.LOOP,port),timeout=5) as conn:
+                            conn.sendall(b'Eve/1\n')
+                            with conn.makefile('rb',buffering=0) as stream:
+                                size=struct.unpack('!H',stream.read(2))[0]
+                                cert=stream.read(size)
+                            self.assertEqual(cert,server.ca.read_bytes())
+                            ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                            ctx.load_verify_locations(cadata=cert)
+                            with ctx.wrap_socket(conn,server_hostname='callback.eve.test') as tls:
+                                tls.sendall(b'POST /start HTTP/1.1\r\nHost: callback.eve.test\r\nContent-Length: %d\r\n\r\n'%len(body)+body)
+                                end=time.monotonic()+5
+                                while not server.used and time.monotonic()<end:time.sleep(.02)
+                                self.assertTrue(server.used)
+                        end=time.monotonic()+5
+                        while server.listener.fileno()>=0 and time.monotonic()<end:time.sleep(.02)
+                        self.assertLess(server.listener.fileno(),0)
+                        self.assertIsNone(server.browser.result)
+                        self.assertTrue(server.failed)
 
 
 if __name__=='__main__':

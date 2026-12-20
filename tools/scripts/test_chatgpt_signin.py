@@ -61,6 +61,8 @@ def scenario(mode, server):
     keys += READY + shot('ready') + ui.key('esc')
     if mode != 'returning':
         keys += TASK + ui.wait('panel agent agent work ') + shot('reply')
+    if mode == 'cut-refresh':
+        return keys + ui.key('ctrl-q')
     return keys + LOCK + SIGNED_OUT + ui.key('ctrl-q')
 
 
@@ -78,6 +80,11 @@ def judge(mode, server, log, record):
             bad.append('refused login reached an active account')
         if mode != 'cancel':
             ad.need(bad, lines, 'panel chatgpt failed')
+    elif mode == 'cut-refresh':
+        ad.need(bad,lines,'panel chatgpt ready','panel agent agent native revocation unconfirmed',
+                'panel agent agent work incomplete model error')
+        if tools or len(calls)!=1 or 'panel agent agent native chatgpt signed out' in lines:
+            bad.append('uncertain credential rotation reported success')
     else:
         ad.need(bad, lines, 'panel chatgpt ready', 'panel agent agent native chatgpt signed out')
         if mode == 'returning':
@@ -98,9 +105,9 @@ def judge(mode, server, log, record):
         f = server.fixture
         if server.failed:
             bad.append('local TLS fixture failed')
-        if f.turns!=len(calls) or f.revokes!=f.exchanges:
+        if f.turns!=(0 if mode=='cut-refresh' else len(calls)) or f.revokes!=f.exchanges:
             bad.append('wrong provider or revocation count')
-        if not refusal and (f.exchanges!=1 or f.renewals!=int(mode=='offline')):
+        if not refusal and (f.exchanges!=1 or f.renewals!=int(mode in ('offline','cut-refresh'))):
             bad.append('wrong token exchange or refresh count')
         f.check_artifacts(Path(ui.OUT))
         f.check_artifacts(ROOT / record['run'])
@@ -135,7 +142,7 @@ def main():
     group.add_argument('--host',action='store_true')
     group.add_argument('--live',action='store_true')
     group.add_argument('--case',default='offline',choices=('offline','deny','signature','scope','state',
-                                                          'cancel','expired','nonce','mismatch','limit'))
+                                                          'cancel','expired','nonce','mismatch','limit','cut-refresh'))
     args=parser.parse_args()
     os.chdir(ROOT)
     if args.host:

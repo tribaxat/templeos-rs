@@ -243,6 +243,10 @@ pub fn completed(reply: &Reply, tools: bool) -> Result<(String, Option<String>)>
     let mut message_done = false;
     let mut text_done = false;
     let mut call: Option<Function> = None;
+    // Bind every announced item to its slot through the done event. The
+    // plan route may return a terminal response without repeating the items.
+    let mut opened: Option<(String, String)> = None;
+    let mut closed: alloc::vec::Vec<(String, String)> = alloc::vec::Vec::new();
     let mut extra = 0usize;
     let mut pending = None;
     for line in reply.body.text()?.lines() {
@@ -288,6 +292,20 @@ pub fn completed(reply: &Reply, tools: bool) -> Result<(String, Option<String>)>
         {
             return Err("Response ID mismatch");
         }
+        if kind.starts_with("response.output_text.") || kind.starts_with("response.content_part.") {
+            if let Some((name, tag)) = &opened {
+                if name != "message"
+                    || field(v, "item_id")? != tag
+                    || number(v, "output_index")? != closed.len() as u64
+                    || v.get("content_index")
+                        .is_some_and(|_| number(v, "content_index") != Ok(0))
+                {
+                    return Err(BAD);
+                }
+            } else if tools {
+                return Err("Text outside an announced message");
+            }
+        }
         match kind {
             "response.created" => {
                 if !id.is_empty() || !answer.is_empty() {
@@ -316,6 +334,16 @@ pub fn completed(reply: &Reply, tools: bool) -> Result<(String, Option<String>)>
             }
             "response.output_item.added" => {
                 let item = v.get("item").ok_or(BAD)?;
+                let tag = identifier(item, "id")?;
+                if id.is_empty()
+                    || opened.is_some()
+                    || closed.len() >= 64
+                    || number(v, "output_index")? != closed.len() as u64
+                    || closed.iter().any(|(_, previous)| *previous == tag)
+                {
+                    return Err(BAD);
+                }
+                opened = Some((field(item, "type")?.into(), tag));
                 match field(item, "type")? {
                     "reasoning" | "message" if call.is_none() => {}
                     "function_call" if tools && call.is_none() && !id.is_empty() => {
@@ -331,6 +359,17 @@ pub fn completed(reply: &Reply, tools: bool) -> Result<(String, Option<String>)>
             }
             "response.output_item.done" => {
                 let item = v.get("item").ok_or(BAD)?;
+                if let Some((name, tag)) = opened.take() {
+                    if number(v, "output_index")? != closed.len() as u64
+                        || field(item, "type")? != name
+                        || field(item, "id")? != tag
+                    {
+                        return Err(BAD);
+                    }
+                    closed.push((name, tag));
+                } else if tools {
+                    return Err(BAD);
+                }
                 if field(item, "type")? == "function_call" {
                     call.as_mut().ok_or(TOOL)?.finish(v, item)?;
                 } else if snapshot(item, &answer)? {
@@ -345,7 +384,10 @@ pub fn completed(reply: &Reply, tools: bool) -> Result<(String, Option<String>)>
                 if id.is_empty() || field(r, "id")? != id {
                     return Err("Response ID mismatch");
                 }
-                if field(r, "status")? != "completed"
+                if opened.is_some()
+                    || field(r, "status")? != "completed"
+                    || r.get("incomplete_details")
+                        .is_some_and(|e| !matches!(e, Value::Null))
                     || r.get("error").is_some_and(|e| !matches!(e, Value::Null))
                 {
                     return Err("ChatGPT stopped the reply");
@@ -359,7 +401,15 @@ pub fn completed(reply: &Reply, tools: bool) -> Result<(String, Option<String>)>
                     let Value::Arr(items) = output else {
                         return Err(BAD);
                     };
+                    if !items.is_empty() && !closed.is_empty() && items.len() != closed.len() {
+                        return Err(BAD);
+                    }
                     for (index, item) in items.iter().enumerate() {
+                        if let Some((name, tag)) = closed.get(index)
+                            && (field(item, "type")? != name || field(item, "id")? != tag)
+                        {
+                            return Err(BAD);
+                        }
                         if field(item, "type")? == "function_call" {
                             let f = call.as_ref().ok_or(TOOL)?;
                             if final_call || f.index != index as u64 {
@@ -433,6 +483,35 @@ mod tests {
             },
             tools,
         )
+    }
+
+    #[test]
+    fn do_not_admit_a_call_over_unfinished_or_missing_output() {
+        let good = stream();
+        let end = good.rfind("data: ").unwrap();
+        let empty = format!(
+            "{}data: {{\"type\":\"response.completed\",\"response\":{{\"id\":\"r\",\"status\":\"completed\",\"output\":[]}}}}\n\n",
+            &good[..end]
+        );
+        assert!(parse(&empty, true).is_ok());
+        let open = "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"pending\",\"role\":\"assistant\"}}\n\n";
+        let (hello, rest) = empty.split_once("\n\n").unwrap();
+        let collision = format!("{hello}\n\n{open}{rest}");
+        for bad in [
+            collision,
+            empty.replace("\"output_index\":0", "\"output_index\":99"),
+            empty.replace(
+                "\"status\":\"completed\",\"output\":[]",
+                "\"status\":\"completed\",\"incomplete_details\":{},\"output\":[]",
+            ),
+            empty.replace(
+                "\"type\":\"response.output_item.done\"",
+                "\"type\":\"response.output_item.other\"",
+            ),
+            good.replacen("item_A", "old_item", 1),
+        ] {
+            assert!(parse(&bad, true).is_err(), "{bad}");
+        }
     }
 
     #[test]

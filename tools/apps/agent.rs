@@ -2475,6 +2475,7 @@ fn runtime(project: &[u8]) -> u32 {
                         Ok(session) => {
                             if rt.input.revoked() {
                                 if session.retire().finish(rt.input.h).is_err() {say("native revocation unconfirmed");}
+                                if rt.input.expired() {say("native refused: session expired");}
                                 continue;
                             }
                             let next = native_cfg(Slot::OpenAi,session.model.clone(),&cfg);
@@ -2483,7 +2484,9 @@ fn runtime(project: &[u8]) -> u32 {
                             say(&ready);
                         }
                         Err(reason) => {
-                            say(&format!("native chatgpt {generation} failed {reason}"));
+                            if reason==chatgpt::UNKNOWN {say("native revocation unconfirmed");}
+                            if rt.input.expired() {say("native refused: session expired");}
+                            else {say(&format!("native chatgpt {generation} failed {reason}"));}
                         }
                     }
                 }

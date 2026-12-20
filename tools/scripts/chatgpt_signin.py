@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import select
 import socket
 import ssl
 import subprocess
@@ -289,7 +290,7 @@ class Companion:
     def pin(self):
         return hashlib.sha256(self.ca.read_bytes()).hexdigest()[:32]
 
-    def approve(self, body):
+    def approve(self, body, guest=None):
         s = self.browser
         s.fields, s.authorize = authorization(body, 'http://' + s.authority + '/auth/callback', self.live,
                                               returning=s.panel)
@@ -310,6 +311,12 @@ class Companion:
         else:
             threading.Thread(target=self.fixture.consent, args=(s,), daemon=True).start()
         while not s.expired() and not s.complete:
+            # /start is the only request on this TLS connection. After it
+            # the guest is silent until our response. FIN/RST, close_notify
+            # or a second request ends this attempt without using any code.
+            if guest is not None and (guest.pending() or select.select([guest], [], [], 0)[0]):
+                s.result = None
+                raise ConnectionAbortedError('guest cancelled sign-in')
             s.handle_request()
             if s.result is not None and not s.complete:
                 # Some browsers complete a callback without loading the final page.
@@ -328,7 +335,7 @@ class Companion:
         method, path, headers, body = request(conn)
         if (method == 'POST' and path == '/start' and headers.get('host') == 'callback.eve.test'
                 and 'authorization' not in headers):
-            return self.approve(body)
+            return self.approve(body, conn)
         if self.live:
             raise ValueError('unexpected live route')
         return self.fixture.handle(method, path, headers, body)

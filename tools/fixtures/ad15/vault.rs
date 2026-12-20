@@ -258,6 +258,16 @@ fn accounts(app: &mut super::App) -> bool {
     if app.plan_account.is_some() {return false;}
     app.key(27, 0);
     if selection(app) != openai {return false;}
+    app.key(52, 0);
+    app.line(b"agent native refused: session expired");
+    if !app.vault.as_ref().is_some_and(|v|v.stage==Stage::Result(b"Session expired. Reopen the project.")) {return false;}
+    // With a cancellation racing a grant, keep a revocation warning through
+    // the lock acknowledgement but never accept a late positive result.
+    app.vault=Some(Vault::new(Stage::Locking,None));
+    app.line(b"agent native revocation unconfirmed");
+    app.line(b"agent native chatgpt 98 ready stale wrong");
+    app.line(b"agent native locked OpenAI fixture-o build local");
+    if app.plan_account.is_some() || selection(app)!=openai || !note(app,b"Signed out locally.") {return false;}
     // A pasted key is no model name.
     typed(app, b"1sk-proj1\n"); // another provider starts with an empty name
     if selection(app) != openai || !note(app, b"Invalid model name") { return false; }

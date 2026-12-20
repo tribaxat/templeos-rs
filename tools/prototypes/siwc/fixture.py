@@ -104,12 +104,14 @@ class Provider:
             require(data['grant_type'] == 'refresh_token' and data['refresh_token'] == self.refresh
                     and self.exchanges == 1 and self.renewals == 0)
             self.renewals += 1
+            self.previous = self.refresh
             self.access, self.refresh = secrets.token_urlsafe(960), secrets.token_urlsafe()
             self.samples.extend([self.access, self.refresh])
             extra = {}
         result = response(dict(token_type='Bearer', expires_in=self.lifetime(), scope='openid' if self.mode == 'scope' else SCOPE,
                                access_token=self.access, refresh_token=self.refresh, **extra))
-        return result[:-5] if self.mode == 'cut-grant' else result
+        cut = self.mode == 'cut-grant' or (self.mode == 'cut-refresh' and self.renewals)
+        return result[:-5] if cut else result
 
     def lifetime(self):
         return 3600
@@ -158,8 +160,10 @@ class Provider:
         data = fields(body.decode('ascii'))
         if path == TOKEN:
             return self.grant(data)
+        # Revocation can also return 200 for an already-rotated old token.
+        expected = self.previous if self.mode=='cut-refresh' else self.refresh
         require(path == '/api/accounts/oauth/revoke' and data == dict(client_id=CLIENT,
-                token_type_hint='refresh_token', token=self.refresh))
+                token_type_hint='refresh_token', token=expected))
         self.revokes += 1
         return response(None, 503 if self.mode == 'revoke' else 200)
 
@@ -195,7 +199,7 @@ class Provider:
 class PanelProvider(Provider):
     """Read only the disposable AD15 Demo project through a native function call."""
     def lifetime(self):
-        return 120 if self.mode == 'offline' and self.renewals == 0 else 3600
+        return 120 if self.mode in ('offline','cut-refresh') and self.renewals == 0 else 3600
 
     def inference(self, headers, body):
         data = json.loads(body)
@@ -239,8 +243,10 @@ class PanelProvider(Provider):
             text='EVE_OK\n@done Listed the sample workspace.'
             item=dict(type='message',role='assistant',id='msg_final',status='completed',
                       content=[dict(type='output_text',text=text)])
-            events.append(dict(type='response.output_text.delta', item_id='msg_final',delta=text))
-            events.append(dict(type='response.output_text.done', item_id='msg_final',text=text))
+            events.append(dict(type='response.output_item.added', output_index=0,
+                               item=dict(type='message',role='assistant',id='msg_final',status='in_progress',content=[])))
+            events.append(dict(type='response.output_text.delta',item_id='msg_final',output_index=0,content_index=0,delta=text))
+            events.append(dict(type='response.output_text.done',item_id='msg_final',output_index=0,content_index=0,text=text))
             events.append(dict(type='response.output_item.done', item=item,output_index=0))
         if self.mode=='limit':
             events.append(dict(type='response.failed',response=dict(id=rid,status='failed',

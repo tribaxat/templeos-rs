@@ -30,7 +30,7 @@ pub const LIVE: bool = !cfg!(any(agent_test_root, session_test_ca, siwc_fixture)
 const TOKEN: &str = "/api/accounts/oauth/token";
 const REVOKE: &str = "/api/accounts/oauth/revoke";
 const CANCEL: &str = "Sign-in cancelled";
-const UNKNOWN: &str = "Sign-out unconfirmed. Disconnect in ChatGPT settings.";
+pub const UNKNOWN: &str = "Sign-out unconfirmed. Disconnect in ChatGPT settings.";
 const INVALID: &str = "Invalid ChatGPT account";
 const FIXTURE_IP: [u8; 4] = [10, 0, 2, 4];
 const FIXTURE_PORT: u16 = 8244;
@@ -210,6 +210,9 @@ pub struct Revocation {
     auth: Endpoint,
     client: String,
     refresh: Bytes,
+    // A cut response can lose the issuer's replacement token. A successful
+    // revoke of the old one cannot confirm revocation of its replacement.
+    rotation_pending: bool,
 }
 impl Revocation {
     pub fn finish(self, handle: u64) -> Result<()> {
@@ -229,7 +232,9 @@ impl Revocation {
                 .auth
                 .request(REVOKE, &revoke.0, None, &Deadline::cleanup())
             {
-                Ok(r) if r.status == 200 && r.body.0.is_empty() => return Ok(()),
+                Ok(r) if r.status == 200 && r.body.0.is_empty() && !self.rotation_pending => {
+                    return Ok(());
+                }
                 Ok(r) if r.status < 500 => break,
                 _ => {}
             }
@@ -297,6 +302,7 @@ pub fn sign_in(req: Login, input: &mut Input) -> Result<Session> {
         auth: services.auth,
         client,
         refresh,
+        rotation_pending: false,
     };
     let verified = (|| {
         check.ok()?;
@@ -362,12 +368,14 @@ impl Session {
             ("resource", oauth::RESOURCE),
         ]);
         let issued = now();
+        self.renew.rotation_pending = true;
         let reply = self
             .renew
             .auth
             .request(TOKEN, &form.0, None, &Deadline::cleanup())?;
         let token = good(reply)?;
         self.renew.refresh = oauth::token(&token.0, "refresh_token")?;
+        self.renew.rotation_pending = false;
         self.access = oauth::plan(&token.0)?;
         self.expires = issued.saturating_add(number(&token.0, "expires_in")?);
         if self.expires <= now() {
@@ -416,7 +424,8 @@ impl Session {
         }
         #[cfg(siwc_smoke)]
         if id.is_some()
-            && (self.sent != 1 || !matches!(crate::agent::responses_parts(&text), Some((_, "list"))))
+            && (self.sent != 1
+                || !matches!(crate::agent::responses_parts(&text), Some((_, "list"))))
         {
             return Err("The live check only allows one list");
         }

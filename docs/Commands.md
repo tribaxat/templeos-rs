@@ -250,6 +250,52 @@ py -I tools/scripts/build_server.py --selftest
 py -I tools/scripts/test_ad14_build.py
 ```
 
+### ChatGPT in Agent Panel
+
+Use the installed developer desktop with QEMU user networking and
+Internet access. Leave `Agent.CFG` without a bridge profile. Run the
+helper on the QEMU computer once for each sign-in. It needs Python
+and OpenSSL 3.4 or newer.
+
+```sh
+py -I tools/scripts/chatgpt_signin.py
+```
+
+1. Open a project in Agent Panel. Press **Ctrl+K**, then **4**. Pick
+   an account slot with **1** to **4** and press **Enter**. Choose
+   an empty slot to add a registration. **M** edits the model ID.
+2. For first pairing enter the helper's public 32-digit hexadecimal
+   certificate fingerprint. **P** pairs a replacement helper.
+3. On the same PC open [the sign-in page](http://127.0.0.1:47824/).
+   Verify that its eight-character code matches Eve before continuing.
+   Approve plan use on OpenAI's site. Never put a password, API key
+   or browser callback in the project or task field.
+4. Press **Enter** on the ready page and give the agent a task.
+   **Ctrl+K** signs out. **Esc** cancels approval. Check the result
+   and disconnect in ChatGPT settings if revocation is uncertain.
+   [Plan limits and enabled credits](https://chatgpt.com/settings/usage)
+   apply. See the [account contract](AD34-Subscription-Paths.md#agent-panel).
+
+The helper uses loopback ports 47823 and 47824. It closes after approval.
+If the certificate expires, stop the helper and move the
+`TempleOS/chatgpt-signin` directory under the host's local application
+data directory aside before restarting and pairing again.
+
+```sh
+# Offline host tests, then a disposable installed disk, tool call and reboot.
+py -I tools/scripts/test_chatgpt_signin.py --host
+py -I tools/scripts/test_chatgpt_signin.py
+# Options include deny, signature, scope, state, cancel, expired, nonce,
+# mismatch, limit and cut-refresh.
+py -I tools/scripts/test_chatgpt_signin.py --case cut-refresh
+```
+
+Only with separate authorization for a live sign-in and up to two plan
+requests, run `py -I tools/scripts/test_chatgpt_signin.py --live` with
+the regular helper stopped. The launcher pairs a disposable guest and
+prints the browser link. The smoke build permits only the sample folder
+listing and refuses a third request. No automated gate runs this mode.
+
 ### ChatGPT plan prototype
 
 Run from the repository root with the normal guest build and QEMU tools,
@@ -312,7 +358,7 @@ py -I tools/scripts/test_ad15_ui.py --reading
 # modal, journal failure, reboot, unlock and forget.
 cargo test --locked -p tls --lib --test credentials
 py -I tools/scripts/test_ad15_ui.py --vault
-# AD34.4 account page only, on a restricted network: subscriptions unavailable, invalid model,
+# AD34.4 account page on a restricted network. Exercise plan selection and back, invalid model,
 # offline test, cancel and retry, OpenAI and back to Anthropic, save, restart and unlock.
 py -I tools/scripts/test_ad15_ui.py --vault accounts
 # AD34.3 fixed credential modal through the production code display. Check untrusted launches, compare desktop and window
