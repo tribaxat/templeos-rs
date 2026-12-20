@@ -3,7 +3,9 @@
 The baseline and offline --session attach their pinned target/sdk/sdk.img. The normal run
 exercises the stock reference, missing image and missing VT-d controls only.
 """
+import http.client
 import importlib.util
+import ssl
 import json
 from contextlib import closing
 from copy import copy, deepcopy
@@ -579,16 +581,58 @@ def prompt(session, inputs):
     return (f'Session {session.id}. ' + ''.join(inputs[n].decode().replace('\n', ' ') for n in DOCS)).rstrip()
 
 
-class AnthropicOnce:
-    """Offline contract only. The harness never provisions a live authorization."""
+def stream_text(data):
+    """Accept one complete text block, with no tool calls or partial completion."""
+    wire = data.decode('utf-8').replace('\r\n', '\n')
+    if not wire.endswith('\n\n'):
+        raise ValueError('unfinished stream')
+    events = []
+    for frame in wire[:-2].split('\n\n'):
+        if frame.startswith(':') and '\n' not in frame:
+            continue
+        name, payload = frame.split('\n')
+        if not payload.startswith('data: '):
+            raise ValueError('invalid stream data')
+        event = json.loads(payload[6:])
+        guest.require_equal(name, 'event: ' + event['type'], 'stream event')
+        if event['type'] != 'ping':
+            events.append(event)
+    kinds = [e['type'] for e in events]
+    if len(events) < 6 or kinds != (['message_start', 'content_block_start'] +
+                                   ['content_block_delta'] * (len(events) - 5) +
+                                   ['content_block_stop', 'message_delta', 'message_stop']):
+        raise ValueError('incomplete text stream')
+    message = events[0]['message']
+    guest.require_equal((message['model'], message['role'], message['content']), (MODEL, 'assistant', []), 'reply')
+    guest.require_equal(events[1]['content_block'], dict(type='text', text=''), 'text block')
+    guest.require_equal(events[-2]['delta']['stop_reason'], 'end_turn', 'completion')
+    for event in events[1:-2]:
+        guest.require_equal(event['index'], 0, 'single block')
+    parts = []
+    for event in events[2:-3]:
+        guest.require_equal(event['delta']['type'], 'text_delta', 'text delta')
+        parts.append(event['delta']['text'])
+    return ''.join(parts)
 
-    def __init__(self, endpoint, model, ledger, sink):
+
+def approval_id(session, body):
+    guest.require_equal((session.stage['head'], session.stage['pins']), (BASE, PINS), 'approved platform')
+    return guest.digest(json.dumps([ENDPOINT, MODEL, model_server.VERSION, BASE, session.approved_sha,
+                                    session.id, guest.digest(body)], separators=(',', ':')).encode())
+
+
+class AnthropicOnce:
+    """The operator supplies an existing approval and a host-only credential callback."""
+
+    def __init__(self, endpoint, model, ledger, credential, *, connect=http.client.HTTPSConnection):
         guest.require_equal((endpoint, model), (ENDPOINT, MODEL), 'approved provider')
         self.ledger = ledger
-        self.sink = sink
+        self.credential = credential
+        self.connect = connect
 
     def send(self, session, request):
         body, debit = first_turn(session, request)
+        digest = approval_id(session, body)
         # One pre-authorized digest. Commit before the sink, even if it later fails.
         with closing(sqlite3.connect(self.ledger.as_uri() + '?mode=rw', uri=True)) as db:
             db.execute('PRAGMA synchronous=FULL')
@@ -596,11 +640,37 @@ class AnthropicOnce:
             # it through commit, releasing it before the sink can block.
             with session.admission, db:
                 guest.require_equal(session.state, 'ready', 'active authorization')
-                changed = db.execute('UPDATE approval SET debit=? WHERE digest=? AND debit IS NULL',
-                                     (debit, guest.digest(body)))
+                db.execute('BEGIN IMMEDIATE')
+                guest.require_equal(approval_id(session, body), digest, 'unchanged session')
+                changed = db.execute('UPDATE approval SET debit=? WHERE digest=? AND debit IS NULL '
+                                     'AND typeof(expires)="integer" AND expires > unixepoch()', (debit, digest))
                 if changed.rowcount != 1:
                     raise ValueError('no available provider reservation')
-        return self.sink(ENDPOINT, model_server.VERSION, body), debit
+        # No URL from the guest, redirect handling, environment proxies or TLS key logging.
+        try:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            context.load_default_certs()
+            with closing(self.connect('api.anthropic.com', timeout=60, context=context)) as conn:
+                conn.set_debuglevel(0)
+                key = self.credential()
+                if not isinstance(key, str) or key == model_server.KEY or not re.fullmatch(r'[!-~]{1,512}', key):
+                    raise ValueError('invalid host credential')
+                conn.request('POST', '/v1/messages', body, {
+                    'Content-Type': 'application/json', 'anthropic-version': model_server.VERSION, 'x-api-key': key})
+                with closing(conn.getresponse()) as response:
+                    if response.status != 200 or response.headers.get_content_type() != 'text/event-stream':
+                        raise ValueError('unexpected HTTP response')
+                    data = response.read(524289)
+                    if len(data) > 524288 or response.length:
+                        raise ValueError('invalid stream length')
+                    text = stream_text(data)
+                    if len(text.encode()) > 32768 or key in text:
+                        raise ValueError('invalid provider text')
+                    return text, debit
+        except Exception:
+            # Drop provider bodies, headers and exceptions before crossing the host boundary.
+            pass
+        raise ValueError('provider submission failed')
 
 
 def provider_controls(folder, stage, sample):
