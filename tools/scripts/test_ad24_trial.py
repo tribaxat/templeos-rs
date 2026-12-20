@@ -1,4 +1,4 @@
-"""Offline AD24 controls. --baseline runs from a separate clean cf622548 checkout.
+"""AD24 controls. Only --provider-once can submit a paid request.
 
 The baseline and offline --session attach their pinned target/sdk/sdk.img. The normal run
 exercises the stock reference, missing image and missing VT-d controls only.
@@ -13,6 +13,8 @@ import json
 from contextlib import closing
 from copy import copy, deepcopy
 import sqlite3
+import stat
+from functools import partial
 import os
 from pathlib import Path
 import re
@@ -36,7 +38,9 @@ def git(*args):
 
 
 SESSION = len(sys.argv) == 4 and sys.argv[1] == '--session'
-PROVIDER = len(sys.argv) == 4 and sys.argv[1] == '--provider-mock'
+ONCE = len(sys.argv) == 6 and sys.argv[1] == '--provider-once'
+PROVIDER = ONCE or (len(sys.argv) in (4, 5) and sys.argv[1] == '--provider-mock')
+REVIEWED = sys.argv[-1] if PROVIDER and len(sys.argv) >= 5 else None
 BASELINE = sys.argv[1:] == ['--baseline'] or SESSION or PROVIDER
 if BASELINE:
     if git('rev-parse', 'HEAD') != BASE or git('branch', '--show-current') or git('status', '--porcelain'):
@@ -45,6 +49,21 @@ if BASELINE:
         raise SystemExit('driver material present in baseline')
 elif ROOT != HERE.parent.parent:
     raise SystemExit('run from repository root')
+
+def verified_harness(expected):
+    def host_git(*args):
+        return subprocess.check_output(['git', *args], cwd=HERE, text=True).strip()
+
+    if (not re.fullmatch('[0-9a-f]{40}', expected) or host_git('rev-parse', 'HEAD') != expected
+            or host_git('status', '--porcelain')
+            or host_git('hash-object', '--no-filters', __file__) != host_git('rev-parse', 'HEAD:tools/scripts/test_ad24_trial.py')):
+        raise ValueError('unverified host harness')
+    return expected
+
+
+# Also runs on spawn, before importing host helpers.
+if REVIEWED is not None:
+    verified_harness(REVIEWED)
 
 # Load build and VM helpers from the selected platform before the host-only oracle.
 sys.path.insert(0, str(ROOT / 'tools/scripts'))
@@ -122,6 +141,8 @@ def boot(folder, name, files, args, build, params=''):
 def save(folder, name, proof):
     proof['harness'] = run_kernel.sha256(__file__)
     proof['harness_head'] = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=HERE, text=True).strip()
+    if REVIEWED is not None:
+        guest.require_equal(proof['harness_head'], verified_harness(REVIEWED), 'reviewed harness')
     (folder / (name + '.json')).write_text(json.dumps(proof, indent=2) + '\n', encoding='ascii', newline='\n')
     print(name, proof['run'], 'PASS', flush=True)
 
@@ -157,7 +178,7 @@ def check_session_log(log, marker, size):
     check_processes(log, expected)
 
 
-def check_processes(log, expected):
+def check_processes(log, expected, patch_notice=None):
     observed = []
     for line in log.splitlines():
         if 'cancelled' in line or 'build failed' in line:
@@ -167,6 +188,11 @@ def check_processes(log, expected):
         elif (line.startswith(('nvme: sdk:', START_EVENT, 'app install:'))
               or re.match(r'proc \d+(?: exit |: (?:session |build Build location:|build built:|wasirt:|agent (?:tool|result|exchange) ))', line)):
             observed.append(re.sub(r' after \d+ s$', '', line))
+    if patch_notice is not None:
+        # Supervisor stdout can precede, split or follow the two kernel start
+        # records. Remove exactly one notice in that window, then compare all else.
+        start = expected.index('proc 3 start: an installed app')
+        observed.pop(observed.index(patch_notice, start, start + 3))
     guest.require_equal(observed, expected, 'session launches, SDK and build sequence')
 
 
@@ -304,6 +330,19 @@ def trial(folder, name, *, author=None):
 
 def host(folder):
     """Synthetic record. Never run the sample, even for the positive admission check."""
+    notice = 'proc 1: agent tool 1 patch main.rs new body 425f01d89607bc53 location guest deadline 10s'
+    launch = ['proc 1: agent exchange 1', 'proc 3 start: an installed app', START_EVENT + '3',
+              'proc 3 exit 0', 'proc 1: agent result 1 success']
+    for position in (1, 2, 3):
+        lines = launch[:position] + [notice] + launch[position:]
+        check_processes('\n'.join(lines), launch, notice)
+        for i in (1, 2, 3):
+            guest.refused(check_processes, '\n'.join(lines[:i] + lines[i+1:]), launch, notice)
+            guest.refused(check_processes, '\n'.join(lines[:i+1] + lines[i:]), launch, notice)
+    for bad in ([notice] + launch, launch[:4] + [notice] + launch[4:],
+                [launch[0], launch[2], launch[1], notice, *launch[3:]]):
+        guest.refused(check_processes, '\n'.join(bad), launch, notice)
+    print('patch announcement ordering, missing and duplicate records PASS')
     check_refusal(REFUSAL)
     for i in range(len(REFUSAL)):
         guest.refused(check_refusal, REFUSAL[:i] + REFUSAL[i+1:])
@@ -714,8 +753,10 @@ class AnthropicOnce:
         digest = approval_id(session, body)
         # The session nonce exists only after staging. A host reviewer can
         # inspect this exact proposal before the existing ledger is opened.
+        admission_deadline = deadline
         if self.review is not None:
-            self.review(session.id, session.approved_sha, body, digest, debit)
+            until = self.review(session.id, session.approved_sha, body, digest, debit)
+            admission_deadline = min(deadline, until)
         # One pre-authorized digest. Commit before the sink, even if it later fails.
         with closing(sqlite3.connect(self.ledger.as_uri() + '?mode=rw', uri=True)) as db:
             db.execute('PRAGMA synchronous=FULL')
@@ -724,7 +765,7 @@ class AnthropicOnce:
             with session.admission, db:
                 guest.require_equal(session.state, 'ready', 'active authorization')
                 db.execute('BEGIN IMMEDIATE')
-                if time.monotonic() >= deadline:
+                if time.monotonic() >= admission_deadline:
                     raise ValueError('expired proposal')
                 guest.require_equal(approval_id(session, body), digest, 'unchanged session')
                 changed = db.execute('UPDATE approval SET debit=? WHERE digest=? AND debit IS NULL '
@@ -734,6 +775,8 @@ class AnthropicOnce:
                     raise ValueError('no available provider reservation')
                 row = db.execute('SELECT digest, debit FROM approval').fetchone()
                 guest.require_equal(row, (digest, debit), 'recorded approval')
+                if time.monotonic() >= admission_deadline:
+                    raise ValueError('expired before debit commit')
         try:
             fixture = None
             if self.fixture is not None:
@@ -745,6 +788,75 @@ class AnthropicOnce:
         except Exception:
             pass
         raise ValueError('provider submission failed')
+
+
+def operator_credential(directory, identity, synthetic):
+    """Called only in the admitted worker. Never pass a key through argv or the environment."""
+    if ONCE == synthetic:
+        raise ValueError('operator mode required')
+    if REVIEWED is not None:
+        verified_harness(REVIEWED)
+    if not os.path.samestat(identity, directory.lstat()):
+        raise ValueError('changed attempt')
+    path = directory / 'input'
+    info = path.lstat()
+    if (directory.is_symlink() or (os.name == 'nt' and directory.is_junction()) or not stat.S_ISREG(info.st_mode)
+            or info.st_nlink != 1 or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or (os.name != 'nt' and (info.st_uid != os.getuid() or info.st_mode & 0o077))):
+        raise ValueError('invalid private input')
+    with path.open('rb') as stream:
+        if not os.path.samestat(info, os.fstat(stream.fileno())):
+            raise ValueError('changed private input')
+        raw = stream.read(515)
+    path.unlink()
+    return (raw[:-2] if raw.endswith(b'\r\n') else raw.removesuffix(b'\n')).decode('ascii')
+
+
+def operator_sender(directory, *, fixture=None):
+    # A fresh directory is the attempt marker, including on interruption before debit.
+    if os.name == 'nt' and sys.version_info < (3, 13):
+        raise ValueError('private directory requires Python 3.13 or later')
+    if ONCE:
+        for root in (ROOT, HERE.parent.parent):
+            if directory.is_relative_to(root):
+                raise ValueError('review must be outside both checkouts')
+    directory.mkdir(mode=0o700)
+    ledger = directory / 'approval.db'
+
+    def review(nonce, stage, body, digest, debit):
+        if (directory / 'proposal.json').exists():
+            raise ValueError('proposal already published')
+        proposal = dict(session=nonce, stage_sha256=stage, endpoint=ENDPOINT, version=model_server.VERSION,
+                        model=MODEL, body=body.decode(), body_sha256=guest.digest(body),
+                        approval_sha256=digest, debit_micro_usd=debit)
+        if REVIEWED is not None:
+            proposal['harness_head'] = verified_harness(REVIEWED)
+        pending = directory / 'pending.json'
+        with pending.open('xb') as stream:
+            stream.write(json.dumps(proposal, ensure_ascii=False).encode())
+        # The proposal may be visible before rename returns.
+        until = time.monotonic() + 40
+        pending.rename(directory / 'proposal.json')
+        if fixture is None:
+            print('AD24 proposal ready for operator review', flush=True)
+        # The operator publishes a closed database atomically. Never retry admission.
+        while not ledger.exists():
+            if time.monotonic() >= until:
+                raise ValueError('missing operator approval')
+            time.sleep(0.1)
+        if time.monotonic() >= until:
+            raise ValueError('late operator approval')
+        return until
+
+    credential = partial(operator_credential, directory, directory.lstat(), fixture is not None)
+    return AnthropicOnce(ENDPOINT, MODEL, ledger, credential, review=review, fixture=fixture)
+
+
+def synthetic_input(directory):
+    with (directory / 'input').open('xb') as stream:
+        if os.name != 'nt':
+            os.fchmod(stream.fileno(), 0o600)
+        stream.write(('dummy-host-only-' + uuid.uuid4().hex + '\r\n').encode())
 
 
 def mock_approval(path, session, body, lifetime=300):
@@ -825,7 +937,7 @@ def submit_worker(body, credential, fixture, result, deadline, permission):
                 reply, options = fixture
                 conn.auto_open = False
                 conn.sock = Mock()
-                key = 'dummy-host-only-' + uuid.uuid4().hex
+                key = credential() if credential else 'dummy-host-only-' + uuid.uuid4().hex
                 observed = []
 
                 def audit(event, args):
@@ -1009,7 +1121,9 @@ def check_worker_deadline(body):
         result = ctx.RawArray('B', 32769)
         deadline = time.monotonic() + 3
         reader, writer = ctx.Pipe(duplex=False)
-        worker = ctx.Process(target=submit_worker, args=(body, blocked_credential, fixture, result, deadline, reader))
+        # The slow-response case must reach the socket, not block in lookup.
+        lookup = blocked_credential if fixture is None else None
+        worker = ctx.Process(target=submit_worker, args=(body, lookup, fixture, result, deadline, reader))
         try:
             worker.start()
             reader.close()
@@ -1089,6 +1203,86 @@ def provider_controls(folder, stage, sample):
 
         def approval(name):
             return mock_approval(folder / name, session, body)
+
+        directory = folder / 'operator'
+        sink = Mock(return_value='synthetic response')
+        operator = operator_sender(directory, fixture=(sink, {}))
+        try:
+            operator_sender(directory)
+        except FileExistsError:
+            pass
+        else:
+            raise AssertionError('reopened an existing attempt')
+
+        def authorize(_):
+            proposal = json.loads((directory / 'proposal.json').read_bytes())
+            guest.require_equal(proposal['body'].encode(), body, 'published bytes')
+            guest.require_equal(proposal['approval_sha256'], approval_id(session, body), 'published digest')
+            synthetic_input(directory)
+            mock_approval(directory / 'closed.db', session, body).rename(operator.ledger)
+
+        stale = operator_sender(folder / 'stale', fixture=(sink, {}))
+        synthetic_input(stale.ledger.parent)
+        with patch.object(time, 'sleep', side_effect=authorize):
+            guest.require_equal(operator.send(session, request)[0], 'synthetic response', 'operator submission')
+            guest.refused(operator.send, session, request)
+        sink.assert_called_once_with(ENDPOINT, model_server.VERSION, body)
+        if (directory / 'input').exists() or not (stale.ledger.parent / 'input').exists():
+            raise AssertionError('wrong attempt consumed')
+        with closing(sqlite3.connect(operator.ledger)) as db:
+            guest.require_equal(db.execute('SELECT debit FROM approval').fetchall(), [(cost,)], 'operator debit')
+        # No input for this attempt. A stale sibling must never be consulted.
+        empty = operator_sender(folder / 'empty', fixture=(sink, {}))
+        mock_approval(empty.ledger, session, body)
+        guest.refused(empty.send, session, request)
+        if not (stale.ledger.parent / 'input').exists():
+            raise AssertionError('stale input consumed')
+
+        # Publication at t=1 becomes visible before rename returns at t=5.
+        rename = Path.rename
+
+        def delayed_return(path, target):
+            result = rename(path, target)
+            now.return_value = 5 if target.name == 'proposal.json' else observed
+            return result
+
+        for observed in (40.9, 41.1):
+            directory = folder / f'publication-{observed}'
+            operator = operator_sender(directory, fixture=(sink, {}))
+            operator.credential = Mock()
+            with (patch.object(time, 'monotonic', return_value=1) as now,
+                  patch.object(Path, 'rename', delayed_return),
+                  patch.object(time, 'sleep', side_effect=authorize),
+                  patch.object(sys.modules[__name__], 'bounded_submit', return_value='ok') as submit):
+                if observed < 41:
+                    guest.require_equal(operator.send(session, request)[0], 'ok', 'timely approval')
+                    submit.assert_called_once()
+                else:
+                    guest.refused(operator.send, session, request)
+                    submit.assert_not_called()
+                    operator.credential.assert_not_called()
+            with closing(sqlite3.connect(operator.ledger)) as db:
+                guest.require_equal(db.execute('SELECT debit FROM approval').fetchone(),
+                                    (cost if observed < 41 else None,), 'publication deadline')
+
+        for i, clock in enumerate(([0, 1, 1, 41.1], [0, 1, 1, 40, 41], [0, 1, 1, 40, 40, 41])):
+            directory = folder / f'late{i}'
+            operator = operator_sender(directory, fixture=(sink, {}))
+            with (patch.object(time, 'sleep', side_effect=authorize),
+                  patch.object(time, 'monotonic', side_effect=clock),
+                  patch.object(sys.modules[__name__], 'bounded_submit') as submit):
+                guest.refused(operator.send, session, request)
+                submit.assert_not_called()
+            with closing(sqlite3.connect(operator.ledger)) as db:
+                guest.require_equal(db.execute('SELECT debit FROM approval').fetchall(), [(None,)], 'late debit')
+            if not (directory / 'input').exists():
+                raise AssertionError('late input consumed')
+        guest.refused(verified_harness, '0' * 40)
+        missing = operator_sender(folder / 'missing')
+        with patch.object(time, 'monotonic', side_effect=[0, 0, 41]):
+            guest.refused(missing.send, session, request)
+        if missing.ledger.exists():
+            raise AssertionError('created an operator approval')
 
         cancelled = copy(session)
 
@@ -1302,20 +1496,23 @@ class Messages:
             body, cost = first_turn(self.session, request)
             sample = '#![no_std]\n#![no_main]\nmod tos;\nfn main() -> u32 { tos::debug(b"' + self.session.id + '"); 0 }'
             with tempfile.TemporaryDirectory() as tmp:
-                path = Path(tmp) / 'mock.db'
-
-                def review(nonce, stage, proposed, digest, debit):
-                    guest.require_equal((nonce, stage, proposed, digest, debit),
-                                        (self.session.id, self.session.approved_sha, body,
-                                         approval_id(self.session, body), cost), 'mock proposal')
-                    mock_approval(path, self.session, body)
+                directory = Path(tmp) / 'review'
 
                 def serve(endpoint, version, sent):
                     guest.require_equal(sent, body, 'approved bytes')
                     return PATCH + sample + '\n@end'
 
-                reply, self.submission = mock_sender(path, serve, review=review, chunked=True).send(self.session, request)
-                with closing(sqlite3.connect(path)) as db:
+                sender = operator_sender(directory, fixture=(serve, dict(chunked=True)))
+                synthetic_input(directory)
+                mock_approval(sender.ledger, self.session, body)
+                reply, self.submission = sender.send(self.session, request)
+                proposal = json.loads((directory / 'proposal.json').read_bytes())
+                if REVIEWED is not None:
+                    guest.require_equal(proposal.pop('harness_head'), REVIEWED, 'mock harness')
+                guest.require_equal(proposal, dict(self.submission, session=self.session.id,
+                                                   stage_sha256=self.session.approved_sha, endpoint=ENDPOINT,
+                                                   version=model_server.VERSION, model=MODEL), 'mock proposal')
+                with closing(sqlite3.connect(sender.ledger)) as db:
                     guest.require_equal(db.execute('SELECT debit FROM approval').fetchall(), [(cost,)], 'mock debit')
         else:
             reply, self.submission = self.sender.send(self.session, request)
@@ -1403,13 +1600,13 @@ class Messages:
 
         expected = [SDK_MOUNT, 'proc 1 start: image 0', START_EVENT + '1',
             'app install: Author version 1', *start(2), marker, exchanges[0], *start(3),
-            prefix + 'tool 1 ' + self.patch + ' location guest deadline 10s', 'proc 3 exit 0',
+            'proc 3 exit 0',
             prefix + 'result 1 success', exchanges[1], *start(4),
             prefix + 'tool 2 build App 1 location local deadline 130s', 'proc 4: ' + guest.LOCATION,
             *start(5), 'proc 5: wasirt: rustc: exit 0', 'proc 5: wasirt: wild: exit 0', 'proc 5 exit 0',
             f"proc 4: build built: Local/App.ELF {len(files['App.ELF'])} bytes; ready to review installation",
             'proc 4 exit 0', prefix + 'result 2 success', exchanges[2], 'proc 2 exit 0', 'proc 1 exit 0']
-        check_processes(log, expected)
+        check_processes(log, expected, prefix + 'tool 1 ' + self.patch + ' location guest deadline 10s')
         if prefix + 'end unverified the model claims completion, but no install after the last build' not in log.splitlines():
             raise ValueError('expected build-only end')
 
@@ -1503,7 +1700,10 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     folder = Path(tempfile.mkdtemp(dir=OUT))
     print(folder, flush=True)
-    if PROVIDER:
+    if ONCE:
+        sender = operator_sender(Path(sys.argv[4]).resolve())
+        exercise_provider(folder, Path(sys.argv[2]), sys.argv[3], sender=sender)
+    elif PROVIDER:
         exercise_provider(folder, Path(sys.argv[2]), sys.argv[3])
     elif SESSION:
         exercise_session(folder, Path(sys.argv[2]), sys.argv[3])
@@ -1515,7 +1715,9 @@ def main():
             for name in ('absent', 'noiommu', 'reference'):
                 trial(folder, name)
     else:
-        raise SystemExit('usage: test_ad24_trial.py [--baseline | --host | (--session | --provider-mock) STAGE_DIR APPROVED_SHA256]')
+        raise SystemExit('usage: test_ad24_trial.py [--baseline | --host | --session STAGE_DIR APPROVED_SHA256 | '
+                         '--provider-mock STAGE_DIR APPROVED_SHA256 [REVIEWED_HEAD] | '
+                         '--provider-once STAGE_DIR APPROVED_SHA256 NEW_REVIEW_DIR REVIEWED_HEAD]')
 
 
 if __name__ == '__main__':
