@@ -12,18 +12,20 @@ Both sets live in one place and replace the single Claude table of [Fast path it
 
 | Set | Role | Provider instance | Model ID | Options |
 | --- | --- | --- | --- | --- |
-| `codex` | Coordinator and discovery | `codex` | `gpt-6.2-sol` | `reasoningEffort: high`, `serviceTier: priority` |
-| `codex` | Implementer and repairs | `codex` | `gpt-6.3-astra` | `reasoningEffort: medium`, `serviceTier: priority` |
-| `codex` | Independent reviewer and rechecks | `codex` | `gpt-6.2-sol` | `reasoningEffort: high`, `serviceTier: priority` |
+| `codex` | Coordinator | `codex` | `gpt-6.2-sol` | `reasoningEffort: medium`, `serviceTier: default` |
+| `codex` | Discovery | `codex` | `gpt-6.1-terra` | `reasoningEffort: medium`, `serviceTier: default` |
+| `codex` | Monitoring | `codex` | `gpt-6.1-terra` | `reasoningEffort: low`, `serviceTier: default` |
+| `codex` | Investigation | `codex` | `gpt-6.2-sol` | `reasoningEffort: high`, `serviceTier: default` |
+| `codex` | Implementer and repairs | `codex` | `gpt-6.3-astra` | `reasoningEffort: medium`, `serviceTier: default` |
+| `codex` | Independent reviewer and rechecks | `codex` | `gpt-6.2-sol` | `reasoningEffort: high`, `serviceTier: default` |
 | `claude` | Coordinator and discovery | `claudeAgent` | `claude-sonnet-5-5` | `effort: medium` |
 | `claude` | Implementer and repairs | `claudeAgent` | `claude-opus-5-5` | `effort: medium`, `fastMode: false` |
 | `claude` | Independent reviewer and rechecks | `claudeAgent` | `claude-sonnet-5-5` | `effort: high` |
 
-"Fast" on Codex is `serviceTier: priority`. Sonnet 5.5 has no `fastMode` option, so it is omitted; Opus keeps `fastMode: false`. Option names and values were checked against `orchestrator_capabilities` on 2026-12-15.
+T3 uses `serviceTier: default` for Standard speed. The three extra Codex assignments are read-only and follow Fast path item 19.
 
-The user chose two values that differ from the earlier rules (2026-12-15):
+Reselecting Codex refreshes stale role settings while preserving pending rollovers.
 
-- The Codex coordinator runs at `high`, not the `medium` of the external `t3-task-coordinator` skill.
 - The Claude reviewer passes `high` explicitly instead of omitting effort. Sonnet 5.5 already defaults to `high`, so behaviour is unchanged until that default moves.
 
 ## Command
@@ -31,7 +33,7 @@ The user chose two values that differ from the earlier rules (2026-12-15):
 ```
 py -I tools/scripts/fleet_profile.py show
 py -I tools/scripts/fleet_profile.py set codex|claude [--now]
-py -I tools/scripts/fleet_profile.py resolve ROLE      # coordinator | implementer | reviewer
+py -I tools/scripts/fleet_profile.py resolve ROLE      # see roles above
 ```
 
 - `show` prints the active set, the time and author of the last switch, and whether `--now` is pending.
@@ -44,7 +46,7 @@ In chat the user runs `/fleet set codex|claude [--now]`, which calls the same sc
 
 - Both profile sets are a constant in `fleet_profile.py`, the single source; item 19 shows the same table for readers.
 - The active selection is a `fleetProfile` record in the coordinator ledger, written under the existing dispatch lock: `{ "set", "since", "by", "applyNow", "previous", "pending": ["coordinator", "owners"], "roles" }`. The coordinator narrows `pending` to the thread IDs still on the old set and removes each when it moves. The first `set` replaces the old `modelPolicy` record with a pointer to `fleetProfile`. A ledger without `fleetProfile` runs the Claude set.
-- `--ledger PATH` points at another ledger, like `preview_status.py`. Setting the already active set without `--now` changes nothing.
+- `--ledger PATH` points at another ledger, like `preview_status.py`. Reselecting the active set without `--now` preserves pending work and refreshes the Codex role snapshot if applicable.
 
 ## How the switch is applied
 
@@ -52,9 +54,9 @@ The coordinator does this on every scheduled tick, after the usual preflight. No
 
 1. **Check availability.** Call `orchestrator_capabilities` once and confirm every model and option of the new set. If one is missing, keep the old set active, record the blocker and report it. Do not substitute another model.
 2. **New work.** Every new implementer delegate, review and recheck uses `resolve ROLE` from the new set at once. Fresh delegates need no rollover.
-3. **Owners (implementers with work in progress).** At the owner's next safe boundary (never during a gate, VM run or atomic edit), request the standard implementation handoff, then call `t3_thread_configure` on the owner's thread with the implementer `modelSelection`, then queue the existing same-thread `t3_thread_send` with `mode: queue`, `freshContext: true` and a stable `clientRequestId`. The worktree, branch, PR and repair counters stay. Without `--now` this happens only when the owner would roll over anyway (350,000 tokens) or finishes its task.
+3. **Owners (implementers with work in progress).** At the owner's next safe boundary (never during a gate, VM run or atomic edit), request the standard implementation handoff, then call `t3_thread_configure` on the owner's thread with the implementer `modelSelection`, then queue the existing same-thread `t3_thread_send` with `mode: queue`, `freshContext: true` and a stable `clientRequestId`. The worktree, branch, PR and repair counters stay. Without `--now` this happens only when the owner would roll over anyway (Fast path item 5) or finishes its task.
 4. **Running reviews** finish on the model they started with, as today. Rechecks use the new set.
-5. **The coordinator itself** moves last, after step 3 is queued for every owner that is due. It writes its normal rollover handoff (item 15 cleanup first), configures its own thread with the coordinator `modelSelection`, and queues its fresh session the same way. Without `--now` it waits for the 400,000-token threshold.
+5. **The coordinator itself** moves last, after step 3 is queued for every owner that is due. It writes its normal rollover handoff (item 15 cleanup first), configures its own thread with the coordinator `modelSelection`, and queues its fresh session the same way. Without `--now` it waits for the coordinator threshold in Fast path item 5.
 6. **Schedule.** The scheduled prompt names `fleet_profile.py resolve` instead of literal models, so the schedule needs no edit on a switch. It is updated once when this plan lands.
 7. **Verify and record.** After each fresh session starts, `t3_thread_configure` (read form) on the thread must show the new provider and model. Remove the thread from `pending`. Ledger task records keep the model that actually ran each turn, as historical evidence.
 
@@ -90,6 +92,6 @@ The external `~/.codex/skills/t3-task-coordinator/` skill keeps its own Codex ta
 ## Acceptance
 
 1. `fleet_profile.py --self-test` passes. It covers both sets, a no-op re-set, the held lock, unknown names and a missing ledger.
-2. `resolve reviewer --set claude` prints `claudeAgent`, `claude-sonnet-5-5`, `{"effort": "high"}`; `resolve coordinator --set codex` prints `codex`, `gpt-6.2-sol`, `{"reasoningEffort": "high", "serviceTier": "priority"}`.
+2. `resolve reviewer --set claude` prints `claudeAgent`, `claude-sonnet-5-5`, `{"effort": "high"}`; `resolve coordinator --set codex` prints `codex`, `gpt-6.2-sol`, `{"reasoningEffort": "medium", "serviceTier": "default"}`.
 3. A live trial with one owner and the coordinator: after `set codex --now`, both threads keep their T3 IDs and worktree, `t3_thread_configure` shows the Codex models, and the owner's next commit lands on the same branch.
 4. `py -I tools/scripts/check_docs.py` passes.

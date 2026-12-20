@@ -1129,7 +1129,8 @@ py -I tools/scripts/check_docs.py [--rev <rev>|--test]
 py -I tools/scripts/preview_status.py [--ledger PATH]
 # The fleet model set (Fast path item 19). set writes the ledger under the dispatch lock; --now rolls threads
 # over at their next safe boundary instead of their next natural rollover. resolve prints the provider, model
-# and options for delegate_task and t3_thread_configure.
+# and options for delegate_task and t3_thread_configure. Roles are coordinator, implementer and reviewer.
+# Codex also accepts discovery, monitoring and investigation for read-only assignments.
 py -I tools/scripts/fleet_profile.py [--ledger PATH] show|set codex|claude [--now]|resolve ROLE [--set NAME]|--self-test
 # Per-thread checkpoints (FA1, #710) in checkpoints/<thread>.json next to the ledger; --dir picks another directory.
 # write replaces the file atomically from a JSON object (- reads stdin) with the fields issue, worktree, branch,
