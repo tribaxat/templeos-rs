@@ -30,6 +30,7 @@ mod tos;
 #[path = "../../desktop/src/ui.rs"]
 mod ui;
 
+use alloc::collections::VecDeque;
 use alloc::vec;
 use alloc::vec::Vec;
 use edit::{TextArea, location};
@@ -349,6 +350,7 @@ impl Project {
 
 struct App {
     h: u64,
+    pending: VecDeque<[u32; 4]>,
     /// The content's width and height, and its pixels.
     size: (usize, usize),
     px: Vec<u32>,
@@ -589,7 +591,7 @@ impl App {
         'dialog: loop {
             // Drain pre-modal parent input. Preserve geometry and focus, never replay a close.
             let mut repaint = false;
-            while let Some(ev) = window_event(self.h)? {
+            while let Some(ev) = self.event()? {
                 self.service_deadline();
                 match ev[0] {
                     EV_RESIZE => self.resize(ev[1] as usize, ev[2] as usize),
@@ -1590,8 +1592,36 @@ impl App {
         }
     }
 
-    fn present(&mut self, _event: impl FnMut() -> Result<Option<[u32; 4]>, i64>) -> i64 {
-        self.frame()
+    fn event(&mut self) -> Result<Option<[u32; 4]>, i64> {
+        match self.pending.pop_front() {
+            Some(ev) => Ok(Some(ev)),
+            None => window_event(self.h),
+        }
+    }
+
+    fn present(&mut self, mut event: impl FnMut() -> Result<Option<[u32; 4]>, i64>) -> i64 {
+        let mut result = self.frame();
+        // Desk queues the resize before refusing the old rectangle. Look
+        // through at most one input queue plus the separate settings wake.
+        // Leave intervening input for the normal (possibly modal) loop.
+        for _ in self.pending.len()..65 {
+            if result != E_INVAL {
+                break;
+            }
+            let Ok(Some(ev)) = event() else { break };
+            if ev[0] != EV_RESIZE {
+                self.pending.push_back(ev);
+                continue;
+            }
+            let (w, h) = (ev[1] as usize, ev[2] as usize);
+            if w >= self.size.0 && h >= self.size.1 {
+                self.pending.push_back(ev);
+                break;
+            }
+            self.resize(w, h);
+            result = self.frame();
+        }
+        result
     }
 
     fn frame(&mut self) -> i64 {
@@ -1669,6 +1699,7 @@ fn main() -> u32 {
     let cwd = cwd().unwrap_or(b"/").to_vec();
     let mut app = App {
         h,
+        pending: VecDeque::new(),
         size: (W, H),
         px: vec![0; W * H],
         look: Look::new(
@@ -1696,15 +1727,20 @@ fn main() -> u32 {
     };
     app.layout();
     #[cfg(editor_resize_test)]
-    {
+    if args().nth(1).is_none() {
         // The real surface is W by H. Give the renderer its pre-shrink
         // geometry and deliver the resize only after the copy is refused.
         assert_eq!(app.present(|| panic!()), 0);
         app.resize(W + 8, H);
         assert_eq!(app.present(|| Ok(None)), E_INVAL);
-        let mut resize = Some([EV_RESIZE, W as u32, H as u32, 0]);
-        assert_eq!(app.present(|| Ok(resize.take())), 0);
+        let key = [EV_KEY, 97, 0, 0];
+        let mut events = [key, [EV_RESIZE, W as u32, H as u32, 0]].into_iter();
+        assert_eq!(app.present(|| Ok(events.next())), 0);
         assert_eq!(app.size, (W, H));
+        assert_eq!(app.event(), Ok(Some(key)));
+        app.h = u64::MAX;
+        assert_eq!(app.present(|| panic!()), E_BADHANDLE);
+        app.h = h;
         debug(b"edit resize retry passed");
     }
     match args().nth(1) {
@@ -1727,7 +1763,7 @@ fn main() -> u32 {
         app.draw();
         let ev = loop {
             let delay = app.service_deadline();
-            match window_event(h) {
+            match app.event() {
                 Ok(Some(ev)) => break ev,
                 Ok(None) => {
                     if let Some(o) = app.orphans.as_mut().filter(|o| o.scanning()) {
