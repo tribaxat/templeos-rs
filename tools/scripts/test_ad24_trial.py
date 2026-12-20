@@ -1776,6 +1776,15 @@ class Messages:
 
 
 PLAN_MODEL = 'gpt-6.2-sol'
+PLAN_ENDPOINT = f'{PLAN_MODEL} at api.openai.com:443 using ChatGPT plan'
+PLAN_FINISH = ('proc 1: agent exchange 3 inference remote model ' + PLAN_ENDPOINT,
+               'proc 1: agent work unverified the model claims completion, but no install after the last build',
+               'proc 1: agent native chatgpt signed out', 'proc 2 exit 0')
+
+
+def check_plan_finish(log):
+    guest.require_equal(tuple(line for line in log.splitlines() if line in PLAN_FINISH),
+                        PLAN_FINISH, 'final plan exchange, work result, sign-out and Author exit')
 
 
 def plan_controls(stage, sample):
@@ -1784,11 +1793,16 @@ def plan_controls(stage, sample):
     session = Mock(id='a' * 32, state='ready', stage=stage, attempt=1)
     session.readback.return_value = materials()
     plan = PlanMock(session)
+    parameters = dict(type='object', properties=dict(command=dict(type='string')),
+                      required=['command'], additionalProperties=False)
+    tool = dict(type='function', name='workspace', strict=True)
+    group = dict(type='namespace', name='eve')
     request = dict(model=PLAN_MODEL, stream=True, store=False, parallel_tool_calls=False,
                    instructions='eve.workspace', input=plan.history,
-                   tools=[dict(type='namespace', name='eve',
-                               tools=[dict(type='function', name='workspace', strict=True)])])
-    for change in (dict(model='fallback'), dict(store=True), dict(input=[]), dict(parallel_tool_calls=True)):
+                   tools=[dict(group, tools=[dict(tool, parameters=parameters)])])
+    for change in (dict(model='fallback'), dict(store=True), dict(input=[]), dict(parallel_tool_calls=True),
+                   dict(instructions=['eve.workspace']), dict(tools=[dict(group, tools=[tool])]),
+                   dict(tools=[dict(group, tools=[dict(tool, parameters=dict(parameters, required=[]))])])):
         failed = copy(plan)
         guest.refused(failed.script, request | change)
         guest.refused(failed.script, request)
@@ -1811,6 +1825,11 @@ def plan_controls(stage, sample):
     plan.script(follow(receipt))
     guest.refused(plan.script, request)
     guest.require_equal(len(plan.events), 3, 'bounded plan session')
+    exchange, work, logout, exit_author = PLAN_FINISH
+    check_plan_finish('\n'.join(PLAN_FINISH))
+    for lines in ((logout, exchange, work, exit_author), (exchange, logout, work, exit_author),
+                  (exchange, work, exit_author, logout), (exchange, work, logout, logout, exit_author)):
+        guest.refused(check_plan_finish, '\n'.join(lines))
     print('synthetic plan calls, stale result and fallback refusals PASS')
 
 
@@ -1855,12 +1874,16 @@ class PlanMock(Messages):
         guest.require_equal(set(request), {'model', 'input', 'instructions', 'tools', 'store', 'stream',
                                            'parallel_tool_calls'}, 'Responses fields')
         if (request['model'] != PLAN_MODEL or request['store'] is not False or request['stream'] is not True
-                or request['parallel_tool_calls'] is not False or 'eve.workspace' not in request['instructions']):
+                or request['parallel_tool_calls'] is not False or not isinstance(request['instructions'], str)
+                or 'eve.workspace' not in request['instructions']):
             raise ValueError('unexpected plan offer')
         group, = request['tools']
         tool, = group['tools']
         if (group['type'] != 'namespace' or group['name'] != 'eve' or tool['name'] != 'workspace'
-                or tool['type'] != 'function' or tool['strict'] is not True):
+                or tool['type'] != 'function' or tool['strict'] is not True
+                or tool.get('parameters') != dict(type='object', properties=dict(command=dict(type='string')),
+                                                  required=['command'], additionalProperties=False)
+                or tool['parameters']['additionalProperties'] is not False):
             raise ValueError('unexpected plan tools')
         current = self.session.readback()
         messages = request['input']
@@ -1894,11 +1917,11 @@ class PlanMock(Messages):
 
     def verify(self, session, log, marker, files):
         if (self.session is not session or not self.closed or len(self.events) != 3
-                or session.id.encode() not in files['App.ELF']
-                or log.splitlines().count('proc 1: agent native chatgpt signed out') != 1):
+                or session.id.encode() not in files['App.ELF']):
             raise ValueError('incomplete plan session')
+        check_plan_finish(log)
         guest.require_equal(guest.hashes(files), self.result, 'plan disk after shutdown')
-        self.verify_build(log, marker, files, f'{PLAN_MODEL} at api.openai.com:443 using ChatGPT plan')
+        self.verify_build(log, marker, files, PLAN_ENDPOINT)
 
 
 def exercise_plan(folder, source, approved_sha, session, src, author, params):
