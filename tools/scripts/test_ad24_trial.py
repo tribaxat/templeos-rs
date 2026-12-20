@@ -709,6 +709,12 @@ def response_body(stream):
 
 def stream_text(data):
     """Accept one complete text block, with no tool calls or partial completion."""
+    def unique_object(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError('duplicate stream member')
+        return obj
+
     wire = data.decode('utf-8').replace('\r\n', '\n')
     if not wire.endswith('\n\n'):
         raise ValueError('unfinished stream')
@@ -720,12 +726,18 @@ def stream_text(data):
         if not name.startswith('event:') or not payload.startswith('data:'):
             raise ValueError('invalid stream data')
         # SSE removes one optional space after the field separator.
-        event = json.loads(payload[5:].removeprefix(' '))
+        if events and events[-1]['type'] in ('message_stop', 'error'):
+            raise ValueError('event after terminal frame')
+        event = json.loads(payload[5:].removeprefix(' '), object_pairs_hook=unique_object)
         guest.require_equal(name[6:].removeprefix(' '), event['type'], 'stream event')
-        if event['type'] == 'error':
-            raise ProviderError('provider stream error')
         if event['type'] != 'ping':
             events.append(event)
+    if events and events[-1]['type'] == 'error':
+        error = events[-1].get('error')
+        if (not isinstance(error, dict) or not isinstance(error.get('type'), str) or not error['type']
+                or not isinstance(error.get('message'), str)):
+            raise ValueError('invalid provider error')
+        raise ProviderError('provider stream error')
     kinds = [e['type'] for e in events]
     if len(events) < 6 or kinds != (['message_start', 'content_block_start'] +
                                    ['content_block_delta'] * (len(events) - 5) +
@@ -736,7 +748,8 @@ def stream_text(data):
     guest.require_equal(events[1]['content_block'], dict(type='text', text=''), 'text block')
     guest.require_equal(events[-2]['delta']['stop_reason'], 'end_turn', 'completion')
     for event in events[1:-2]:
-        guest.require_equal(event['index'], 0, 'single block')
+        if type(event['index']) is not int or event['index'] != 0:
+            raise ValueError('invalid block index')
     parts = []
     for event in events[2:-3]:
         guest.require_equal(event['delta']['type'], 'text_delta', 'text delta')
@@ -913,10 +926,13 @@ def fixture_stream(reply, key, result, *, status=200, truncate=False, echo=False
         sse(dict(type='content_block_stop', index=0)),
         sse(dict(type='message_delta', delta=dict(stop_reason='end_turn'))),
         sse(dict(type='message_stop'))])
-    if error or unfinished:
+    if (error and error != 'late') or unfinished:
         data = data.removesuffix(sse(dict(type='message_stop')))
-        if error:
-            data += sse(dict(type='error', error=dict(message=key)))
+    if error:
+        failure = dict(type='error')
+        if error != 'missing':
+            failure['error'] = dict(type='overloaded_error', message=key)
+        data += sse(failure)
     wire = (f'HTTP/1.1 {status} fixture\r\nContent-Type: text/event-stream\r\n'
             'Location: https://invalid.example/\r\n').encode()
     if slow:
@@ -1049,11 +1065,12 @@ def bounded_submit(session, body, credential, fixture, deadline):
             if process.exitcode is not None:
                 if process.exitcode == 124 or time.monotonic() >= deadline:
                     raise TimeoutError(result[0])
-                if (process.exitcode == 0 and result[0] == 255 and time.monotonic() < deadline
-                        and session.state == 'ready'):
-                    return bytes(result[1:-1]).rstrip(b'\0').decode()
+                if process.exitcode != 0 or result[0] != 255:
+                    raise ValueError('submission failed')
+                text = bytes(result[1:-1]).rstrip(b'\0').decode()
                 break
-        raise ValueError('submission failed')
+        else:
+            raise ValueError('submission cancelled')
     finally:
         writer.close()
         reader.close()
@@ -1063,6 +1080,10 @@ def bounded_submit(session, body, credential, fixture, deadline):
             process.join()
         process.close()
         print('AD24 submission phase', SubmissionPhase(result[-1]).name, flush=True)
+    with session.admission:
+        if session.state != 'ready' or time.monotonic() >= deadline:
+            raise ValueError('submission cancelled or expired')
+        return text
 
 
 def blocked_credential(notify=None):
@@ -1205,6 +1226,9 @@ def provider_controls(folder, stage, sample):
     guest.refused(stream_text, compact.replace(b'event:message_start', b'event:  message_start'))
     guest.refused(stream_text, compact.replace(b'data:', b'data', 1))
     guest.refused(stream_text, compact.replace(b'end_turn', b'max_tokens'))
+    for index in (b'false', b'0.0', b'1, "index": 0'):
+        guest.refused(stream_text, compact.replace(b'"index": 0', b'"index": ' + index, 1))
+    guest.refused(stream_text, compact.replace(b'"stop_reason":', b'"stop_reason": "max_tokens", "stop_reason":'))
     for suffix in (b'\r\nok', b'Content-Length: 2\r\n' + chunks, b'Content-Length: 2\r\n' * 2 + b'\r\nok',
                    b'Content-Length: 524289\r\n\r\n', chunks + b'1;ext\r\na\r\n0\r\n\r\n',
                    chunks + b'0\r\nTrailer: x\r\n\r\n', chunks + b'80001\r\n',
@@ -1423,6 +1447,26 @@ def provider_controls(folder, stage, sample):
         logged.assert_called_once_with('AD24 submission phase', 'accepted_text', flush=True)
         guest.refused(connected.script, request)
         once.assert_called_once_with(ENDPOINT, model_server.VERSION, body)
+        for reason in ('cancel', 'expire'):
+            active = copy(session)
+            clock = Mock(wraps=time)
+            sink = Mock(return_value=response)
+            path = approval(f'flush-{reason}.db')
+
+            def interrupt_flush(*args, **kwargs):
+                if reason == 'cancel':
+                    Session.cancel(active)
+                else:
+                    clock.monotonic.return_value = float('inf')
+
+            with (patch.object(sys.modules[__name__], 'time', clock),
+                  patch('builtins.print', side_effect=interrupt_flush) as logged):
+                guest.refused(mock_sender(path, sink).send, active, request)
+            logged.assert_called_once_with('AD24 submission phase', 'accepted_text', flush=True)
+            guest.refused(mock_sender(path, sink).send, session, request)
+            sink.assert_called_once_with(ENDPOINT, model_server.VERSION, body)
+            with closing(sqlite3.connect(path)) as db:
+                guest.require_equal(db.execute('SELECT debit FROM approval').fetchall(), [(cost,)], 'flush debit')
         for i, reply in enumerate(('no patch', response + '\n@tool install\n@end', 'é' * 17000 + '\n' + response)):
             bad = mock_sender(approval(f'bad{i}.db'), Mock(return_value=reply))
             rejected = Messages(session, sender=bad)
@@ -1435,7 +1479,8 @@ def provider_controls(folder, stage, sample):
         failures = [('request_started', dict(send_error=True)), ('http_rejected', dict(status=307)),
                     ('http_rejected', dict(status=429)), ('response_framing', dict(truncate=True)),
                     ('response_text', dict(echo=True)), ('response_framing', dict(chunked=True, truncate=True)),
-                    ('provider_error', dict(error=True)), ('response_events', dict(unfinished=True))]
+                    ('provider_error', dict(error='valid')), ('response_events', dict(error='missing')),
+                    ('response_events', dict(error='late')), ('response_events', dict(unfinished=True))]
         for i, (phase, options) in enumerate(failures):
             failed = Mock(return_value=response)
             path = approval(f'http{i}.db')
