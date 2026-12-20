@@ -285,9 +285,9 @@ def scale_cases(scale, size, launch, base, args):
     name = f'{size[0]}x{size[1]}'
 
     def mkdir(path, pid=4):
-        # Term forwards the next line to a running command. Wait for mkdir
-        # to exit before sending the shell a dependent command.
-        return f'mkdir {path}\n\x05proc {pid} exit 0\n'
+        # images.boot verifies proof.txt. With file input the shell queues
+        # the next command even while it drains mkdir after the child exits.
+        return f'mkdir {path} < proof.txt\n\x05proc {pid} exit 0\n'
 
     def boot(stage, keys, on=disk):
         record = {}
