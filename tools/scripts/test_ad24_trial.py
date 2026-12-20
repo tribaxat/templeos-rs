@@ -614,6 +614,7 @@ def provider_controls(folder, stage, sample):
     for data in (b'{', b'{}!'):
         guest.refused(frame, length, data)
     with (patch.object(model_server.https_server, 'pump', side_effect=[None, b'POST / HTTP/1.1\r\n' + length + b'\r\n\r\n{}']),
+          patch('select.select', return_value=([True], [], [])),
           patch.object(model_server.time, 'monotonic', side_effect=[0, 30])):
         server = Mock()
         try:

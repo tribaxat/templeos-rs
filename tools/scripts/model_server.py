@@ -190,7 +190,11 @@ class Server:
             return pump(sock, obj, inb, outb, lambda: obj.read(4096))
 
         if strict:
-            # Cover the handshake and every recv inside pump, including trickled TLS records.
+            # guestfwd reconnects while the guest is building. Bound idle time by
+            # the socket timeout, then cover the first TLS byte through the body.
+            import select
+            if not select.select([sock], [], [], sock.gettimeout())[0]:
+                raise ValueError('idle connection')
             deadline = time.monotonic() + 30
             timer = threading.Timer(30, sock.shutdown, (socket.SHUT_RDWR,))
             timer.start()
