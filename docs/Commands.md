@@ -702,6 +702,11 @@ py -I tools/scripts/test_gui32_open.py
 # cargo build -p kernel --target x86_64-unknown-uefi --features dev-guest-events).
 # Without this variable the current kernel handles all five boots.
 py -I tools/scripts/test_gui33_themes.py
+# GUI34 (#385). Regenerate the checked-in raw artwork only when the prototype paths change.
+powershell -NoProfile -STA -File tools/scripts/gui34_icons.ps1
+# Launch with valid, missing and invalid icons and change the icon while a window is open.
+# Two WHPX boots at scales 1 and 2 write logs and screen dumps to target/gui34/.
+py -I tools/scripts/test_gui34_icons.py
 # GUI37 (#388). Choose layout, repeat delay and rate, and pointer speed through Settings
 # on a blank journaled NVMe C. Scale 1 types de on PS/2 at 200 % pointer speed;
 # scale 2 types us-intl on USB at 50 % and holds X for five characters at 1000 ms and 2 a second.

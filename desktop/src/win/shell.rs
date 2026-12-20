@@ -13,7 +13,8 @@ impl Desk {
                 Item::Task(slot) => slot,
                 Item::Pin(_) => {
                     // A pinned application without a window: no running line (GUI56).
-                    ui::button(c, r, &self.item_label(item), at == Some(i + 1), true);
+                    let name = self.item_label(item);
+                    self.task_button(c, r, &name, &name, at == Some(i + 1), true);
                     continue;
                 }
             };
@@ -24,7 +25,7 @@ impl Desk {
             let mut label = [0u8; LABEL];
             let t = win.task_label(&mut buf, &mut label);
             // A minimised window's task button is dim (GUI6).
-            ui::button(c, r, t, at == Some(i + 1), !win.minimised);
+            self.task_button(c, r, &win.app, t, at == Some(i + 1), !win.minimised);
             // Running: a line along the bottom; attention: a bar along the top (GUI56).
             c.fill(Rect::new(x + 4, PANEL - 6, w - 8, 1), ui::pal().dim);
             if self.wants_attention(slot) {
@@ -136,7 +137,8 @@ impl Desk {
         if alerts && let Some(p) = self.popup() {
             self.draw_box(s, look, p, |c| {
                 c.chrome(Rect::new(0, 0, p.2, p.3), ui::pal().bg, false);
-                c.text(12, 10, b"Notifications", 16, ui::pal().fg);
+                self.symbol(c.pixels(), icons::Symbol::Bell, 8, 10, ui::pal().fg);
+                c.text(28, 10, b"Notifications", 16, ui::pal().fg);
                 ui::button(
                     c,
                     silence_button(),
@@ -191,13 +193,18 @@ impl Desk {
                         c.fill(Rect::new(6, y, p.2 - 12, LINE + 4), ui::pal().sel);
                     }
                     let mut buf = [0; 32];
-                    let cols = ((p.2 - 24) / look::CELL).max(0) as usize;
+                    let inset = if self.app_icon(c.pixels(), &win.app, 12, y + 2, 16) {
+                        20
+                    } else {
+                        0
+                    };
+                    let cols = ((p.2 - 24 - inset) / look::CELL).max(0) as usize;
                     let label = win.shown(&mut buf);
                     if win.minimised {
                         c.text(p.2 - 100, y + 2, b"Minimised", 10, ui::pal().dim);
                     }
                     c.text(
-                        12,
+                        12 + inset,
                         y + 2,
                         label,
                         cols.saturating_sub(if win.minimised { 12 } else { 0 }),
@@ -225,7 +232,8 @@ impl Desk {
                 c.chrome(Rect::new(0, 0, p.2, p.3), ui::pal().bg, false);
                 let title = self.power_title();
                 let cols = usize::try_from((p.2 - 16) / look::CELL).unwrap_or(0);
-                c.text(8, 3, &title, cols, ui::pal().dim);
+                self.symbol(c.pixels(), icons::Symbol::Check, 8, 3, ui::pal().fg);
+                c.text(28, 3, &title, cols.saturating_sub(3), ui::pal().dim);
                 self.power_list.draw(c, true);
             });
         } else if self.chrome == Some(Chrome::Calendar)

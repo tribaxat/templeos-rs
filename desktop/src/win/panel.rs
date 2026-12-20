@@ -34,6 +34,8 @@ impl Desk {
     /// A committed removal proves only this name is gone, regardless of the last scan.
     pub fn app_removed(&mut self, name: &[u8]) {
         self.installed.retain(|a| a != name);
+        self.icons.retain(|(a, _)| a != name);
+        self.damage((0, 0, self.w, self.h));
         self.prune(Some(name));
     }
 

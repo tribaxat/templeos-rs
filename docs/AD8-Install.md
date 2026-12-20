@@ -45,7 +45,9 @@ crc=1c2d3e4f
 
 Version 2 (X2, #321, I90) may add one sixth line, last, `memory=<MiB>`: the memory grant of the application's processes, a decimal `u32` of at least 16 without a leading zero. A manifest without it is version 1 and grants the default 16 MiB; both versions are admitted. `app_spawn` and `app_launch` give the launched process the grant of the installed manifest, so only what the supervisor installed can raise a bound ([AD6-Process-Contract.md](AD6-Process-Contract.md), "Bounds"); a grant the frame pool cannot supply at the launch is `E_LIMIT`. AD18 keeps the manifest's format: its build record is the separate file `Build.REC` ([AD18-Packages.md](AD18-Packages.md)). `test_ad8_install.py` installs a version 2 with `memory=64` and checks that its process runs with 16,384 frames as its bound, and that `memory=15` is refused.
 
-Any version may end with one more line, after `memory` when that is present: `opens=<ending>[,<ending>...]` (GUI32, #383), the file endings the application opens. It names 1 to 8 distinct endings, each 1 to 8 bytes of `a-z 0-9`, separated by commas without spaces. A manifest without it opens no file type. [AD12-Shell.md](AD12-Shell.md#file-types-gui32) describes how `app_open` chooses among the installed applications that name an ending.
+Any version may add a line, after `memory` when that is present: `opens=<ending>[,<ending>...]` (GUI32, #383), the file endings the application opens. It names 1 to 8 distinct endings, each 1 to 8 bytes of `a-z 0-9`, separated by commas without spaces. A manifest without it opens no file type. [AD12-Shell.md](AD12-Shell.md#file-types-gui32) describes how `app_open` chooses among the installed applications that name an ending.
+
+An optional final line, `icon=Editor`, `icon=Files` or `icon=Terminal`, selects [shell artwork](AD12-Shell.md#application-icons-gui34) (GUI34, #385). Within the 256-byte manifest limit an unrecognised or incomplete `icon=` value is ignored, including a missing final line feed on this hint alone. Extra lines still fail validation. The hint never names a guest file or changes the image or memory checks.
 
 ## Atomicity and recovery
 

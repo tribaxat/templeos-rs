@@ -244,7 +244,23 @@ impl Desk {
         let first = self.status_first();
         for (k, &i) in INDICATORS.iter().enumerate().take(self.status_count()) {
             let (r, alert) = (self.indicator_rect(k), self.status.alert(i));
-            ui::button(c, r, self.status.label(i), at == Some(first + k), alert);
+            use icons::Symbol;
+            let glyph = match i {
+                Indicator::Net => Symbol::Network,
+                Indicator::Update => Symbol::Update,
+                Indicator::Agent => Symbol::Agent,
+            };
+            c.chrome(r, ui::pal().bg, at == Some(first + k));
+            let (x, y, _, h) = r.parts();
+            let fg = if alert { ui::pal().fg } else { ui::pal().dim };
+            self.symbol(c.pixels(), glyph, x + 2, y + (h - 16) / 2, fg);
+            c.mono(
+                x + 19,
+                y + (h - LINE) / 2,
+                &self.status.label(i)[1..],
+                1,
+                fg,
+            );
         }
     }
 }

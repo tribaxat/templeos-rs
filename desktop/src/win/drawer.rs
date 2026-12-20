@@ -370,27 +370,29 @@ impl Desk {
             let (col, row) = ((i % cols) as i64, (i / cols - self.drawer.top()) as i64);
             let at = (gx + col * TILE_W, GRID_Y + row * TILE_H, TILE_W, TILE_H);
             let sel = self.drawer.selected() == Some(i);
-            self.draw_box(s, look, at, |c| draw_tile(c, label, sel));
+            self.draw_box(s, look, at, |c| draw_tile(self, c, label, sel));
         }
     }
 }
 
-/// A tile: the first letter on a square until icons exist (GUI34), the name under it.
-fn draw_tile(c: &mut Canvas, label: &[u8], selected: bool) {
+/// Keep the original initial for applications without artwork.
+fn draw_tile(d: &Desk, c: &mut Canvas, label: &[u8], selected: bool) {
     let pal = ui::pal();
     if selected {
         c.round(Rect::new(2, 2, TILE_W - 4, TILE_H - 4), 6, pal.sel);
     }
-    let ix = (TILE_W - ICON) / 2;
-    c.round(Rect::new(ix, 6, ICON, ICON), 8, pal.focus);
-    let letter = [label.first().map_or(b'?', u8::to_ascii_uppercase)];
-    c.mono(
-        ix + (ICON - look::CELL) / 2,
-        6 + (ICON - LINE) / 2,
-        &letter,
-        1,
-        pal.bg,
-    );
+    if !d.app_icon(c.pixels(), label, (TILE_W - 32) / 2, 14, 32) {
+        let ix = (TILE_W - ICON) / 2;
+        c.round(Rect::new(ix, 6, ICON, ICON), 8, pal.focus);
+        let letter = [label.first().map_or(b'?', u8::to_ascii_uppercase)];
+        c.mono(
+            ix + (ICON - look::CELL) / 2,
+            6 + (ICON - LINE) / 2,
+            &letter,
+            1,
+            pal.bg,
+        );
+    }
     let tw = (label.len().min(NAME_COLS) as i64) * look::CELL;
     c.mono((TILE_W - tw) / 2, 6 + ICON + 6, label, NAME_COLS, pal.fg);
 }

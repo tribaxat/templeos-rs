@@ -377,7 +377,7 @@ fn check(m: &app::Manifest, image: impl klib::elf::Src) -> Result<(), i64> {
 /// The installed image of `name`, checked against its manifest and the name; read from the
 /// file a window at a time, never whole (X1). With it the bound its manifest grants, in frames
 /// (X2).
-fn installed(name: &[u8]) -> Result<(ImageFile, u64), i64> {
+fn installed(name: &[u8]) -> Result<(ImageFile, u64, Option<app::Icon>), i64> {
     let dir = [APPS, name, b"/"].concat();
     let text = read_file(&[&dir[..], MANIFEST].concat(), app::MANIFEST_MAX)?;
     let mut image = ImageFile::open(&[&dir[..], b"App.ELF"].concat(), APP_MAX)?;
@@ -386,7 +386,7 @@ fn installed(name: &[u8]) -> Result<(ImageFile, u64), i64> {
     if m.name != name {
         return Err(E_INVAL);
     }
-    Ok((image, u64::from(m.memory) * (1 << 20) / 4096))
+    Ok((image, u64::from(m.memory) * (1 << 20) / 4096, m.icon))
 }
 
 fn product_session() -> bool {
@@ -439,19 +439,28 @@ pub(super) fn refresh_apps() {
     // read can fail even when the application's directory is still present.
     let dirs = names.as_ref().ok().cloned();
     let mut ok = Vec::new();
+    let mut icons = Vec::new();
     let snapshot = names
         .inspect_err(|e| {
             log!("shell apps: drive C unreadable ({e}), none listed");
         })
         .and_then(|dirs| {
             ok = dirs;
-            app::catalogue(&mut ok, |n| installed(n).is_ok())
+            app::catalogue(&mut ok, |n| {
+                let Ok((_, _, icon)) = installed(n) else {
+                    return false;
+                };
+                if let Some(i) = icon {
+                    icons.push((n.to_vec(), i));
+                }
+                true
+            })
         });
     // SAFETY: As for proc::state, no interrupt handler or other core accesses this
     // snapshot, and app_list never holds a reference across a process switch.
     unsafe { CATALOGUE = snapshot };
     // Only the display list is filtered. The snapshot above still includes Tasks.
-    super::window::set_apps(ok, product_session(), dirs);
+    super::window::set_apps(ok, product_session(), dirs, icons);
 }
 
 /// `app_install(project, len, index)`, the supervisor only: installs image `index` of
@@ -912,7 +921,7 @@ pub(super) fn app_spawn(ptr: u64, len: u64, out: u64, flags: u64) -> Result<i64,
     let e = &mut buf[..len as usize];
     copy_in(ptr, e)?;
     let (name, file) = app::entry(e)?;
-    let (image, bound) = installed(name)?;
+    let (image, bound, _) = installed(name)?;
     let (args, argc) = match file {
         Some(_) => ([&e[..], b"\0"].concat(), 2),
         None => (Vec::new(), 0),
@@ -998,7 +1007,7 @@ pub(super) fn app_launch(ptr: u64, len: u64, out: u64, flags: u64) -> Result<i64
         };
         (Elf::Mem(bytes.clone()), super::vm::PROC_FRAMES)
     } else {
-        let (image, bound) = installed(name)?;
+        let (image, bound, _) = installed(name)?;
         (Elf::File(image), bound)
     };
     if flags == LAUNCH_CHECK {

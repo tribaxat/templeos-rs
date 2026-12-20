@@ -1,5 +1,7 @@
 # ISO and file formats
 
+Eve's [application manifest](../AD8-Install.md#the-manifest) has an optional icon hint (GUI34). The raw artwork is compiled into the modern desktop. Neither format is part of the original ISO.
+
 Eve's [ChatGPT registration file](../AD34-Subscription-Paths.md#registration-and-session-lifetime)
 stores account identifiers on drive C. The original ISO and AD15 work record
 are unchanged.

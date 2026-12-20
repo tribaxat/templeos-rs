@@ -15,6 +15,7 @@ use crate::look::{self, Face, LINE, Look};
 use crate::pins::{self, Panel};
 use crate::sys::{E_EXIST, E_INVAL, E_LIMIT, WS_CHILD, WS_MENU, WS_MODAL};
 use crate::ui::{self, Canvas, List, Rect};
+use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
@@ -1206,7 +1207,8 @@ pub struct Desk {
     quiet: bool,
     first_alert: usize,
     /// The faces and shapes the frames and the shell are drawn with.
-    look: Look,
+    // Composition temporarily takes the cache. Keep both fonts off the 16 KiB syscall stack.
+    look: Option<Box<Look>>,
     /// The window and button last drawn under the pointer (`hot`).
     drawn_hot: Option<(usize, (i64, i64, i64, i64))>,
     /// Milliseconds as the kernel last gave them (`set_time`).
@@ -1234,6 +1236,7 @@ pub struct Desk {
     panel: Panel,
     store: u8,
     installed: Vec<Vec<u8>>,
+    icons: Vec<(Vec<u8>, crate::app::Icon)>,
     directories: Option<Vec<Vec<u8>>>,
     menu: Option<PanelMenu>,
     menu_list: List,
@@ -1310,6 +1313,7 @@ impl Desk {
             panel: Panel::default(),
             store: 0,
             installed: Vec::new(),
+            icons: Vec::new(),
             directories: None,
             menu: None,
             menu_list: List::new(launcher_list(0), Vec::new()),
@@ -1333,7 +1337,7 @@ impl Desk {
             more_had_alerts: false,
             quiet: false,
             first_alert: 0,
-            look: Look::default(),
+            look: Some(Box::default()),
             drawn_hot: None,
             now: 0,
             click: None,
@@ -1413,7 +1417,7 @@ impl Desk {
         // The frames' corners, and the widgets' (`Canvas::chrome`).
         let [a, b, c] = ui::RADII.map(|r| r * k);
         look.warm(k, &[RADIUS * k, a, b, c]);
-        self.look = look;
+        self.look = Some(Box::new(look));
         self.damage((0, 0, self.w, self.h));
     }
 
@@ -1463,6 +1467,7 @@ impl Desk {
 
 mod compose;
 mod drawer;
+mod icons;
 use drawer::Drawer;
 pub use drawer::NO_MATCH;
 mod input;

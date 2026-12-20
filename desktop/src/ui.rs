@@ -381,6 +381,11 @@ impl<'a> Canvas<'a> {
         self.s.get(x, y)
     }
 
+    /// Physical pixel target for fixed-resolution artwork. Surface clips every blend.
+    pub(crate) fn pixels(&mut self) -> &mut Surface<'a> {
+        &mut self.s
+    }
+
     pub fn fill(&mut self, r: Rect, c: u32) {
         let k = self.k;
         self.s.fill(r.x * k, r.y * k, r.w * k, r.h * k, c);
