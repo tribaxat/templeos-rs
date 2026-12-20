@@ -838,7 +838,9 @@ py -I tools/scripts/test_ad24_nic.py [--host] [whpx] [control] [tcg] [noiommu]
 # guestfwd cmd on WHPX (blocked on Windows QEMU 11.1). Default runs the AD15 local scripted
 # build with restrict=off and a loopback mock only. No provider or candidate execution.
 py -I tools/scripts/gate_overlap.py --sdk
-py -I tools/scripts/test_ad24_guest.py [--host | --probe]
+# --restricted-tls uses two guest connections to a loopback TLS mock and two refused
+# destinations on a restricted user network. No bridge or provider is contacted.
+py -I tools/scripts/test_ad24_guest.py [--host | --probe | --restricted-tls]
 # AD24 isolated trials (#644). --host checks admission, boot and installer completion,
 # slot provenance and the holder's grant refusal without launching a VM.
 # Default also boots the missing-holder, no-IOMMU and stock-reference controls on WHPX.
@@ -847,6 +849,10 @@ py -I tools/scripts/test_ad24_trial.py [--host]
 # path. It verifies that checkout's SDK, probes the unsupported NIC, then stages the
 # unconnected authoring disk. Set TOS_TREE to the read-only extracted tree as usual.
 py -I <absolute-path-to-current-test_ad24_trial.py> --baseline
+# Same detached checkout. STAGE_DIR holds stage.json and disk.img from an approved
+# baseline run. Supply the independently retained SHA-256 of that stage.json.
+# Builds a unique sample locally on a fresh disk copy without a NIC or sample launch.
+py -I <absolute-path-to-current-test_ad24_trial.py> --session STAGE_DIR APPROVED_SHA256
 # AD22.2a (#760): NVMe (00:04.0) and AHCI (00:05.0) each in its own VT-d domain, debug KERNEL_IOMMU=qemu
 # builds on q35 with intel-iommu. Cases nvme, ahci (confined fixture runs and a forged read that must fault),
 # tcg (the nvme forge under TCG), teardown (timeout faults: offline before release) and noiommu

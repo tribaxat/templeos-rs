@@ -1,9 +1,10 @@
 """Offline AD24 controls. --baseline runs from a separate clean cf622548 checkout.
 
-Only the baseline attaches its own pinned target/sdk/sdk.img. The normal run
+The baseline and offline --session attach their pinned target/sdk/sdk.img. The normal run
 exercises the stock reference, missing image and missing VT-d controls only.
 """
 import json
+from copy import deepcopy
 import os
 from pathlib import Path
 import re
@@ -11,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
 from unittest.mock import patch
 import zlib
 
@@ -24,7 +26,8 @@ def git(*args):
     return subprocess.check_output(['git', *args], cwd=ROOT, text=True).strip()
 
 
-BASELINE = sys.argv[1:] == ['--baseline']
+SESSION = len(sys.argv) == 4 and sys.argv[1] == '--session'
+BASELINE = sys.argv[1:] == ['--baseline'] or SESSION
 if BASELINE:
     if git('rev-parse', 'HEAD') != BASE or git('branch', '--show-current') or git('status', '--porcelain'):
         raise SystemExit('run --baseline from a clean detached cf622548 checkout')
@@ -107,8 +110,7 @@ def save(folder, name, proof):
     print(name, proof['run'], 'PASS', flush=True)
 
 
-def admit(files, stage, active_run, attempt, approved, stock):
-    """The controller supplies the independently approved receipt, never the guest disk."""
+def build_binding(files, stage, active_run, attempt):
     if not active_run or active_run == stage['run'] or attempt < 1 or not files:
         raise ValueError('no fresh build')
     guest.require_equal(stage['head'], BASE, 'authoring platform')
@@ -120,12 +122,78 @@ def admit(files, stage, active_run, attempt, approved, stock):
     outputs = {n: data for n, data in files.items() if n not in DOCS}
     sources = {n: outputs[n] for n in ('main.rs', 'tos.rs')}
     binding = guest.receipt(outputs, sources, active_run, stage['sdk'], attempt=attempt)
-    binding.update(stage=stage['run'], baseline=BASE, inputs=stage['workspace'], mode='independent',
+    binding.update(stage=stage['run'], baseline=BASE, inputs=stage['workspace'],
                    stage_image=stage['image'], stage_kernel=stage['kernel'])
-    guest.require_equal(binding, approved, 'approved authoring receipt')
-    if outputs['App.ELF'] == stock:
-        raise ValueError('stock reference cannot be a candidate')
-    return outputs['App.ELF']
+    return binding
+
+
+class Session:
+    """One fresh attempt per staged copy. Only the controller retains this object."""
+
+    def __init__(self, folder, source, approved_sha, sdk):
+        raw = (source / 'stage.json').read_bytes()
+        guest.require_equal(guest.digest(raw), approved_sha, 'approved stage')
+        self.stage = json.loads(raw)
+        self.approved_sha = approved_sha
+        self.id = uuid.uuid4().hex
+        self.attempt = 1
+        self.sdk = sdk
+        self.disk = folder / 'session.img'
+        self.state = 'closed'
+        guest.require_equal(self.stage['head'], BASE, 'stage head')
+        guest.require_equal(self.stage['pins'], PINS, 'stage pins')
+        guest.require_equal(self.stage['workspace'], guest.hashes(materials()), 'neutral inputs')
+        guest.require_equal(run_kernel.sha256(sdk), self.stage['sdk'], 'SDK')
+        with (source / 'disk.img').open('rb') as src, self.disk.open('xb') as dst:
+            shutil.copyfileobj(src, dst)
+        guest.require_equal(run_kernel.sha256(self.disk), self.stage['staged_sha256'], 'staged copy')
+        guest.check_sources(guest.workspace(self.disk), materials())
+        self.state = 'ready'
+
+    def cancel(self):
+        self.state = 'closed'
+
+    def finish(self, proof, log):
+        state, self.state = self.state, 'closed'
+        guest.require_equal(state, 'ready', 'fresh session')
+        guest.require_equal(proof['head'], BASE, 'authoring head')
+        guest.require_equal(run_kernel.sha256(self.sdk), self.stage['sdk'], 'mounted SDK')
+        files = self.readback()
+        # The offline supervisor embeds this fresh identifier in both the source
+        # and the linked sample. A prior build cannot satisfy a new session.
+        if self.id.encode() not in files['main.rs'] or self.id.encode() not in files['App.ELF']:
+            raise ValueError('stale offline sample')
+        marker = f'proc 1: session {self.id} attempt {self.attempt}'
+        size = len(files['App.ELF'])
+        expected = [marker, 'proc 3: wasirt: rustc: exit 0', 'proc 3: wasirt: wild: exit 0',
+                    'proc 3 exit 0', f'proc 2: build built: Local/App.ELF {size} bytes; ready to review installation',
+                    'proc 2 exit 0', 'proc 1 exit 0']
+        lines = [re.sub(r' after \d+ s$', '', line) for line in log.splitlines()]
+        if any('cancelled' in line or 'build failed' in line for line in lines):
+            raise ValueError('cancelled or failed attempt')
+        guest.require_equal([line for line in lines if line in expected], expected, 'local build sequence')
+        self.binding = build_binding(files, self.stage, proof['run'], self.attempt)
+        self.binding.update(session=self.id, initial=self.stage['staged_sha256'], final=run_kernel.sha256(self.disk),
+                            approved_stage=self.approved_sha, kernel=proof['kernel'], image=proof['image'],
+                            serial=proof['serial'], mode='offline')
+        self.state = 'built'
+        return deepcopy(self.binding)
+
+    def readback(self):
+        return guest.workspace(self.disk, documents=tuple(n.encode() for n in DOCS))
+
+    def consume(self, approved, stock):
+        state, self.state = self.state, 'closed'
+        guest.require_equal(state, 'built', 'unused session')
+        guest.require_equal(self.binding, approved, 'controller approval')
+        guest.require_equal(run_kernel.sha256(self.disk), approved['final'], 'result disk')
+        guest.require_equal(run_kernel.sha256(self.sdk), approved['sdk'], 'result SDK')
+        files = self.readback()
+        binding = build_binding(files, self.stage, approved['run'], self.attempt)
+        guest.require_equal({k: approved[k] for k in binding}, binding, 'read-back build')
+        if files['App.ELF'] == stock:
+            raise ValueError('stock reference cannot be a candidate')
+        return files['App.ELF']
 
 
 def check_refusal(lines):
@@ -145,9 +213,9 @@ def trial(folder, name, *, author=None):
             # controller must supply the active run and receipt out of band.
             if not author:
                 raise ValueError('missing authoring context')
-            disk, stage, run, attempt, binding = author
-            files = guest.workspace(disk, documents=tuple(n.encode() for n in DOCS))
-            holder = admit(files, stage, run, attempt, binding, stock)
+            session, binding = author
+            holder = session.consume(binding, stock)
+            guest.require_equal(binding['mode'], 'independent', 'candidate origin')
         else:
             holder = stock
             binding = dict(run='stock-control', artifacts={'App.ELF': guest.digest(stock)})
@@ -216,28 +284,84 @@ def host(folder):
     inputs = materials()
     stage = dict(head=BASE, pins=PINS, workspace=guest.hashes(inputs), run='stage', sdk='sdk',
                  image='stage-image', kernel='stage-kernel')
-    sources = {'main.rs': b'sample', 'tos.rs': inputs['tos.rs']}
-    elf = b'\x7fELFtest'
-    header = 'build 1\napp App 1\ntarget x86_64-unknown-none\nabi 1\nflags wasi --map /Local=. --map /sdk=L: test\n'
-    record = (header + '\n'.join(guest.record_tail(sources, elf)) + '\n').encode()
-    outputs = sources | {'App.ELF': elf, 'Build.REC': record,
-                         'App.TXT': f'name=App\nabi=1\nversion=1\nsize=8\ncrc={zlib.crc32(elf):08x}\n'.encode()}
-    approved = guest.receipt(outputs, sources, 'fresh', 'sdk', attempt=1)
-    approved.update(stage='stage', baseline=BASE, inputs=stage['workspace'], mode='independent',
-                    stage_image='stage-image', stage_kernel='stage-kernel')
-    files = inputs | outputs
-    args = stage, 'fresh', 1, approved
-    guest.require_equal(admit(files, *args, b'stock'), elf, 'readback')
-    guest.refused(admit, files, *args, elf)
-    guest.refused(admit, files, stage, 'previous', 1, approved, b'stock')
-    for change in ({'Task.txt': b'changed'}, {'drv.rs': b'host'}, {'App.ELF': b'old'}, {'Build.REC': b'old'}):
-        guest.refused(admit, files | change, *args, b'stock')
-    with (patch.object(guest, 'workspace', return_value=files),
+    def sample(session):
+        sources = {'main.rs': session.id.encode(), 'tos.rs': inputs['tos.rs']}
+        elf = b'\x7fELF' + session.id.encode()
+        header = 'build 1\napp App 1\ntarget x86_64-unknown-none\nabi 1\nflags wasi --map /Local=. --map /sdk=L: test\n'
+        record = (header + '\n'.join(guest.record_tail(sources, elf)) + '\n').encode()
+        return inputs | sources | {'App.ELF': elf, 'Build.REC': record,
+                                   'App.TXT': f'name=App\nabi=1\nversion=1\nsize=36\ncrc={zlib.crc32(elf):08x}\n'.encode()}
+    sdk = folder / 'sdk.img'
+    sdk.write_bytes(b'sdk')
+    (folder / 'disk.img').write_bytes(b'clean')
+    stage.update(staged_sha256=guest.digest(b'clean'), sdk=guest.digest(b'sdk'))
+    manifest = folder / 'stage.json'
+    manifest.write_text(json.dumps(stage), encoding='ascii', newline='\n')
+    approved = run_kernel.sha256(manifest)
+    proof = dict(head=BASE, run='fresh', serial='serial', kernel='kernel', image='image')
+
+    def begin():
+        with patch.object(guest, 'workspace', return_value=inputs):
+            return Session(Path(tempfile.mkdtemp(dir=folder)), folder, approved, sdk)
+
+    def transcript(session):
+        return (f'proc 1: session {session.id} attempt 1\nproc 3: wasirt: rustc: exit 0 after 2 s\n'
+                'proc 3: wasirt: wild: exit 0 after 1 s\nproc 3 exit 0\n'
+                'proc 2: build built: Local/App.ELF 36 bytes; ready to review installation\n'
+                'proc 2 exit 0\nproc 1 exit 0')
+
+    guest.refused(Session, folder, folder, 'stale', sdk)
+    sdk.write_bytes(b'changed')
+    guest.refused(begin)
+    sdk.write_bytes(b'sdk')
+    (folder / 'disk.img').write_bytes(b'stale')
+    guest.refused(begin)
+    (folder / 'disk.img').write_bytes(b'clean')
+    with (patch.object(guest, 'workspace') as read,
           patch.object(sys.modules[__name__], 'compile_image', return_value=b'stock'),
           patch.object(run_kernel, 'run') as runner):
-        for key in ('mode', 'run', 'attempt', 'sdk', 'inputs', 'stage_image', 'artifacts'):
+        first = begin()
+        read.return_value = sample(first)
+        good = first.finish(proof, transcript(first))
+        guest.require_equal(first.consume(good, b'stock'), sample(first)['App.ELF'], 'readback')
+        guest.refused(first.consume, good, b'stock')
+        other = begin()
+        guest.refused(other.finish, proof, transcript(other))
+        read.return_value = sample(other)
+        guest.refused(other.finish, proof, transcript(other))
+        other = begin()
+        read.return_value = sample(other)
+        guest.refused(other.finish, proof, transcript(first))
+        cancelled = begin()
+        cancelled.cancel()
+        guest.refused(cancelled.finish, proof, transcript(cancelled))
+        for change in ({'Task.txt': b'changed'}, {'drv.rs': b'host'}, {'App.ELF': b'old'}, {'Build.REC': b'old'}):
+            session = begin()
+            read.return_value = sample(session) | change
+            guest.refused(session.finish, proof, transcript(session))
+        session = begin()
+        read.return_value = sample(session)
+        guest.refused(session.consume, session.finish(proof, transcript(session)), sample(session)['App.ELF'])
+        for reason in ('cancelled', 'failed', 'disk'):
+            session = begin()
+            read.return_value = sample(session)
+            if reason == 'failed':
+                guest.refused(session.finish, proof, transcript(session).replace('wild: exit 0', 'wild: exit 1'))
+                continue
+            binding = session.finish(proof, transcript(session))
+            if reason == 'cancelled':
+                session.cancel()
+            else:
+                session.disk.write_bytes(b'changed')
+            guest.refused(session.consume, binding, b'stock')
+        for key in ('mode', 'run', 'attempt', 'sdk', 'inputs', 'stage_image', 'artifacts', 'session', 'final', None):
+            session = begin()
+            read.return_value = sample(session)
+            binding = session.finish(proof, transcript(session))
+            if key:
+                binding[key] = 'wrong'
             try:
-                trial(folder, 'candidate', author=(None, stage, 'fresh', 1, approved | {key: 'wrong'}))
+                trial(folder, 'candidate', author=(session, binding))
             except ValueError:
                 continue
             raise AssertionError(key)
@@ -350,6 +474,31 @@ def baseline(folder):
     save(folder, 'stage', proof)
 
 
+def exercise_session(folder, source, approved_sha):
+    """Offline only. No model, network, device grant, install or launch of the result."""
+    subprocess.run([sys.executable, '-I', 'tools/scripts/gate_overlap.py', '--sdk'], check=True)
+    sdk = Path('target/sdk/sdk.img')
+    session = Session(folder, source, approved_sha, sdk)
+    src = folder / 'tools/fixtures/ad24'
+    src.mkdir(parents=True)
+    (folder / 'tools/sdk').mkdir()
+    shutil.copyfile('tools/sdk/tos.rs', folder / 'tools/sdk/tos.rs')
+    shutil.copyfile(FIX / 'session.rs', src / 'session.rs')
+    image = compile_image(src / 'session.rs', folder / 'Session.ELF')
+    args = (f'-accel whpx -cpu host -nic none -drive file={session.disk.as_posix()},format=raw,if=none,id=nv0 '
+            f'-drive file={sdk.as_posix()},format=raw,if=none,id=sdk,readonly=on '
+            '-device nvme,serial=ad24session,id=nvme0,drive=nv0 -device nvme-ns,drive=sdk,bus=nvme0,nsid=2')
+    log, proof = boot(folder, 'preflight', {'Session.ELF': image}, args, {'KERNEL_NVME': 'qemu'}, ' ' + session.id)
+    guest.require_equal(proof['qemu'][3:3 + len(args.split())], args.split(), 'offline drive attachments')
+    guest.require_equal(run_kernel.sha256(source / 'disk.img'), session.stage['staged_sha256'], 'original staged disk')
+    binding = session.finish(proof, log)
+    sample = session.consume(binding, None)
+    guest.require_equal(guest.digest(sample), binding['artifacts']['App.ELF'], 'offline sample')
+    guest.refused(session.consume, binding, None)
+    proof.update(stage_sha256=approved_sha, receipt=binding)
+    save(folder, 'preflight', proof)
+
+
 def main():
     for key in list(os.environ):
         if key.startswith('KERNEL_') or key in ('TOS_QEMU_ARGS', 'CARGO_TARGET_DIR'):
@@ -357,7 +506,9 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     folder = Path(tempfile.mkdtemp(dir=OUT))
     print(folder, flush=True)
-    if BASELINE:
+    if SESSION:
+        exercise_session(folder, Path(sys.argv[2]), sys.argv[3])
+    elif BASELINE:
         baseline(folder)
     elif sys.argv[1:] in ([], ['--host']):
         host(folder)
@@ -365,7 +516,7 @@ def main():
             for name in ('absent', 'noiommu', 'reference'):
                 trial(folder, name)
     else:
-        raise SystemExit('usage: test_ad24_trial.py [--baseline | --host]')
+        raise SystemExit('usage: test_ad24_trial.py [--baseline | --host | --session STAGE_DIR APPROVED_SHA256]')
 
 
 if __name__ == '__main__':

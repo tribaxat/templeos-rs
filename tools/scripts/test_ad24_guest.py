@@ -97,6 +97,111 @@ def transport_ok(log):
         and 'proc 1 exit 0' in lines and 'modern: every process has ended' in lines)
 
 
+def tcp_evidence(frames):
+    """Require two different guest TCP flows and no handshake on either denied route."""
+    guest_ip = bytes([10, 0, 2, 15])
+    requests, replies, resets = set(), set(), set()
+    for frame in frames:
+        if frame[12:14] != b'\x08\x00' or frame[23:24] != b'\x06':
+            continue
+        at = 14 + 4 * (frame[14] & 15)
+        if at < 34 or len(frame) < at + 20:
+            raise ValueError('short TCP capture')
+        src, dst = frame[26:30], frame[30:34]
+        sport = int.from_bytes(frame[at:at+2], 'big')
+        dport = int.from_bytes(frame[at+2:at+4], 'big')
+        flags = frame[at+13] & 0x16
+        if flags == 2 and src == guest_ip:
+            requests.add((dst, dport, sport))
+        if flags == 0x12 and dst == guest_ip:
+            if (src, sport, dport) not in requests:
+                return False
+            replies.add((src, sport, dport))
+        if flags == 0x14 and dst == guest_ip and (src, sport, dport) in requests:
+            resets.add((src, sport, dport))
+    allowed = {r for r in requests if r[:2] == (bytes([10, 0, 2, 4]), 8244)}
+    denied = {(ip, port) for ip, port, _ in requests - allowed}
+    return (len(allowed) == 2 and replies == allowed and requests - allowed <= resets
+            and denied == {(bytes([10, 0, 2, 4]), 8245), (bytes([10, 0, 2, 2]), 8244)})
+
+
+def restricted_tls():
+    """One synthetic listener. Each turn needs a new TCP accept and TLS handshake."""
+    import socket
+    import threading
+    import https_server
+    import test_ad13_https as https
+    mem.OUT = str(OUT)
+    https.build_app('tools/fixtures/ad24/transport.rs', 'Transport.ELF')
+    folder = Path(tempfile.mkdtemp(dir=OUT))
+    print('transport evidence', folder, flush=True)
+    path = folder / 'transport.img'
+    capture = folder / 'transport.pcap'
+    files = {'Run.TXT': b'/Modern/Transport.ELF\n', 'Transport.ELF': (OUT / 'Transport.ELF').read_bytes()}
+    path.write_bytes(scripted_volume(files))
+    validate_image(path, files)
+    served = []
+    with tempfile.TemporaryDirectory() as tmp, socket.socket() as listener:
+        ctx = https_server.context(tmp, 'good')
+        listener.bind(('127.0.0.1', 0))
+        listener.listen(2)
+        listener.settimeout(150)
+
+        def serve():
+            try:
+                for turn in (1, 2):
+                    conn, _ = listener.accept()
+                    print('mock accepted', turn, flush=True)
+                    with conn:
+                        conn.settimeout(130)
+                        with ctx.wrap_socket(conn, server_side=True) as tls:
+                            if tls.recv(1) != bytes([turn]):
+                                return
+                            tls.sendall(bytes([turn + 1]))
+                            served.append(turn)
+                            # A guest FIN need not reach a socket chardev. End the
+                            # host connection after sending close_notify.
+                            tls.settimeout(1)
+                            try:
+                                tls.unwrap().close()
+                            except OSError:
+                                pass
+            except OSError as exc:
+                print('TLS mock:', exc, flush=True)
+
+        threading.Thread(target=serve, daemon=True).start()
+        route = f'tcp:10.0.2.4:8244-tcp:127.0.0.1:{listener.getsockname()[1]},reconnect-ms=1000'
+        backend = dict(type='user', id='ad13net', restrict=True, ipv6=False, guestfwd=[dict(str=route)])
+        arg = json.dumps(backend, separators=(',', ':'))
+        args = f'-machine pc-i440fx-11.1 -accel whpx -cpu host -nic none -netdev {arg} -device '
+        args += net.DEVICE.format(legacy='on')
+        args += f' -object filter-dump,id=traffic,netdev=ad13net,file={capture.as_posix()}'
+        record = {}
+        log = run_kernel.run(150, keys=None, image=str(path), boot_profile=b'modern',
+                             ready=('modern', 1), qemu_args=args, record=record,
+                             build_env={'KERNEL_NET': 'qemu', 'KERNEL_NET_CASE': 'https', 'KERNEL_NIC': None})
+    lines = log.splitlines()
+    events = [l for l in lines if l.startswith(('proc 1: TLS ', 'proc 1: blocked '))]
+    print('TLS mock served', served, events)
+    run = Path(record['run'])
+    meta = json.loads((run / 'run.json').read_bytes())
+    netdev = meta['qemu']['args'].index('-netdev')
+    require_equal(json.loads(meta['qemu']['args'][netdev + 1]), backend, 'restricted network')
+    require_equal(meta['image']['sha256'], run_kernel.sha256(path), 'transport image')
+    require_equal(meta['result']['serial_sha256'], run_kernel.sha256(run / 'serial.log'), 'transport log')
+    valid = (served == [1, 2] and events == [
+        'proc 1: TLS turn 1 Ok(true)', 'proc 1: TLS turn 2 Ok(true)',
+        'proc 1: blocked 4 8245 Ok(-6)', 'proc 1: blocked 2 8244 Ok(-6)']
+        and 'proc 1 exit 0' in lines and [l for l in lines if l][-2:] == [
+            'modern: every process has ended', '@TOS-EVENT\t1\tdiagnostic\tinfo\ttermination.halt\thalt requested']
+        and meta['result']['qemu_exit'] == 1 and not meta['result']['timed_out']
+        and tcp_evidence(nic.frames(capture) or []))
+    proof = dict(run=run.name, head=meta['source']['head'], serial=meta['result']['serial_sha256'],
+                 capture=run_kernel.sha256(capture), served=served, events=events, passed=valid)
+    (folder / 'transport.json').write_text(json.dumps(proof, indent=2) + '\n', encoding='ascii', newline='\n')
+    return valid
+
+
 def probe():
     log = run_kernel.run(180, keys=None, image=image(), boot_profile=b'modern',
                          ready=('modern', 1), qemu_args=network(),
@@ -137,6 +242,21 @@ def trial_ok(revision, receipt, candidate, log, frames):
 def host():
     if not __debug__:
         raise SystemExit('controls require Python assertions')
+    def packet(ip, port, client, reply=False, reset=False):
+        src = bytes([10, 0, 2, 15]) + client.to_bytes(2, 'big')
+        dst = bytes([10, 0, 2, ip]) + port.to_bytes(2, 'big')
+        if reply:
+            src, dst = dst, src
+        return (bytes(12) + b'\x08\x00\x45' + bytes(8) + b'\x06' + bytes(2) + src[:4] + dst[:4]
+                + src[4:] + dst[4:] + bytes(9) + bytes([20 if reset else 18 if reply else 2]) + bytes(6))
+
+    flows = [packet(4, 8244, port, reply) for port in (40001, 40002) for reply in (False, True)]
+    for dest in [(4, 8245, 40003), (2, 8244, 40004)]:
+        flows.extend([packet(*dest), packet(*dest, reply=True, reset=True)])
+    assert tcp_evidence(flows)
+    for i in range(len(flows)):
+        assert not tcp_evidence(flows[:i] + flows[i+1:])
+    assert not tcp_evidence(flows + [packet(2, 8244, 40004, True)])
     for byte, want in [(b'a', b'A'), (b'b', b'B'), (b'!', b'')]:
         assert subprocess.check_output([sys.executable, '-I', __file__, '--mock'], input=byte) == want
     good = ('proc 1: mock 8244 97 Ok(65)\nproc 1: mock 8244 98 Ok(66)\nproc 1: mock 8245 99 Err(-10)\n'
@@ -506,8 +626,10 @@ def local():
 
 
 if __name__ == '__main__':
+    if sys.argv[1:] == ['--restricted-tls']:
+        sys.exit(0 if restricted_tls() else 1)
     if sys.argv[1:] not in ([], ['--host'], ['--probe']):
-        raise SystemExit('usage: test_ad24_guest.py [--host | --probe]')
+        raise SystemExit('usage: test_ad24_guest.py [--host | --probe | --restricted-tls]')
     host()
     if sys.argv[1:] == ['--probe']:
         sys.exit(0 if probe() else 1)
