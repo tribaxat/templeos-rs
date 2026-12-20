@@ -1,4 +1,7 @@
-"""AD24 offline controls, restricted transport probe and scripted AD15 local build."""
+"""AD24 offline controls, restricted transport probe and scripted AD15 local build.
+
+The local authoring boot attaches the pinned target/sdk/sdk.img read-only as namespace 2.
+"""
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -8,6 +11,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+from unittest.mock import patch
 import zlib
 
 
@@ -176,15 +180,53 @@ def refused(fn, *args):
     raise AssertionError(f'{fn.__name__} accepted invalid evidence')
 
 
+def boot_controls(folder, phase):
+    """Stop at the runner boundary. Both preflight checks must precede the same launch."""
+    import test_ad15_ui as ui
+    binaries = {n: n.encode() for n in ('UiSup', 'Agent', 'RBuild', 'Panel', 'Wasi', 'Build')}
+    args = (ui, phase, '', binaries, folder, {}, 'fixture', {})
+    expected = disk_inputs(ui, phase, binaries, 'fixture')
+    inventory = {n.encode(): (0, bytes.fromhex(h) if h else None) for n, h in expected.items()}
+    path = folder / (phase + '.img')
+
+    class Launched(Exception):
+        pass
+
+    with (patch.object(shell, 'DISK', folder / 'disk.img'),
+          patch.object(shell, 'live_volume', return_value=inventory) as scan,
+          patch.object(run_kernel, 'run', side_effect=Launched) as runner,
+          patch.object(sys.modules[__name__], 'validate_image', wraps=validate_image) as audit):
+        try:
+            boot(*args)
+        except Launched:
+            pass
+        runner.assert_called_once()
+        audit.assert_called_once()
+        assert path == audit.call_args.args[0] == Path(runner.call_args.kwargs['image'])
+        sdk = f'file={ui.SDK},format=raw,if=none,id=sdk,readonly=on'
+        assert (sdk in runner.call_args.kwargs['qemu_args']) == (phase == 'local')
+        files = audit.call_args.args[1]
+        runner.reset_mock()
+        key = b'Modern/Files/Agent.CFG'
+        for wrong in ({n: v for n, v in inventory.items() if n != key},
+                      inventory | {key: (0, b'old')}, inventory | {b'Modern/Files/Local': (0, None)}):
+            scan.return_value = wrong
+            refused(boot, *args)
+        # Substitute the materialized disk before the audit, leaving the approved files intact.
+        for wrong in ({n: v for n, v in files.items() if n != 'Agent.ELF'},
+                      files | {'Drv.ELF': b'host'}, files | {'Agent.ELF': b'old'}):
+            def substitute(data=wrong):
+                path.write_bytes(scripted_volume(data))
+                return inventory
+            scan.side_effect = substitute
+            refused(boot, *args)
+        runner.assert_not_called()
+
+
 def author_controls():
     with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp) / 'local.img'
-        files = {'Agent.ELF': b'fresh', 'Run.TXT': b'/Modern/Agent.ELF\n'}
-        path.write_bytes(scripted_volume(files))
-        validate_image(path, files)
-        for wrong in [{'Run.TXT': files['Run.TXT']}, files | {'Drv.ELF': b'host'}, files | {'Agent.ELF': b'old'}]:
-            path.write_bytes(scripted_volume(wrong))
-            refused(validate_image, path, files)
+        for phase in ('first', 'local'):
+            boot_controls(Path(tmp), phase)
     src = {'main.rs': b'sample', 'tos.rs': b'sdk'}
     for name in ('App.ELF', 'Build.REC', 'Link.TMP', 'Deps.TMP', 'App.TXT', 'Build.SIG', 'Build.MAN'):
         refused(check_sources, src | {name: b'stale'}, src)
@@ -196,12 +238,15 @@ def author_controls():
     files = src | {'App.ELF': elf, 'Build.REC': record,
                    'App.TXT': f'name=App\nabi=1\nversion=1\nsize=8\ncrc={zlib.crc32(elf):08x}\n'.encode()}
     events = build_events(len(elf))
+    events.insert(2, PANEL + '| status success exit 0 secs 1 kept 595 dropped 0 location guest')
     log = '\n'.join(events)
     args = (src, 'run', 'sdk')
     good = receipt(files, *args)
     verify_receipt(good, log, files, *args)
     for i in range(len(events)):
         refused(verify_receipt, good, '\n'.join(events[:i] + events[i+1:]), files, *args)
+    refused(verify_receipt, good, '\n'.join([events[1], events[0], *events[2:]]), files, *args)
+    refused(verify_receipt, good, log.replace('status success', 'status failed'), files, *args)
     refused(receipt, files | {'App.ELF': b'\x7fELFold!'}, *args)
     refused(receipt, files | {'Build.REC': record.replace(b'image 8', b'image 9')}, *args)
     for change in (dict(run='previous'), dict(attempt=2), dict(sdk='other'), dict(sources={})):
@@ -264,11 +309,14 @@ def check_sources(actual, expected):
 
 
 PANEL = 'proc 1: panel agent agent '
+# The AD15 LOCAL_SCRIPT patch body identifier, shared by dispatch and result.
+PATCH = '1 patch main.rs new body 72e004d642437861'
 LOCATION = 'build Build location: Local - rustc.wasm and wild.wasm of the SDK drive L, project Local, app App 1'
 
 
 def build_events(size):
-    return [PANEL + 'result 1 success', PANEL + 'tool 2 build App 1 location local deadline 130s',
+    return [PANEL + 'tool ' + PATCH + ' location guest deadline 10s', PANEL + '| @result ' + PATCH,
+            PANEL + 'result 1 success', PANEL + 'tool 2 build App 1 location local deadline 130s',
             'proc 5: ' + LOCATION, 'proc 5: build cancelled: nothing was built', 'proc 5 exit 3',
             PANEL + 'result 2 cancelled', PANEL + 'tool 3 build App 1 location local deadline 130s',
             'proc 7: ' + LOCATION, 'proc 8: wasirt: rustc: exit 0', 'proc 8: wasirt: wild: exit 0',
@@ -307,6 +355,12 @@ def verify_receipt(saved, log, files, sources, run, sdk):
     require_equal(saved, receipt(files, sources, run, sdk), 'run-bound receipt')
     events = build_events(len(files['App.ELF']))
     observed = [re.sub(r' after \d+ s$', '', l) for l in log.splitlines()]
+    if events[1] not in observed:
+        raise ValueError('missing patch result')
+    at = observed.index(events[1]) + 1
+    status = re.escape(PANEL) + r'\| status success exit 0 secs \d+ kept [1-9]\d* dropped 0 location guest'
+    if at >= len(observed) or not re.fullmatch(status, observed[at]):
+        raise ValueError('missing successful patch status')
     require_equal([l for l in observed if l in events], events, 'attempt sequence')
 
 
