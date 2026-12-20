@@ -261,7 +261,7 @@ uses a fresh RAM image and leaves the installed desktop alone.
 # No Internet or account. The second command includes a WHPX boot.
 py -I tools/prototypes/siwc/run.py --host
 py -I tools/prototypes/siwc/run.py
-# Choose one of cancel, deny, state, signature, nonce, expired, scope, truncated, limit or revoke.
+# Choose cancel, deny, state, signature, nonce, expired, scope, cut-grant, truncated, limit or revoke.
 py -I tools/prototypes/siwc/run.py --case scope
 # Contact public OpenAI endpoints from the guest without credentials or inference.
 py -I tools/prototypes/siwc/run.py --probe

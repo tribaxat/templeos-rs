@@ -116,15 +116,18 @@ class Provider:
                 data == dict(model='gpt-6.2-sol', stream=True, store=False,
                              input=[dict(role='user', content='Reply with exactly EVE_OK and nothing else.')]))
         self.turns += 1
-        events = [dict(type='response.created', response=dict(id='r')),
+        events = [dict(type='rate_limits.updated'),
+                  dict(type='response.created', response=dict(id='r')),
                   dict(type='response.output_text.delta', delta='EVE_'),
+                  dict(type='response.metadata'),
                   dict(type='response.output_text.delta', delta='OK')]
         if self.mode == 'limit':
             events.append(dict(type='response.failed', response=dict(id='r', status='failed',
                                error=dict(code='subscription_sharing_usage_limit_exceeded'))))
         else:
             item = dict(type='message', role='assistant', content=[dict(type='output_text', text='EVE_OK')])
-            events.append(dict(type='response.completed', response=dict(id='r', status='completed', output=[item])))
+            events.append(dict(type='response.output_item.done', item=item))
+            events.append(dict(type='response.completed', response=dict(id='r', status='completed', output=[])))
         raw = ''.join('event: ' + e['type'] + '\ndata: ' + json.dumps(e) + '\n\n' for e in events).encode()
         wire = bytearray(b'HTTP/1.1 200 OK\r\n')
         if self.mode != 'offline':
