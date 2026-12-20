@@ -126,7 +126,10 @@ class Provider:
             item = dict(type='message', role='assistant', content=[dict(type='output_text', text='EVE_OK')])
             events.append(dict(type='response.completed', response=dict(id='r', status='completed', output=[item])))
         raw = ''.join('event: ' + e['type'] + '\ndata: ' + json.dumps(e) + '\n\n' for e in events).encode()
-        wire = bytearray(b'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n')
+        wire = bytearray(b'HTTP/1.1 200 OK\r\n')
+        if self.mode != 'offline':
+            wire += b'Content-Type: text/event-stream\r\n'
+        wire += b'Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n'
         for i in range(0, len(raw), 47):
             chunk = raw[i:i+47]
             wire += b'%x\r\n' % len(chunk) + chunk + b'\r\n'

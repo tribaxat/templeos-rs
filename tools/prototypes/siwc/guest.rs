@@ -204,7 +204,9 @@ impl Panel {
                 Some([EV_KEY, 27, ..] | [EV_CLOSE, ..]) => return Err(CANCEL),
                 Some(_) => {}
                 None => {
-                    wait_timeout(&[self.h], 250);
+                    // This standalone network fixture has no Session idle
+                    // path. Stay runnable for ring-3 ticks that pump PS/2.
+                    yield_now();
                 }
             }
         }
@@ -434,9 +436,12 @@ fn session(p: &mut Panel, s: &Services, keys: oauth::Json) -> Result<()> {
         let reply = s
             .api
             .request("/v1/responses", request.as_bytes(), Some(&access), &check)?;
-        if reply.status != 200 {
-            debug(format!("siwc HTTP {}", reply.status).as_bytes());
-        }
+        let mime = match reply.media {
+            crate::wire::Media::Events => "event-stream",
+            crate::wire::Media::Missing => "absent",
+            crate::wire::Media::Other => "other",
+        };
+        debug(format!("Responses HTTP {} media {mime}", reply.status).as_bytes());
         turn::completed(&reply)?;
         check.ok()?;
         debug(b"siwc completed EVE_OK");

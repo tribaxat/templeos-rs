@@ -37,10 +37,17 @@ pub struct Endpoint {
     pub config: Arc<rustls::ClientConfig>,
 }
 
+#[derive(PartialEq)]
+pub enum Media {
+    Events,
+    Missing,
+    Other,
+}
+
 pub struct Reply {
     pub status: u16,
     pub body: Bytes,
-    pub stream: bool,
+    pub media: Media,
 }
 
 #[cfg(not(test))]
@@ -248,7 +255,11 @@ fn parse(raw: &[u8]) -> Result<Reply> {
     Ok(Reply {
         status,
         body,
-        stream: mime.is_some_and(|s| s.eq_ignore_ascii_case("text/event-stream")),
+        media: match mime {
+            None => Media::Missing,
+            Some(s) if s.eq_ignore_ascii_case("text/event-stream") => Media::Events,
+            _ => Media::Other,
+        },
     })
 }
 
@@ -263,7 +274,7 @@ mod tests {
             assert!(parse(&wire[..i]).is_err());
         }
         let r = parse(&wire).unwrap();
-        assert!(r.stream && r.status == 200 && r.body.0 == b"abcd");
+        assert!(r.media == Media::Events && r.status == 200 && r.body.0 == b"abcd");
         assert!(parse(&[wire.as_slice(), b"more"].concat()).is_err());
         assert!(parse(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").is_ok());
         for h in [

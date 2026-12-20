@@ -2,7 +2,7 @@
 use crate::{
     Result,
     oauth::{field, json},
-    wire::Reply,
+    wire::{Media, Reply},
 };
 use alloc::string::String;
 use klib::model::json::Value;
@@ -21,8 +21,13 @@ const BAD: &str = "Incomplete test reply";
 /// No model text is logged. Require a completed assistant snapshot matching
 /// the deltas. Even a correct prefix followed by a failure is a failure.
 pub fn completed(reply: &Reply) -> Result<()> {
-    if reply.status != 200 || !reply.stream {
+    if reply.status != 200 {
         return Err("Plan request refused");
+    }
+    // The direct plan route can omit Content-Type. In that case still
+    // require a complete, internally consistent Responses event stream.
+    if reply.media == Media::Other {
+        return Err("Unexpected response media type");
     }
     let mut id = String::new();
     let mut answer = String::new();
@@ -46,7 +51,7 @@ pub fn completed(reply: &Reply) -> Result<()> {
                 id.push_str(field(r, "id")?);
             }
             "response.output_text.delta" if !id.is_empty() => {
-                answer.push_str(field(v, "delta")?);
+                answer.push_str(v.get("delta").and_then(Value::str).ok_or(BAD)?);
                 if answer.len() > 128 {
                     return Err(BAD);
                 }
@@ -96,7 +101,7 @@ pub fn completed(reply: &Reply) -> Result<()> {
             "error" | "response.failed" | "response.incomplete" => {
                 return Err("Provider stopped the test reply");
             }
-            _ => return Err(BAD),
+            _ => return Err("Unexpected streaming event"),
         }
     }
     if done { Ok(()) } else { Err(BAD) }
@@ -116,9 +121,31 @@ mod tests {
         completed(&Reply {
             status: 200,
             body: Bytes(s.as_bytes().to_vec()),
-            stream: true,
+            media: Media::Events,
         })
         .is_ok()
+    }
+    #[test]
+    fn missing_media_type_still_requires_the_whole_stream() {
+        let mut reply = Reply {
+            status: 200,
+            body: Bytes(STREAM.as_bytes().to_vec()),
+            media: Media::Missing,
+        };
+        assert!(completed(&reply).is_ok());
+        reply.media = Media::Other;
+        assert!(completed(&reply).is_err());
+        reply.media = Media::Missing;
+        for bad in [
+            "",
+            "{}",
+            "<html>error</html>",
+            "data: [DONE]",
+            "data: {\"type\":\"response.failed\"}",
+        ] {
+            reply.body = Bytes(bad.as_bytes().to_vec());
+            assert!(completed(&reply).is_err());
+        }
     }
     #[test]
     fn no_early_or_mismatched_success() {
