@@ -14,12 +14,15 @@ from pathlib import Path
 
 LEDGER = Path.home() / '.codex/t3-coordination/templeos-rs/ledger.json'
 ROLES = ('coordinator', 'implementer', 'reviewer')
-_CODEX_FAST = {'serviceTier': 'priority'}
+_STANDARD = {'serviceTier': 'default'}  # T3's explicit Standard overrides a local Fast preference.
 SETS = {
     'codex': {
-        'coordinator': ('codex', 'gpt-6.2-sol', {'reasoningEffort': 'high', **_CODEX_FAST}),
-        'implementer': ('codex', 'gpt-6.3-astra', {'reasoningEffort': 'medium', **_CODEX_FAST}),
-        'reviewer': ('codex', 'gpt-6.2-sol', {'reasoningEffort': 'high', **_CODEX_FAST}),
+        'coordinator': ('codex', 'gpt-6.2-sol', {'reasoningEffort': 'medium', **_STANDARD}),
+        'discovery': ('codex', 'gpt-6.1-terra', {'reasoningEffort': 'medium', **_STANDARD}),
+        'investigation': ('codex', 'gpt-6.2-sol', {'reasoningEffort': 'high', **_STANDARD}),
+        'monitoring': ('codex', 'gpt-6.1-terra', {'reasoningEffort': 'low', **_STANDARD}),
+        'implementer': ('codex', 'gpt-6.3-astra', {'reasoningEffort': 'medium', **_STANDARD}),
+        'reviewer': ('codex', 'gpt-6.2-sol', {'reasoningEffort': 'high', **_STANDARD}),
     },
     'claude': {
         # Sonnet 5.5 has no fastMode option; Opus keeps it off.
@@ -90,16 +93,17 @@ def now():
 def set_profile(ledger, name, apply_now):
     def change(data):
         old, record = active(data)
+        roles = {role: resolve(name, role) for role in SETS[name]}
         if old == name and not apply_now and record:
-            return  # already active; keep its pending threads and applyNow
-        data['fleetProfile'] = {
-            'set': name, 'since': now(), 'by': 'user', 'applyNow': apply_now,
-            'previous': old,
-            # The coordinator removes each entry here once its fresh session runs the new set.
-            'pending': ['coordinator', 'owners'],
-            'roles': {role: resolve(name, role) for role in ROLES},
-        }
-        coordinator = resolve(name, 'coordinator')
+            if name != 'codex':
+                return False
+            record['roles'] = roles  # Refresh settings without resetting pending work.
+        else:
+            data['fleetProfile'] = {
+                'set': name, 'since': now(), 'by': 'user', 'applyNow': apply_now,
+                'previous': old, 'pending': ['coordinator', 'owners'], 'roles': roles,
+            }
+        coordinator = roles['coordinator']
         data['requestedCoordinatorModel'] = {'instanceId': coordinator['providerInstanceId'],
                                              'model': coordinator['model'], 'options': coordinator['options']}
         # modelPolicy held the single item 19 table; leave a pointer so no stale copy is read.
@@ -118,7 +122,7 @@ def main(argv=None):
     s.add_argument('name', choices=sorted(SETS))
     s.add_argument('--now', action='store_true', help='roll threads over at their next safe boundary')
     r = sub.add_parser('resolve')
-    r.add_argument('role', choices=ROLES)
+    r.add_argument('role', choices=sorted(SETS['codex']))
     r.add_argument('--set', dest='name', choices=sorted(SETS), help='default: the active set')
     args = parser.parse_args(argv)
     if args.self_test:
@@ -131,12 +135,14 @@ def main(argv=None):
         set_profile(args.ledger, args.name, args.now)
     name, record = active(read(args.ledger)) if args.ledger.exists() else (args.name, {})
     if args.command == 'resolve':
+        if args.role not in SETS[args.name or name]:
+            parser.error(f'{args.role} is only available for codex')
         print(json.dumps(resolve(args.name or name, args.role)))
         return 0
     print(f"active: {name} since {record.get('since', 'item 19 default')}"
           f" by {record.get('by', '-')}; applyNow: {record.get('applyNow', False)};"
           f" pending: {record.get('pending', [])}")
-    for role in ROLES:
+    for role in SETS[name]:
         print(f'  {role}: {json.dumps(resolve(name, role))}')
     return 0
 
@@ -155,14 +161,28 @@ def selftest():
         if data['modelPolicy'] != {'see': 'fleetProfile', 'superseded': {'x': 1}} or data['tasks'] != {}:
             bad.append('other ledger fields changed')
         if resolve('codex', 'coordinator') != {'providerInstanceId': 'codex', 'model': 'gpt-6.2-sol',
-                                               'options': {'reasoningEffort': 'high', 'serviceTier': 'priority'}}:
+                                               'options': {'reasoningEffort': 'medium', 'serviceTier': 'default'}}:
             bad.append('codex coordinator resolves wrongly')
         if resolve('claude', 'reviewer') != {'providerInstanceId': 'claudeAgent', 'model': 'claude-sonnet-5-5',
                                              'options': {'effort': 'high'}}:
             bad.append('claude reviewer resolves wrongly')
-        if any(o.get('serviceTier') != 'priority' for _, _, o in SETS['codex'].values()):
-            bad.append('a codex role is not on the priority tier')
+        for role, model, effort in [('discovery', 'gpt-6.1-terra', 'medium'),
+                                    ('monitoring', 'gpt-6.1-terra', 'low'),
+                                    ('investigation', 'gpt-6.2-sol', 'high'),
+                                    ('reviewer', 'gpt-6.2-sol', 'high'),
+                                    ('implementer', 'gpt-6.3-astra', 'medium')]:
+            if SETS['codex'][role] != ('codex', model, {'reasoningEffort': effort, 'serviceTier': 'default'}):
+                bad.append(f'wrong codex selection for {role}')
+        data['fleetProfile']['roles'] = {}
+        data['fleetProfile']['pending'] = ['owners']
+        data['requestedCoordinatorModel'] = {}
+        ledger.write_text(json.dumps(data), encoding='utf-8')
         set_profile(ledger, 'codex', False)
+        refreshed = read(ledger)
+        if (refreshed['fleetProfile']['pending'] != ['owners']
+                or refreshed['fleetProfile']['roles'] != {r: resolve('codex', r) for r in SETS['codex']}
+                or refreshed['requestedCoordinatorModel']['options'] != resolve('codex', 'coordinator')['options']):
+            bad.append('stale codex profile did not refresh in place')
         if not read(ledger)['fleetProfile']['applyNow']:
             bad.append('re-setting the active set drops a pending --now switch')
         if read(ledger)['requestedCoordinatorModel']['model'] != 'gpt-6.2-sol':
@@ -179,15 +199,18 @@ def selftest():
             bad.append('an invalid fleetProfile is accepted')
         except SystemExit:
             pass
+        set_profile(ledger, 'claude', False)
+        if read(ledger)['fleetProfile']['roles'] != {r: resolve('claude', r) for r in ROLES}:
+            bad.append('codex assignments leaked into claude')
         (Path(tmp) / 'dispatch.lock').write_text('{}')
         try:
-            set_profile(ledger, 'claude', False)
+            set_profile(ledger, 'codex', False)
             bad.append('a held dispatch lock is ignored')
         except SystemExit:
             pass
-        if read(ledger)['fleetProfile']['set'] != 'codex':
+        if read(ledger)['fleetProfile']['set'] != 'claude':
             bad.append('a refused set changed the ledger')
-        for argv in (['set', 'gemini'], ['resolve', 'owner']):
+        for argv in (['set', 'gemini'], ['resolve', 'owner'], ['resolve', 'discovery', '--set', 'claude']):
             try:
                 main(['--ledger', str(ledger), *argv])
                 bad.append(f'{argv} is accepted')
