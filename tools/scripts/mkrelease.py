@@ -95,7 +95,7 @@ def write_disk(f, tree):
         put(START + offset, boot + info)
 
 
-def build(*, bundle=None, compatibility=False):
+def build(*, bundle=None):
     """Use the default session, or the RAM disk of a staged distribution."""
     TARGET.mkdir(exist_ok=True)
     output = OUTPUT if bundle is None else bundle / 'Boot.img'
@@ -104,11 +104,6 @@ def build(*, bundle=None, compatibility=False):
         raise SystemExit('refused redirected target or non-file output')
     env = {k: v for k, v in os.environ.items() if not k.startswith('KERNEL_')}
     env.update(KERNEL_NVME='qemu', KERNEL_USB='qemu', KERNEL_PRIVATE_MAP='1')
-    if bundle is not None:
-        # Distribution bundles boot Adam and install through NVMeInstall, so they stay
-        # KERNEL_ADAM=dev QEMU media until the Eve installer replaces that path (#775).
-        # The default release medium has no Adam.
-        env['KERNEL_ADAM'] = 'dev'
     env.setdefault('SOURCE_DATE_EPOCH', '1767225600')
     arch = 'x86_64-unknown-uefi'
     fonts = ROOT / 'tools/fonts'
@@ -138,15 +133,8 @@ def build(*, bundle=None, compatibility=False):
             raise SystemExit('kernel or RAM disk exceeds AD19 slot limits')
         image = Path(tmp) / 'release.img'
         selector = release / 'select.efi'
-        # Distribution bundles boot Adam directly, including compatibility-only
-        # bundles without a modern session. The default release offers both profiles.
-        live = bundle is None
-        boot = selector if live else kernel
-        tos = {b'KERNEL  EFI': kernel.read_bytes()} if live else {b'SELECT  EFI': selector.read_bytes()}
-        tos[b'PROFILE TXT'] = b'compatibility\n' if compatibility else b'modern\n'
-        root = {b'EFI        ': {b'BOOT       ': {b'BOOTX64 EFI': boot.read_bytes()}, b'TOS        ': tos}}
-        if not live:
-            root[b'PROFILE TXT'] = b'compatibility\n'
+        tos = {b'KERNEL  EFI': kernel.read_bytes(), b'PROFILE TXT': b'modern\n'}
+        root = {b'EFI        ': {b'BOOT       ': {b'BOOTX64 EFI': selector.read_bytes()}, b'TOS        ': tos}}
         root[b'FONTS      '] = {b'SANS    TTF': (fonts / 'Sans.TTF').read_bytes(),
                                b'MONO    TTF': (fonts / 'Mono.TTF').read_bytes()}
         root[b'TEMPLEOSIMG'] = ram.read_bytes()

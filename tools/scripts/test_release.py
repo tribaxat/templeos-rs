@@ -38,7 +38,9 @@ def isolation(target):
         for key in ('CARGO_BUILD_BUILD_DIR', 'TEMP', 'TMP', 'TMPDIR'):
             require(Path(env[key]) == private, key)
         if cmd[1] == 'build':
-            require(env['KERNEL_PRIVATE_MAP'] == '1' and private not in builds, 'shared build')
+            require({k: v for k, v in env.items() if k.startswith('KERNEL_')} ==
+                    {'KERNEL_NVME': 'qemu', 'KERNEL_USB': 'qemu', 'KERNEL_PRIVATE_MAP': '1'}, 'kernel flags')
+            require(private not in builds, 'shared build')
             builds.append(private)
             release = private / 'x86_64-unknown-uefi/release'
             release.mkdir(parents=True)
@@ -72,18 +74,29 @@ def isolation(target):
         bundle = target / 'distribution'
         bundle.mkdir()
         (bundle / 'TempleOS.IMG').write_bytes(b'distribution')
-        for compatibility in (True, False):
-            media.build(bundle=bundle, compatibility=compatibility)
-            with (bundle / 'Boot.img').open('rb') as f:
-                find = check.fat_read(f, 2048)
-                expected = b'compatibility\n' if compatibility else b'modern\n'
-                require(find([b'PROFILE TXT']) == b'compatibility\n', 'distribution boot profile')
-                for name, path in [('kernel.efi', [b'BOOT       ', b'BOOTX64 EFI']),
-                                   ('select.efi', [b'TOS        ', b'SELECT  EFI'])]:
-                    require(find([b'EFI        '] + path) == (builds[-1].name + name).encode(), name)
-                require(find([b'EFI        ', b'TOS        ', b'PROFILE TXT']) == expected, 'install profile')
-                require(find([b'TEMPLEOSIMG']) == b'distribution', 'distribution RAM disk')
+        with patch.dict(os.environ, KERNEL_ADAM='dev'):
+            media.build(bundle=bundle)
+        with (bundle / 'Boot.img').open('rb') as f:
+            files = read_medium(f)
+            require(files['EFI/BOOT/BOOTX64.EFI'] == (builds[-1].name + 'select.efi').encode(), 'selector')
+            require(files['EFI/TOS/KERNEL.EFI'] == (builds[-1].name + 'kernel.efi').encode(), 'kernel')
+            require(files['TempleOS.IMG'] == b'distribution', 'distribution RAM disk')
         require(run_kernel.sha256(output) == before, 'distribution replaced the default image')
+
+
+def read_medium(f):
+    find = check.fat_read(f, 2048)
+    files = {}
+    for path in ('EFI/BOOT/BOOTX64.EFI', 'EFI/TOS/KERNEL.EFI', 'EFI/TOS/PROFILE.TXT',
+                 'Fonts/Sans.TTF', 'Fonts/Mono.TTF', 'TempleOS.IMG'):
+        names = []
+        for part in path.upper().split('/'):
+            stem, _, ext = part.partition('.')
+            names.append(f'{stem:8}{ext:3}'.encode())
+        files[path] = find(names)
+    require(find([b'PROFILE TXT'], optional=True) is None, 'unexpected root profile')
+    require(files['EFI/TOS/PROFILE.TXT'] == b'modern\n', 'wrong installed profile')
+    return files
 
 
 def host():
@@ -137,18 +150,9 @@ def host():
         for table, alt in [(primary, media.BLOCKS - 1), (backup, 1)]:
             require(table == dict(alt=alt, first=34, last=media.BLOCKS - 34,
                                   parts=[(check.ESP_TYPE, 2048, 264191)]), 'bad GPT')
-        find = check.fat_read(f, 2048)
-        files = {}
-        for path in ('EFI/BOOT/BOOTX64.EFI', 'EFI/TOS/KERNEL.EFI', 'EFI/TOS/PROFILE.TXT',
-                     'Fonts/Sans.TTF', 'Fonts/Mono.TTF', 'TempleOS.IMG'):
-            names = []
-            for part in path.upper().split('/'):
-                stem, _, ext = part.partition('.')
-                names.append(f'{stem:8}{ext:3}'.encode())
-            files[path] = find(names)
+        files = read_medium(f)
         require(files['EFI/TOS/KERNEL.EFI'] == artifacts['kernel.efi'], 'wrong kernel')
         require(files['EFI/BOOT/BOOTX64.EFI'] == artifacts['select.efi'], 'wrong selector')
-        require(files['EFI/TOS/PROFILE.TXT'] == b'modern\n', 'wrong installed profile')
         for font in ('Sans.TTF', 'Mono.TTF'):
             require(files['Fonts/' + font] == (media.ROOT / 'tools/fonts' / font).read_bytes(), font)
         with tempfile.TemporaryDirectory(dir=media.TARGET) as tmp:
@@ -162,18 +166,14 @@ def host():
         return files
 
 
-def install_medium(medium, ram, disk, base='-accel whpx'):
-    """Install from a snapshot of a GPT medium to a blank disposable NVMe image."""
-    source, target = [p.resolve().relative_to(media.TARGET).as_posix() for p in (medium, disk)]
-    if not medium.is_file() or not disk.is_file() or any(c.isspace() or c == ',' for c in source + target):
-        raise SystemExit('expected local QEMU image paths without commas or spaces')
-    os.environ['TOS_QEMU_ARGS'] = (
-        f'{base} -cpu host -nic none -drive file=target/{source},format=raw,if=none,id=src,snapshot=on '
-        f'-device ide-hd,drive=src,bootindex=0 -drive file=target/{target},format=raw,if=none,id=nv0 '
-        '-device nvme,serial=ad27,drive=nv0')
-    keys = '\x14RawPrint(500,"installed=%d\\n",NVMeInstall());\n\x05installed=1\n\x01Reboot;\n'
-    log = run_kernel.run(timeout=180, esp=False, image=str(ram), keys=keys)
-    require('boot profile: compatibility' in log and 'install: done' in log and 'installed=1' in log, log[-2000:])
+MENU = '\x05select: waiting for E or I\n'
+CONFIRM = 'i\x05select: Confirm with Y\n'
+QUIT_VM = '\x02quit\n'
+EVE = '\x05proc 1: ready session\n\x01'
+INSTALLER = ('\x02sendkey meta_l-spc\n\x01Install\n'
+             '\x05proc 4: Select a blank NVMe disk by number.\n')
+INSTALL_DISK_ONE = (CONFIRM + 'y' + EVE + INSTALLER + '1e\x05proc 4: Install on disk 1 with Eve as default?\n'
+                    'y\x05proc 4: Installed. Remove live media and reboot.\n\x01')
 
 
 def try_eve(boot):
@@ -231,9 +231,7 @@ def boots(files, tmp):
     os.environ.update(TOS_RELEASE='1', KERNEL_NVME='qemu', KERNEL_USB='qemu', TOS_QEMU_ARGS=base)
     with disk.open('xb') as f:
         f.truncate(512 << 20)
-    menu = '\x05select: waiting for E or I\n'
-    confirm = 'i\x05select: Confirm with Y\n'
-    quit_vm = '\x02quit\n'
+    menu, confirm, quit_vm = MENU, CONFIRM, QUIT_VM
     source_digest = run_kernel.sha256(media.OUTPUT)
 
     def boot(keys, shot=None, writes=False):
@@ -266,9 +264,7 @@ def boots(files, tmp):
     with disk.open('r+b') as f:
         f.seek(511)
         f.write(b'X')
-    eve = '\x05proc 1: ready session\n\x01'
-    installer = ('\x02sendkey meta_l-spc\n\x01Install\n'
-                 '\x05proc 4: Select a blank NVMe disk by number.\n')
+    eve, installer = EVE, INSTALLER
     launch = 'e' + eve + installer
     # Adam's key does nothing in the Eve-only installer.
     log = boot(launch + '1\x05proc 4: Only a blank disk can be selected.\naey\x01', 'install-refused')
@@ -279,8 +275,7 @@ def boots(files, tmp):
     log = boot(confirm + 'y' + eve + installer + '1a\x05proc 4: Choose Eve.\n\x02sendkey esc\n\x01')
     require('boot profile: modern' in log and 'hand-over: live, installer=true' in log
             and 'install: done' not in log, log[-2000:])
-    log = boot(confirm + 'y' + eve + installer + '1e\x05proc 4: Install on disk 1 with Eve as default?\n'
-               'y\x05proc 4: Installed. Remove live media and reboot.\n\x01', 'install-live', writes=True)
+    log = boot(INSTALL_DISK_ONE, 'install-live', writes=True)
     require('hand-over: live, installer=true' in log and 'install: done' in log, log[-2000:])
     expected = tmp / 'EFI/TOS/PROFILE.TXT'
     expected.write_bytes(files['EFI/TOS/PROFILE.TXT'])

@@ -23,7 +23,7 @@ DESKTOP = {**MINIMAL, 'edit': 'Edit', 'files': 'pwd ls cp mkdir', 'text': 'cat g
 OPTIONAL = {'files': 'find mv rm', 'text': 'head tail wc sort uniq diff'}
 DEVELOPER = {**DESKTOP, 'build': 'build', 'wasi': 'wasi', 'agent': 'Agent',
              'agentpanel': 'AgentPanel', 'rbuild': 'RBuild'}
-PROFILES = {'compatibility': {}, 'minimal': MINIMAL, 'desktop': DESKTOP, 'developer': DEVELOPER}
+PROFILES = {'minimal': MINIMAL, 'desktop': DESKTOP, 'developer': DEVELOPER}
 MODULES = ('agent app display edit elf font gpt look model pkg prefs procs rbuild shell/mod shell/expand '
            'shell_session sys syslog term text ui').split()
 # The shared modules that live in the desktop crate (D36); the others are klib's.
@@ -78,12 +78,13 @@ def export(kit, apps):
     (kit / 'sdk.json').write_text(json.dumps(config, indent=2), encoding='utf-8')
 
 
-def overlay(kit, apps, dest):
+def overlay(kit, apps, dest, *, live=False):
     over = dest / 'overlay'
     (over / 'Modern').mkdir(parents=True)
     packages = dest / 'packages'
     packages.mkdir()
     entries = []
+    live_entries = []
     for source, names in apps.items():
         elf = dest / (source + '.ELF')
         cfg = {'agent': 'session_agent', 'agentpanel': 'session_panel'}.get(source)
@@ -98,25 +99,34 @@ def overlay(kit, apps, dest):
             path.write_bytes(xfile.binary(name, 1, image, 1024 if name == 'wasi' else 16, opens=endings))
             if name in bundled:
                 entries.append(f'(b"{name}", include_bytes!("{path.name}"))')
+                if source in DESKTOP:
+                    live_entries.append(entries[-1])
     table = packages / 'packages.rs'
     table.write_text('&[\n' + ',\n'.join(entries) + '\n]', encoding='ascii', newline='\n')
     guest_sdk.build(kit, kit / 'apps/session.rs', over / 'Modern/Session.ELF', packages=table,
                     cfg='session_product' if 'agentpanel' in apps else 'session_live' if 'install' in apps else None)
+    if live:
+        # The installed supervisor and its sidecars must never register Install.
+        elf = dest / 'install.ELF'
+        guest_sdk.build(kit, kit / 'apps/install.rs', elf)
+        (dest / 'Install.XFILE').write_bytes(xfile.binary('Install', 1, elf.read_bytes(), 16))
+        live_entries.append('(b"Install", include_bytes!("../Install.XFILE"))')
+        table = packages / 'live.rs'
+        table.write_text('&[\n' + ',\n'.join(live_entries) + '\n]', encoding='ascii', newline='\n')
+        guest_sdk.build(kit, kit / 'apps/session.rs', over / 'Modern/Live.ELF', packages=table, cfg='session_live')
     return over
 
 
-def produce(profile, dest, tree):
+def produce(profile, dest, tree=None):
     if profile == 'sdk':
         export(dest, DEVELOPER)
         return
-    dirs = [tree, ROOT / 'patches']
     apps = PROFILES[profile]
-    if apps:
-        with tempfile.TemporaryDirectory() as tmp:
-            kit = Path(tmp)
-            export(kit, apps)
-            dirs.append(overlay(kit, apps, dest))
-    image = mkimage.build_image([str(d) for d in dirs])
+    with tempfile.TemporaryDirectory() as tmp:
+        kit = Path(tmp)
+        export(kit, dict(apps, install='Install'))
+        over = overlay(kit, apps, dest, live=True)
+    image = mkimage.build_image([str(ROOT / 'patches'), str(over)])
     (dest / 'TempleOS.IMG').write_bytes(image)
     print(f'{profile}: {len(image)} bytes')
 
@@ -143,10 +153,10 @@ def main():
         stage = Path(tmp) / 'out'
         stage.mkdir()
         os.environ.setdefault('SOURCE_DATE_EPOCH', '1767225600')
-        produce(args.profile, stage, Path(os.environ.get('TOS_TREE') or ROOT / 'extracted/TempleOS'))
+        produce(args.profile, stage)
         if args.boot:
             import mkrelease
-            mkrelease.build(bundle=stage, compatibility=args.profile == 'compatibility')
+            mkrelease.build(bundle=stage)
         stage.rename(dest)
     print(dest)
 

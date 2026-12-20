@@ -284,6 +284,11 @@ def scale_cases(scale, size, launch, base, args):
     accept = 'd\x01' + key('shift-tab') + key('ret') + '\x01'
     name = f'{size[0]}x{size[1]}'
 
+    def mkdir(path, pid=4):
+        # images.boot verifies proof.txt. With file input the shell queues
+        # the next command even while it drains mkdir after the child exits.
+        return f'mkdir {path} < proof.txt\n\x05proc {pid} exit 0\n'
+
     def boot(stage, keys, on=disk):
         record = {}
         log = run_kernel.run(timeout=180, esp=False, ready=('proc 1: ready session', 1), record=record,
@@ -303,7 +308,7 @@ def scale_cases(scale, size, launch, base, args):
             shot.unlink(missing_ok=True)
         # The selected new directory cannot be copied or moved inside itself.
         # Cut power with an unsubmitted rename after cancelling deletion.
-        log = boot('cancel', 'mkdir A\n\x01echo old > A/main.rs\n\x01' + launch
+        log = boot('cancel', mkdir('A') + 'echo old > A/main.rs\n\x01' + launch
                    + key('alt-tab') + "\x01echo 'fn main() {}' > A/main.rs\n\x01"
                    + key('alt-tab') + '\x01rstale.rs\nf'
                    + 'nsrc\ncsrc/src\nmsrc/src\n' + key('up')
@@ -311,7 +316,7 @@ def scale_cases(scale, size, launch, base, args):
                    + key('down') + 'cbackup\nm/B\n' + key('down') + key('ret') + capture(table)
                    + 'p\x01' + key('esc') + '\x01' + key('down') + 'd' + capture(confirm)
                    + key('ret') + '\x01rinterrupted')
-        need(log, 'files c A/src -> A/src/src -8', 'files m A/src -> A/src/src -8',
+        need(log, 'files list /A 1', 'files c A/src -> A/src/src -8', 'files m A/src -> A/src/src -8',
              'files c A/main.rs -> A/../escape -8', 'files c A/main.rs -> A/src/main.rs -11',
              'files r A/extra.rs -> A/renamed.rs 0', 'files m A/renamed.rs -> A/src/temp.rs 0',
              'files properties A/src/main.rs 13 bytes', 'files cancel A/src/temp.rs')
@@ -392,7 +397,7 @@ def scale_cases(scale, size, launch, base, args):
             # Restore an exact 75-byte path with two maximum-length components.
             folder, leaf = 'A' * 37, '_' * 37
             long = folder + '/' + leaf
-            log = boot('long', f'mkdir {folder}\n\x01echo wide > {long}\n\x01' + launch
+            log = boot('long', mkdir(folder) + f'echo wide > {long}\n\x01' + launch
                        + key('backspace') + key('down') + key('ret') + '\x01'
                        + accept + 't\x01' + key('ret'))
             need(log, f'files d {long} -> {STORE}/T', f' -> {long} 0')
@@ -419,13 +424,13 @@ def scale_cases(scale, size, launch, base, args):
             app_export.extract(other, tmp)
             names_in_root = [p.name for p in (Path(tmp) / 'Modern/Files').iterdir()]
             position = sorted(names_in_root + ['A', 'EveTrash']).index('EveTrash')
-        log = boot('collision', 'mkdir A\n\x01echo original > A/item\n\x01mkdir EveTrash\n\x01'
-                   + 'mkdir EveTrash/GUI68\n\x01echo private > EveTrash/GUI68/notes.txt\n\x01'
+        log = boot('collision', mkdir('A') + 'echo original > A/item\n\x01'
+                   + mkdir('EveTrash', 5) + mkdir(STORE, 6) + 'echo private > EveTrash/GUI68/notes.txt\n\x01'
                    + launch + 't\x01' + accept + key('backspace') + key('down') * position
                    + 'rdisplaced\nm/moved\n' + key('ret') + '\x01' + key('ret')
                    + '\x01p\x01' + key('esc') + '\x01c/A/notes.txt\n' + key('ret'), on=other)
         assert log.count('files error -100') == 4, log[-1600:]
-        need(log, f'files properties {STORE}/notes.txt', f'files c {STORE}/notes.txt -> A/notes.txt 0',
+        need(log, 'files list /A 1', f'files properties {STORE}/notes.txt', f'files c {STORE}/notes.txt -> A/notes.txt 0',
              f'shell open Edit {STORE}/notes.txt')
         with tempfile.TemporaryDirectory(dir=OUT) as tmp:
             app_export.extract(other, tmp)
