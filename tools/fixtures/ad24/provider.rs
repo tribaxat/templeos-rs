@@ -47,7 +47,7 @@ fn main() -> u32 {
     }
     #[cfg(plan_preflight)]
     {
-        if !locked_local(h[1], h[2]) || send(h[1], b"quit\n") < 0 || wait(h[0]) != 0 {
+        if !locked_local(h[1], h[2]) || wait(h[0]) != 0 {
             return 10;
         }
         for handle in &h[..3] {
@@ -63,26 +63,40 @@ fn main() -> u32 {
 fn locked_local(input: u64, output: u64) -> bool {
     let mut held = Vec::new();
     let mut chunk = [0; CHUNK];
+    let mut local = false;
     let mut asked = false;
+    let mut locked = false;
     loop {
         let n = recv(output, &mut chunk);
-        if n <= 0 || held.len() + n as usize > 32768 {
+        if n < 0 {
+            return locked && held.is_empty();
+        }
+        if n == 0 || held.len() + n as usize > 32768 {
             return false;
         }
         held.extend_from_slice(&chunk[..n as usize]);
         while let Some(i) = held.iter().position(|&b| b == b'\n') {
             let line = &held[..i];
-            if !asked && line == b"agent work waiting no task yet" {
-                if send(input, &[0xff]) < 0 {
-                    return false;
-                }
-                asked = true;
-            } else if asked && line.starts_with(b"agent native ") {
-                if line != b"agent native locked none build local" {
+            if line.starts_with(b"agent work new ") {
+                if local || line != b"agent work new Local" {
                     return false;
                 }
                 debug(line);
-                return true;
+                local = true;
+            } else if line == b"agent work waiting no task yet" {
+                if !local || asked || send(input, &[0xff]) < 0 {
+                    return false;
+                }
+                asked = true;
+            } else if line.starts_with(b"agent native ") {
+                if !asked || locked || line != b"agent native locked none build local" {
+                    return false;
+                }
+                debug(line);
+                if send(input, b"quit\n") < 0 {
+                    return false;
+                }
+                locked = true;
             }
             held.drain(..=i);
         }
