@@ -1,4 +1,4 @@
-"""Offline AD24 controls. --baseline runs from a separate clean cf622548 checkout.
+"""AD24 controls. Only --provider-once can submit a paid request.
 
 The baseline and offline --session attach their pinned target/sdk/sdk.img. The normal run
 exercises the stock reference, missing image and missing VT-d controls only.
@@ -36,7 +36,8 @@ def git(*args):
 
 
 SESSION = len(sys.argv) == 4 and sys.argv[1] == '--session'
-PROVIDER = len(sys.argv) == 4 and sys.argv[1] == '--provider-mock'
+ONCE = len(sys.argv) == 5 and sys.argv[1] == '--provider-once'
+PROVIDER = ONCE or (len(sys.argv) == 4 and sys.argv[1] == '--provider-mock')
 BASELINE = sys.argv[1:] == ['--baseline'] or SESSION or PROVIDER
 if BASELINE:
     if git('rev-parse', 'HEAD') != BASE or git('branch', '--show-current') or git('status', '--porcelain'):
@@ -745,6 +746,36 @@ class AnthropicOnce:
         except Exception:
             pass
         raise ValueError('provider submission failed')
+
+
+def operator_credential():
+    """Called only in the admitted worker. Never pass a key through argv or the environment."""
+    with (Path.home() / '.ad24-once').open('rb') as stream:
+        raw = stream.read(515)
+    return raw.removesuffix(b'\n').removesuffix(b'\r').decode('ascii')
+
+
+def operator_sender(directory):
+    # A fresh directory is the attempt marker, including on interruption before debit.
+    directory.mkdir(mode=0o700)
+    ledger = directory / 'approval.db'
+
+    def review(nonce, stage, body, digest, debit):
+        proposal = dict(session=nonce, stage_sha256=stage, endpoint=ENDPOINT, version=model_server.VERSION,
+                        model=MODEL, body=body.decode(), body_sha256=guest.digest(body),
+                        approval_sha256=digest, debit_micro_usd=debit)
+        pending = directory / 'pending.json'
+        pending.write_bytes(json.dumps(proposal, ensure_ascii=False).encode())
+        pending.rename(directory / 'proposal.json')
+        print('AD24 proposal ready for operator review', flush=True)
+        # The operator publishes a closed database atomically. Never retry admission.
+        until = time.monotonic() + 40
+        while not ledger.exists():
+            if time.monotonic() >= until:
+                raise ValueError('missing operator approval')
+            time.sleep(0.1)
+
+    return AnthropicOnce(ENDPOINT, MODEL, ledger, operator_credential, review=review)
 
 
 def mock_approval(path, session, body, lifetime=300):
@@ -1503,7 +1534,10 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     folder = Path(tempfile.mkdtemp(dir=OUT))
     print(folder, flush=True)
-    if PROVIDER:
+    if ONCE:
+        sender = operator_sender(Path(sys.argv[4]).resolve())
+        exercise_provider(folder, Path(sys.argv[2]), sys.argv[3], sender=sender)
+    elif PROVIDER:
         exercise_provider(folder, Path(sys.argv[2]), sys.argv[3])
     elif SESSION:
         exercise_session(folder, Path(sys.argv[2]), sys.argv[3])
@@ -1515,7 +1549,8 @@ def main():
             for name in ('absent', 'noiommu', 'reference'):
                 trial(folder, name)
     else:
-        raise SystemExit('usage: test_ad24_trial.py [--baseline | --host | (--session | --provider-mock) STAGE_DIR APPROVED_SHA256]')
+        raise SystemExit('usage: test_ad24_trial.py [--baseline | --host | (--session | --provider-mock) '
+                         'STAGE_DIR APPROVED_SHA256 | --provider-once STAGE_DIR APPROVED_SHA256 NEW_REVIEW_DIR]')
 
 
 if __name__ == '__main__':
