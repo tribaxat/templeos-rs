@@ -624,15 +624,20 @@ def approval_id(session, body):
 class AnthropicOnce:
     """The operator supplies an existing approval and a host-only credential callback."""
 
-    def __init__(self, endpoint, model, ledger, credential, *, connect=http.client.HTTPSConnection):
+    def __init__(self, endpoint, model, ledger, credential, *, review=None, connect=http.client.HTTPSConnection):
         guest.require_equal((endpoint, model), (ENDPOINT, MODEL), 'approved provider')
         self.ledger = ledger
         self.credential = credential
         self.connect = connect
+        self.review = review
 
     def send(self, session, request):
         body, debit = first_turn(session, request)
         digest = approval_id(session, body)
+        # The session nonce exists only after staging. A host reviewer can
+        # inspect this exact proposal before the existing ledger is opened.
+        if self.review is not None:
+            self.review(session.id, session.approved_sha, body, digest, debit)
         # One pre-authorized digest. Commit before the sink, even if it later fails.
         with closing(sqlite3.connect(self.ledger.as_uri() + '?mode=rw', uri=True)) as db:
             db.execute('PRAGMA synchronous=FULL')
@@ -643,7 +648,8 @@ class AnthropicOnce:
                 db.execute('BEGIN IMMEDIATE')
                 guest.require_equal(approval_id(session, body), digest, 'unchanged session')
                 changed = db.execute('UPDATE approval SET debit=? WHERE digest=? AND debit IS NULL '
-                                     'AND typeof(expires)="integer" AND expires > unixepoch()', (debit, digest))
+                                     "AND typeof(expires)='integer' AND expires > unixepoch() "
+                                     'AND (SELECT count(*) FROM approval)=1', (debit, digest))
                 if changed.rowcount != 1:
                     raise ValueError('no available provider reservation')
         # No URL from the guest, redirect handling, environment proxies or TLS key logging.
@@ -653,7 +659,8 @@ class AnthropicOnce:
             with closing(self.connect('api.anthropic.com', timeout=60, context=context)) as conn:
                 conn.set_debuglevel(0)
                 key = self.credential()
-                if not isinstance(key, str) or key == model_server.KEY or not re.fullmatch(r'[!-~]{1,512}', key):
+                if (not isinstance(key, str) or key == model_server.KEY or not re.fullmatch(r'[!-~]{1,512}', key)
+                        or key.encode() in body):
                     raise ValueError('invalid host credential')
                 conn.request('POST', '/v1/messages', body, {
                     'Content-Type': 'application/json', 'anthropic-version': model_server.VERSION, 'x-api-key': key})
@@ -671,6 +678,56 @@ class AnthropicOnce:
             # Drop provider bodies, headers and exceptions before crossing the host boundary.
             pass
         raise ValueError('provider submission failed')
+
+
+def mock_approval(path, session, body, lifetime=300):
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute('CREATE TABLE approval(digest TEXT PRIMARY KEY, expires INTEGER NOT NULL, debit INTEGER)')
+        db.execute('INSERT INTO approval VALUES (?, unixepoch()+?, NULL)', (approval_id(session, body), lifetime))
+    return path
+
+
+def mock_sender(path, sink, *, review=None, status=200, truncate=False, echo=False):
+    """Inject a local HTTP peer. No network connection or production credential."""
+    from io import BytesIO
+    from unittest.mock import Mock
+
+    dummy = 'dummy-host-only-' + uuid.uuid4().hex
+
+    def connect(host, *, timeout, context):
+        guest.require_equal((host, context.check_hostname, context.verify_mode),
+                            ('api.anthropic.com', True, ssl.CERT_REQUIRED), 'verified host')
+        conn = Mock()
+
+        def submit(method, route, body, headers):
+            guest.require_equal((method, route), ('POST', '/v1/messages'), 'fixed request')
+            guest.require_equal(headers, {'x-api-key': dummy, 'anthropic-version': model_server.VERSION,
+                                          'Content-Type': 'application/json'}, 'host headers')
+            if dummy.encode() in body or model_server.KEY.encode() in body:
+                raise AssertionError('credential in model input')
+            reply = sink(ENDPOINT, model_server.VERSION, body)
+            if echo:
+                reply = dummy
+            sse = model_server.sse
+            data = b''.join([
+                sse(dict(type='message_start', message=dict(model=MODEL, role='assistant', content=[]))),
+                sse(dict(type='content_block_start', index=0, content_block=dict(type='text', text=''))),
+                sse(dict(type='content_block_delta', index=0, delta=dict(type='text_delta', text=reply))),
+                sse(dict(type='content_block_stop', index=0)),
+                sse(dict(type='message_delta', delta=dict(stop_reason='end_turn'))),
+                sse(dict(type='message_stop'))])
+            wire = (f'HTTP/1.1 {status} fixture\r\nContent-Type: text/event-stream\r\n'
+                    f'Content-Length: {len(data)}\r\nLocation: https://invalid.example/\r\n\r\n').encode()
+            peer = Mock()
+            peer.makefile.return_value = BytesIO(wire + (data[:-1] if truncate else data))
+            response = http.client.HTTPResponse(peer)
+            response.begin()
+            conn.getresponse.return_value = response
+
+        conn.request.side_effect = submit
+        return conn
+
+    return AnthropicOnce(ENDPOINT, MODEL, path, lambda: dummy, review=review, connect=connect)
 
 
 def provider_controls(folder, stage, sample):
@@ -710,7 +767,7 @@ def provider_controls(folder, stage, sample):
             raise AssertionError('late request accepted')
         server.script.assert_not_called()
 
-    session = Mock(id='a' * 32, state='ready', stage=stage, attempt=1, admission=Lock())
+    session = Mock(id='a' * 32, state='ready', stage=stage, approved_sha='b' * 64, attempt=1, admission=Lock())
     session.readback.return_value = materials()
     protocol = Messages(session)
     request = dict(model=MODEL, max_tokens=4096, stream=True, system='test',
@@ -719,11 +776,7 @@ def provider_controls(folder, stage, sample):
         body, cost = first_turn(session, request)
 
         def approval(name):
-            path = folder / name
-            with closing(sqlite3.connect(path)) as db, db:
-                db.execute('CREATE TABLE approval(digest TEXT PRIMARY KEY, debit INTEGER)')
-                db.execute('INSERT INTO approval VALUES (?, NULL)', (guest.digest(body),))
-            return path
+            return mock_approval(folder / name, session, body)
 
         cancelled = copy(session)
 
@@ -734,7 +787,7 @@ def provider_controls(folder, stage, sample):
         cancelled.readback = cancel_during_readback
         pending = approval('cancel.db')
         untouched = Mock()
-        guest.refused(AnthropicOnce(ENDPOINT, MODEL, pending, untouched).send, cancelled, request)
+        guest.refused(mock_sender(pending, untouched).send, cancelled, request)
         untouched.assert_not_called()
         with closing(sqlite3.connect(pending)) as db:
             guest.require_equal(db.execute('SELECT debit FROM approval').fetchall(), [(None,)], 'unused approval')
@@ -746,8 +799,8 @@ def provider_controls(folder, stage, sample):
             raise ValueError('interrupted after commit')
 
         stopped = Mock(side_effect=interrupt)
-        guest.refused(AnthropicOnce(ENDPOINT, MODEL, pending, stopped).send, admitted, request)
-        guest.refused(AnthropicOnce(ENDPOINT, MODEL, pending, stopped).send, session, request)
+        guest.refused(mock_sender(pending, stopped).send, admitted, request)
+        guest.refused(mock_sender(pending, stopped).send, session, request)
         stopped.assert_called_once_with(ENDPOINT, model_server.VERSION, body)
         with closing(sqlite3.connect(pending)) as db:
             guest.require_equal(db.execute('SELECT debit FROM approval').fetchall(), [(cost,)], 'committed debit')
@@ -756,7 +809,19 @@ def provider_controls(folder, stage, sample):
         sink = Mock(side_effect=ValueError('interrupted'))
         guest.refused(AnthropicOnce, 'other', MODEL, ledger, sink)
         guest.refused(AnthropicOnce, ENDPOINT, 'other', ledger, sink)
-        sender = AnthropicOnce(ENDPOINT, MODEL, ledger, sink)
+        sender = mock_sender(ledger, sink)
+        expired = mock_approval(folder / 'expired.db', session, body, lifetime=-1)
+        guest.refused(mock_sender(expired, sink).send, session, request)
+        extra = approval('extra.db')
+        with closing(sqlite3.connect(extra)) as db, db:
+            db.execute("INSERT INTO approval VALUES ('other', unixepoch()+300, NULL)")
+        guest.refused(mock_sender(extra, sink).send, session, request)
+        other = copy(session)
+        other.approved_sha = 'c' * 64
+        guest.refused(sender.send, other, request)
+        other = copy(session)
+        other.id = 'd' * 32
+        guest.refused(sender.send, other, request | dict(messages=[dict(role='user', content=Messages(other).prompt)]))
         for change in (dict(model='other'), dict(thinking={}), dict(max_tokens=4097), dict(stream=False),
                        dict(system='wrong'), dict(messages=[dict(role='user', content='stale')])):
             blocked = Messages(session, sender=sender)
@@ -774,13 +839,13 @@ def provider_controls(folder, stage, sample):
             contender = copy(session)
             contender.admission = Lock()
             start.wait()
-            guest.refused(AnthropicOnce(ENDPOINT, MODEL, ledger, sink).send, contender, request)
+            guest.refused(mock_sender(ledger, sink).send, contender, request)
 
         with ThreadPoolExecutor(2) as pool:
             attempts = [pool.submit(compete) for _ in range(2)]
             for attempt in attempts:
                 attempt.result()
-        guest.refused(AnthropicOnce(ENDPOINT, MODEL, ledger, sink).send, session, request)
+        guest.refused(mock_sender(ledger, sink).send, session, request)
         sink.assert_called_once_with(ENDPOINT, model_server.VERSION, body)
         with closing(sqlite3.connect(ledger)) as db:
             guest.require_equal(db.execute('SELECT debit FROM approval').fetchall(),
@@ -788,13 +853,27 @@ def provider_controls(folder, stage, sample):
 
         response, _ = protocol.script(request)
         once = Mock(return_value=response)
-        connected = Messages(session, sender=AnthropicOnce(ENDPOINT, MODEL, approval('ok.db'), once))
+        connected = Messages(session, sender=mock_sender(approval('ok.db'), once))
         guest.require_equal(connected.script(request), (response, '0'), 'one-shot response')
         guest.refused(connected.script, request)
         once.assert_called_once_with(ENDPOINT, model_server.VERSION, body)
         for i, reply in enumerate((response + '\n@tool install\n@end', 'é' * 17000 + '\n' + response)):
-            bad = AnthropicOnce(ENDPOINT, MODEL, approval(f'bad{i}.db'), Mock(return_value=reply))
+            bad = mock_sender(approval(f'bad{i}.db'), Mock(return_value=reply))
             guest.refused(Messages(session, sender=bad).script, request)
+        for i, options in enumerate((dict(status=307), dict(status=429), dict(truncate=True), dict(echo=True))):
+            failed = Mock(return_value=response)
+            path = approval(f'http{i}.db')
+            guest.refused(mock_sender(path, failed, **options).send, session, request)
+            guest.refused(mock_sender(path, failed).send, session, request)
+            failed.assert_called_once_with(ENDPOINT, model_server.VERSION, body)
+        secret = 'synthetic-error-marker'
+        broken = mock_sender(approval('secret.db'), Mock(side_effect=OSError(secret)))
+        try:
+            broken.send(session, request)
+        except ValueError as error:
+            guest.require_equal((str(error), error.__context__), ('provider submission failed', None), 'redaction')
+        else:
+            raise AssertionError('accepted transport failure')
 
         def follow(content):
             return request | {'messages': protocol.history + [dict(role='user', content=content)]}
@@ -812,7 +891,7 @@ def provider_controls(folder, stage, sample):
         guest.require_equal(protocol.script(follow(receipt)), ('@done built', '2'), 'completion')
         session.state = 'closed'
         guest.refused(Messages(session).script, request)
-    print('bounded framing, durable one-shot and full tool receipts PASS')
+    print('bounded framing, authenticated mock, durable one-shot and full tool receipts PASS')
 
 
 def tool_result(call, location, detail, output, secs):
@@ -857,9 +936,24 @@ class Messages:
 
     def generate(self, request):
         if self.sender is None:
-            _, self.estimate = first_turn(self.session, request)
+            body, cost = first_turn(self.session, request)
             sample = '#![no_std]\n#![no_main]\nmod tos;\nfn main() -> u32 { tos::debug(b"' + self.session.id + '"); 0 }'
-            reply = PATCH + sample + '\n@end'
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / 'mock.db'
+
+                def review(nonce, stage, proposed, digest, debit):
+                    guest.require_equal((nonce, stage, proposed, digest, debit),
+                                        (self.session.id, self.session.approved_sha, body,
+                                         approval_id(self.session, body), cost), 'mock proposal')
+                    mock_approval(path, self.session, body)
+
+                def serve(endpoint, version, sent):
+                    guest.require_equal(sent, body, 'approved bytes')
+                    return PATCH + sample + '\n@end'
+
+                reply, self.estimate = mock_sender(path, serve, review=review).send(self.session, request)
+                with closing(sqlite3.connect(path)) as db:
+                    guest.require_equal(db.execute('SELECT debit FROM approval').fetchall(), [(cost,)], 'mock debit')
         else:
             reply, self.estimate = self.sender.send(self.session, request)
         if not isinstance(reply, str) or len(reply) > 32768 or len(reply.encode()) > 32768:
