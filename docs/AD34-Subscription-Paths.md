@@ -1,10 +1,242 @@
 # AD34.5 subscription sign-in inside Eve
 
-Keep both subscription choices unavailable in installed Eve. This
-[assessment](https://github.com/AMisljenovic/templeos-rs/issues/626)
-applies to [D34](Agent-Desktop-Plan.md#phase-135-eve-ai-independence)
-at `59ab6f2d` on 2026-12-16. A phone may approve a login once. Eve must
-then maintain the account and run each turn with host services off.
+The developer image supports direct ChatGPT plan access through Agent
+Panel in QEMU. A Claude subscription still requires a different route.
+The [original assessment](https://github.com/AMisljenovic/templeos-rs/issues/626)
+at `59ab6f2d` on 2026-12-16 covered the two official coding clients.
+[D34](Agent-Desktop-Plan.md#phase-135-eve-ai-independence) permits one
+external login approval. Eve must then maintain the account and run each
+turn with host services off.
+
+## Agent Panel
+
+Open a project in the installed developer desktop, then press **Ctrl+K**
+and **4**. The [setup instructions](Commands.md#chatgpt-in-agent-panel)
+cover the host helper, first pairing and later sign-ins. The
+[account chooser](screenshots/2026-12-20-114436-ad15-chatgpt-accounts.png)
+shows the billing method, model, build location and data sent. Eve
+supports four independent registrations. Choose an empty slot to add
+another account or workspace. Selecting an existing slot repeats browser
+approval for the issued client. The account label combines the slot
+number and an abbreviated identity digest. **F**, then **Y**, forgets
+the selected registration in Eve. Disconnect the app separately in
+ChatGPT settings to remove its remote permission.
+
+### What the helper does
+
+The [one-shot helper](../tools/scripts/chatgpt_signin.py) binds only to
+IPv4 loopback on the QEMU computer. It stores its local TLS identity in
+the current user's `TempleOS/chatgpt-signin` application data directory.
+The public pairing code is the first 16 bytes of the SHA-256 digest of
+the DER certificate, displayed in hex. The guest requests that public
+certificate at `10.0.2.2:47823`, checks the fingerprint before starting
+TLS, then verifies the helper name. A replacement certificate needs
+explicit pairing with **P**. Never pair a code supplied by a project
+or model. The host's private key stays on the host.
+
+The [guest](../tools/apps/chatgpt/mod.rs) creates fresh state, a nonce
+and a PKCE verifier. The browser page and the guest display the first
+eight hex digits of the authorization request digest so the user can
+match them. The helper accepts one callback at
+`http://127.0.0.1:47824/auth/callback`, checks state and registration
+and returns the code over the guest's TLS connection. It also supplies
+IPv4 routing hints because the guest resolver skips CNAME records.
+The live helper closes before inference. It never receives the verifier,
+provider tokens, user prompts or tool results.
+
+Agent verifies the public origins with Mozilla roots, checks the discovery
+document, exchanges the code directly with OpenAI and checks the identity
+signature against OpenAI's signing keys. The issuer, nonce, lifetime and
+audience must match. Multiple audiences also require the matching
+authorized party. Both `resource.invoke` and `chatgpt.tokens.use.direct`
+must be granted. A signed identity alone cannot fund a turn. The
+[ready page](screenshots/2026-12-20-114615-ad15-chatgpt-ready.png)
+identifies the selected account. No user instruction is sent by sign-in.
+
+### Registration and session lifetime
+
+The top-level `ChatGPT.ID` contains the line `eve-chatgpt 1`, an opaque
+UUIDv4 host URI, the public helper pin or a dash, then at most four
+space-separated rows of zero-based slot, issued client ID and hex identity
+digest. The digest binds host, client and verified subject. This file
+holds no email or token. The host ID is saved before authorization.
+Agent checks the selected registration snapshot before sign-in and
+before replacing it with a single file-service transaction. Corrupt
+metadata, a different verified identity or a failed save stops sign-in.
+The file is outside confined workspaces and exports. As with API slots,
+unconfined programs and disk owners are trusted. They can change or roll
+back metadata. Do not clone a registered disk as a new installation.
+
+The account session lives only in the project's Agent process. A token
+that would expire during the next exchange is renewed before that
+exchange. The existing project deadline still applies. **Esc** during
+approval, a switch, expiry and shutdown stop new work. **Ctrl+K** locks
+and signs out, including during a turn. A lock discards a late success.
+Agent attempts to revoke the latest refresh token before releasing it.
+On a lost token reply, interrupted rotation, uncertain sign-out, forced
+termination or power loss, check access in ChatGPT settings. Reopening
+the project or rebooting requires fresh authorization.
+
+### Workspace tools and verification
+
+The [plan adapter](../tools/apps/chatgpt/response.rs) sends a bounded
+conversation to the public Responses API with streaming on and storage
+off. It exposes only the namespaced `eve.workspace` function and allows
+one function invocation per reply. It verifies the event stream and HTTP
+framing before accepting the command. Plain assistant text cannot supply
+a tool. The existing [AD15 work record](AD15-Agent.md#native-call-records)
+binds the call ID to the real output. The [guest result](screenshots/2026-12-20-114745-ad15-chatgpt-reply.png)
+uses the ordinary workspace limits, cancellation and confirmation rules.
+The plan never selects another account or API billing after a refusal,
+unavailable model or limit.
+
+On 2026-12-20 the user approved one live panel sign-in and at most two
+short requests. WHPX run `20261220-115243-34460-0` at `06a8d9e8` used a
+freshly installed test disk with the AD15 supervisor. The smoke build
+allowed only one `list` and at most two requests. The helper bound the
+approval to that guest's request digest. The guest verified the grant,
+executed the list, sent its result to GPT-6.2 Sol, received `EVE_OK` and
+confirmed sign-out. Both requests used the ChatGPT plan. The test did not
+inspect credit balances. The serial log SHA-256 was
+`bb440b2c7a670a3738a30360baa12e4b8e81b17d593031122108c20973d8c79b`.
+The following lines omit account data.
+
+```text
+proc 1: panel chatgpt ready
+proc 1: panel agent agent exchange 1 inference remote model gpt-6.2-sol at api.openai.com:443 using ChatGPT plan
+proc 1: panel agent agent tool 1 list location guest deadline 5s
+proc 1: panel agent agent result 1 success
+proc 1: panel agent agent exchange 2 inference remote model gpt-6.2-sol at api.openai.com:443 using ChatGPT plan
+proc 1: panel agent agent say EVE_OK
+proc 1: panel agent agent native chatgpt signed out
+proc 1: sup AgentPanel exit 0
+```
+
+Account switching, refresh, cancellation and stricter stream rejection
+are verified with synthetic data. No live reauthorization or real account
+refresh was attempted. The three panel screenshots above use fixtures.
+
+## Direct ChatGPT plan prototype
+
+The [standalone account window](../tools/prototypes/siwc/guest.rs) tests
+[OpenAI's open-source sign-in flow](https://developers.openai.com/siwc/token-sharing-open-source/sign-in).
+This is a separate option from running the Codex app-server. The window
+runs separately from Agent Panel under the modern kernel in QEMU.
+See the [test commands](Commands.md#chatgpt-plan-prototype).
+
+The [offline screen](screenshots/2026-12-20-104454-siwc-start.png) uses
+a local test issuer, signing key and one restricted QEMU forwarding rule.
+The test browser follows the same loopback routes as the real browser.
+The fixture rotates the refresh token before the first turn. It checks
+which token was used for the request and for [sign-out](screenshots/2026-12-20-104727-siwc-end.png).
+The screenshots show synthetic data only.
+
+For a live run the launcher resolves IPv4 addresses on the host because
+[Eve's resolver](AD13-IP-Stack.md#scope) skips CNAME targets. Eve verifies
+the fixed OpenAI host names with the Mozilla roots. It checks the discovery
+document and fetches the public signing keys over HTTPS.
+
+1. The launcher makes a disposable VM with its own opaque host ID. Eve
+   creates fresh state, nonce and PKCE verifier. It sends the challenge and
+   public authorization parameters over TLS to the [browser helper](../tools/scripts/chatgpt_signin.py).
+   The test image trusts a per-run local certificate for this channel alone.
+2. The helper matches the request digest to this VM and offers a browser
+   page on the same computer. Only the user can approve in the real browser.
+   The helper checks the loopback callback and returns the one-time result
+   over the pending connection. It has no model or token endpoint.
+3. [Eve](../tools/apps/chatgpt/oauth.rs) checks state again, exchanges
+   the code with the issued client ID and verifier, and checks the signed
+   identity, issuer, audience, time and nonce. The grant must include
+   `resource.invoke` and `chatgpt.tokens.use.direct`. Identity alone
+   gives no access to inference.
+4. Eve sends [one fixed text request](../tools/prototypes/siwc/turn.rs)
+   to the [public Responses endpoint](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)
+   with storage off and streaming on. No tools, files, previous messages,
+   API keys, alternative providers or automatic retries are involved.
+   Eve checks the expected text from deltas against a completed assistant
+   message in the stream or final output. The created and completed
+   responses must have the same ID. A late failure or truncated body fails
+   the test. This reader accepts one JSON data line per event and checks
+   the full bounded body before reporting success.
+5. Eve attempts [revocation](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions#end-the-renewable-session)
+   even when a later check fails. Local session cleanup and remote
+   confirmation have separate results. On an interrupted or unconfirmed
+   sign-out, disconnect the app in ChatGPT settings.
+
+The guest has no persistent data disk. Each run creates a fresh disposable
+installation with a new host ID. Credentials live in memory. The host,
+browser, kernel and live VM memory are trusted. Sign-out ends a renewable
+session and can leave an app registration in ChatGPT settings. Repeated
+prototype runs may create separate registrations. The panel integration
+above handles accounts and workspace tools. Neither path establishes a
+browser callback on standalone hardware.
+
+### Live QEMU evidence
+
+On `173f88f2`, WHPX run `20261220-110225-5352-0` used GPT-6.2 Sol
+with the user's browser approval. The companion shut down after the
+callback. The guest sent its own token, Responses and revocation requests.
+The only uncommitted diff recorded in the run was the screenshot gallery.
+The RAM image SHA-256 was
+`c2c90ead5ef826d92769c8620c483cc062fba5f48bfd1cc46aa162e2882a24fe`.
+Selected lines of the guest serial log follow.
+
+```text
+proc 1: siwc callback matched
+proc 1: OIDC verified an audience list
+proc 1: siwc identity verified
+proc 1: siwc plan authorized
+proc 1: siwc dispatch once
+proc 1: Responses HTTP 200 media absent
+proc 1: Responses metadata events 1
+proc 1: siwc completed EVE_OK
+proc 1: siwc local session cleared
+proc 1: siwc revocation confirmed
+proc 1: siwc finished
+proc 1 exit 0
+net: pass case=https rx=85 tx=67 freed=25
+```
+
+The [OpenAI client](https://github.com/openai/sign-in-with-chatgpt-devkit/blob/main/packages/local/src/responses.ts)
+allows absent Content-Type on this route. The guest still rejects a
+conflicting media type. One extra metadata event was ignored. Earlier
+tests stopped at the identity check or after HTTP 200 before confirming
+a complete reply. Across the approved attempts, three prompts were
+dispatched and only the last reply was verified. All four token exchanges
+had confirmed revocation. A separate waiting test was cancelled before
+any callback. No live long-term refresh, quota balance or billing total
+was tested.
+
+After the live run, `90299bec` tightened the reply checks. The live
+revision required the exact streamed text and a completion event but
+could accept missing IDs or a missing message snapshot. The revised
+checks were exercised only with synthetic data. No response body was
+retained for replay.
+
+### Offline QEMU evidence
+
+On `90299bec`, run `20261220-110929-36508-0` started with an
+isolated simulated issuer. The guest checked the signature and audience
+list, rotated the synthetic token, sent one request with the replacement,
+verified the completed message and revoked the replacement. It exited
+with status 0. Frame and handle counts returned to their initial values.
+The fixture found none of its sampled credentials in the run artifacts.
+Both window captures matched the archived prototype at 1280 by 800.
+
+The negative scenarios are individual boots. A pass requires a guest
+refusal, the expected request counts at the fixture and clean VM shutdown.
+
+| Scenario | Expected evidence |
+|---|---|
+| Cancel, deny or stale state | No token exchange and no model request |
+| Bad signature, mismatched nonce, expired identity or missing plan access | No model request. The returned refresh token is revoked |
+| Cut token exchange | No model request. The guest reports that remote revocation is unconfirmed |
+| Truncated stream or late limit error | No completed reply even after the expected text arrives |
+| Revocation service unavailable | Two revocation attempts. The local session is cleared and the remote outcome stays unconfirmed |
+
+The Windows QEMU socket backend reported `WSAEventSelect` warnings during
+restricted forwarding. Each successful result required the actual guest
+and fixture checks above. The production client has no such forwarding rule.
 
 ## What the installed agent can do
 
@@ -78,8 +310,8 @@ authentication to continue doing so. OpenAI has never permitted that
 authentication for commercial or hosted services. It recommends migrating
 to [Sign in with ChatGPT](https://developers.openai.com/siwc) for greater
 user visibility and control over usage and offers it for those services.
-Eve has no such integration. Confirm eligibility for any new integration
-before pursuing the protocol below.
+The Agent Panel uses the public plan grant above. Confirm eligibility
+before pursuing the separate app-server protocol below.
 
 **Platform and distribution.** The [installation guide](https://github.com/openai/codex/blob/main/docs/install.md)
 lists macOS 12+, Ubuntu 20.04+, Debian 10+ and Windows 11 via WSL2,
@@ -121,7 +353,7 @@ can mean login already finished. Read actual account state after cancellation
 and any late completion. Isolate attempts so only the cancelled attempt's
 session is discarded. Verify a newer login survives even for the same
 account. Never issue a blanket logout against a newer session.
-Never pass ChatGPT tokens to the Responses adapter.
+Never pass Codex's own session to either Responses adapter.
 
 ## Claude subscriptions
 
@@ -161,12 +393,12 @@ That integration would need explicit Anthropic authorization covering
 the client, authentication, distribution and ongoing requests. API or
 cloud-provider developer access has separate billing.
 
-## Acceptance if a route becomes viable
+## Acceptance for installed Eve
 
-This was a source and documentation review. No client launch, login,
-account setting, live request or installed boot was tested here. Neither
-blocker depends on obtaining a credential. Recheck provider terms and
-platform support before the following tests for each candidate.
+The original client assessment was a source and documentation review.
+The panel and prototype evidence above covers specific QEMU scenarios.
+New routes and other environments still need the following tests.
+Recheck provider terms and platform support for each candidate.
 
 1. Boot installed Eve in QEMU with ordinary internet and all host agents,
    proxies, bridges, model fixtures and build services off. Check that an

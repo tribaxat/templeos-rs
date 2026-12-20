@@ -1,6 +1,6 @@
 # Decision index by area
 
-The full text and the reasons of every decision are in section 10 of [RustPort-Plan.md](RustPort-Plan.md): D1 to D38 are the user's decisions, and the I entries are choices made during implementation, which are open to review. Before working in one of these areas, read its entries and its document.
+The full text and the reasons of every decision are in section 10 of [RustPort-Plan.md](RustPort-Plan.md): D1 to D39 are the user's decisions, and the I entries are choices made during implementation, which are open to review. Before working in one of these areas, read its entries and its document.
 
 | Area | Decisions | Document |
 |---|---|---|
@@ -24,7 +24,8 @@ The full text and the reasons of every decision are in section 10 of [RustPort-P
 | Driver isolation before physical validation | D16, D22, D31 | [Phase order](RustPort-Plan.md#6-phases), [driver isolation](AD22-Driver-Agent.md) |
 | Third-party WASI applications and optional browser | D25, D27, D32 | [Phase 15](Agent-Desktop-Plan.md#phase-15-third-party-wasi-applications), [AD17 runtime](AD17-WASI.md) |
 | Retired OpenCode host pilot | D33 | [AD33 QEMU evidence](Agent-Desktop-Plan.md#retired-opencode-host-pilot) |
-| Eve AI independence and provider sign-in | D34, D17 | [Native credentials](AD15-Agent.md#native-credentials), [Phase 13.5](Agent-Desktop-Plan.md#phase-135-eve-ai-independence) |
+| Eve AI independence and provider sign-in | D34, D17, I79b | [Native credentials](AD15-Agent.md#native-credentials), [ChatGPT plan](AD34-Subscription-Paths.md#agent-panel), [Phase 13.5](Agent-Desktop-Plan.md#phase-135-eve-ai-independence) |
+| Linux subsystem on hold | D39 | [Phase 14 prerequisite](Agent-Desktop-Plan.md#linux-subsystem-on-hold) |
 | First internet connection on hardware | D22, D31, D34, D35 | [AD35](Agent-Desktop-Plan.md#ad35-first-internet-connection), [driver validation](AD22-Driver-Agent.md#first-connection-on-hardware) |
 | Application packages: build record, revisions, previous version, export (AD18) | I116, D27, I64 | `docs/AD18-Packages.md`, `docs/AD8-Install.md` |
 | Application services: streams, files, diagnostics (AD7), large files (X1), nested directories (GUI30), Files (GUI31) | I63, I84, I124, I132, I134 | `docs/AD7-Services.md` |

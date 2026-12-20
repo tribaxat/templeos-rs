@@ -249,12 +249,51 @@ fn accounts(app: &mut super::App) -> bool {
     typed(app, b"1"); // another provider starts with an empty name
     typed(app, &[b'm'; 65]);
     if selection(app) != openai || !note(app, b"Model name too long") { return false; }
-    // Subscriptions are unavailable and never select API billing.
-    for (k, want) in [(b'3', b"Claude subscription unavailable".as_slice()),
-                      (b'4', b"ChatGPT subscription unavailable")] {
-        app.key(u32::from(k), 0);
-        if selection(app) != openai || !note(app, want) { return false; }
+    // An unsupported provider and leaving the ChatGPT page preserve the API selection.
+    app.key(51, 0);
+    if selection(app) != openai || !note(app, b"Claude subscription unavailable") {return false;}
+    app.key(52, 0);
+    if !app.vault.as_ref().is_some_and(|v| v.stage == Stage::Plan) {return false;}
+    app.line(b"agent native chatgpt 99 ready stale wrong");
+    if app.plan_account.is_some() {return false;}
+    app.key(27, 0);
+    if selection(app) != openai {return false;}
+    app.key(52, 0);
+    app.line(b"agent native refused: session expired");
+    if !app.vault.as_ref().is_some_and(|v|v.stage==Stage::Result(b"Session expired. Reopen the project.")) {return false;}
+    // With a cancellation racing a grant, keep a revocation warning through
+    // the lock acknowledgement but never accept a late positive result.
+    app.vault=Some(Vault::new(Stage::Locking,None));
+    app.line(b"agent native revocation unconfirmed");
+    app.line(b"agent native chatgpt 98 ready stale wrong");
+    app.line(b"agent native locked OpenAI fixture-o build local");
+    let warning = b"Remote revocation unconfirmed. Disconnect in ChatGPT settings.";
+    if app.plan_account.is_some() || selection(app) != openai
+        || !app.vault.as_ref().is_some_and(|v| v.note.as_slice() == warning) { return false; }
+    let Some(vault) = &app.vault else { return false };
+    let width = super::W;
+    let mut frame = alloc::vec![super::ui::pal().bg; width * super::MIN_HEIGHT];
+    let Some(canvas) = super::Canvas::new(&mut frame, width) else { return false };
+    vault.draw(&mut canvas.styled(&mut app.look, 1), width);
+    let warning_top = 140 * width;
+    let warning_end = warning_top + super::ui::ROW as usize * width;
+    let mut expected = alloc::vec![super::ui::pal().bg; warning_end - warning_top];
+    let Some(canvas) = super::Canvas::new(&mut expected, width) else { return false };
+    let mut canvas = canvas.styled(&mut app.look, 1);
+    let drawn = canvas.text(8, 0, warning, (width - 16) / 8, super::ui::pal().focus);
+    if drawn != canvas.width(warning) || frame[warning_top..warning_end] != expected { return false; }
+    let size = app.size;
+    app.resize(480, size.1);
+    let displayed = [b"[", warning.as_slice(), b"]"].concat();
+    for transcript in [&app.history, &app.term] {
+        let matches = (transcript.first()..transcript.done().saturating_sub(1)).any(|line| {
+            let Some((first, _)) = transcript.line(line) else { return false };
+            let Some((second, _)) = transcript.line(line + 1) else { return false };
+            first.len() == transcript.cols() && [first, second].concat() == displayed
+        });
+        if !matches { return false; }
     }
+    app.resize(size.0, size.1);
     // A pasted key is no model name.
     typed(app, b"1sk-proj1\n"); // another provider starts with an empty name
     if selection(app) != openai || !note(app, b"Invalid model name") { return false; }

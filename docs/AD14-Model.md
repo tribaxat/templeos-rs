@@ -44,6 +44,12 @@ Deadlines also belong to the caller. The decoder never waits, and call 6 `recv` 
 
 ## OpenAI Responses
 
+The [ChatGPT plan route](AD34-Subscription-Paths.md#agent-panel)
+shares the endpoint and AD15 work record. It keeps its credentials
+separate from the API-key path below. It requests a namespaced function,
+omits the unsupported `max_output_tokens` field and enforces the guest
+output limit. It never retries with an API key.
+
 AD34.2 uses [Responses streaming events](https://developers.openai.com/api/reference/resources/responses/streaming-events/) and [function calls](https://developers.openai.com/api/docs/guides/function-calling/). The installed agent posts to `/v1/responses` with Bearer authentication after the same verified handshake as Messages. Each exchange resolves the host again. The request sets `store: false`, disables parallel calls and uses the [agent's token limit](AD15-Agent.md#starting-the-agent). This adapter targets non-reasoning text models such as [GPT-4.1 nano](https://developers.openai.com/api/docs/models/gpt-4.1-nano/).
 
 `Response::responses()` uses the existing HTTP and SSE reader. It checks consecutive sequence numbers, response and item IDs, output and content indices and the order of part, argument and item completions. It accepts one assistant text part and an optional `workspace` call, or the call alone. Text streams as `Event::Text`. The agent buffers it until success. Argument deltas must reconstruct the complete JSON object with one string field `command`. Both text and argument buffers have a 32 KiB limit, IDs have a 256-byte limit and the exchange accepts at most 65,536 events. The assembled AD15 reply must also fit 32 KiB.

@@ -148,6 +148,8 @@ D34 places this phase after the 13A to 13C QEMU checkpoints and before Phase 14 
 
 Direct API use has separate billing. The phase requires a verdict for both subscription paths. A blocked subscription path does not prevent acceptance with direct API credentials.
 
+The [Agent Panel follow-up](AD34-Subscription-Paths.md#agent-panel) uses the public ChatGPT plan grant (I79b). It needs a browser helper during authorization. It leaves the six original acceptance items unchanged.
+
 ### Acceptance
 
 - [x] **AD34.6 — Repeat the installed development loop ([#627](https://github.com/AMisljenovic/templeos-rs/issues/627)).** Start from a fresh installed Eve image with the AD17 volume. Stop host agents, provider proxies, bridges, model fixtures and build services before boot. QEMU and ordinary internet access remain available. Configure accounts from Eve and verify a live turn with each provider under explicit billing approval. The billed run at `b02f0ebf` judged create, fault and repair with `claude-sonnet-5-5` and one `gpt-4.1-mini` turn. The offline control was observed but not judged, and the reboot control was checked only in the unbilled rehearsal ([evidence](AD20-Product.md#direct-providers-without-host-services-627)).
@@ -182,6 +184,20 @@ Eve needs a working connection before its cloud agent can help write a missing d
 - [ ] **AD35.6 — Assess optional paths ([#638](https://github.com/AMisljenovic/templeos-rs/issues/638)).** Evaluate a companion over serial or USB alongside Phase 13.5, including serial recovery. Later assess preboot UEFI networking and its kernel handoff, a dedicated bridge and a shared driver repository. Record prerequisites and a verdict for each. These studies do not gate direct access.
 
 Use the [driver workbench and validation rules](AD22-Driver-Agent.md#first-connection-on-hardware). AD21 can validate one prepared, reviewed driver after Phase 8. It need not wait for all three routes or the agent test.
+
+### Linux subsystem on hold
+
+On 2026-12-20 the user deferred further Linux subsystem investigation,
+planning and implementation until Phase 14 passes its QEMU acceptance
+(D39). Keep it out of the active backlog. Passing Phase 14 allows a later
+decision about whether to resume it.
+
+The earlier feasibility test booted a second x86-64 Linux kernel in a
+disposable Linux/KVM guest under QEMU. The inner guest ran a child process
+and exchanged TCP loopback data. TCG passed. WHPX needed `nopv noxsaves`
+on the outer Linux guest to avoid CPU-state and translation warnings.
+Eve hosted neither guest. No Eve hypervisor, physical hardware support
+or Linux application compatibility was established.
 
 ## Phase 15: third-party WASI applications
 
