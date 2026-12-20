@@ -1533,7 +1533,9 @@ impl App {
             return;
         }
         if code == ESC {
-            if self.may_leave() {
+            let h = self.h;
+            if let Some(result) = self.confirm_exit(|| window_event(h).ok().flatten()) {
+                Self::report_draw(result);
                 debug(b"bye");
                 exit(0);
             }
@@ -1625,6 +1627,25 @@ impl App {
         } else {
             0
         }
+    }
+
+    // Close may precede the resize that explains a refused frame. Only
+    // after confirming exit can we discard later input without dispatching
+    // it. Check at most one Desk queue (64) plus the settings wake.
+    fn confirm_exit(&mut self, mut next: impl FnMut() -> Option<[u32; 4]>) -> Option<i64> {
+        if !self.may_leave() {
+            return None;
+        }
+        let result = self.settled_draw();
+        if result == E_INVAL {
+            for _ in 0..65 {
+                let Some(ev) = next() else { break };
+                if ev[0] == EV_RESIZE {
+                    return Some(0);
+                }
+            }
+        }
+        Some(result)
     }
 
     fn frame(&mut self) -> i64 {
@@ -1737,6 +1758,18 @@ fn main() -> u32 {
         app.draw();
         assert_eq!(app.settled_draw(), E_INVAL);
         assert_eq!(app.settled_draw(), 0);
+        // A clean close arrives before the empty poll. Later keys must
+        // neither run nor excuse the refusal, but a queued resize can.
+        app.draw();
+        let mut tail = [[EV_KEY, 97, 0, 0]].into_iter();
+        assert_eq!(app.confirm_exit(|| tail.next()), Some(E_INVAL));
+        assert_eq!(app.confirm_exit(|| panic!()), Some(0));
+        app.draw();
+        assert!(app.rejected_size);
+        let mut tail = [[EV_SETTINGS, 0, 0, 0], [EV_RESIZE, W as u32, H as u32, 0]].into_iter();
+        assert_eq!(app.confirm_exit(|| tail.next()), Some(0));
+        assert_eq!(app.size, (W + 8, H));
+        debug(b"edit close refusal passed");
         app.h = u64::MAX;
         assert_eq!(app.frame(), E_BADHANDLE);
         app.h = h;

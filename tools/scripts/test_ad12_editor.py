@@ -254,6 +254,8 @@ def judge(log, shot, size):
     fails = [] if 'test\tedit.setup\tpass' in log else ['test edit.setup did not pass']
     if 'edit ordered resize retry passed' not in log:
         fails.append('missing editor resize retry check')
+    if 'edit close refusal passed' not in log:
+        fails.append('missing editor close refusal check')
     # The editor waits on its window and the supervisor on the editor: the idle desk halts (GUI11).
     for need in ('modern input: PS/2 keyboard and mouse on interrupts', 'nvme: 1 of 6 partitions mounted',
                  'modern idle: the processor halts until input'):
