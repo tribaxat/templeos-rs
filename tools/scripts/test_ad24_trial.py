@@ -697,10 +697,11 @@ def stream_text(data):
         if frame.startswith(':') and '\n' not in frame:
             continue
         name, payload = frame.split('\n')
-        if not payload.startswith('data: '):
+        if not name.startswith('event:') or not payload.startswith('data:'):
             raise ValueError('invalid stream data')
-        event = json.loads(payload[6:])
-        guest.require_equal(name, 'event: ' + event['type'], 'stream event')
+        # SSE removes one optional space after the field separator.
+        event = json.loads(payload[5:].removeprefix(' '))
+        guest.require_equal(name[6:].removeprefix(' '), event['type'], 'stream event')
         if event['type'] != 'ping':
             events.append(event)
     kinds = [e['type'] for e in events]
@@ -1153,6 +1154,12 @@ def provider_controls(folder, stage, sample):
     chunks = b'Transfer-Encoding: chunked\r\n\r\n'
     valid = prefix + chunks + b'2\r\nok\r\n0\r\n\r\n'
     guest.require_equal(response_body(BytesIO(valid)), b'ok', 'complete chunks')
+    events = response_body(fixture_stream('ok', 'dummy', [0]))
+    compact = events.replace(b'event: ', b'event:').replace(b'data: ', b'data:')
+    guest.require_equal(stream_text(compact), 'ok', 'compact SSE fields')
+    guest.refused(stream_text, compact.replace(b'event:message_start', b'event:  message_start'))
+    guest.refused(stream_text, compact.replace(b'data:', b'data', 1))
+    guest.refused(stream_text, compact.replace(b'end_turn', b'max_tokens'))
     for suffix in (b'\r\nok', b'Content-Length: 2\r\n' + chunks, b'Content-Length: 2\r\n' * 2 + b'\r\nok',
                    b'Content-Length: 524289\r\n\r\n', chunks + b'1;ext\r\na\r\n0\r\n\r\n',
                    chunks + b'0\r\nTrailer: x\r\n\r\n', chunks + b'80001\r\n',
