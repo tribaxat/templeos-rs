@@ -105,6 +105,28 @@ The sender starts a 60-second monotonic budget before admission, within AD15’s
 
 The worker requires isolated Python with tracing, profiling and HTTP debug output off. The mock uses a temporary ledger, an in-memory socket and a dummy key. It exercises CPython’s HTTP request writer and checks that a test audit hook sees the dummy key in `http.client.send`. Host audit hooks can see the full send bytes. Use only a trusted host without request capture or diagnostic hooks that record them.
 
+### ChatGPT plan control
+
+The [offline plan command](Commands.md#durability-ahci-usb-audio-and-the-network-device)
+uses the [Agent Panel adapter](AD34-Subscription-Paths.md#agent-panel) on a fresh
+copy of the baseline stage. The pinned baseline predates that adapter. The
+harness builds Author from the current Agent with `siwc_fixture`. The kernel,
+patch tool, local builder and read-only SDK stay on the baseline. The supervisor
+supplies the panel’s private sign-in message for an empty synthetic account.
+The guest connects only to the restricted loopback fixture. There is no
+browser approval, API key or live provider in this command.
+
+The fixture receives the session identifier, task, device notes, workspace
+instructions and tool schema. Follow-up requests include the source patch,
+its diff and the local build output. The fixture supplies a small sample
+containing the session identifier. It checks the native call IDs, exact tool
+results and workspace after each operation. The controller checks sign-out,
+the process sequence and the source, build record and ELF after shutdown.
+The resulting `plan-mock.json` records a synthetic build and cannot authorize
+a candidate boot. Live authorship still requires an approved direct plan
+session, browser consent and independent receipt review before any separate
+VT-d trial.
+
 ### One operator-authorized turn
 
 Provider access and independent authorship remain unverified. Require independent review of the exact harness commit and explicit operator authorization before using [`--provider-once`](Commands.md#durability-ahci-usb-audio-and-the-network-device). Use a dedicated, clean harness checkout, separate from the detached guest baseline. Verify it against the independently retained full commit ID before starting Python and prevent writes or checkout changes through receipt capture. The controller and spawned worker check the host HEAD, clean status and script bytes. These checks cannot prevent code replacement between checks or before import. The mock accepts the same revision for offline verification.

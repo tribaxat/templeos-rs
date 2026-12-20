@@ -31,8 +31,11 @@ fn main() -> u32 {
     if !put(b"Pkg/App.TXT", &package)
         || app_install(b"Pkg", 1) != 0
         || !put(b"Agent.CFG", include_bytes!("Agent.CFG"))
-        || !put(b"Model.KEY", include_bytes!("Fixture.txt"))
     {
+        return 2;
+    }
+    #[cfg(not(siwc_fixture))]
+    if !put(b"Model.KEY", include_bytes!("Fixture.txt")) {
         return 2;
     }
     let mut h = [0; 4];
@@ -58,6 +61,8 @@ fn main() -> u32 {
     let mut chunk = [0; CHUNK];
     let mut started = false;
     let mut stopped = false;
+    #[cfg(siwc_fixture)]
+    let mut pairing = false;
     loop {
         let n = recv(h[2], &mut chunk);
         if n < 0 {
@@ -79,13 +84,35 @@ fn main() -> u32 {
             {
                 debug(line);
             }
-            if line == b"agent work waiting no task yet" && !started {
+            #[cfg(siwc_fixture)]
+            let ready = line.starts_with(b"agent native chatgpt 1 ready ") && pairing;
+            #[cfg(not(siwc_fixture))]
+            let ready = line == b"agent work waiting no task yet";
+            #[cfg(siwc_fixture)]
+            if line == b"agent work waiting no task yet" && !pairing {
+                pairing = true;
+                if send(h[1], include_bytes!("Login.bin")) < 0 {
+                    return 8;
+                }
+            } else if line == b"agent native chatgpt signed out" && stopped {
+                debug(line);
+                send(h[1], b"quit\n");
+            } else if line.starts_with(b"agent native chatgpt 1 failed")
+                || line.starts_with(b"agent native refused")
+                || line.starts_with(b"agent native revocation unconfirmed")
+            {
+                return 9;
+            }
+            if ready && !started {
                 started = true;
                 if send(h[1], &prompt) < 0 {
                     return 5;
                 }
             } else if started && !stopped && line.starts_with(b"agent work ") {
                 stopped = true;
+                #[cfg(siwc_fixture)]
+                send(h[1], &[0xff]);
+                #[cfg(not(siwc_fixture))]
                 send(h[1], b"quit\n");
             }
             held.drain(..=i);
