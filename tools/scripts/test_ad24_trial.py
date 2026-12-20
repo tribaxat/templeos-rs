@@ -12,6 +12,7 @@ import ssl
 import json
 from contextlib import closing
 from copy import copy, deepcopy
+from enum import IntEnum
 import sqlite3
 import stat
 from functools import partial
@@ -631,6 +632,22 @@ def prompt(session, inputs):
     return (f'Session {session.id}. ' + ''.join(inputs[n].decode().replace('\n', ' ') for n in DOCS)).rstrip()
 
 
+class SubmissionPhase(IntEnum):
+    startup = 0
+    credential = 1
+    request_started = 2
+    response_framing = 3
+    response_events = 4
+    response_text = 5
+    http_rejected = 6
+    provider_error = 7
+    accepted_text = 8
+
+
+class ProviderError(ValueError):
+    pass
+
+
 def response_body(stream):
     """Strict HTTP/1.1 subset. Count status, headers, chunk lines and delimiters together."""
     remaining = 16384
@@ -650,7 +667,10 @@ def response_body(stream):
             raise ValueError('incomplete body')
         return data
 
-    if not line().startswith(b'HTTP/1.1 200 '):
+    status = line()
+    if re.fullmatch(rb'HTTP/1\.1 [345][0-9]{2} .*', status):
+        raise ProviderError('provider HTTP rejection')
+    if not status.startswith(b'HTTP/1.1 200 '):
         raise ValueError('unexpected HTTP status')
     headers = {}
     while field := line():
@@ -689,35 +709,71 @@ def response_body(stream):
 
 def stream_text(data):
     """Accept one complete text block, with no tool calls or partial completion."""
+    def unique_object(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError('duplicate stream member')
+        return obj
+
+    def invalid_constant(_):
+        raise ValueError('non-finite stream number')
+
     wire = data.decode('utf-8').replace('\r\n', '\n')
     if not wire.endswith('\n\n'):
         raise ValueError('unfinished stream')
-    events = []
+    expected = 'message_start'
+    parts = []
     for frame in wire[:-2].split('\n\n'):
         if frame.startswith(':') and '\n' not in frame:
             continue
         name, payload = frame.split('\n')
-        if not payload.startswith('data: '):
+        if not name.startswith('event:') or not payload.startswith('data:'):
             raise ValueError('invalid stream data')
-        event = json.loads(payload[6:])
-        guest.require_equal(name, 'event: ' + event['type'], 'stream event')
-        if event['type'] != 'ping':
-            events.append(event)
-    kinds = [e['type'] for e in events]
-    if len(events) < 6 or kinds != (['message_start', 'content_block_start'] +
-                                   ['content_block_delta'] * (len(events) - 5) +
-                                   ['content_block_stop', 'message_delta', 'message_stop']):
+        if expected in ('complete', 'failed'):
+            raise ValueError('event after terminal frame')
+        # SSE removes one optional space after the field separator.
+        event = json.loads(payload[5:].removeprefix(' '), object_pairs_hook=unique_object,
+                           parse_constant=invalid_constant)
+        kind = name[6:].removeprefix(' ')
+        guest.require_equal(kind, event['type'], 'stream event')
+        if kind == 'ping':
+            continue
+        if kind == 'error':
+            error = event.get('error')
+            if (not isinstance(error, dict) or not isinstance(error.get('type'), str) or not error['type']
+                    or not isinstance(error.get('message'), str)):
+                raise ValueError('invalid provider error')
+            expected = 'failed'
+            continue
+        # After the first delta, further deltas may precede the block stop.
+        if not (expected == 'content_block_stop' and kind == 'content_block_delta'):
+            guest.require_equal(kind, expected, 'stream order')
+        if kind.startswith('content_block_') and (type(event['index']) is not int or event['index'] != 0):
+            raise ValueError('invalid block index')
+        if kind == 'message_start':
+            message = event['message']
+            guest.require_equal((message['model'], message['role'], message['content']), (MODEL, 'assistant', []), 'reply')
+            expected = 'content_block_start'
+        elif kind == 'content_block_start':
+            guest.require_equal(event['content_block'], dict(type='text', text=''), 'text block')
+            expected = 'content_block_delta'
+        elif kind == 'content_block_delta':
+            guest.require_equal(event['delta']['type'], 'text_delta', 'text delta')
+            if not isinstance(event['delta']['text'], str):
+                raise ValueError('invalid delta text')
+            parts.append(event['delta']['text'])
+            expected = 'content_block_stop'
+        elif kind == 'content_block_stop':
+            expected = 'message_delta'
+        elif kind == 'message_delta':
+            guest.require_equal(event['delta']['stop_reason'], 'end_turn', 'completion')
+            expected = 'message_stop'
+        elif kind == 'message_stop':
+            expected = 'complete'
+    if expected == 'failed':
+        raise ProviderError('provider stream error')
+    if expected != 'complete':
         raise ValueError('incomplete text stream')
-    message = events[0]['message']
-    guest.require_equal((message['model'], message['role'], message['content']), (MODEL, 'assistant', []), 'reply')
-    guest.require_equal(events[1]['content_block'], dict(type='text', text=''), 'text block')
-    guest.require_equal(events[-2]['delta']['stop_reason'], 'end_turn', 'completion')
-    for event in events[1:-2]:
-        guest.require_equal(event['index'], 0, 'single block')
-    parts = []
-    for event in events[2:-3]:
-        guest.require_equal(event['delta']['type'], 'text_delta', 'text delta')
-        parts.append(event['delta']['text'])
     return ''.join(parts)
 
 
@@ -871,7 +927,7 @@ def mock_sender(path, sink, *, review=None, **options):
 
 
 def fixture_stream(reply, key, result, *, status=200, truncate=False, echo=False, chunked=False, slow=False,
-                   notify=None):
+                   error=False, unfinished=False, notify=None):
     from io import BytesIO
 
     class Progress(BytesIO):
@@ -890,6 +946,13 @@ def fixture_stream(reply, key, result, *, status=200, truncate=False, echo=False
         sse(dict(type='content_block_stop', index=0)),
         sse(dict(type='message_delta', delta=dict(stop_reason='end_turn'))),
         sse(dict(type='message_stop'))])
+    if (error and error != 'late') or unfinished:
+        data = data.removesuffix(sse(dict(type='message_stop')))
+    if error:
+        failure = dict(type='error')
+        if error != 'missing':
+            failure['error'] = dict(type='overloaded_error', message=key)
+        data += sse(failure)
     wire = (f'HTTP/1.1 {status} fixture\r\nContent-Type: text/event-stream\r\n'
             'Location: https://invalid.example/\r\n').encode()
     if slow:
@@ -932,12 +995,15 @@ def submit_worker(body, credential, fixture, result, deadline, permission):
         context.load_default_certs()
         with closing(http.client.HTTPSConnection('api.anthropic.com', timeout=60, context=context)) as conn:
             conn.set_debuglevel(0)
+            result[-1] = SubmissionPhase.credential
             if fixture is not None:
                 from unittest.mock import Mock
                 reply, options = fixture
                 conn.auto_open = False
                 conn.sock = Mock()
                 key = credential() if credential else 'dummy-host-only-' + uuid.uuid4().hex
+                if options.get('send_error'):
+                    conn.sock.sendall.side_effect = OSError(key)
                 observed = []
 
                 def audit(event, args):
@@ -957,8 +1023,10 @@ def submit_worker(body, credential, fixture, result, deadline, permission):
                 return
             if time.monotonic() >= deadline or not parent.is_alive():
                 return
+            result[-1] = SubmissionPhase.request_started
             conn.request('POST', '/v1/messages', body, {
                 'Content-Type': 'application/json', 'anthropic-version': model_server.VERSION, 'x-api-key': key})
+            result[-1] = SubmissionPhase.response_framing
             if fixture is None:
                 stream = conn.sock.makefile('rb')
             else:
@@ -971,11 +1039,23 @@ def submit_worker(body, credential, fixture, result, deadline, permission):
                     return
                 stream = fixture_stream(reply, key, result, **options)
             with stream:
-                text = stream_text(response_body(stream))
+                try:
+                    data = response_body(stream)
+                except ProviderError:
+                    result[-1] = SubmissionPhase.http_rejected
+                    return
+                result[-1] = SubmissionPhase.response_events
+                try:
+                    text = stream_text(data)
+                except ProviderError:
+                    result[-1] = SubmissionPhase.provider_error
+                    return
+            result[-1] = SubmissionPhase.response_text
             encoded = text.encode()
             if not 0 < len(encoded) <= 32768 or key in text or b'\0' in encoded:
                 return
         result[1:1 + len(encoded)] = encoded
+        result[-1] = SubmissionPhase.accepted_text
         result[0] = 255
     except BaseException:
         return
@@ -983,7 +1063,8 @@ def submit_worker(body, credential, fixture, result, deadline, permission):
 
 def bounded_submit(session, body, credential, fixture, deadline):
     ctx = multiprocessing.get_context('spawn')
-    result = ctx.RawArray('B', 32769)
+    # Progress/commit byte, bounded text, then one allowlisted phase byte.
+    result = ctx.RawArray('B', 32770)
     if time.monotonic() >= deadline or session.state != 'ready':
         raise ValueError('submission cancelled')
     reader, writer = ctx.Pipe(duplex=False)
@@ -1004,11 +1085,12 @@ def bounded_submit(session, body, credential, fixture, deadline):
             if process.exitcode is not None:
                 if process.exitcode == 124 or time.monotonic() >= deadline:
                     raise TimeoutError(result[0])
-                if (process.exitcode == 0 and result[0] == 255 and time.monotonic() < deadline
-                        and session.state == 'ready'):
-                    return bytes(result[1:]).rstrip(b'\0').decode()
+                if process.exitcode != 0 or result[0] != 255:
+                    raise ValueError('submission failed')
+                text = bytes(result[1:-1]).rstrip(b'\0').decode()
                 break
-        raise ValueError('submission failed')
+        else:
+            raise ValueError('submission cancelled')
     finally:
         writer.close()
         reader.close()
@@ -1017,6 +1099,11 @@ def bounded_submit(session, body, credential, fixture, deadline):
                 process.kill()
             process.join()
         process.close()
+        print('AD24 submission phase', SubmissionPhase(result[-1]).name, flush=True)
+    with session.admission:
+        if session.state != 'ready' or time.monotonic() >= deadline:
+            raise ValueError('submission cancelled or expired')
+        return text
 
 
 def blocked_credential(notify=None):
@@ -1118,7 +1205,7 @@ def check_worker_deadline(body):
     # A passive parent never calls bounded_submit's kill path.
     ctx = multiprocessing.get_context('spawn')
     for grant, fixture in ((False, None), (True, None), (True, ('synthetic', {'slow': True}))):
-        result = ctx.RawArray('B', 32769)
+        result = ctx.RawArray('B', 32770)
         deadline = time.monotonic() + 3
         reader, writer = ctx.Pipe(duplex=False)
         # The slow-response case must reach the socket, not block in lookup.
@@ -1153,6 +1240,36 @@ def provider_controls(folder, stage, sample):
     chunks = b'Transfer-Encoding: chunked\r\n\r\n'
     valid = prefix + chunks + b'2\r\nok\r\n0\r\n\r\n'
     guest.require_equal(response_body(BytesIO(valid)), b'ok', 'complete chunks')
+    events = response_body(fixture_stream('ok', 'dummy', [0]))
+    compact = events.replace(b'event: ', b'event:').replace(b'data: ', b'data:')
+    guest.require_equal(stream_text(compact), 'ok', 'compact SSE fields')
+    guest.refused(stream_text, compact.replace(b'event:message_start', b'event:  message_start'))
+    guest.refused(stream_text, compact.replace(b'data:', b'data', 1))
+    guest.refused(stream_text, compact.replace(b'end_turn', b'max_tokens'))
+    for index in (b'false', b'0.0', b'1, "index": 0'):
+        guest.refused(stream_text, compact.replace(b'"index": 0', b'"index": ' + index, 1))
+    guest.refused(stream_text, compact.replace(b'"stop_reason":', b'"stop_reason": "max_tokens", "stop_reason":'))
+    for constant in (b'NaN', b'Infinity', b'-Infinity'):
+        guest.refused(stream_text, compact.replace(b'"role":', b'"extra": ' + constant + b', "role":'))
+
+    def check_overload(prefix, valid):
+        try:
+            stream_text(prefix + model_server.sse(model_server.OVERLOAD))
+        except ValueError as exc:
+            guest.require_equal(isinstance(exc, ProviderError), valid, 'overload classification')
+        else:
+            raise AssertionError('accepted overload')
+
+    start, block, delta, stop, completion, end = [frame + b'\n\n' for frame in compact[:-2].split(b'\n\n')]
+    prefix_events = b''
+    for frame in (start, block, delta, delta, stop, completion, end):
+        check_overload(prefix_events, True)
+        prefix_events += frame
+    guest.require_equal(stream_text(prefix_events), 'okok', 'repeated text delta')
+    for bad in (block, start + start, start.replace(b'assistant', b'user'), start + block + stop,
+                start + block + delta.replace(b'"ok"', b'false'), prefix_events,
+                prefix_events[:-len(end)].replace(b'end_turn', b'max_tokens')):
+        check_overload(bad, False)
     for suffix in (b'\r\nok', b'Content-Length: 2\r\n' + chunks, b'Content-Length: 2\r\n' * 2 + b'\r\nok',
                    b'Content-Length: 524289\r\n\r\n', chunks + b'1;ext\r\na\r\n0\r\n\r\n',
                    chunks + b'0\r\nTrailer: x\r\n\r\n', chunks + b'80001\r\n',
@@ -1366,17 +1483,51 @@ def provider_controls(folder, stage, sample):
         guest.refused(verify_submission, session, proof, 'other')
         once = Mock(return_value=response)
         connected = Messages(session, sender=mock_sender(approval('ok.db'), once))
-        guest.require_equal(connected.script(request), (response, '0'), 'one-shot response')
+        with patch('builtins.print') as logged:
+            guest.require_equal(connected.script(request), (response, '0'), 'one-shot response')
+        logged.assert_called_once_with('AD24 submission phase', 'accepted_text', flush=True)
         guest.refused(connected.script, request)
         once.assert_called_once_with(ENDPOINT, model_server.VERSION, body)
-        for i, reply in enumerate((response + '\n@tool install\n@end', 'é' * 17000 + '\n' + response)):
+        for reason in ('cancel', 'expire'):
+            active = copy(session)
+            clock = Mock(wraps=time)
+            sink = Mock(return_value=response)
+            path = approval(f'flush-{reason}.db')
+
+            def interrupt_flush(*args, **kwargs):
+                if reason == 'cancel':
+                    Session.cancel(active)
+                else:
+                    clock.monotonic.return_value = float('inf')
+
+            with (patch.object(sys.modules[__name__], 'time', clock),
+                  patch('builtins.print', side_effect=interrupt_flush) as logged):
+                guest.refused(mock_sender(path, sink).send, active, request)
+            logged.assert_called_once_with('AD24 submission phase', 'accepted_text', flush=True)
+            guest.refused(mock_sender(path, sink).send, session, request)
+            sink.assert_called_once_with(ENDPOINT, model_server.VERSION, body)
+            with closing(sqlite3.connect(path)) as db:
+                guest.require_equal(db.execute('SELECT debit FROM approval').fetchall(), [(cost,)], 'flush debit')
+        for i, reply in enumerate(('no patch', response + '\n@tool install\n@end', 'é' * 17000 + '\n' + response)):
             bad = mock_sender(approval(f'bad{i}.db'), Mock(return_value=reply))
-            guest.refused(Messages(session, sender=bad).script, request)
-        for i, options in enumerate((dict(status=307), dict(status=429), dict(truncate=True), dict(echo=True),
-                                     dict(chunked=True, truncate=True))):
+            rejected = Messages(session, sender=bad)
+            with patch('builtins.print') as logged:
+                guest.refused(rejected.script, request)
+            phase = 'invalid_patch' if i < 2 else 'response_text'
+            guest.require_equal(logged.call_args.args, ('AD24 submission phase', phase), 'response refusal')
+            guest.require_equal(rejected.events, [], 'no rejected exchange')
+            guest.refused(rejected.script, request)
+        failures = [('request_started', dict(send_error=True)), ('http_rejected', dict(status=307)),
+                    ('http_rejected', dict(status=429)), ('response_framing', dict(truncate=True)),
+                    ('response_text', dict(echo=True)), ('response_framing', dict(chunked=True, truncate=True)),
+                    ('provider_error', dict(error='valid')), ('response_events', dict(error='missing')),
+                    ('response_events', dict(error='late')), ('response_events', dict(unfinished=True))]
+        for i, (phase, options) in enumerate(failures):
             failed = Mock(return_value=response)
             path = approval(f'http{i}.db')
-            guest.refused(mock_sender(path, failed, **options).send, session, request)
+            with patch('builtins.print') as logged:
+                guest.refused(mock_sender(path, failed, **options).send, session, request)
+            logged.assert_called_once_with('AD24 submission phase', phase, flush=True)
             guest.refused(mock_sender(path, failed).send, session, request)
             failed.assert_called_once_with(ENDPOINT, model_server.VERSION, body)
         secret = 'synthetic-error-marker'
@@ -1520,9 +1671,11 @@ class Messages:
         if not isinstance(reply, str) or len(reply) > 32768 or len(reply.encode()) > 32768:
             raise ValueError('oversized provider response')
         match = re.fullmatch(r'(?:[^@\r\n]*\n)*' + re.escape(PATCH) + r'(.+)\n@end\n?', reply, re.S)
-        if not match:
+        code = match[1].rstrip('\n') if match else ''
+        if not code or len(code.encode()) > 30 << 10 or '\r' in code or '\0' in code or re.search(r'(?m)^\s*@', code):
+            print('AD24 submission phase', 'invalid_patch', flush=True)
             raise ValueError('provider did not return a single creation patch')
-        return match[1]
+        return code
 
     def script(self, request):
         if self.closed or self.session.state != 'ready':
@@ -1549,9 +1702,7 @@ class Messages:
         if turn == 0:
             guest.require_equal(last['content'], self.prompt, 'task and session')
             guest.check_sources(current, self.inputs)
-            code = self.generate(request).rstrip('\n')
-            if not code or len(code.encode()) > 30 << 10 or '\r' in code or '\0' in code or re.search(r'(?m)^\s*@', code):
-                raise ValueError('expected one Rust source without tool directives')
+            code = self.generate(request)
             self.source = (code + '\n').encode()
             self.patch = 'patch main.rs new body ' + agent.fnv(b'@with\n' + code.encode())
             response = PATCH + code + '\n@end'
@@ -1647,9 +1798,9 @@ def exercise_provider(folder, source, approved_sha, *, sender=None):
                         conn.settimeout(130)
                         served.append(model_server.Server.handle(self, conn, 'agent', strict=True))
                         print('local Messages fixture', served, flush=True)
-            except Exception as e:
+            except Exception:
                 session.cancel()
-                print('protocol failed', type(e).__name__, len(self.events), flush=True)
+                print('protocol failed', len(self.events), flush=True)
 
     capture = folder / 'provider.pcap'
     with tempfile.TemporaryDirectory() as tmp, socket.socket() as listener:
