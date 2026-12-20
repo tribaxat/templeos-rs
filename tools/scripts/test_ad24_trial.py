@@ -217,7 +217,8 @@ class Session:
                             approved_stage=self.approved_sha, kernel=proof['kernel'], image=proof['image'],
                             serial=proof['serial'], mode='offline')
         if protocol is not None:
-            self.binding.update(mode=protocol.mode, exchanges=deepcopy(protocol.events))
+            self.binding.update(mode=protocol.mode, exchanges=deepcopy(protocol.events),
+                                submission=deepcopy(protocol.submission))
         self.state = 'built'
         return deepcopy(self.binding)
 
@@ -557,6 +558,7 @@ ENDPOINT = 'https://api.anthropic.com/v1/messages'
 SYSTEM_SHA = '98dd3ad70d35477915b875f6bae7773020ed212c86ca416d2e26e4af8ad45c24'  # cf622548 agent::SYSTEM
 CAP = 5_000_000  # microdollars per provider, AD20 live ledger
 PATCH = '@tool patch main.rs new\n@with\n'
+SUBMISSION_SECS = 60  # within AD15's 120-second exchange
 
 
 def first_turn(session, request):
@@ -564,6 +566,12 @@ def first_turn(session, request):
         raise ValueError('invalid first turn')
     inputs = materials()
     guest.check_sources(session.readback(), inputs)
+    return serialize_turn(session, request, inputs)
+
+
+def serialize_turn(session, request, inputs):
+    if not isinstance(request, dict):
+        raise ValueError('invalid request object')
     system = request.get('system')
     if not isinstance(system, str) or guest.digest(system.encode()) != SYSTEM_SHA:
         raise ValueError('unexpected system instructions')
@@ -679,17 +687,28 @@ def approval_id(session, body):
                                     session.id, guest.digest(body)], separators=(',', ':')).encode())
 
 
+def verify_submission(session, submission, request_hash):
+    """Rebuild the first exchange without reading the now-built workspace."""
+    request = json.loads(submission['body'])
+    body, debit = serialize_turn(session, request, materials())
+    guest.require_equal(guest.digest(json.dumps(request, sort_keys=True).encode()), request_hash, 'first request')
+    guest.require_equal(submission, dict(body=body.decode(), body_sha256=guest.digest(body),
+                                         approval_sha256=approval_id(session, body), debit_micro_usd=debit),
+                        'sender receipt')
+
+
 class AnthropicOnce:
     """The operator supplies an existing approval and a host-only credential callback."""
 
-    def __init__(self, endpoint, model, ledger, credential, *, review=None, connect=http.client.HTTPSConnection):
+    def __init__(self, endpoint, model, ledger, credential, *, review=None, fixture=None):
         guest.require_equal((endpoint, model), (ENDPOINT, MODEL), 'approved provider')
         self.ledger = ledger
         self.credential = credential
-        self.connect = connect
+        self.fixture = fixture
         self.review = review
 
     def send(self, session, request):
+        deadline = time.monotonic() + SUBMISSION_SECS
         body, debit = first_turn(session, request)
         digest = approval_id(session, body)
         # The session nonce exists only after staging. A host reviewer can
@@ -704,36 +723,25 @@ class AnthropicOnce:
             with session.admission, db:
                 guest.require_equal(session.state, 'ready', 'active authorization')
                 db.execute('BEGIN IMMEDIATE')
+                if time.monotonic() >= deadline:
+                    raise ValueError('expired proposal')
                 guest.require_equal(approval_id(session, body), digest, 'unchanged session')
                 changed = db.execute('UPDATE approval SET debit=? WHERE digest=? AND debit IS NULL '
                                      "AND typeof(expires)='integer' AND expires > unixepoch() "
                                      'AND (SELECT count(*) FROM approval)=1', (debit, digest))
                 if changed.rowcount != 1:
                     raise ValueError('no available provider reservation')
-        # No URL from the guest, redirect handling, environment proxies or TLS key logging.
+                row = db.execute('SELECT digest, debit FROM approval').fetchone()
+                guest.require_equal(row, (digest, debit), 'recorded approval')
         try:
-            context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-            context.load_default_certs()
-            with closing(self.connect('api.anthropic.com', timeout=60, context=context)) as conn:
-                conn.set_debuglevel(0)
-                key = self.credential()
-                if (not isinstance(key, str) or key == model_server.KEY or not re.fullmatch(r'[!-~]{1,512}', key)
-                        or key.encode() in body):
-                    raise ValueError('invalid host credential')
-                conn.request('POST', '/v1/messages', body, {
-                    'Content-Type': 'application/json', 'anthropic-version': model_server.VERSION, 'x-api-key': key})
-                with closing(conn.getresponse()) as response:
-                    if response.status != 200 or response.headers.get_content_type() != 'text/event-stream':
-                        raise ValueError('unexpected HTTP response')
-                    data = response.read(524289)
-                    if len(data) > 524288 or response.length:
-                        raise ValueError('invalid stream length')
-                    text = stream_text(data)
-                    if len(text.encode()) > 32768 or key in text:
-                        raise ValueError('invalid provider text')
-                    return text, debit
+            fixture = None
+            if self.fixture is not None:
+                sink, options = self.fixture
+                fixture = sink(ENDPOINT, model_server.VERSION, body), options
+            text = bounded_submit(session, body, self.credential, fixture, deadline)
+            return text, dict(body=body.decode(), body_sha256=guest.digest(body),
+                              approval_sha256=row[0], debit_micro_usd=row[1])
         except Exception:
-            # Drop provider bodies, headers and exceptions before crossing the host boundary.
             pass
         raise ValueError('provider submission failed')
 
@@ -745,53 +753,144 @@ def mock_approval(path, session, body, lifetime=300):
     return path
 
 
-def mock_sender(path, sink, *, review=None, status=200, truncate=False, echo=False):
-    """Inject a local HTTP peer. No network connection or production credential."""
+def mock_sender(path, sink, *, review=None, **options):
+    return AnthropicOnce(ENDPOINT, MODEL, path, None, review=review, fixture=(sink, options))
+
+
+def fixture_stream(reply, key, result, *, status=200, truncate=False, echo=False, chunked=False, slow=False):
     from io import BytesIO
-    from unittest.mock import Mock
 
-    dummy = 'dummy-host-only-' + uuid.uuid4().hex
+    class Progress(BytesIO):
+        def readline(self, size=-1):
+            time.sleep(0.15)
+            result[0] += 1
+            return super().readline(size)
 
-    def connect(host, *, timeout, context):
-        guest.require_equal((host, context.check_hostname, context.verify_mode),
-                            ('api.anthropic.com', True, ssl.CERT_REQUIRED), 'verified host')
-        conn = Mock()
+    sse = model_server.sse
+    data = b''.join([
+        sse(dict(type='message_start', message=dict(model=MODEL, role='assistant', content=[]))),
+        sse(dict(type='content_block_start', index=0, content_block=dict(type='text', text=''))),
+        sse(dict(type='content_block_delta', index=0, delta=dict(type='text_delta', text=key if echo else reply))),
+        sse(dict(type='content_block_stop', index=0)),
+        sse(dict(type='message_delta', delta=dict(stop_reason='end_turn'))),
+        sse(dict(type='message_stop'))])
+    wire = (f'HTTP/1.1 {status} fixture\r\nContent-Type: text/event-stream\r\n'
+            'Location: https://invalid.example/\r\n').encode()
+    if slow:
+        wire += b''.join(f'X-Test-{i}: progressing\r\n'.encode() for i in range(64))
+    if chunked:
+        wire += b'Transfer-Encoding: chunked\r\n\r\n'
+        data = b''.join(f'{len(part):x}\r\n'.encode() + part + b'\r\n'
+                        for part in (data[:5], data[5:])) + b'0\r\n\r\n'
+    else:
+        wire += f'Content-Length: {len(data)}\r\n\r\n'.encode()
+    return (Progress if slow else BytesIO)(wire + (data[:-1] if truncate else data))
 
-        def submit(method, route, body, headers):
-            guest.require_equal((method, route), ('POST', '/v1/messages'), 'fixed request')
-            guest.require_equal(headers, {'x-api-key': dummy, 'anthropic-version': model_server.VERSION,
-                                          'Content-Type': 'application/json'}, 'host headers')
-            if dummy.encode() in body or model_server.KEY.encode() in body:
-                raise AssertionError('credential in model input')
-            reply = sink(ENDPOINT, model_server.VERSION, body)
-            if echo:
-                reply = dummy
-            sse = model_server.sse
-            data = b''.join([
-                sse(dict(type='message_start', message=dict(model=MODEL, role='assistant', content=[]))),
-                sse(dict(type='content_block_start', index=0, content_block=dict(type='text', text=''))),
-                sse(dict(type='content_block_delta', index=0, delta=dict(type='text_delta', text=reply))),
-                sse(dict(type='content_block_stop', index=0)),
-                sse(dict(type='message_delta', delta=dict(stop_reason='end_turn'))),
-                sse(dict(type='message_stop'))])
-            wire = (f'HTTP/1.1 {status} fixture\r\nContent-Type: text/event-stream\r\n'
-                    f'Content-Length: {len(data)}\r\nLocation: https://invalid.example/\r\n\r\n').encode()
-            peer = Mock()
-            peer.makefile.return_value = BytesIO(wire + (data[:-1] if truncate else data))
-            response = http.client.HTTPResponse(peer)
-            response.begin()
-            conn.getresponse.return_value = response
 
-        conn.request.side_effect = submit
-        return conn
+def submit_worker(body, credential, fixture, result, deadline):
+    """Only this spawned process acquires a key. Never propagate exception details."""
+    try:
+        if sys.gettrace() or sys.getprofile() or not sys.flags.isolated or time.monotonic() >= deadline:
+            return
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.load_default_certs()
+        with closing(http.client.HTTPSConnection('api.anthropic.com', timeout=60, context=context)) as conn:
+            conn.set_debuglevel(0)
+            if fixture is not None:
+                from unittest.mock import Mock
+                reply, options = fixture
+                conn.auto_open = False
+                conn.sock = Mock()
+                key = 'dummy-host-only-' + uuid.uuid4().hex
+                observed = []
 
-    return AnthropicOnce(ENDPOINT, MODEL, path, lambda: dummy, review=review, connect=connect)
+                def audit(event, args):
+                    if event == 'http.client.send':
+                        observed.append(key.encode() in args[1])
+
+                sys.addaudithook(audit)
+                guest.require_equal((conn.host, context.check_hostname, context.verify_mode),
+                                    ('api.anthropic.com', True, ssl.CERT_REQUIRED), 'verified host')
+            else:
+                result[0] = 1
+                key = credential()
+            if (not isinstance(key, str) or key == model_server.KEY or not re.fullmatch(r'[!-~]{1,512}', key)
+                    or key.encode() in body):
+                return
+            if time.monotonic() >= deadline:
+                return
+            conn.request('POST', '/v1/messages', body, {
+                'Content-Type': 'application/json', 'anthropic-version': model_server.VERSION, 'x-api-key': key})
+            if fixture is None:
+                stream = conn.sock.makefile('rb')
+            else:
+                sent = b''.join(call.args[0] for call in conn.sock.sendall.call_args_list)
+                head, _, payload = sent.partition(b'\r\n\r\n')
+                if (not any(observed) or model_server.KEY.encode() in sent or payload != body
+                        or not head.startswith(b'POST /v1/messages HTTP/1.1\r\n')
+                        or b'x-api-key: ' + key.encode() not in head.split(b'\r\n')
+                        or b'anthropic-version: ' + model_server.VERSION.encode() not in head.split(b'\r\n')):
+                    return
+                stream = fixture_stream(reply, key, result, **options)
+            with stream:
+                text = stream_text(response_body(stream))
+            encoded = text.encode()
+            if not 0 < len(encoded) <= 32768 or key in text or b'\0' in encoded:
+                return
+        result[1:1 + len(encoded)] = encoded
+        result[0] = 255
+    except BaseException:
+        return
+
+
+def bounded_submit(session, body, credential, fixture, deadline):
+    ctx = multiprocessing.get_context('spawn')
+    result = ctx.RawArray('B', 32769)
+    process = ctx.Process(target=submit_worker, args=(body, credential, fixture, result, deadline), daemon=True)
+    if time.monotonic() >= deadline or session.state != 'ready':
+        raise ValueError('submission cancelled')
+    process.start()
+    try:
+        while session.state == 'ready':
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(result[0])
+            process.join(min(0.05, remaining))
+            if process.exitcode is not None:
+                if (process.exitcode == 0 and result[0] == 255 and time.monotonic() < deadline
+                        and session.state == 'ready'):
+                    return bytes(result[1:]).rstrip(b'\0').decode()
+                break
+        raise ValueError('submission failed')
+    finally:
+        if process.is_alive():
+            process.kill()
+        process.join()
+        process.close()
+
+
+def blocked_credential():
+    time.sleep(60)
+    raise ValueError('unexpected return')
 
 
 def provider_controls(folder, stage, sample):
     from concurrent.futures import ThreadPoolExecutor
+    from io import BytesIO
     from threading import Barrier
     from unittest.mock import Mock
+
+    prefix = b'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n'
+    chunks = b'Transfer-Encoding: chunked\r\n\r\n'
+    valid = prefix + chunks + b'2\r\nok\r\n0\r\n\r\n'
+    guest.require_equal(response_body(BytesIO(valid)), b'ok', 'complete chunks')
+    for suffix in (b'\r\nok', b'Content-Length: 2\r\n' + chunks, b'Content-Length: 2\r\n' * 2 + b'\r\nok',
+                   b'Content-Length: 524289\r\n\r\n', chunks + b'1;ext\r\na\r\n0\r\n\r\n',
+                   chunks + b'0\r\nTrailer: x\r\n\r\n', chunks + b'80001\r\n',
+                   chunks + b'1\r\na\r\n' * 4000 + b'0\r\n\r\n'):
+        guest.refused(response_body, BytesIO(prefix + suffix))
+    for n in range(1, 10):
+        guest.refused(response_body, BytesIO(valid[:-n]))
 
     def frame(header, data=b'{}'):
         parts = iter([b'POST /v1/messages HTTP/1.1\r\n' + header + b'\r\n\r\n', data])
@@ -910,6 +1009,12 @@ def provider_controls(folder, stage, sample):
                                 [((len(body) + 1024) * 2 + 40960,)], 'retained debit')
 
         response, _ = protocol.script(request)
+        proof = protocol.submission
+        first = protocol.events[0]['request']
+        verify_submission(session, proof, first)
+        for field in proof:
+            guest.refused(verify_submission, session, proof | {field: '0'}, first)
+        guest.refused(verify_submission, session, proof, 'other')
         once = Mock(return_value=response)
         connected = Messages(session, sender=mock_sender(approval('ok.db'), once))
         guest.require_equal(connected.script(request), (response, '0'), 'one-shot response')
@@ -918,7 +1023,8 @@ def provider_controls(folder, stage, sample):
         for i, reply in enumerate((response + '\n@tool install\n@end', 'é' * 17000 + '\n' + response)):
             bad = mock_sender(approval(f'bad{i}.db'), Mock(return_value=reply))
             guest.refused(Messages(session, sender=bad).script, request)
-        for i, options in enumerate((dict(status=307), dict(status=429), dict(truncate=True), dict(echo=True))):
+        for i, options in enumerate((dict(status=307), dict(status=429), dict(truncate=True), dict(echo=True),
+                                     dict(chunked=True, truncate=True))):
             failed = Mock(return_value=response)
             path = approval(f'http{i}.db')
             guest.refused(mock_sender(path, failed, **options).send, session, request)
@@ -932,6 +1038,37 @@ def provider_controls(folder, stage, sample):
             guest.require_equal((str(error), error.__context__), ('provider submission failed', None), 'redaction')
         else:
             raise AssertionError('accepted transport failure')
+
+        # Check that expiry actually interrupts the lookup or a progressing stream,
+        # rather than merely refusing a late result from a still-running worker.
+        submit = bounded_submit
+        progress = []
+
+        def observed(*args):
+            try:
+                return submit(*args)
+            except TimeoutError as error:
+                progress.append(error.args[0])
+                raise
+
+        for slow in (False, True):
+            path = approval(f'timeout-{slow}.db')
+            sender = (mock_sender(path, Mock(return_value=response), slow=True) if slow else
+                      AnthropicOnce(ENDPOINT, MODEL, path, blocked_credential))
+            before = time.monotonic()
+            with patch.multiple(sys.modules[__name__], SUBMISSION_SECS=4, bounded_submit=observed):
+                guest.refused(sender.send, session, request)
+            if time.monotonic() - before > 7 or multiprocessing.active_children():
+                raise AssertionError('worker outlived submission deadline')
+            replay = Mock()
+            guest.refused(mock_sender(path, replay).send, session, request)
+            replay.assert_not_called()
+            with closing(sqlite3.connect(path)) as db:
+                guest.require_equal(db.execute('SELECT debit FROM approval').fetchall(), [(cost,)], 'timeout debit')
+        if len(progress) != 2 or progress[0] != 1 or progress[1] < 2:
+            raise AssertionError(f'unexpected timeout phases {progress}')
+        print('credential and progressing response workers reaped, debits retained', progress)
+        print('isolated HTTP sender observed dummy key in audit event, tracing and profiling disabled')
 
         def follow(content):
             return request | {'messages': protocol.history + [dict(role='user', content=content)]}
@@ -1009,11 +1146,12 @@ class Messages:
                     guest.require_equal(sent, body, 'approved bytes')
                     return PATCH + sample + '\n@end'
 
-                reply, self.estimate = mock_sender(path, serve, review=review).send(self.session, request)
+                reply, self.submission = mock_sender(path, serve, review=review, chunked=True).send(self.session, request)
                 with closing(sqlite3.connect(path)) as db:
                     guest.require_equal(db.execute('SELECT debit FROM approval').fetchall(), [(cost,)], 'mock debit')
         else:
-            reply, self.estimate = self.sender.send(self.session, request)
+            reply, self.submission = self.sender.send(self.session, request)
+        self.estimate = self.submission['debit_micro_usd']
         if not isinstance(reply, str) or len(reply) > 32768 or len(reply.encode()) > 32768:
             raise ValueError('oversized provider response')
         match = re.fullmatch(r'(?:[^@\r\n]*\n)*' + re.escape(PATCH) + r'(.+)\n@end\n?', reply, re.S)
@@ -1084,6 +1222,7 @@ class Messages:
         if self.session is not session or not self.closed or len(self.events) != 3:
             raise ValueError('incomplete exchange sequence')
         guest.require_equal(guest.hashes(files), self.result, 'post-shutdown files')
+        verify_submission(session, self.submission, self.events[0]['request'])
         guest.require_equal(files['main.rs'], self.source, 'patch readback')
         for tool, secs in zip(('rustc', 'wild'), self.times):
             if f'proc 5: wasirt: {tool}: exit 0 after {secs} s' not in log.splitlines():
@@ -1169,6 +1308,7 @@ def exercise_provider(folder, source, approved_sha, *, sender=None):
                 raise ValueError('unfinished protocol')
         except BaseException:
             session.cancel()
+            worker.join(timeout=2)
             raise
     print(proof['run'], served)
     guest.require_equal(served, ['served 0', 'served 1', 'served 2'], 'provider exchanges')
