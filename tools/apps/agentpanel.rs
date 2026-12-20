@@ -61,6 +61,7 @@ mod fixture;
 
 const W: usize = 560;
 const H: usize = 360;
+const MIN_HEIGHT: usize = 336;
 const LABELS: [&[u8]; 7] = [b"Status", b"Plan", b"Running", b"Result", b"Build", b"Project", b"Budget"];
 const TOP: i64 = 8 + 8 * ui::ROW;
 const REVOCATION_WARNING: &[u8] = b"Remote revocation unconfirmed. Disconnect in ChatGPT settings.";
@@ -1548,6 +1549,10 @@ fn main() -> u32 {
     let Ok(h) = window_create(W as u64, H as u64) else {
         return 1;
     };
+    // GUI8 window_set(WS_MIN): the full account grid and its settings links.
+    if sc(50, h, 1, W as u64, MIN_HEIGHT as u64) < 0 {
+        return 1;
+    }
     ui::load_theme(settings_get);
     let mut app = App::new(h);
     app.set(0, b"no project: type its name and Enter");

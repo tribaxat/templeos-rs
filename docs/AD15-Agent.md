@@ -72,6 +72,8 @@ Older `assistant` entries remain ordinary text, even if they start with `@openai
 
 Issue [#60](https://github.com/AMisljenovic/templeos-rs/issues/60), decision I87. `tools/apps/agentpanel.rs`, installed as `AgentPanel`, is a window of the desktop's own, not a tool. The `Agent` button of the panel (AD12) queues its launch when it is installed, and shows AD12's placeholder (`not installed`) otherwise; the session supervisor starts it with streams, also when the launcher asks for `Agent`, and never a second one while it runs. The panel's first typed line is the project; it then runs `Agent <project>` unconfined as its child and sends it every later line.
 
+The panel has a minimum content size of 560 × 336 pixels so the account controls and sign-out notices fit.
+
 | Part of the window | Shows |
 |---|---|
 | `Status` | The task state and reason, or the current approval question with an accent outline. A missing model is reported separately until a request actually fails. |

@@ -270,6 +270,18 @@ fn accounts(app: &mut super::App) -> bool {
     let warning = b"Remote revocation unconfirmed. Disconnect in ChatGPT settings.";
     if app.plan_account.is_some() || selection(app) != openai
         || !app.vault.as_ref().is_some_and(|v| v.note.as_slice() == warning) { return false; }
+    let Some(vault) = &app.vault else { return false };
+    let width = super::W;
+    let mut frame = alloc::vec![super::ui::pal().bg; width * super::MIN_HEIGHT];
+    let Some(canvas) = super::Canvas::new(&mut frame, width) else { return false };
+    vault.draw(&mut canvas.styled(&mut app.look, 1), width);
+    let warning_top = 140 * width;
+    let warning_end = warning_top + super::ui::ROW as usize * width;
+    let mut expected = alloc::vec![super::ui::pal().bg; warning_end - warning_top];
+    let Some(canvas) = super::Canvas::new(&mut expected, width) else { return false };
+    let mut canvas = canvas.styled(&mut app.look, 1);
+    let drawn = canvas.text(8, 0, warning, (width - 16) / 8, super::ui::pal().focus);
+    if drawn != canvas.width(warning) || frame[warning_top..warning_end] != expected { return false; }
     let size = app.size;
     app.resize(480, size.1);
     let displayed = [b"[", warning.as_slice(), b"]"].concat();
