@@ -1085,6 +1085,8 @@ enum Access {
 type Model = Result<(ModelCfg, Access), String>;
 
 struct Rt {
+    // Fixed by the launcher. Never restored from Work or changed by panel input.
+    ad24: bool,
     // An ambiguous publication can only be resolved by remounting. Never
     // issue a second transaction over the evidence in the same session.
     uncertain_store: bool,
@@ -1916,6 +1918,16 @@ impl Rt {
     /// The tool's terminal status, its one-line detail and what its process did.
     fn run(&mut self, call: &Call) -> (Status, String, Ran) {
         let a: Vec<&[u8]> = call.args.iter().map(|s| s.as_bytes()).collect();
+        // Calls already passed the workspace parser's filename and arity checks.
+        // Keep the staged inputs and all build products out of the patch set.
+        if self.ad24 && !match call.tool {
+            Tool::List | Tool::Read | Tool::Search | Tool::Doc | Tool::Diagnostics => true,
+            Tool::Patch => matches!(a.as_slice(), [b"main.rs", _]),
+            Tool::Build => self.local && a == [b"App".as_slice(), b"1"],
+            _ => false,
+        } {
+            return (Status::Refused, String::from("AD24 build-only"), Ran::default());
+        }
         let ro = tos::LAUNCH_READ_ONLY;
         match call.tool {
             Tool::List | Tool::Read | Tool::Search | Tool::Patch | Tool::Doc => {
@@ -2347,7 +2359,7 @@ impl Rt {
     }
 }
 
-fn runtime(project: &[u8]) -> u32 {
+fn runtime(project: &[u8], ad24: bool) -> u32 {
     let project = text(project);
     if project.len() > PROJECT_MAX || !agent::name_ok(project) {
         say("bad project name");
@@ -2376,6 +2388,7 @@ fn runtime(project: &[u8]) -> u32 {
     let input = Input { h: tos::block().handles[1], open: true,
         session_end: now().saturating_add(session_secs), ..Input::default() };
     let mut rt = Rt {
+        ad24,
         uncertain_store: false,
         provisional: None,
         session: (cfg!(session_agent) && tos::env().any(|v| v == b"TOS_SESSION=1"))
@@ -2384,7 +2397,7 @@ fn runtime(project: &[u8]) -> u32 {
         work: Work::new(project),
         input,
         model,
-        build,
+        build: if ad24 { None } else { build },
         local: tos::open(b"Manifest.TXT", tos::OPEN_SDK).map(tos::close).is_ok(),
         launched: Vec::new(),
         exchange_secs,
@@ -2392,6 +2405,13 @@ fn runtime(project: &[u8]) -> u32 {
         drift: String::from("since the resumed record: no record was resumed in this session"),
         deadline: 0,
     };
+    if ad24 {
+        if !rt.local {
+            say("AD24 requires the local SDK");
+            return 2;
+        }
+        say("AD24 build-only Local");
+    }
     match get(&rt.state_name()) {
         Ok(None) => say(&format!("work new {project}")),
         Ok(Some(b)) => match Work::load(&b) {
@@ -2594,7 +2614,11 @@ fn main() -> u32 {
     let mut a = tos::args().skip(tos::cwd().is_some() as usize);
     match a.next() {
         Some(b"tool") => tool_main(a),
-        Some(p) => runtime(p),
+        Some(b":ad24-build-only") => match (a.next(), a.next()) {
+            (Some(b"Local"), None) => runtime(b"Local", true),
+            _ => 2,
+        },
+        Some(p) => runtime(p, false),
         None => {
             say("usage: Agent <project>");
             2

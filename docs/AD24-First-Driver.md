@@ -117,11 +117,18 @@ The host checks the process sequence, reads the disk after shutdown and
 exports the source, manifest, build record and ELF alongside the receipt.
 The sample cannot be admitted as a candidate.
 
-This proves local build readiness only. The separate mock below tests
-synthetic sign-out. Neither control verifies a live consent screen or
-enforces a live model's tool choices. The Demo sign-in image lacks this
-workspace and toolchain. Do not request consent for the trial until a
-reviewed live entry point covers those gaps.
+Both plan controls launch `Author :ad24-build-only Local`. The supervisor
+selects this mode before any model input. It requires the local SDK and
+discards the remote build profile. The workspace parser checks filenames
+and arguments before dispatch. Author permits list, read, search, SDK
+documentation, diagnostics, a versioned patch of `main.rs` alone and
+`build App 1`. Every other call is refused before launching a process or
+asking for permission. Neither a saved task nor a new prompt changes the
+mode. Ordinary Agent launches retain their usual tools.
+
+These controls do not verify a live consent screen. The Demo sign-in image
+lacks this workspace and toolchain. Do not request consent for the trial
+until a reviewed live entry point selects the same restricted launch.
 
 The [offline plan command](Commands.md#durability-ahci-usb-audio-and-the-network-device)
 uses the [Agent Panel adapter](AD34-Subscription-Paths.md#agent-panel) on a fresh
@@ -136,7 +143,10 @@ The fixture receives the session identifier, task, device notes, workspace
 instructions and tool schema. Follow-up requests include the source patch,
 its diff and the local build output. The fixture supplies a small sample
 containing the session identifier. It checks the native call IDs, exact tool
-results and workspace after each operation. The controller checks sign-out,
+results and workspace after each operation. After the build it requests
+another Agent, launch, test, install, a different build and an ELF patch.
+Each must return a refusal with no child process or workspace change.
+The controller checks sign-out,
 the process sequence and the source, build record and ELF after shutdown.
 The resulting `plan-mock.json` records a synthetic build and cannot authorize
 a candidate boot. Live authorship still requires an approved direct plan

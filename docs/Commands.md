@@ -940,7 +940,8 @@ py -I <absolute-path-to-current-test_ad24_trial.py> --provider-mock STAGE_DIR AP
 # The output directory holds plan-preflight.json, main.rs, App.TXT, Build.REC and App.ELF.
 py -I <absolute-path-to-current-test_ad24_trial.py> --plan-preflight STAGE_DIR APPROVED_SHA256
 # Offline only, from the same detached baseline with an approved stage. Exercise the
-# Agent Panel ChatGPT adapter, synthetic sign-in, native patch and local build.
+# Agent Panel ChatGPT adapter, synthetic sign-in, native patch, local build
+# and six refused calls under Author :ad24-build-only Local.
 # The synthetic receipt cannot authorize a trial. No account or browser is needed.
 py -I <absolute-path-to-current-test_ad24_trial.py> --plan-mock STAGE_DIR APPROVED_SHA256
 # Operator only after independent review and explicit authorization. Same detached

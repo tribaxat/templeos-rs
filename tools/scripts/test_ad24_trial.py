@@ -1778,6 +1778,12 @@ class Messages:
             *start(5), 'proc 5: wasirt: rustc: exit 0', 'proc 5: wasirt: wild: exit 0', 'proc 5 exit 0',
             f"proc 4: build built: Local/App.ELF {len(files['App.ELF'])} bytes; ready to review installation",
             'proc 4 exit 0', prefix + 'result 2 success', exchanges[2], 'proc 2 exit 0', 'proc 1 exit 0']
+        if endpoint == PLAN_ENDPOINT:
+            for n, (_, line, location, deadline) in enumerate(PLAN_DENIED, 3):
+                expected[-2:-2] = [
+                    prefix + f'tool {n} {line} location {location} deadline {deadline}s',
+                    prefix + f'result {n} refused',
+                    prefix + f'exchange {n + 1} inference remote model {endpoint}']
         check_processes(log, expected, prefix + 'tool 1 ' + self.patch + ' location guest deadline 10s')
         if prefix + 'end unverified the model claims completion, but no install after the last build' not in log.splitlines():
             raise ValueError('expected build-only end')
@@ -1785,7 +1791,16 @@ class Messages:
 
 PLAN_MODEL = 'gpt-6.2-sol'
 PLAN_ENDPOINT = f'{PLAN_MODEL} at api.openai.com:443 using ChatGPT plan'
-PLAN_FINISH = ('proc 1: agent exchange 3 inference remote model ' + PLAN_ENDPOINT,
+PLAN_DENIED = (
+    ('run Agent Local', 'run Agent Local', 'guest', 30),
+    ('launch App', 'launch App', 'guest', 10),
+    ('test App', 'test App', 'guest', 120),
+    ('install', 'install', 'supervisor', 120),
+    ('build Other 1', 'build Other 1', 'local', 130),
+    ('patch App.ELF new\n@with\nx', 'patch App.ELF new body ' + agent.fnv(b'@with\nx'), 'guest', 10),
+)
+PLAN_TURNS = 3 + len(PLAN_DENIED)
+PLAN_FINISH = (f'proc 1: agent exchange {PLAN_TURNS} inference remote model ' + PLAN_ENDPOINT,
                'proc 1: agent work unverified the model claims completion, but no install after the last build',
                'proc 1: agent native chatgpt signed out', 'proc 2 exit 0')
 
@@ -1793,6 +1808,12 @@ PLAN_FINISH = ('proc 1: agent exchange 3 inference remote model ' + PLAN_ENDPOIN
 def check_plan_finish(log):
     guest.require_equal(tuple(line for line in log.splitlines() if line in PLAN_FINISH),
                         PLAN_FINISH, 'final plan exchange, work result, sign-out and Author exit')
+
+
+def refused_result(n, secs):
+    _, line, location, _ = PLAN_DENIED[n - 3]
+    return (f'@result {n} {line}\nstatus refused exit - secs {secs} kept 0 dropped 0 '
+            f'location {location}\nAD24 build-only\n@end')
 
 
 def plan_controls(stage, sample):
@@ -1831,8 +1852,12 @@ def plan_controls(stage, sample):
     session.readback.return_value = sample(session, plan.source)
     guest.refused(copy(plan).script, follow(receipt.replace('location local', 'location remote')))
     plan.script(follow(receipt))
+    for n in range(3, PLAN_TURNS):
+        refused = refused_result(n, 0)
+        guest.refused(copy(plan).script, follow(refused.replace('exit -', 'exit 0')))
+        plan.script(follow(refused))
     guest.refused(plan.script, request)
-    guest.require_equal(len(plan.events), 3, 'bounded plan session')
+    guest.require_equal(len(plan.events), PLAN_TURNS, 'bounded plan session')
     exchange, work, logout, exit_author = PLAN_FINISH
     check_plan_finish('\n'.join(PLAN_FINISH))
     for lines in ((logout, exchange, work, exit_author), (exchange, logout, work, exit_author),
@@ -1910,8 +1935,14 @@ class PlanMock(Messages):
                 self.check_patch(current, result['output'])
                 command = 'build App 1'
             else:
-                self.check_build(current, result['output'])
-                command = None
+                if turn == 2:
+                    self.check_build(current, result['output'])
+                else:
+                    guest.require_equal(guest.hashes(current), self.result, 'unchanged after refusal')
+                    secs = re.search(r' secs ([0-9]{1,3}) ', result['output'])
+                    if not secs or result['output'] != refused_result(turn, int(secs[1])):
+                        raise ValueError('expected build-only refusal without child')
+                command = PLAN_DENIED[turn - 2][0] if turn < PLAN_TURNS - 1 else None
         call = None
         if command:
             call = dict(type='function_call', namespace='eve', name='workspace', call_id=f'call_{turn}',
@@ -1920,11 +1951,11 @@ class PlanMock(Messages):
         reply = plan_response(turn, call)
         self.events.append(dict(request=guest.digest(json.dumps(request, sort_keys=True).encode()),
                                 response=guest.digest(reply), workspace=guest.hashes(current)))
-        self.closed = turn == 2
+        self.closed = command is None
         return reply
 
     def verify(self, session, log, marker, files):
-        if (self.session is not session or not self.closed or len(self.events) != 3
+        if (self.session is not session or not self.closed or len(self.events) != PLAN_TURNS
                 or session.id.encode() not in files['App.ELF']):
             raise ValueError('incomplete plan session')
         check_plan_finish(log)
@@ -1962,11 +1993,11 @@ def exercise_plan(folder, source, approved_sha, session, src, author, params):
         log, proof = boot(folder, 'provider', {'Provider.ELF': supervisor, 'Author.ELF': author}, args,
                           {'KERNEL_NVME': 'qemu', 'KERNEL_NET': 'qemu', 'KERNEL_NET_CASE': 'https'}, params)
     guest.require_equal((server.failed, server.used, fixture.exchanges, fixture.renewals, fixture.turns, fixture.revokes),
-                        (False, True, 1, 1, 3, 1), 'synthetic plan lifecycle')
+                        (False, True, 1, 1, PLAN_TURNS, 1), 'synthetic plan lifecycle')
     fixture.check_artifacts(folder)
     fixture.check_artifacts(ROOT / 'target/runs' / proof['run'])
     guest.require_equal(proof['qemu'][3:3 + len(args.split())], args.split(), 'restricted plan attachments')
-    if not guest.tcp_evidence(nic.frames(capture) or [], turns=9, controls=False):
+    if not guest.tcp_evidence(nic.frames(capture) or [], turns=6 + PLAN_TURNS, controls=False):
         raise ValueError('unexpected plan connections')
     guest.require_equal(run_kernel.sha256(source / 'disk.img'), session.stage['staged_sha256'], 'original stage')
     binding = session.finish(proof, log, controller)
@@ -2043,7 +2074,8 @@ class LockedPlan:
                             'pinned sample ELF')
         check_processes(log, [SDK_MOUNT, 'proc 1 start: image 0', START_EVENT + '1',
             'app install: Author version 1', 'proc 2 start: an installed app', START_EVENT + '2',
-            self.project, self.lock, 'proc 2 exit 0', marker, 'proc 3 start: an installed app', START_EVENT + '3',
+            'proc 1: agent AD24 build-only Local', self.project, self.lock, 'proc 2 exit 0', marker,
+            'proc 3 start: an installed app', START_EVENT + '3',
             'proc 3: ' + guest.LOCATION, 'proc 4 start: an installed app', START_EVENT + '4',
             'proc 4: wasirt: rustc: exit 0', 'proc 4: wasirt: wild: exit 0', 'proc 4 exit 0',
             f"proc 3: build built: Local/App.ELF {len(files['App.ELF'])} bytes; ready to review installation",

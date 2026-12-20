@@ -41,6 +41,13 @@ fn main() -> u32 {
         return 2;
     }
     let mut h = [0; 4];
+    #[cfg(any(siwc_fixture, plan_preflight))]
+    let req = [
+        &3u32.to_le_bytes()[..],
+        b"Author\0:ad24-build-only\0Local\0/\0",
+    ]
+    .concat();
+    #[cfg(not(any(siwc_fixture, plan_preflight)))]
     let req = [&2u32.to_le_bytes()[..], b"Author\0Local\0/\0"].concat();
     if launch(&req, 0, &mut h) != 0 {
         return 3;
@@ -77,7 +84,9 @@ fn locked_local(input: u64, output: u64) -> bool {
         held.extend_from_slice(&chunk[..n as usize]);
         while let Some(i) = held.iter().position(|&b| b == b'\n') {
             let line = &held[..i];
-            if line.starts_with(b"agent work new ") {
+            if line.starts_with(b"agent AD24 ") {
+                debug(line);
+            } else if line.starts_with(b"agent work new ") {
                 if local || line != b"agent work new Local" {
                     return false;
                 }
