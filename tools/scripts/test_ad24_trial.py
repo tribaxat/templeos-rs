@@ -688,7 +688,7 @@ def provider_controls(folder, stage, sample):
         for bad in (receipt + '!', receipt.replace('location guest', 'location local')):
             guest.refused(copy(protocol).script, follow(bad))
         protocol.script(follow(receipt))
-        receipt = build_result(36, 30)
+        receipt = build_result(36, 28, 1, 30)
         guest.refused(copy(protocol).script, follow(receipt))
         session.readback.return_value = sample(session, protocol.source)
         for bad in (receipt + '!', receipt.replace('location local', 'location guest')):
@@ -716,9 +716,11 @@ def patch_result(call, source, secs):
     return tool_result('1 ' + call, 'guest', 'version absent -> ' + agent.fnv(source), diff, secs)
 
 
-def build_result(size, secs):
+def build_result(size, rustc, wild, secs):
     detail = f'build built: Local/App.ELF {size} bytes; ready to review installation'
-    return tool_result('2 build App 1', 'local', detail, guest.LOCATION + '\n' + detail + '\n', secs)
+    output = (f'{guest.LOCATION}\nwasirt: rustc: exit 0 after {rustc} s\n'
+              f'wasirt: wild: exit 0 after {wild} s\n{detail}\n')
+    return tool_result('2 build App 1', 'local', detail, output, secs)
 
 
 class Messages:
@@ -789,7 +791,12 @@ class Messages:
         else:
             guest.require_equal(current['main.rs'], self.source, 'built source')
             build_binding(current, self.session.stage, self.session.id, self.session.attempt)
-            self.check_result(last['content'], 130, build_result, len(current['App.ELF']))
+            times = re.search(r'\nwasirt: rustc: exit 0 after ([0-9]{1,3}) s\n'
+                              r'wasirt: wild: exit 0 after ([0-9]{1,3}) s\n', last['content'])
+            if not times or sum(map(int, times.groups())) > 130:
+                raise ValueError('missing or late build steps')
+            self.times = tuple(map(int, times.groups()))
+            self.check_result(last['content'], 130, build_result, len(current['App.ELF']), *self.times)
             self.result = guest.hashes(current)
             response = '@done built'
         self.history = deepcopy(messages) + [{'role': 'assistant', 'content': response}]
@@ -810,6 +817,9 @@ class Messages:
             raise ValueError('incomplete exchange sequence')
         guest.require_equal(guest.hashes(files), self.result, 'post-shutdown files')
         guest.require_equal(files['main.rs'], self.source, 'patch readback')
+        for tool, secs in zip(('rustc', 'wild'), self.times):
+            if f'proc 5: wasirt: {tool}: exit 0 after {secs} s' not in log.splitlines():
+                raise ValueError('build timing mismatch')
         prefix = 'proc 1: agent '
         exchanges = [prefix + f'exchange {n} inference remote model {MODEL} at tls.test:8244' for n in range(1, 4)]
 
