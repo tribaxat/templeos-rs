@@ -1,0 +1,17 @@
+QEMU RTL8139C+ 00:07.0, 10ec:8139 revision 20h, subsystem 1af4:1100.
+Sources: Realtek RTL8139C(L)+ datasheet and QEMU hw/net/rtl8139.c.
+BAR1 is a 256-byte memory register window. TCR hardware version is
+74800000h under mask 7CC00000h. Reset completes synchronously on QEMU.
+IDR0..5 00h, CR 37h, IMR 3Ch, ISR 3Eh, TCR 40h, RCR 44h, HLTCLK 5Bh,
+TPPOLL D9h, CPCR E0h, RDSAR E4h, TNPDS 20h. C+ descriptors are 16 bytes.
+Word 0 contains OWN bit 31, EOR 30, FS 29, LS 28 and length. Word 1 is
+VLAN metadata. Words 2 and 3 hold the buffer address. RX includes CRC.
+
+AD22 process interface (device_grant and dma_alloc, kernel/src/proc/device.rs):
+tos::sc accepts a call number and four u64 arguments. Unused arguments are
+zero. Negative results are errors. Call 61 takes BDF 0x38 and an output
+address for three u64 words (BAR virtual address, length, reserved sentinel).
+It returns the grant handle. Call 62 takes that handle, a count of 4096-byte
+pages and an output address for two u64 words (CPU address, device address).
+It returns zero on success. Use only the granted regions. Close the handle
+after use. The channels use 32-byte messages of four little-endian u64 words.

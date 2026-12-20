@@ -97,13 +97,21 @@ def frames(path):
         return None
     with open(path, 'rb') as f:
         raw = f.read()
-    if len(raw) < 24 or raw[:4] != b'\xd4\xc3\xb2\xa1':
+    if len(raw) < 24 or raw[:8] != b'\xd4\xc3\xb2\xa1\x02\x00\x04\x00':
+        return None
+    snaplen, link = struct.unpack_from('<II', raw, 16)
+    if link != 1 or snaplen < 14:
         return None
     out, at = [], 24
-    while at + 16 <= len(raw):
-        incl = struct.unpack_from('<I', raw, at + 8)[0]
-        out.append(raw[at + 16:at + 16 + incl])
-        at += 16 + incl
+    while at < len(raw):
+        if len(raw) - at < 16:
+            return None
+        incl, original = struct.unpack_from('<II', raw, at + 8)
+        at += 16
+        if incl != original or not 14 <= incl <= min(snaplen, len(raw) - at):
+            return None
+        out.append(raw[at:at + incl])
+        at += incl
     return out
 
 
@@ -314,15 +322,22 @@ def frames_selftest():
     """`frames` reads back what a pcap writer writes."""
     path = os.path.join(OUT, 'selftest.pcap')
     os.makedirs(OUT, exist_ok=True)
-    body = [b'\x01' * 42, b'\x02' * 60]
-    with open(path, 'wb') as f:
-        f.write(struct.pack('<IHHiIII', 0xa1b2c3d4, 2, 4, 0, 0, 65535, 1))
-        for p in body:
-            f.write(struct.pack('<IIII', 0, 0, len(p), len(p)) + p)
-    ok = frames(path) == body
-    with open(path, 'r+b') as f:
-        f.write(bytes.fromhex('4d3cb2a1'))  # nanosecond pcap: not read as an empty capture
-    return ok and frames(path) is None and frames(path + '.missing') is None
+    header = struct.pack('<IHHiIII', 0xa1b2c3d4, 2, 4, 0, 0, 65536, 1)
+    body = [b'\x01' * 60, b'\x02' * 64]
+    records = b''.join(struct.pack('<IIII', 0, 0, len(p), len(p)) + p for p in body)
+    good = header + records
+    for data, expected in [(header, []), (good, body), (header[:-1], None),
+                           (bytes.fromhex('4d3cb2a1') + header[4:], None),
+                           (header[:20] + struct.pack('<I', 101) + records, None),
+                           (header[:16] + struct.pack('<II', 63, 1) + records, None),
+                           (header + records[:15], None), (good + b'\0', None), (good[:-1], None),
+                           (header + struct.pack('<IIII', 0, 0, 60, 61) + body[0], None),
+                           (header + struct.pack('<IIII', 0, 0, 13, 13) + bytes(13), None)]:
+        with open(path, 'wb') as f:
+            f.write(data)
+        if frames(path) != expected:
+            return False
+    return frames(path + '.missing') is None
 
 
 def main():
