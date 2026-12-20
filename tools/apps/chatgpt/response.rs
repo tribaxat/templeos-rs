@@ -200,7 +200,15 @@ impl Function {
 // If the service provides a text snapshot it must agree with the deltas.
 fn snapshot(item: &Value, answer: &str) -> Result<bool> {
     match field(item, "type")? {
-        "reasoning" => Ok(false),
+        "reasoning" => {
+            if item
+                .get("status")
+                .is_some_and(|s| s.str() != Some("completed"))
+            {
+                return Err(BAD);
+            }
+            Ok(false)
+        }
         "message" if field(item, "role")? == "assistant" => {
             if item.get("status").is_some() && field(item, "status")? != "completed" {
                 return Err(BAD);
@@ -249,6 +257,7 @@ pub fn completed(reply: &Reply, tools: bool) -> Result<(String, Option<String>)>
     let mut closed: alloc::vec::Vec<(String, String)> = alloc::vec::Vec::new();
     let mut extra = 0usize;
     let mut pending = None;
+    let mut last_sequence = None;
     for line in reply.body.text()?.lines() {
         if line.starts_with(':')
             || line.starts_with("event:")
@@ -272,6 +281,13 @@ pub fn completed(reply: &Reply, tools: bool) -> Result<(String, Option<String>)>
         }
         let event = json(data.as_bytes())?;
         let v = &event.0;
+        if v.get("sequence_number").is_some() {
+            let sequence = number(v, "sequence_number")?;
+            if last_sequence.is_some_and(|previous| sequence <= previous) {
+                return Err("Out-of-order ChatGPT event");
+            }
+            last_sequence = Some(sequence);
+        }
         let kind = field(v, "type")?;
         if v.get("error").is_some_and(|e| !matches!(e, Value::Null))
             || matches!(
@@ -483,6 +499,56 @@ mod tests {
             },
             tools,
         )
+    }
+
+    #[test]
+    fn supplied_event_sequences_must_increase() {
+        let good: String = stream()
+            .split_terminator("\n\n")
+            .enumerate()
+            .map(|(index, record)| {
+                format!(
+                    "data: {{\"sequence_number\":{},{rest}\n\n",
+                    index * 2,
+                    rest = record.strip_prefix("data: {").unwrap()
+                )
+            })
+            .collect();
+        assert!(parse(&good, true).is_ok());
+        assert!(parse(&good.replace("\"sequence_number\":4,", ""), true).is_ok());
+        for invalid in ["2", "1", "-1", "\"4\""] {
+            let bad = good.replace(
+                "\"sequence_number\":4,",
+                &format!("\"sequence_number\":{invalid},"),
+            );
+            assert!(parse(&bad, true).is_err());
+        }
+    }
+
+    #[test]
+    fn explicitly_unfinished_reasoning_cannot_close_an_output_slot() {
+        let call = stream().replace("\"output_index\":0", "\"output_index\":1");
+        let (created, rest) = call.split_once("\n\n").unwrap();
+        let item = r#"{"type":"reasoning","id":"reasoning_A","status":"completed"}"#;
+        let added = item.replace("completed", "in_progress");
+        let finished = format!(
+            "data: {{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{item}}}\n\n"
+        );
+        let added = format!(
+            "data: {{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{added}}}\n\n"
+        );
+        let terminal = format!("\"output\":[{item},");
+        let good =
+            format!("{created}\n\n{added}{finished}{rest}").replace("\"output\":[", &terminal);
+        assert!(parse(&good, true).is_ok());
+        for marker in [&finished, &terminal] {
+            let bad = good.replacen(
+                marker,
+                &marker.replace(item, &item.replace("completed", "in_progress")),
+                1,
+            );
+            assert!(parse(&bad, true).is_err());
+        }
     }
 
     #[test]

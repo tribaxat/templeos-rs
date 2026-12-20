@@ -1129,7 +1129,11 @@ impl App {
         }
         if matches!(raw, b"agent native chatgpt ended" | b"agent native chatgpt signed out") {
             self.plan_account = None;
-            let message = b"Signed out of ChatGPT.";
+            let message: &[u8] = if raw == b"agent native chatgpt signed out" {
+                b"Signed out of ChatGPT."
+            } else {
+                b"ChatGPT session ended locally."
+            };
             if let Some(v)=&mut self.vault { v.say(message); }
             self.note(message);
             report(&[b"panel agent ",raw]);

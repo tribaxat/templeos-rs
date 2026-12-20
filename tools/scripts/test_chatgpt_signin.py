@@ -81,9 +81,10 @@ def judge(mode, server, log, record):
         if mode != 'cancel':
             ad.need(bad, lines, 'panel chatgpt failed')
     elif mode == 'cut-refresh':
-        ad.need(bad,lines,'panel chatgpt ready','panel agent agent native revocation unconfirmed',
-                'panel agent agent work incomplete model error')
-        if tools or len(calls)!=1 or 'panel agent agent native chatgpt signed out' in lines:
+        ad.need(bad,lines,'panel chatgpt ready','panel ChatGPT session ended locally.',
+                'panel agent agent native revocation unconfirmed', 'panel agent agent work incomplete model error')
+        if (tools or len(calls)!=1 or 'panel agent agent native chatgpt signed out' in lines
+                or 'panel Signed out of ChatGPT.' in lines):
             bad.append('uncertain credential rotation reported success')
     else:
         ad.need(bad, lines, 'panel chatgpt ready', 'panel agent agent native chatgpt signed out')
