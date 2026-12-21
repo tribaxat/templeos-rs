@@ -3206,7 +3206,7 @@ def panel_frame(path, log):
     frames = re.findall(r'^proc 1: offline frame ([0-9a-f]{16})\r?$', log.partition(LockedPlan.lock)[2], re.M)
     if not frames or not path.is_file():
         raise ValueError('missing locked panel frame')
-    w, h, pixels = ppm(path)
+    w, h, pixels = ppm(path, strict=True)
     guest.require_equal((w, h, len(pixels)), (1280, 800, 1280 * 800 * 3), 'complete screen')
     x, y = placed((w, h), 1, 560, 360)
     start = ((y + TITLE) * w + x + BORDER) * 3
@@ -3273,6 +3273,14 @@ def panel_capture_controls():
         with patch.object(time, 'monotonic', side_effect=[0, 0, 11]):
             guest.refused(capture_panel, vm, capture, serial, folder / 'expired.ppm')
         status(f'{fnv(bytes([1]) + bytes(560 * 136 * 3 - 1)):016x}')
+        for name, raster in [('matching', painted), ('black', black)]:
+            oversized = folder / f'{name}.ppm'
+            images = iter([raster + b'x'])
+            monitor = Mock(side_effect=capture)
+            guest.refused(capture_panel, vm, monitor, serial, oversized)
+            monitor.assert_called_once_with(f'screendump {name}-0.ppm'.encode('ascii'))
+            if oversized.exists():
+                raise AssertionError('promoted oversized panel capture')
         images = iter([black, painted])
         capture_panel(vm, capture, serial, folder / 'fresh.ppm')
         guest.require_equal((folder / 'fresh.ppm').read_bytes() == painted, True, 'fresh Local capture')

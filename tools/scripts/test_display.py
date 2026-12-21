@@ -62,7 +62,7 @@ def fnv(data):
     return h
 
 
-def ppm(path):
+def ppm(path, *, strict=False):
     """Width, height and pixel bytes of a binary PPM with no comments, as QEMU's screendump writes."""
     with open(path, 'rb') as f:
         data = f.read()
@@ -70,6 +70,8 @@ def ppm(path):
     if not m:
         raise ValueError(f'{path}: not an 8-bit binary PPM')
     w, h = int(m[1]), int(m[2])
+    if strict and len(data) != m.end() + w * h * 3:
+        raise ValueError(f'{path}: expected exactly one complete PPM raster')
     return w, h, data[m.end():m.end() + w * h * 3]
 
 
