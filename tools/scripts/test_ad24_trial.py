@@ -2432,6 +2432,9 @@ def qemu_peer(peer, pid):
     return any(row.unpack_from(table, 4 + i * row.size) == expected for i in range(count))
 
 
+AUTHOR_FAILURES = ('transport', 'deadline', 'cancelled', 'response', 'patch')
+
+
 class RelayAttempt:
     """One VM, one Author account page. No transition out of closed."""
     def __init__(self, identity=None, *, build=False):
@@ -2440,6 +2443,8 @@ class RelayAttempt:
         self.source_stop = Event()
         self.source_pair = ()
         self.built = False
+        self.author_failure = None
+        self.relay_failure = None
         self.identity = identity
         self.phase = 'locked'
         self.ticket = None
@@ -2499,7 +2504,11 @@ class RelayAttempt:
                 self.phase = event
                 return
             elif self.build and ((event == 'built' and self.phase == 'completed')
-                                 or (event == 'stopped' and self.phase in ('ready', 'source', 'completed'))):
+                                 or (event in ('stopped', *AUTHOR_FAILURES)
+                                     and self.phase in ('ready', 'source', 'completed'))):
+                if event in AUTHOR_FAILURES:
+                    self.author_failure = event
+                    event = 'stopped'
                 self.built = event == 'built' and not self.cancelled and time.monotonic() < self.soft_deadline
                 self.soft_deadline = time.monotonic()
                 self.expire(vm)
@@ -2630,6 +2639,7 @@ class RelayAttempt:
             # signal() accepts built only after an admitted, completed response.
             # A lone late built therefore requires completion before cancellation.
             pending = [line.split()[-1] for line in after[:-2]]
+            pending = ['stopped' if event in AUTHOR_FAILURES else event for event in pending]
             if after[-2:] != end or (pending and not (
                     self.build and not self.built and pending in (
                         ['built'], ['stopped'], ['source', 'stopped'], ['completed', 'stopped']))):
@@ -2788,7 +2798,14 @@ def plan_forwarding(targets, identity=None, *, folder=None, fixture=None):
                             if source and not attempt.start_source(peer, upstream):
                                 continue
                             if not owned:
-                                upstream.connect(target)
+                                try:
+                                    upstream.connect(target)
+                                except OSError:
+                                    if source:
+                                        with attempt.lock:
+                                            if not attempt.source_stop.is_set():
+                                                attempt.relay_failure = 'upstream-connect'
+                                    raise
                             if hello:
                                 upstream.sendall(hello)
                             relay_bytes(peer, upstream, attempt.source_stop if source else stop)
@@ -3947,6 +3964,9 @@ def record_attempt(folder, head, relay, serial, forced, *, terminal=None):
                     outcome=relay.outcome() if confirmed else 'revocation-unconfirmed',
                     revocation='confirmed' if confirmed else 'unconfirmed',
                     serial=run_kernel.sha256(serial) if serial.exists() else None)
+    if relay.build:
+        # Independent observations. Admission alone says nothing about delivery.
+        observed.update(author_failure=relay.author_failure, relay_failure=relay.relay_failure)
     temporary = folder / 'attempt.tmp'
     temporary.write_text(json.dumps(observed) + '\n', encoding='ascii', newline='\n')
     temporary.replace(folder / 'attempt.json')

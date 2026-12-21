@@ -509,6 +509,8 @@ impl Change {
 /// Standard input as lines, read without blocking while work runs.
 #[derive(Default)]
 struct Input {
+    #[cfg(ad24_plan_build)]
+    explicit_cancel: bool,
     // A pending replacement is a sticky revocation of the executing turn. Only
     // the outer idle loop can consume it, after TLS and children have stopped.
     change: Option<Change>,
@@ -531,6 +533,33 @@ struct Input {
 }
 
 impl Input {
+    #[cfg(ad24_plan_build)]
+    fn plan_stop(&self) -> &'static str {
+        if self.explicit_cancel { "cancelled" } else if self.expired { "deadline" } else { "stopped" }
+    }
+
+    #[cfg(ad24_plan_build)]
+    fn plan_failure(&self, error: model::Error) -> &'static str {
+        // Session wraps local, wire and response errors in Protocol. Only
+        // classify known static reasons. Never forward the reason itself.
+        use model::Error::*;
+        match error {
+            Cancelled => self.plan_stop(),
+            Protocol("ChatGPT deadline passed") => "deadline",
+            Protocol("TCP unavailable" | "Certificate rejected" | "TLS connection failed"
+                | "TLS send failed" | "TLS receive failed") => "transport",
+            Protocol("Invalid HTTP framing" | "Reply too large" | "Incomplete ChatGPT response"
+                | "ChatGPT session expired. Sign in again." | "ChatGPT plan permission or model unavailable"
+                | "ChatGPT limit reached. See chatgpt.com/settings/usage" | "ChatGPT plan temporarily unavailable"
+                | "ChatGPT refused the request" | "Unexpected response media type" | "Merged event records"
+                | "Out-of-order ChatGPT event" | "ChatGPT stopped the reply" | "Late response event"
+                | "Response ID mismatch" | "Text outside an announced message" | "Output text mismatch"
+                | "Missing completed assistant message" | "Assistant text mismatch" | "Unexpected non-text output"
+                | "Repeated workspace call" | "Credential in response" | "Invalid ChatGPT workspace call") => "response",
+            _ => "stopped",
+        }
+    }
+
     fn pump(&mut self) {
         let mut m = [0; tos::CHUNK];
         while self.open && tos::wait_poll(&[self.h]) == 0 {
@@ -614,6 +643,8 @@ impl Input {
     fn take_cancel(&mut self) -> bool {
         let Some(i) = self.lines.iter().position(|l| l == "cancel") else { return false };
         self.lines.remove(i);
+        #[cfg(ad24_plan_build)]
+        { self.explicit_cancel = true; }
         true
     }
 
@@ -1263,12 +1294,12 @@ impl Rt {
     // The trusted controller selects both operations. Never enter turns(),
     // retain model text in history, or offer a second exchange.
     #[cfg(ad24_plan_build)]
-    fn plan_build(&mut self) -> Option<()> {
-        if !self.ad24 || !self.local || self.project != "Local" || self.input.cancel() {
-            return None;
-        }
-        let Ok((_, Access::Plan(session))) = &mut self.model else { return None };
-        if session.model != "gpt-6.2-sol" { return None; }
+    fn plan_build(&mut self) -> Result<(), &'static str> {
+        self.input.explicit_cancel = false;
+        if !self.ad24 || !self.local || self.project != "Local" { return Err("stopped"); }
+        if self.input.cancel() { return Err(self.input.plan_stop()); }
+        let Ok((_, Access::Plan(session))) = &mut self.model else { return Err("stopped") };
+        if session.model != "gpt-6.2-sol" { return Err("stopped"); }
         let mut work = Work::new("Local");
         work.msgs.push(Msg::User(concat!(
             "One response only. Return a single native patch main.rs new. The controller builds it. ",
@@ -1277,25 +1308,26 @@ impl Rt {
             include_str!("../fixtures/ad24/Device.txt")
         ).into()));
         let system = "Tools: patch main.rs new only. Body starts with @with on its own line followed by complete Rust source.";
-        let (text, native) = session.exchange(&work, system, &mut self.input, self.exchange_secs).ok()?;
+        let (text, native) = session.exchange(&work, system, &mut self.input, self.exchange_secs)
+            .map_err(|error| self.input.plan_failure(error))?;
         #[cfg(ad24_build_fixture)]
-        if self.build_response(&text, None).is_some()
-            || self.build_response("@tool build App 1\n@end", Some("fixture")).is_some()
-            || self.build_response("@tool install App\n@end", Some("fixture")).is_some() {
-            return None;
+        if self.build_response(&text, None) != Err("response")
+            || self.build_response("@tool build App 1\n@end", Some("fixture")) != Err("patch")
+            || self.build_response("@tool install App\n@end", Some("fixture")) != Err("patch") {
+            return Err("stopped");
         }
         self.build_response(&text, native.as_deref())
     }
 
     #[cfg(ad24_plan_build)]
-    fn build_response(&mut self, text: &str, native: Option<&str>) -> Option<()> {
-        native?;
-        let patch = agent::parse_reply(text).ok()?.call?;
+    fn build_response(&mut self, text: &str, native: Option<&str>) -> Result<(), &'static str> {
+        native.ok_or("response")?;
+        let patch = agent::parse_reply(text).map_err(|_| "patch")?.call.ok_or("patch")?;
         if patch.tool != Tool::Patch || patch.args != ["main.rs", "new"] || !self.permits(&patch) {
-            return None;
+            return Err("patch");
         }
-        let source = agent::patch(None, Some("new"), &patch.body).ok()?;
-        if source.is_empty() { return None; }
+        let source = agent::patch(None, Some("new"), &patch.body).map_err(|_| "patch")?;
+        if source.is_empty() { return Err("patch"); }
         tos::debug(concat!("ad24 ", env!("AD24_ATTEMPT"), " completed").as_bytes());
         tos::debug(format!("source sha256 {}", chatgpt::digest(&[&source])).as_bytes());
         let build = Call {
@@ -1304,14 +1336,20 @@ impl Rt {
             body: String::new(),
         };
         for call in [patch, build] {
-            if self.input.cancel() || !self.permits(&call) { return None; }
+            if self.input.cancel() { return Err(self.input.plan_stop()); }
+            if !self.permits(&call) { return Err("stopped"); }
             self.deadline = now().saturating_add(call.tool.deadline()).min(self.input.session_end);
             let (status, _, ran) = self.run(&call);
             if status != Status::Success || ran.exit != Some(0) || ran.stopped.is_some() {
-                return None;
+                return Err(match ran.stopped.unwrap_or(status) {
+                    Status::Deadline => "deadline",
+                    Status::Cancelled => self.input.plan_stop(),
+                    Status::Refused if call.tool == Tool::Patch => "patch",
+                    _ => "stopped",
+                });
             }
         }
-        Some(())
+        Ok(())
     }
 
     fn state_name(&self) -> Vec<u8> {
@@ -2601,7 +2639,7 @@ fn runtime(project: &[u8], ad24: bool) -> u32 {
                             say(&ready);
                             #[cfg(ad24_plan_build)]
                             {
-                                let result = if rt.plan_build().is_some() { "built" } else { "stopped" };
+                                let result = match rt.plan_build() { Ok(()) => "built", Err(label) => label };
                                 tos::debug(format!("ad24 {} {result}", env!("AD24_ATTEMPT")).as_bytes());
                             }
                         }
