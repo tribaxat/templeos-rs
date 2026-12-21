@@ -26,7 +26,7 @@ T3 uses `serviceTier: default` for Standard speed. The three extra Codex assignm
 
 Reselecting Codex refreshes stale role settings while preserving pending rollovers.
 
-- The Claude reviewer passes `high` explicitly instead of omitting effort. Sonnet 5.6 already defaults to `high`, so behaviour is unchanged until that default moves.
+- The Claude reviewer passes `high` explicitly instead of omitting effort.
 
 ## Command
 

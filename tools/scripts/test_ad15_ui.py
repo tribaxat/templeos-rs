@@ -47,7 +47,7 @@ log; see judge(). Exit 1 on failure, 2 when the CPU lacks what the modern profil
 --vault checks masked native entry and encrypted storage with synthetic inputs.
 --bridge runs through an AD14 bridge on the user’s subscription
 (docs/AD14-Bridge.md). The model defaults to the one of bridge_profile.py's active profile
-(claude-sonnet-5-5 unless `use codex` chose gpt-6.2-sol). For gpt-6.2-sol it starts the Codex
+(claude-sonnet-5-6 unless `use codex` chose gpt-6.2-sol). For gpt-6.2-sol it starts the Codex
 bridge of codex_bridge.py's default directory (made once with `init` and signed in) with
 codex_bridge.native_cli(); for any other model name the Claude Code bridge of claude_bridge.py's
 default directory with `claude` from PATH. It

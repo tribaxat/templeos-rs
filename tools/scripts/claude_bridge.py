@@ -87,9 +87,11 @@ def argv(cli, model, system):
 def cli_env():
     """The bridge's environment without what would move the CLI off the subscription: API keys,
     auth tokens, base URLs and the Bedrock, Vertex and Foundry switches. CLAUDE_CODE_OAUTH_TOKEN
-    (a subscription token from `claude setup-token`) stays."""
+    (a subscription token from `claude setup-token`) stays. CLAUDE_CODE_EFFORT_LEVEL would override
+    the pinned --effort, so it goes too."""
     return {k: v for k, v in os.environ.items()
-            if not k.upper().startswith(('ANTHROPIC_', 'CLAUDE_CODE_USE_', 'AWS_BEARER_TOKEN_BEDROCK'))}
+            if not k.upper().startswith(('ANTHROPIC_', 'CLAUDE_CODE_USE_', 'AWS_BEARER_TOKEN_BEDROCK',
+                                             'CLAUDE_CODE_EFFORT_LEVEL'))}
 
 
 # Files in the workspace that Claude Code could read as instructions or settings; removed before

@@ -140,7 +140,7 @@ fn ask(
     cancel: Option<usize>,
 ) -> Result<(String, String), (Error, String)> {
     let msgs = [Message { role: Role::User, text }];
-    let req = Request { model: "claude-sonnet-5-5", system: Some("You are a test fixture."), messages: &msgs, max_tokens: 256 };
+    let req = Request { model: "claude-sonnet-5-6", system: Some("You are a test fixture."), messages: &msgs, max_tokens: 256 };
     let mut bytes = anthropic::request(&req, host, key).map_err(|e| (e, String::new()))?;
     // Before the lease, and while the one connection klib::net holds is in use or in
     // TIME-WAIT (4 s), the call answers E_LIMIT: try again for up to 20 s.
