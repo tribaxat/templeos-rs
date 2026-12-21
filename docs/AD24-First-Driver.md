@@ -190,8 +190,11 @@ commit, the operator path selects an owned,
 one-shot helper over a private connected socket pair for `10.0.2.4:47823`, and
 `auth.openai.com` and `api.openai.com` over HTTPS for `10.0.2.5:443` and
 `10.0.2.6:443` respectively. The host checks public IPv4 answers before
-connecting by number. A separate resolver process has five seconds to
-resolve both names and accepts at most 16 answers each. Before opening a
+connecting by number. The operator checks DNS before the synthetic VM
+starts and resolves both names again for the panel. Only the second set of
+answers is used. Each resolver process has 30 seconds for both names and
+accepts at most 16 answers each. A failure records the phase and reason on
+stderr and in the run's `operator-dns-error.txt`. Before opening a
 public socket the relay requires one complete ClientHello in a single TLS
 record within five seconds. OpenSSL inspects a copy and aborts at the
 server name callback. Only the original bytes go upstream, and only for the
