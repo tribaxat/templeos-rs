@@ -2482,7 +2482,8 @@ class RelayAttempt:
             elif event == 'cancel':
                 self.cancel()
                 return
-            elif self.cancelled and (self.phase, event) in (('grant', 'keys'), ('keys', 'ready')):
+            elif self.cancelled and (self.phase, event) in (('grant', 'keys'), ('keys', 'registered'),
+                                                          ('registered', 'ready')):
                 # A check in Author can precede cancellation while its notice
                 # follows it. Consume the notice without granting any ticket.
                 self.phase = event
@@ -2502,7 +2503,8 @@ class RelayAttempt:
                 self.built = event == 'built' and not self.cancelled and time.monotonic() < self.soft_deadline
                 self.soft_deadline = time.monotonic()
                 self.expire(vm)
-            elif event == 'cleanup' and self.phase in ('grant', 'keys', 'ready', 'source', 'completed', 'built', 'stopped'):
+            elif event == 'cleanup' and self.phase in ('grant', 'keys', 'registered', 'ready', 'source',
+                                                       'completed', 'built', 'stopped'):
                 self.cleanup()
                 self.permit.set()
             elif event in ('revoked', 'unconfirmed') and self.phase == 'cleanup':
@@ -2511,7 +2513,7 @@ class RelayAttempt:
             elif event == 'failed' and self.phase in ('start', 'discovery', 'grant', 'keys'):
                 self.close()
             elif (not self.cancelled and event == dict(open='start', start='discovery', discovery='grant',
-                                                       grant='keys', keys='ready').get(self.phase)):
+                                                       grant='keys', keys='registered', registered='ready').get(self.phase)):
                 with self.lock:
                     if self.ticket is not None or not self.valid():
                         raise ValueError('unconsumed or expired authorization')
@@ -2519,7 +2521,7 @@ class RelayAttempt:
                         self.unresolved = True
                     if event == 'ready':
                         self.ready = True
-                    if event != 'ready':
+                    if event not in ('registered', 'ready'):
                         self.ticket = PLAN_ROUTES[0 if event == 'start' else 1]
                         self.permit.set()
             else:
@@ -2541,19 +2543,30 @@ class RelayAttempt:
         def seen(event):
             return f'proc 2: ad24 {self.identity} {event}' in self.events
 
-        if seen('ready'):
-            guest.require_equal(kind, 'registered', 'ready registration')
+        if seen('registered'):
+            guest.require_equal(kind, 'registered', 'persisted registration')
         elif self.helper_used or seen('discovery'):
             guest.require_equal(kind, 'host', 'pre-consent host')
         elif kind is not None and not (seen('start') and kind == 'host'):
             raise ValueError('unexpected account record')
+
+    def source_hello(self, peer, route, fixture):
+        # A partial ClientHello already belongs to the cancellable source
+        # stream. It consumes no admission and cannot outlive the lock.
+        with self.lock:
+            if self.source_stop.is_set():
+                return None
+            if self.source_pair:
+                raise ValueError('duplicate source handshake')
+            self.source_pair = (peer,)
+        return approved_hello(peer, route, fixture=fixture)
 
     def start_source(self, peer, upstream):
         # Admission consumes the budget. Cancellation before connect must
         # still prevent forwarding, including during upstream setup.
         with self.lock:
             if (self.source_stop.is_set() or self.phase != 'source' or self.requests != 1
-                    or self.source_pair or not self.valid() or time.monotonic() >= self.soft_deadline):
+                    or self.source_pair != (peer,) or not self.valid() or time.monotonic() >= self.soft_deadline):
                 return False
             self.source_pair = peer, upstream
             return True
@@ -2614,8 +2627,12 @@ class RelayAttempt:
         if success:
             after = tagged[tagged.index(cancel) + 1:]
             end = [f'proc 2: ad24 {self.identity} {event}' for event in ('cleanup', 'revoked')]
-            if after != end and not (self.build and not self.built and
-                                     after == [f'proc 2: ad24 {self.identity} stopped', *end]):
+            # signal() already enforces order and admission. Only notices
+            # in flight at cancellation can precede stopped and sign-out.
+            pending = [line.split()[-1] for line in after[:-2]]
+            if after[-2:] != end or (pending and not (
+                    self.build and not self.built and pending in (
+                        ['stopped'], ['source', 'stopped'], ['completed', 'stopped']))):
                 raise ValueError('expected cancellation before cleanup')
         # Panel can stop while Author is returning from rollback.
         tail = [line for line in tail if line != cancel]
@@ -2627,6 +2644,8 @@ class RelayAttempt:
         if self.unresolved:
             return 'revocation-unconfirmed'
         if self.ready and self.phase == 'revoked':
+            if self.build and not self.built:
+                return 'cancelled-revoked'
             return 'ready-revoked'
         if self.cancelled or self.phase == 'locked' or (self.phase == 'failed' and self.browser_cancelled):
             return 'cancelled'
@@ -2729,6 +2748,7 @@ def plan_forwarding(targets, identity=None, *, folder=None, fixture=None):
     errors, workers, rules, devices = [], [], [], []
 
     def serve(listener, route):
+        source = route == PLAN_ROUTES[2] and attempt.build
         try:
             for _ in range(32):
                 while not stop.is_set() and not select.select([listener], [], [], .2)[0]:
@@ -2749,7 +2769,12 @@ def plan_forwarding(targets, identity=None, *, folder=None, fixture=None):
                         continue
                     if not attempt.valid():
                         raise ValueError('traffic outside attempt')
-                    hello = approved_hello(peer, route, fixture=fixture is not None) if route[0] != 4 else b''
+                    if source:
+                        hello = attempt.source_hello(peer, route, fixture is not None)
+                        if hello is None:
+                            return
+                    else:
+                        hello = approved_hello(peer, route, fixture=fixture is not None) if route[0] != 4 else b''
                     if not attempt.admit(peer, route):
                         continue
                     target = targets[route]
@@ -2758,7 +2783,6 @@ def plan_forwarding(targets, identity=None, *, folder=None, fixture=None):
                         raise ValueError('unexpected traffic during panel rehearsal')
                     stream = attempt.helper.relay if owned else socket.socket(socket.AF_INET, socket.SOCK_STREAM)
                     with attempt.track(stream) as upstream:
-                        source = route == PLAN_ROUTES[2] and attempt.build
                         try:
                             upstream.settimeout(4)
                             if source and not attempt.start_source(peer, upstream):
@@ -2776,7 +2800,7 @@ def plan_forwarding(targets, identity=None, *, folder=None, fixture=None):
                             # A failed exchange must not disable the next revocation.
                             continue
         except (OSError, ValueError) as exc:
-            if not stop.is_set():
+            if not stop.is_set() and not (source and attempt.source_stop.is_set()):
                 errors.append(type(exc).__name__)
                 attempt.close()
 
@@ -2947,9 +2971,9 @@ def lifecycle_controls(owner, identity):
     def through(last, *, build=False):
         trial = RelayAttempt(identity, build=build)
         trial.signal(owner, panel + 'open')
-        for event in ('start', 'discovery', 'grant', 'keys', 'ready'):
+        for event in ('start', 'discovery', 'grant', 'keys', 'registered', 'ready'):
             trial.signal(owner, author + event)
-            if event != 'ready':
+            if event not in ('registered', 'ready'):
                 equal(trial.admit(None, PLAN_ROUTES[int(event != 'start')]), True, 'phase admission')
             if event == last:
                 return trial
@@ -2966,6 +2990,23 @@ def lifecycle_controls(owner, identity):
         guest.refused(early.check_registration, 'registered')
         ready = through('ready')
         ready.check_registration(guest._registration_kind(bound))
+        for build in (True, False):
+            for cancel_first in (True, False):
+                saved = through('keys', build=build)
+                guest.refused(saved.check_registration, 'registered')
+                if cancel_first:
+                    saved.signal(owner, cancel)
+                saved.signal(owner, author + 'registered')
+                if not cancel_first:
+                    saved.signal(owner, cancel)
+                saved.check_registration('registered')
+                guest.refused(saved.check_registration, 'host')
+                saved.signal(owner, author + 'cleanup')
+                equal(saved.admit(None, PLAN_ROUTES[1]), True, 'post-save cleanup')
+                saved.signal(owner, author + 'revoked')
+                saved.check_eof('\n'.join([*saved.events, author + 'failed']))
+                equal((saved.ready, saved.requests, saved.outcome()), (False, 0, 'cancelled'), 'no ready after save')
+            guest.refused(through('keys', build=build).signal, owner, author + 'ready')
         for kind in (None, 'host'):
             guest.refused(ready.check_registration, kind)
         for bad in (bound[:-1], bound + b'extra\n', bound.replace(b'synthetic', b'dynamic_agent_client'),
@@ -2981,6 +3022,8 @@ def lifecycle_controls(owner, identity):
                 for stream in (left, peer, upstream, right):
                     stack.enter_context(stream)
                     stream.settimeout(2)
+                left.sendall(synthetic_hello('api.eve.test'))
+                trial.source_hello(peer, PLAN_ROUTES[2], True)
                 if active:
                     equal(trial.start_source(peer, upstream), True, 'source started')
                 trial.signal(owner, cancel)
@@ -3000,8 +3043,39 @@ def lifecycle_controls(owner, identity):
             records = trial.events.copy()
             records.insert(records.index(cancel) + 1, ack)
             trial.check_eof('\n'.join(records))
-            equal((trial.built, trial.outcome()), (False, 'ready-revoked'), 'cancelled build revoked')
+            equal((trial.built, trial.outcome()), (False, 'cancelled-revoked'), 'cancelled build revoked')
             guest.refused(trial.check_eof, '\n'.join(records + [author + 'stopped']))
+        for late in ('source', 'completed'):
+            trial = through('ready', build=True)
+            if late == 'completed':
+                trial.signal(owner, author + 'source')
+                equal(trial.admit(None, PLAN_ROUTES[2]), True, 'in-flight response')
+            trial.signal(owner, cancel)
+            for event in (late, 'stopped', 'cleanup'):
+                trial.signal(owner, author + event)
+            equal(trial.admit(None, PLAN_ROUTES[1]), True, 'late cleanup')
+            trial.signal(owner, author + 'revoked')
+            equal((trial.requests, trial.built, trial.outcome()), (int(late == 'completed'), False, 'cancelled-revoked'),
+                  'late notice preserves actual admission')
+            records = trial.events.copy()
+            records.insert(records.index(cancel) + 1, ack)
+            trace = '\n'.join(records)
+            closed = trace + '\nproc 1: operator author closed'
+            with tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp)
+                path = folder / 'attempt.json'
+                serial = folder / 'serial.log'
+                record_attempt(folder, BASE, trial, serial, False)
+                for bad in (trace, closed + '\n' + author + 'ready',
+                            closed + '\nproc 1: operator revocation unconfirmed'):
+                    guest.refused(partial(record_attempt, folder, BASE, trial, serial, False, terminal=bad))
+                    equal(json.loads(path.read_bytes())['revocation'], 'unconfirmed', 'tainted EOF cannot confirm')
+                record_attempt(folder, BASE, trial, serial, False, terminal=closed)
+                equal(json.loads(path.read_bytes())['outcome'], 'cancelled-revoked', 'validated cancellation')
+        invalid = through('ready', build=True)
+        invalid.signal(owner, cancel)
+        invalid.signal(owner, author + 'source')
+        guest.refused(invalid.signal, owner, author + 'completed')
         guest.refused(through('keys', build=True).signal, owner, author + 'source')
         for stop in ('cancel', 'duplicate', 'early', 'success'):
             trial = through('ready', build=True)
@@ -3030,6 +3104,7 @@ def lifecycle_controls(owner, identity):
             trial = through('keys' if early else 'ready')
             trial.signal(owner, panel + 'cancel')
             if early:
+                trial.signal(owner, author + 'registered')
                 trial.signal(owner, author + 'ready')
             equal((trial.ticket, trial.permit.is_set()), (None, False), 'no late ready admission')
             trial.signal(owner, author + 'cleanup')
@@ -3185,7 +3260,7 @@ def relay_controls():
                     foreign.join()
                 guest.require_equal(foreign.exitcode, 0, 'foreign helper client denied')
             for event, last in [('start', 4), ('discovery', 5), ('grant', 5), ('keys', 5),
-                                ('ready', None), ('cancel', None), ('cleanup', 5)]:
+                                ('registered', None), ('ready', None), ('cancel', None), ('cleanup', 5)]:
                 trial.signal(owner, (panel if event == 'cancel' else author) + event)
                 if last:
                     data = b'Eve/1\n' if last == 4 else hello
@@ -3199,23 +3274,45 @@ def relay_controls():
             guest.refused(trial.signal, owner, panel + 'open')
         guest.require_equal((local.fileno(), helper.relay.fileno()), (-1, -1), 'helper sockets closed')
 
-        # Cancel a connected source stream while the same relay still owns auth.
-        with plan_forwarding(targets, identity, fixture=Mock(live=False)) as (devices, trial):
+        # Cancel before and after source admission while auth remains available.
+        def cancel_source(partial_hello):
+            reading = Event()
+            original = approved_hello
+
+            def observe(peer, route, **kwargs):
+                if route == PLAN_ROUTES[2]:
+                    reading.set()
+                return original(peer, route, **kwargs)
+
+            with ExitStack() as stack:
+                stack.enter_context(patch.object(sys.modules[__name__], 'approved_hello', observe))
+                devices, trial = stack.enter_context(plan_forwarding(targets, identity, fixture=Mock(live=False)))
+                exercise_cancel(devices, trial, partial_hello, reading)
+
+        def exercise_cancel(devices, trial, partial_hello, reading):
             trial.signal(owner, panel + 'open')
-            for event in ('start', 'discovery', 'grant', 'keys', 'ready', 'source'):
+            for event in ('start', 'discovery', 'grant', 'keys', 'registered', 'ready', 'source'):
                 trial.signal(owner, author + event)
-                if event not in ('ready', 'source'):
+                if event not in ('registered', 'ready', 'source'):
                     setup_route = PLAN_ROUTES[int(event != 'start')]
                     with patch.object(sys.modules[__name__], 'qemu_peer', return_value=True):
                         guest.require_equal(trial.admit(None, setup_route), True, 'setup ticket')
             with socket.create_connection(endpoint(devices, 6), 3) as client:
                 data = synthetic_hello('api.eve.test')
-                client.sendall(data)
-                with sink.accept()[0] as conn, conn.makefile('rb') as stream:
-                    conn.settimeout(3)
-                    guest.require_equal(stream.read(len(data)), data, 'source connected')
+                client.sendall(data[:6] if partial_hello else data)
+                guest.require_equal(reading.wait(3), True, 'source handshake started')
+                if partial_hello:
                     trial.signal(owner, panel + 'cancel')
-                    guest.require_equal(stream.read(1), b'', 'source closed before cleanup')
+                    try:
+                        guest.require_equal(client.recv(1), b'', 'partial source closed')
+                    except ConnectionResetError:
+                        pass
+                else:
+                    with sink.accept()[0] as conn, conn.makefile('rb') as stream:
+                        conn.settimeout(3)
+                        guest.require_equal(stream.read(len(data)), data, 'source connected')
+                        trial.signal(owner, panel + 'cancel')
+                        guest.require_equal(stream.read(1), b'', 'source closed before cleanup')
             trial.signal(owner, author + 'stopped')
             trial.signal(owner, author + 'cleanup')
             with socket.create_connection(endpoint(devices, 5), 3) as client:
@@ -3225,8 +3322,11 @@ def relay_controls():
                     conn.settimeout(3)
                     guest.require_equal(stream.read(len(data)), data, 'auth survived cancellation')
             trial.signal(owner, author + 'revoked')
-            guest.require_equal((trial.requests, trial.built, trial.outcome()), (1, False, 'ready-revoked'),
-                                'one cancelled admission with confirmed cleanup')
+            guest.require_equal((trial.requests, trial.built, trial.outcome()),
+                                (int(not partial_hello), False, 'cancelled-revoked'), 'cancelled source cleanup')
+
+        cancel_source(True)
+        cancel_source(False)
 
         # Reuse both listeners for the discovery, token and revocation rounds.
         with plan_forwarding(targets) as (devices, session):
@@ -3807,13 +3907,22 @@ def synthetic_provider(stack, identity):
     return server
 
 
-def record_attempt(folder, head, relay, serial, forced):
-    observed = dict(head=head, attempt=relay.identity, approved=relay.ready,
+def record_attempt(folder, head, relay, serial, forced, *, terminal=None):
+    confirmed = False
+    if terminal is not None and not forced:
+        relay.check_eof(terminal)
+        check_terminal(terminal)
+        confirmed = relay.phase == 'revoked' and not relay.unresolved
+    synthetic = getattr(relay, 'fixture', None) is not None
+    observed = dict(head=head, attempt=relay.identity, synthetic=synthetic, approved=relay.ready and not synthetic,
                     source_requests=relay.requests, reported_built=relay.built,
-                    terminal=relay.phase, forced=forced,
-                    revocation='confirmed' if not forced and relay.phase == 'revoked' else 'unconfirmed',
+                    terminal=relay.phase if confirmed else 'unconfirmed', forced=forced,
+                    outcome=relay.outcome() if confirmed else 'revocation-unconfirmed',
+                    revocation='confirmed' if confirmed else 'unconfirmed',
                     serial=run_kernel.sha256(serial) if serial.exists() else None)
-    (folder / 'attempt.json').write_text(json.dumps(observed) + '\n', encoding='ascii', newline='\n')
+    temporary = folder / 'attempt.tmp'
+    temporary.write_text(json.dumps(observed) + '\n', encoding='ascii', newline='\n')
+    temporary.replace(folder / 'attempt.json')
 
 
 def launch_panel(folder, source, preflight, expected, mode):
@@ -3902,6 +4011,8 @@ def launch_panel(folder, source, preflight, expected, mode):
                 targets = dict.fromkeys(PLAN_ROUTES, server.listener.getsockname())
             devices, relay = stack.enter_context(plan_forwarding(targets, identity, folder=folder, fixture=server))
             cmd.extend(devices)
+        if build:
+            record_attempt(folder, head, relay, serial, False)
         vm = stack.enter_context(subprocess.Popen(cmd, cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL))
         try:
             close_panel(vm, serial, frame, relay, sequence, operator)
@@ -3910,13 +4021,13 @@ def launch_panel(folder, source, preflight, expected, mode):
             if forced:
                 vm.kill()
                 vm.wait()
-            if operator and build:
+            if build:
                 record_attempt(folder, head, relay, serial, forced)
             if forced:
                 if relay is not None and relay.owner is None and sys.exc_info()[0] is not None:
                     raise
                 raise ValueError('forced panel teardown; revocation unconfirmed')
-            if network:
+            if network and not build:
                 terminal = serial.read_text(encoding='ascii')
                 relay.check_eof(terminal)
                 if operator and 'proc 1: operator revocation unconfirmed' in terminal.splitlines():
@@ -3927,6 +4038,11 @@ def launch_panel(folder, source, preflight, expected, mode):
     check_boot_end(dict(timed_out=False, qemu_exit=vm.returncode), log.splitlines())
     equal([line for line in log.splitlines() if line.startswith(('win 1 open:', 'win focus ', 'win 1 closed'))],
           ['win 1 open: proc 1 560x360', 'win focus 1', 'win 1 closed'], 'visible panel lifecycle')
+    if build:
+        record_attempt(folder, head, relay, serial, False, terminal=log)
+        if relay.outcome() != 'ready-revoked':
+            relay.check_registration(guest.registration(session.disk))
+            raise ValueError('build attempt ended: ' + relay.outcome())
     expected_events = [SDK_MOUNT, 'proc 1 start: image 0', START_EVENT + '1',
                        'app install: Author version 1', 'proc 2 start: an installed app', START_EVENT + '2',
                        'proc 1: agent AD24 build-only Local', LockedPlan.project, LockedPlan.lock]

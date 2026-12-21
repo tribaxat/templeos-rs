@@ -261,16 +261,22 @@ Author sends the fixed Task.txt and Device.txt prompt to GPT-6.2 Sol.
 It accepts one native patch creating main.rs and chooses the local App 1
 build itself. No second response, refresh, installation or execution is allowed.
 Completion or refusal requests a lock. Ctrl+K cancels in Eve. Cancellation
-closes both ends of the source connection and leaves the auth route available
-for revocation. Author can report that it stopped after the lock request.
-Confirmed revocation in that case does not certify a build. Forced teardown
-records the admitted request count and unconfirmed revocation in attempt.json.
+closes the source connection even during its TLS handshake and leaves the
+auth route available for revocation. Author may report a pending request or
+completion before it reports that it stopped. A cancelled build with confirmed
+sign-out records `cancelled-revoked` and produces no build receipt.
+`attempt.json` starts with unconfirmed revocation and retains the admission
+count on forced teardown. Confirmation requires a complete, consistent
+lifecycle transcript, the panel closure notice and a clean VM exit.
 The receipt counts admitted source connections. It checks
 the accepted source digest against Local, the compiler and linker arguments,
 the process sequence, the ELF and the build record. A ready account adds
 only a canonical single-slot ChatGPT.ID registration to the allowed inventory.
-Before consent the guest may have created only a host record. The reader
-checks at most 2048 bytes and reports only the classification.
+Before consent the guest may have created only a host record. Both operator
+modes record a `registered` event after the verified account is saved.
+Cancellation between that event and readiness preserves the registration
+without authorizing a source request. The reader checks at most 2048 bytes
+and reports only the classification.
 
 `--plan-build-rehearse` uses the loopback sign-in fixture and test certificates.
 It checks the fixed authenticated request, a single synthetic streamed patch,

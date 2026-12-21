@@ -377,6 +377,8 @@ fn login(req: Login, input: &mut Input) -> Result<Session> {
         accounts.bind(req.slot, &renew.client, &sub.0, req.pin)?;
         if accounts.version() != previous {
             accounts.save(&previous)?;
+            #[cfg(ad24_routes)]
+            lifecycle("registered");
         }
         check.ok()?;
         Ok((access, expires))
