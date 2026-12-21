@@ -44,6 +44,15 @@ fn slot_button(i: usize) -> Rect {
 }
 
 impl Page {
+    #[cfg(ad24_operator)]
+    pub fn rejects_stale() -> bool {
+        let Ok(mut page) = Self::open() else { return false };
+        page.mode = Mode::Pending(2);
+        page.reply(b"1 ready stale").is_none()
+            && page.pending()
+            && page.reply(b"2 ready synthetic").is_some()
+    }
+
     pub fn open() -> Result<Self, &'static str> {
         let accounts = Accounts::load()?;
         let slot = (0..account::MAX)
@@ -359,6 +368,11 @@ impl Page {
                     &[b"Account    ", self.note.as_slice()].concat(),
                     p.fg,
                 );
+                if cfg!(ad24_operator) {
+                    text(c, 174, b"Sign-in only. No task will be sent.", p.fg);
+                    text(c, 198, b"Ctrl+K locks the account. Ctrl+Q closes the panel.", p.dim);
+                    return;
+                }
                 text(
                     c,
                     174,

@@ -41,7 +41,7 @@ def git(*args):
 
 SESSION = len(sys.argv) == 4 and sys.argv[1] == '--session'
 PREFLIGHT = len(sys.argv) == 4 and sys.argv[1] == '--plan-preflight'
-PANEL = len(sys.argv) == 5 and sys.argv[1] in ('--plan-panel', '--plan-rehearse', '--plan-operator')
+PANEL = len(sys.argv) == 5 and sys.argv[1] in ('--plan-panel', '--plan-rehearse')
 if PREFLIGHT or PANEL:
     # Set before importing either checkout's helpers. Their Cargo calls inherit
     # the process environment or copy it for SDK, Author, kernel and selector.
@@ -349,6 +349,7 @@ def trial(folder, name, *, author=None):
 def host(folder):
     """Synthetic record. Never run the sample, even for the positive admission check."""
     panel_source_control(folder)
+    guest.refused(launch_panel, folder, None, None, None, '--plan-operator')
     frame = folder / 'missing.ppm'
     guest.refused(panel_frame, frame, LockedPlan.lock + '\nproc 1: panel draw failed')
     guest.refused(panel_frame, frame, LockedPlan.lock + '\nproc 1: offline frame 0000000000000000')
@@ -2255,10 +2256,7 @@ def close_panel(vm, serial, frame, network=False):
         vm.stdin.flush()
 
     wait_for(b'proc 1: offline frame ', 90)
-    keys = [(b'x', b'text'), (b'ret', b'submit')]
-    if not network:
-        keys.insert(0, (b'ctrl-k', b'account'))
-    for key, action in keys:
+    for key, action in [(b'ctrl-k', b'account'), (b'x', b'text'), (b'ret', b'submit')]:
         monitor(b'sendkey ' + key + b' 40')
         wait_for(b'proc 1: offline ' + action + b' ignored')
     monitor(b'screendump panel.ppm')
@@ -2269,7 +2267,12 @@ def close_panel(vm, serial, frame, network=False):
         time.sleep(.1)
     panel_frame(frame, serial.read_text(encoding='ascii'))
     if network:
+        wait_for(b'proc 1: operator terminal ordering checked')
         wait_for(b'net: lease addr=[10, 0, 2, 15]')
+        if b'operator account drawn' in serial.read_bytes():
+            raise ValueError('account opened before verified presentation')
+        monitor(b'sendkey ctrl-l 40')
+        wait_for(b'proc 1: operator armed')
         monitor(b'sendkey ctrl-k 40')
         wait_for(b'proc 1: operator account drawn')
         monitor(b'sendkey esc 40')
@@ -2356,6 +2359,8 @@ def panel_build(folder, tree, network=False):
 
 def launch_panel(folder, source, preflight, expected, mode):
     """Reopen only the approved production inputs, never a used workspace or monitor command."""
+    if mode not in ('--plan-panel', '--plan-rehearse'):
+        raise ValueError('live launch disabled: destination filtering unavailable')
     head = verified_harness(expected)
     tree = git('rev-parse', head + '^{tree}')
     equal = guest.require_equal
@@ -2383,25 +2388,24 @@ def launch_panel(folder, source, preflight, expected, mode):
     marker = f"proc 1: session {receipt['session']} attempt 1"
     LockedPlan().verify_sample(receipt['session'], (prior / 'serial.log').read_text(encoding='ascii'), marker, files)
 
-    network = mode in ('--plan-rehearse', '--plan-operator')
-    live = mode == '--plan-operator'
+    network = mode == '--plan-rehearse'
     panel, inputs, harness = panel_build(folder, tree, network)
     launch = f'/Modern/Panel.ELF {len(author)} {zlib.crc32(author):08x}\n/Modern/Author.ELF\n'
     contents = {'Panel.ELF': panel, 'Author.ELF': author, 'Run.TXT': launch.encode()}
     esp = folder / 'esp'
     (esp / 'EFI/BOOT').mkdir(parents=True)
     kernel = esp / 'EFI/BOOT/BOOTX64.EFI'
-    kernel_run, digest = prior, proof['kernel']
+    kernel_run, kernel_digest = prior, proof['kernel']
     devices = []
     if network:
         import test_ad13_net as net
         kernel_run = target / 'runs/20261221-010420-38364-0'
-        digest = 'd02babed4adfeac09b7325908c5a300625105198a1e73a0afd4de5d6cb0fbb09'
-        backend = dict(type='user', id='ad13net', ipv6=False, restrict=not live)
+        kernel_digest = 'd02babed4adfeac09b7325908c5a300625105198a1e73a0afd4de5d6cb0fbb09'
+        backend = dict(type='user', id='ad13net', ipv6=False, restrict=True)
         devices = ['-machine', 'pc-i440fx-11.1', '-netdev', json.dumps(backend, separators=(',', ':')),
                    '-device', net.DEVICE.format(legacy='on')]
     shutil.copyfile(kernel_run / 'esp/EFI/BOOT/BOOTX64.EFI', kernel)
-    equal(run_kernel.sha256(kernel), digest, 'pinned kernel')
+    equal(run_kernel.sha256(kernel), kernel_digest, 'pinned kernel')
     (esp / 'Fonts').mkdir()
     for name, digest in [('Mono.TTF', '0b56dd3bc08c73f6969ba8414be2efb26ed205161f3f5f064022d2ef03d9dd7d'),
                          ('Sans.TTF', '07d66536d3dde64ad0825837c6745a733db9e729f8afa0b78a2b099503854825')]:
@@ -2415,7 +2419,9 @@ def launch_panel(folder, source, preflight, expected, mode):
     shutil.copyfile(run_kernel.VARS_TEMPLATE, folder / 'vars.fd')
     serial = folder / 'serial.log'
     cmd = [os.path.join(run_kernel.QEMU_DIR, 'qemu-system-x86_64'), '-m', '2048', '-accel', 'whpx',
-           '-cpu', 'host', '-nic', 'none', *devices, '-display', 'sdl', '-monitor', 'none' if live else 'stdio', '-no-reboot',
+           # Only the host monitor may inject rehearsal keys, after checking the scanout.
+           '-cpu', 'host', '-nic', 'none', *devices, '-display', 'none' if network else 'sdl',
+           '-monitor', 'stdio', '-no-reboot',
            '-drive', 'file=session.img,format=raw,if=none,id=nv0',
            '-drive', 'file=sdk.img,format=raw,if=none,id=sdk,readonly=on',
            '-device', 'nvme,serial=ad24plan,id=nvme0,drive=nv0', '-device', 'nvme-ns,drive=sdk,bus=nvme0,nsid=2',
@@ -2426,10 +2432,7 @@ def launch_panel(folder, source, preflight, expected, mode):
     with closing(run_kernel.Slot()), subprocess.Popen(cmd, cwd=folder, stdin=subprocess.PIPE,
                                                       stdout=subprocess.DEVNULL) as vm:
         try:
-            if live:
-                vm.wait(timeout=600)
-            else:
-                close_panel(vm, serial, frame, network)
+            close_panel(vm, serial, frame, network)
         finally:
             if vm.poll() is None:
                 vm.kill()
@@ -2446,28 +2449,25 @@ def launch_panel(folder, source, preflight, expected, mode):
     guest.validate_image(image, contents)
     equal(run_kernel.sha256(sdk), receipt['sdk'], 'read-only SDK')
     equal(run_kernel.sha256(source / 'disk.img'), receipt['initial'], 'preserved stage')
-    if live:
-        # Account registration changes the disposable volume. Never export it or a live frame.
-        print('Operator window closed. Remote revocation unconfirmed.')
-        return
     with patch.object(guest.shell, 'DISK', session.disk):
         inventory = installed(apps, materials(), author)
     save(folder, mode[2:], dict(run=folder.name, preflight=pin, stage=receipt['approved_stage'],
                                    inputs=inputs, frame=run_kernel.sha256(frame),
-                                   sdk=receipt['sdk'], kernel=digest, files=guest.hashes(contents),
+                                   sdk=receipt['sdk'], kernel=kernel_digest, files=guest.hashes(contents),
                                    image=run_kernel.sha256(image), serial=run_kernel.sha256(serial), qemu=cmd,
                                    inventory=inventory, build=built['artifacts'], initial=receipt['initial']),
          snapshot=(head, harness))
+    recorded = json.loads((folder / (mode[2:] + '.json')).read_bytes())
+    equal(recorded['kernel'], run_kernel.sha256(kernel), 'archived panel kernel')
 
 
 def main():
     for key in list(os.environ):
         if key.startswith('KERNEL_') or key in ('TOS_QEMU_ARGS', 'CARGO_TARGET_DIR'):
             del os.environ[key]
+    if sys.argv[1:2] == ['--plan-operator']:
+        raise SystemExit('live launch disabled: destination filtering unavailable')
     OUT.mkdir(parents=True, exist_ok=True)
-    if PANEL and sys.argv[1] == '--plan-operator':
-        with tempfile.TemporaryDirectory(dir=OUT) as tmp:
-            return launch_panel(Path(tmp), Path(sys.argv[2]).resolve(), Path(sys.argv[3]).resolve(), sys.argv[4], sys.argv[1])
     folder = Path(tempfile.mkdtemp(dir=OUT))
     print(folder, flush=True)
     if PANEL:
@@ -2488,7 +2488,7 @@ def main():
                 trial(folder, name)
     else:
         raise SystemExit('usage: test_ad24_trial.py [--baseline | --host | --session STAGE_DIR APPROVED_SHA256 | '
-                         '(--plan-panel|--plan-rehearse|--plan-operator) STAGE_DIR PREFLIGHT_DIR REVIEWED_HEAD | '
+                         '(--plan-panel|--plan-rehearse) STAGE_DIR PREFLIGHT_DIR REVIEWED_HEAD | '
                          '--plan-preflight STAGE_DIR APPROVED_SHA256 | '
                          '--plan-mock STAGE_DIR APPROVED_SHA256 | '
                          '--provider-mock STAGE_DIR APPROVED_SHA256 [REVIEWED_HEAD] | '

@@ -167,20 +167,18 @@ launch with the command in [Commands](Commands.md), never the used disk.
 
 `--plan-rehearse` uses the same inputs with the pinned network kernel from
 run `20261221-010420-38364-0`. It copies only the kernel from that run.
-QEMU user networking is restricted with no forwarding. The rehearsal checks
-the lease and locked Local frame, opens the ChatGPT page with Ctrl+K, backs
-out with Esc and closes with Ctrl+Q. It never starts the helper or pairs.
+QEMU user networking is restricted with no forwarding. The rehearsal runs
+without an interactive display. Its private monitor checks that Ctrl+K is
+ignored, verifies the locked Local pixels and network lease, then sends
+Ctrl+L to arm one Ctrl+K. It opens the ChatGPT page, backs out with Esc and
+closes with Ctrl+Q. It never starts the helper or pairs. A second lock or
+terminal notice disables account actions and leaves a revocation warning.
+The receipt's kernel hash is checked against the archived EFI image.
 
-Only after independent review and separate live authorization, use
-`--plan-operator` for a ten-minute window with unrestricted QEMU user
-networking. Start the regular helper separately as described in
-[Commands](Commands.md). Check the locked Local build-only screen.
-Ctrl+K opens ChatGPT directly. Follow the usual pairing and browser code
-checks. Esc cancels pending approval. Ctrl+K on the account page locks
-Author. Ctrl+Q closes the window. Pointer and task input are disabled.
-The ready page stays open without sending a task. The launcher removes its
-temporary disk on exit and takes no live screenshot. A timeout forces
-shutdown. Neither closure nor rehearsal confirms remote revocation.
+`--plan-operator` refuses to launch. Live use requires a network backend
+that limits destinations to the local helper, required DNS and official
+OpenAI TLS endpoints while denying other host, LAN and Internet access.
+The rehearsal does not verify live consent or remote revocation.
 
 The [offline plan command](Commands.md#durability-ahci-usb-audio-and-the-network-device)
 uses the [Agent Panel adapter](AD34-Subscription-Paths.md#agent-panel) on a fresh

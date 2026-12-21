@@ -948,8 +948,7 @@ py -I <absolute-path-to-current-test_ad24_trial.py> --plan-preflight STAGE_DIR A
 # Supply the full reviewed commit ID. Compilation uses its exported Git tree.
 py -I tools/scripts/test_ad24_trial.py --plan-panel STAGE_DIR PREFLIGHT_DIR REVIEWED_HEAD
 py -I tools/scripts/test_ad24_trial.py --plan-rehearse STAGE_DIR PREFLIGHT_DIR REVIEWED_HEAD
-# Only after independent clearance and explicit live sign-in authorization
-py -I tools/scripts/test_ad24_trial.py --plan-operator STAGE_DIR PREFLIGHT_DIR REVIEWED_HEAD
+# --plan-operator is disabled until destination filtering is available.
 # Offline only, from the same detached baseline with an approved stage. Exercise the
 # Agent Panel ChatGPT adapter, synthetic sign-in, native patch, local build
 # and six refused calls under Author :ad24-build-only Local.

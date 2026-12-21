@@ -692,6 +692,10 @@ struct App {
     confirm: bool,
     /// The question has been drawn and the keys queued before it dropped: keys may answer.
     armed: bool,
+    #[cfg(ad24_operator)]
+    presented: bool,
+    #[cfg(ad24_operator)]
+    ended: bool,
     /// The user confirmed; the supervisor's answer is awaited.
     asked: bool,
     // Sequence numbers never repeat on this panel's Session channel. Detached
@@ -757,6 +761,10 @@ impl App {
             building: false,
             confirm: false,
             armed: false,
+            #[cfg(ad24_operator)]
+            presented: false,
+            #[cfg(ad24_operator)]
+            ended: false,
             asked: false,
             detached: Vec::new(),
             settlements: Vec::new(),
@@ -971,7 +979,7 @@ impl App {
         if !(ctrl && code | 32 == 0x71) {
             #[cfg(ad24_operator)]
             {
-                if !self.active || !self.armed || self.quitting { return; }
+                if !self.active || !self.armed || self.quitting || self.ended { return; }
                 let Some(a) = &self.agent else { return };
                 if let Some(v) = &mut self.vault {
                     let Some(page) = &mut v.plan else { return };
@@ -991,12 +999,20 @@ impl App {
                     self.armed = false;
                     return;
                 }
-                if mods == MOD_CTRL && code | 32 == 0x6b && self.view[0] == b"Locked" {
+                if mods == MOD_CTRL && code | 32 == 0x6c && self.view[0] == b"Locked" {
+                    // Rehearsal has no interactive keyboard. Its monitor acknowledges
+                    // the captured scanout, then we drain any queued account action.
+                    self.presented = true;
+                    self.armed = false;
+                    return;
+                }
+                if self.presented && mods == MOD_CTRL && code | 32 == 0x6b && self.view[0] == b"Locked" {
                     let Ok(page) = plan::Page::open() else { exit(1) };
                     let mut v = Vault::new(Stage::Plan, None);
                     v.build = b"local";
                     v.plan = Some(page);
                     self.vault = Some(v);
+                    self.presented = false;
                     self.armed = false;
                     return;
                 }
@@ -1171,21 +1187,27 @@ impl App {
     fn line(&mut self, raw: &[u8]) {
         if cfg!(ad24_panel) {
             #[cfg(ad24_operator)]
-            if let Some(v) = &mut self.vault {
-                if raw == b"agent native locked none build local" {
-                    self.vault = None;
-                    self.armed = false;
-                } else if let Some(status) = raw.strip_prefix(b"agent native chatgpt ")
-                    && let Some(page) = &mut v.plan {
-                    let _ = page.reply(status);
-                }
-                if matches!(raw, b"agent native revocation unconfirmed" | b"agent native expired" |
+            {
+                // Lock acknowledges local state only. Never reopen after a second
+                // lock or a terminal notice, even if a late reply belongs to an older page.
+                if self.ended || (raw == b"agent native locked none build local"
+                    && (self.vault.is_some() || self.view[0] == b"Locked"))
+                    || matches!(raw, b"agent native revocation unconfirmed" | b"agent native expired" |
                     b"agent native refused: session expired" | b"agent native chatgpt ended" |
                     b"agent native chatgpt signed out") {
                     self.vault = None;
-                    self.set(0, b"Ended");
+                    self.ended = true;
+                    self.presented = false;
+                    self.armed = false;
+                    return;
                 }
-                return;
+                if let Some(v) = &mut self.vault {
+                    if let Some(status) = raw.strip_prefix(b"agent native chatgpt ")
+                        && let Some(page) = &mut v.plan {
+                        let _ = page.reply(status);
+                    }
+                    return;
+                }
             }
             if matches!(raw, b"agent AD24 build-only Local" | b"agent work new Local" |
                              b"agent native locked none build local") {
@@ -1561,14 +1583,19 @@ impl App {
         let Some(c) = Canvas::new(&mut px, w) else { return };
         let mut c = c.styled(&mut self.look, 1);
         if cfg!(ad24_panel) && self.vault.is_none() {
+            #[cfg(ad24_operator)]
+            if self.ended {
+                c.text(20, 52, b"Session ended. Revocation unconfirmed.", 48, ui::pal().fg);
+                c.text(20, 80, b"Disconnect in ChatGPT settings. Ctrl+Q close", 48, ui::pal().focus);
+                if window_draw(self.h, 0, 0, w as u32, &px) < 0 { exit(1); }
+                return;
+            }
             let ready = self.view[0] == b"Locked" && self.project == b"Local" && self.agent.is_some();
             let title: &[u8] = if cfg!(ad24_operator) { b"AD24   /   ChatGPT sign-in only" } else { b"AD24   /   Offline check" };
             c.text(20, 20, title, 48, ui::pal().focus);
             if ready {
                 c.text(20, 52, b"Local   /   Build only", 48, ui::pal().fg);
                 c.text(20, 80, b"Account locked   /   Local SDK", 48, ui::pal().fg);
-            } else if self.view[0] == b"Ended" {
-                c.text(20, 52, b"Session ended. Revocation unconfirmed.", 48, ui::pal().fg);
             } else {
                 c.text(20, 52, b"Waiting for Author", 48, ui::pal().fg);
             }
@@ -1583,8 +1610,12 @@ impl App {
                         hash = (hash ^ u64::from(b)).wrapping_mul(0x100000001b3);
                     }
                 }
+                if cfg!(ad24_operator) && !self.armed {
+                    self.arm();
+                    #[cfg(ad24_operator)]
+                    if self.presented { debug(b"operator armed"); }
+                }
                 debug(format!("offline frame {hash:016x}").as_bytes());
-                if cfg!(ad24_operator) && !self.armed { self.arm(); }
             }
             return;
         }
@@ -1665,6 +1696,29 @@ fn main() -> u32 {
         return 1;
     }
     ui::load_theme(settings_get);
+    #[cfg(ad24_operator)]
+    {
+        // Exercise both notice orders on disposable state, without sending to Author.
+        let lock = b"agent native locked none build local".as_slice();
+        let warning = b"agent native revocation unconfirmed".as_slice();
+        for order in [[lock, warning], [warning, lock]] {
+            let mut probe = App::new(h);
+            probe.set(0, b"Locked");
+            probe.vault = Some(Vault::new(Stage::Locking, None));
+            probe.armed = true;
+            for line in order {
+                probe.line(line);
+                if !probe.ended || probe.armed || probe.vault.is_some() { return 6; }
+            }
+            probe.line(b"agent native chatgpt 1 ready stale");
+            if !probe.ended || probe.armed || probe.vault.is_some() { return 6; }
+        }
+        let mut probe = App::new(h);
+        probe.line(warning);
+        probe.line(lock);
+        if !probe.ended || !plan::Page::rejects_stale() { return 6; }
+        debug(b"operator terminal ordering checked");
+    }
     let mut app = App::new(h);
     app.set(0, b"no project: type its name and Enter");
     #[cfg(ad24_panel)]
