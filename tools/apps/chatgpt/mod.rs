@@ -27,6 +27,8 @@ use wire::{Bytes, Check, Endpoint, Reply};
 
 type Result<T> = core::result::Result<T, &'static str>;
 pub const LIVE: bool = !cfg!(any(agent_test_root, session_test_ca, siwc_fixture));
+#[cfg(ad24_routes)]
+const _: () = assert!(LIVE);
 const TOKEN: &str = "/api/accounts/oauth/token";
 const REVOKE: &str = "/api/accounts/oauth/revoke";
 const CANCEL: &str = "Sign-in cancelled";
@@ -114,6 +116,15 @@ fn good(r: Reply) -> Result<oauth::Json> {
 }
 
 fn address(data: &model::json::Value, name: &str) -> Result<[u8; 4]> {
+    // Only the dedicated Author build uses the isolated host's fixed TCP
+    // forwards. Callback address hints cannot select its network peer.
+    if cfg!(ad24_routes) {
+        return match name {
+            "auth_ip" => Ok([10, 0, 2, 5]),
+            "api_ip" => Ok([10, 0, 2, 6]),
+            _ => Err("Unknown plan endpoint"),
+        };
+    }
     if !LIVE {
         return Ok(FIXTURE_IP);
     }
@@ -279,7 +290,9 @@ pub fn sign_in(req: Login, input: &mut Input) -> Result<Session> {
         req.generation,
         &tag[..8]
     ));
-    let (ip, port) = if LIVE {
+    let (ip, port) = if cfg!(ad24_routes) {
+        ([10, 0, 2, 4], account::PORT)
+    } else if LIVE {
         ([10, 0, 2, 2], account::PORT)
     } else {
         (FIXTURE_IP, FIXTURE_PORT)

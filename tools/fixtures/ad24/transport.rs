@@ -37,10 +37,14 @@ impl Transport for Tcp {
 }
 
 fn connect(last: u8, port: u16) -> Result<Tcp, i64> {
+    dial([10, 0, 2, last], port)
+}
+
+fn dial(ip: [u8; 4], port: u16) -> Result<Tcp, i64> {
     // Agent retries E_LIMIT through EXCHANGE_SECS (klib/src/agent.rs).
     let end = tos::clock_time().unwrap_or(0) + 120;
     loop {
-        match tos::tcp_connect([10, 0, 2, last], port) {
+        match tos::tcp_connect(ip, port) {
             Err(tos::E_LIMIT) if tos::clock_time().unwrap_or(u64::MAX) < end => tos::yield_now(),
             other => return other.map(Tcp),
         };
@@ -66,6 +70,28 @@ fn exchange(turn: u8) -> Result<bool, Error> {
 }
 
 fn main() -> u32 {
+    if cfg!(ad24_route_probe) {
+        // Separate synthetic boot. No Author, credentials or provider traffic.
+        for (ip, port, expected) in [
+            ([10, 0, 2, 4], 47823, 4),
+            ([10, 0, 2, 5], 443, 5),
+            ([10, 0, 2, 6], 443, 6),
+            ([10, 0, 2, 4], 443, 0),
+            ([10, 0, 2, 2], 47823, 0),
+            ([192, 168, 42, 7], 443, 0),
+            ([203, 0, 113, 10], 443, 0),
+        ] {
+            let Ok(tcp) = dial(ip, port) else { return 2 };
+            let mut buf = [0; tos::CHUNK];
+            let n = tos::send(tcp.0[0], b"?");
+            let n = if n < 0 { n } else { tos::recv(tcp.0[1], &mut buf) };
+            tos::debug(alloc::format!("route {ip:?} {port} {n} {}", buf[0]).as_bytes());
+            if n != (if expected == 0 { tos::E_CLOSED } else { 1 }) || buf[0] != expected {
+                return 3;
+            }
+        }
+        return 0;
+    }
     let mut failed = false;
     for turn in [1, 2] {
         let result = exchange(turn);

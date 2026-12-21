@@ -167,7 +167,11 @@ launch with the command in [Commands](Commands.md), never the used disk.
 
 `--plan-rehearse` uses the same inputs with the pinned network kernel from
 run `20261221-010420-38364-0`. It copies only the kernel from that run.
-QEMU user networking is restricted with no forwarding. The rehearsal runs
+The preflight Author remains pinned for the earlier build evidence. The
+rehearsal builds a separate production-root Author with `ad24_routes` from
+the reviewed tree. Its receipt records both hashes. Its fixed TCP routes
+ignore callback address hints. QEMU user networking stays restricted with
+three guest forwards and no default router. The rehearsal runs
 without an interactive display. Its private monitor checks that Ctrl+K is
 ignored, verifies the locked Local pixels and network lease, then sends
 Ctrl+L to arm one Ctrl+K. It opens the ChatGPT page, backs out with Esc and
@@ -175,18 +179,17 @@ closes with Ctrl+Q. It never starts the helper or pairs. A second lock or
 terminal notice disables account actions and leaves a revocation warning.
 The receipt's kernel hash is checked against the archived EFI image.
 
-`--plan-operator` refuses to launch. Live use requires a network backend
-that limits destinations to the local helper, required DNS and official
-OpenAI TLS endpoints while denying other host, LAN and Internet access.
-The pinned Author uses `10.0.2.2:47823` for the helper and public IPv4
-addresses supplied by that helper for `auth.openai.com` and `api.openai.com`
-on port 443. With the rehearsal subnet, QEMU 11.1.0 accepted a null-sink
-`guestfwd` rule for `10.0.2.4:443` but rejected `10.0.2.2:47823` and
-the off-subnet test address `192.0.2.10:443` during configuration. The
-restricted lease has no default router. The [AD13 network peer](AD13-IP-Stack.md)
-does not relay TCP. A host-owned TCP transport enforcing those destinations
-is still needed before interactive arming can be tested.
-The rehearsal does not verify live consent or remote revocation.
+The host binds one loopback listener per route. The only production targets
+are the local helper at `127.0.0.1:47823` for `10.0.2.4:47823`, and
+`auth.openai.com` and `api.openai.com` over HTTPS for `10.0.2.5:443` and
+`10.0.2.6:443` respectively. The host checks public IPv4 answers before
+connecting by number. TLS and hostname verification stay in Author.
+
+The separate route probe uses only synthetic loopback responders. It checks
+all three forwards, a wrong port, the host gateway and two off-subnet
+addresses against a packet capture. The panel boot has no live upstream.
+`--plan-operator` refuses to launch pending review. The rehearsal does not
+verify live consent or remote revocation.
 
 The [offline plan command](Commands.md#durability-ahci-usb-audio-and-the-network-device)
 uses the [Agent Panel adapter](AD34-Subscription-Paths.md#agent-panel) on a fresh

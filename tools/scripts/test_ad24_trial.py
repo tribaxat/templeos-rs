@@ -5,12 +5,15 @@ exercises the stock reference, missing image and missing VT-d controls only.
 """
 import http.client
 import importlib.util
+import ipaddress
+import select
+import socket
 import multiprocessing
 from multiprocessing.connection import wait
 import time
 import ssl
 import json
-from contextlib import closing
+from contextlib import closing, contextmanager, ExitStack
 from copy import copy, deepcopy
 from enum import IntEnum
 import sqlite3
@@ -23,7 +26,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from threading import Lock, Thread
+from threading import Event, Lock, Thread
 import uuid
 import zipfile
 from unittest.mock import Mock, patch
@@ -2228,6 +2231,181 @@ def exercise_provider(folder, source, approved_sha, *, sender=None):
         return session, binding
 
 
+PLAN_ROUTES = ((4, '127.0.0.1', 47823), (5, 'auth.openai.com', 443), (6, 'api.openai.com', 443))
+
+
+def route_target(route):
+    """Resolve only the two fixed names. Connect by numeric IPv4 without a second lookup."""
+    if route not in PLAN_ROUTES:
+        raise ValueError('unlisted plan route')
+    last, name, port = route
+    if last == 4:
+        return name, port
+    answers = socket.getaddrinfo(name + '.', port, socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP)
+    if not answers:
+        raise ValueError('missing provider address')
+    for family, kind, proto, _, (address, service) in answers:
+        ip = ipaddress.IPv4Address(address)
+        if ((family, kind, proto, service) != (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, 443)
+                or not ip.is_global or ip.is_multicast or ip.is_reserved):
+            raise ValueError('non-public provider address')
+    return answers[0][4]
+
+
+def relay_bytes(peer, upstream, stop):
+    """Opaque, bounded duplex stream. Neither side supplies a destination."""
+    end = time.monotonic() + 600
+    left = 16 << 20
+    for stream in (peer, upstream):
+        stream.settimeout(2)
+    while not stop.is_set() and time.monotonic() < end and left:
+        for src in select.select([peer, upstream], [], [], .2)[0]:
+            data = src.recv(min(16384, left))
+            if not data:
+                return
+            left -= len(data)
+            (peer if src is upstream else upstream).sendall(data)
+
+
+@contextmanager
+def plan_forwarding():
+    """Private listeners for this VM only. No upstream socket until the host arms the route."""
+    import test_ad13_net as net
+    stop, armed = Event(), Event()
+    errors, workers, rules = [], [], []
+    targets = {route: route_target(route) for route in PLAN_ROUTES}
+
+    def serve(listener, route):
+        try:
+            for _ in range(32):
+                while not stop.is_set() and not select.select([listener], [], [], .2)[0]:
+                    pass
+                if stop.is_set():
+                    return
+                with listener.accept()[0] as peer:
+                    # QEMU connects the chardev before the guest opens TCP.
+                    while not stop.is_set() and not select.select([peer], [], [], .2)[0]:
+                        pass
+                    if stop.is_set():
+                        return
+                    if not peer.recv(1, socket.MSG_PEEK):
+                        continue
+                    if not armed.is_set():
+                        raise ValueError('traffic before presentation')
+                    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as upstream:
+                        upstream.settimeout(4)
+                        upstream.connect(targets[route])
+                        relay_bytes(peer, upstream, stop)
+        except (OSError, ValueError) as exc:
+            if not stop.is_set():
+                errors.append(type(exc).__name__)
+                stop.set()
+
+    with ExitStack() as sockets:
+        try:
+            for route in PLAN_ROUTES:
+                listener = sockets.enter_context(socket.socket(socket.AF_INET, socket.SOCK_STREAM))
+                listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                listener.bind(('127.0.0.1', 0))
+                listener.listen(1)
+                last, _, port = route
+                rules.append(dict(str=f'tcp:10.0.2.{last}:{port}-tcp:127.0.0.1:{listener.getsockname()[1]},reconnect-ms=1000'))
+                worker = Thread(target=serve, args=(listener, route), daemon=True)
+                worker.start()
+                workers.append(worker)
+            backend = dict(type='user', id='ad13net', ipv6=False, restrict=True, guestfwd=rules)
+            yield ['-machine', 'pc-i440fx-11.1', '-netdev', json.dumps(backend, separators=(',', ':')),
+                   '-device', net.DEVICE.format(legacy='on')], armed
+        finally:
+            stop.set()
+            for worker in workers:
+                worker.join(6)
+            if errors or any(worker.is_alive() for worker in workers):
+                raise ValueError(f'plan relay failed or did not stop: {errors}')
+
+
+def route_controls(folder, cmd):
+    """A separate disposable VM with only a one-byte probe and loopback responders."""
+    import struct
+    equal = guest.require_equal
+    with patch.object(socket, 'getaddrinfo') as lookup:
+        equal(route_target(PLAN_ROUTES[0]), ('127.0.0.1', 47823), 'helper')
+        lookup.assert_not_called()
+        for bad in [(5, 'example.invalid', 443), (4, '127.0.0.1', 80), (7, 'api.openai.com', 443)]:
+            guest.refused(route_target, bad)
+        def answer(ip):
+            return (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', (ip, 443))
+        for route in PLAN_ROUTES[1:]:
+            lookup.return_value = [answer('8.8.8.8')]
+            equal(route_target(route), ('8.8.8.8', 443), 'numeric answer only')
+            lookup.assert_called_with(route[1] + '.', 443, socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP)
+            for ip in ('127.0.0.1', '169.254.1.2', '10.0.2.2', '192.168.1.2', '224.0.0.1', '203.0.113.10'):
+                lookup.return_value = [answer('8.8.8.8'), answer(ip)]
+                guest.refused(route_target, route)
+
+    probe = folder / 'probe'
+    shutil.copytree(folder / 'esp', probe / 'esp')
+    shutil.copyfile(folder / 'vars.fd', probe / 'vars.fd')
+    files = {'Routes.ELF': (folder / 'Routes.ELF').read_bytes(), 'Run.TXT': b'/Modern/Routes.ELF\n'}
+    image = probe / 'esp/TempleOS.IMG'
+    image.write_bytes(guest.scripted_volume(files))
+    guest.validate_image(image, files)
+    # Omit both NVMe namespaces. The probe cannot see Author or the workspace.
+    args = cmd[:cmd.index('-drive')] + cmd[cmd.index('-drive', cmd.index('-device') + 1):]
+    args += ['-object', 'filter-dump,id=traffic,netdev=ad13net,file=routes.pcap']
+    served = []
+
+    def respond(listener, last):
+        with listener.accept()[0] as conn:
+            conn.settimeout(5)
+            if conn.recv(1) == b'?':
+                conn.sendall(bytes([last]))
+                served.append(last)
+
+    with ExitStack() as stack:
+        targets = {}
+        for route in PLAN_ROUTES:
+            listener = stack.enter_context(socket.socket())
+            listener.bind(('127.0.0.1', 0))
+            listener.listen(1)
+            listener.settimeout(240)
+            targets[route] = listener.getsockname()
+            Thread(target=respond, args=(listener, route[0]), daemon=True).start()
+        with patch.object(sys.modules[__name__], 'route_target', side_effect=targets.__getitem__):
+            devices, armed = stack.enter_context(plan_forwarding())
+        armed.set()
+        result = subprocess.run(args + devices, cwd=probe, timeout=300, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL)
+    log = (probe / 'serial.log').read_text(encoding='ascii')
+    check_boot_end(dict(timed_out=False, qemu_exit=result.returncode), log.splitlines())
+    equal(served, [4, 5, 6], 'fixed relay responses')
+    equal([line for line in log.splitlines() if line.startswith('proc 1: route ')], [
+        'proc 1: route [10, 0, 2, 4] 47823 1 4', 'proc 1: route [10, 0, 2, 5] 443 1 5',
+        'proc 1: route [10, 0, 2, 6] 443 1 6', 'proc 1: route [10, 0, 2, 4] 443 -6 0',
+        'proc 1: route [10, 0, 2, 2] 47823 -6 0', 'proc 1: route [192, 168, 42, 7] 443 -6 0',
+        'proc 1: route [203, 0, 113, 10] 443 -6 0'], 'route controls')
+    syn, replies, resets = set(), set(), set()
+    for frame in nic.frames(probe / 'routes.pcap') or []:
+        if frame[12:14] != b'\x08\x00' or frame[23] != 6:
+            continue
+        at = 14 + 4 * (frame[14] & 15)
+        sport, dport = struct.unpack_from('!HH', frame, at)
+        flags = frame[at+13] & 0x16
+        if frame[26:30] == bytes([10, 0, 2, 15]):
+            if frame[30:33] != bytes([10, 0, 2]):
+                raise ValueError('off-subnet TCP frame')
+            if flags == 2:
+                syn.add((frame[33], dport))
+        elif flags == 0x12:
+            replies.add((frame[29], sport))
+        elif flags == 0x14:
+            resets.add((frame[29], sport))
+    allowed = {(4, 47823), (5, 443), (6, 443)}
+    denied = {(4, 443), (2, 47823)}
+    equal((syn, replies, resets & denied), (allowed | denied, allowed, denied), 'route capture')
+    print('Synthetic fixed routes, gateway, wrong port and off-subnet controls PASS', flush=True)
+
+
 def panel_frame(path, log):
     from test_display import BORDER, TITLE, fnv, placed, ppm
 
@@ -2242,7 +2420,7 @@ def panel_frame(path, log):
     guest.require_equal(f'{fnv(rows):016x}', frames[-1], 'displayed Local status')
 
 
-def close_panel(vm, serial, frame, network=False):
+def close_panel(vm, serial, frame, armed=None):
     def wait_for(marker, seconds=10):
         end = time.monotonic() + seconds
         while vm.poll() is None and time.monotonic() < end:
@@ -2266,13 +2444,14 @@ def close_panel(vm, serial, frame, network=False):
             raise ValueError('panel capture failed')
         time.sleep(.1)
     panel_frame(frame, serial.read_text(encoding='ascii'))
-    if network:
+    if armed is not None:
         wait_for(b'proc 1: operator terminal ordering checked')
-        wait_for(b'net: lease addr=[10, 0, 2, 15]')
+        wait_for(b'net: lease addr=[10, 0, 2, 15] router=[0, 0, 0, 0] mask=[255, 255, 255, 0]')
         if b'operator account drawn' in serial.read_bytes():
             raise ValueError('account opened before verified presentation')
         monitor(b'sendkey ctrl-l 40')
         wait_for(b'proc 1: operator armed')
+        armed.set()
         monitor(b'sendkey ctrl-k 40')
         wait_for(b'proc 1: operator account drawn')
         monitor(b'sendkey esc 40')
@@ -2339,7 +2518,7 @@ def panel_build(folder, tree, network=False):
         subprocess.run(['git', 'archive', '--format=zip', '-o', archive, tree, '--',
                         '.cargo', 'Cargo.toml', 'Cargo.lock', 'desktop', 'hcbindgen', 'holyc', 'kernel',
                         'klib', 'select', 'tls', 'wasirt', 'tools/apps', 'tools/fonts', 'tools/sdk',
-                        'tools/scripts/test_ad24_trial.py'], cwd=ROOT, check=True)
+                        'tools/fixtures/ad24/transport.rs', 'tools/scripts/test_ad24_trial.py'], cwd=ROOT, check=True)
         with zipfile.ZipFile(archive) as source:
             source.extractall(root)
         src = root / 'tools/apps/agentpanel.rs'
@@ -2351,6 +2530,11 @@ def panel_build(folder, tree, network=False):
             extra = ('--cfg', 'ad24_operator') if network else ()
             panel = compile_image(src, folder / 'Panel.ELF', '--cfg', 'ad24_panel', *extra, '-C', 'opt-level=1',
                                   *ad6.look_args(), *agent.tls_args(), cwd=root)
+            if network:
+                compile_image(root / 'tools/apps/agent.rs', folder / 'Author.ELF', '--cfg', 'ad24_routes',
+                              '-C', 'opt-level=z', '-C', 'strip=symbols', *agent.tls_args(), cwd=root)
+                compile_image(root / 'tools/fixtures/ad24/transport.rs', folder / 'Routes.ELF',
+                              '--cfg', 'ad24_route_probe', '-C', 'opt-level=z', *agent.tls_args(), cwd=root)
         inputs = dict(tree=tree, panel=run_kernel.sha256(src), tls_tree=git('rev-parse', tree + ':tls'),
                       lock=run_kernel.sha256(root / 'Cargo.lock'),
                       tls=run_kernel.sha256(folder / 'tls/x86_64-unknown-none/release/libtls.rlib'))
@@ -2360,7 +2544,7 @@ def panel_build(folder, tree, network=False):
 def launch_panel(folder, source, preflight, expected, mode):
     """Reopen only the approved production inputs, never a used workspace or monitor command."""
     if mode not in ('--plan-panel', '--plan-rehearse'):
-        raise ValueError('live launch disabled: destination filtering unavailable')
+        raise ValueError('live launch disabled pending independent review')
     head = verified_harness(expected)
     tree = git('rev-parse', head + '^{tree}')
     equal = guest.require_equal
@@ -2390,20 +2574,20 @@ def launch_panel(folder, source, preflight, expected, mode):
 
     network = mode == '--plan-rehearse'
     panel, inputs, harness = panel_build(folder, tree, network)
+    if network:
+        inputs['prior_author'] = guest.digest(author)
+        author = (folder / 'Author.ELF').read_bytes()
+        inputs['routed_author'] = guest.digest(author)
+        inputs['route_probe'] = run_kernel.sha256(folder / 'Routes.ELF')
     launch = f'/Modern/Panel.ELF {len(author)} {zlib.crc32(author):08x}\n/Modern/Author.ELF\n'
     contents = {'Panel.ELF': panel, 'Author.ELF': author, 'Run.TXT': launch.encode()}
     esp = folder / 'esp'
     (esp / 'EFI/BOOT').mkdir(parents=True)
     kernel = esp / 'EFI/BOOT/BOOTX64.EFI'
     kernel_run, kernel_digest = prior, proof['kernel']
-    devices = []
     if network:
-        import test_ad13_net as net
         kernel_run = target / 'runs/20261221-010420-38364-0'
         kernel_digest = 'd02babed4adfeac09b7325908c5a300625105198a1e73a0afd4de5d6cb0fbb09'
-        backend = dict(type='user', id='ad13net', ipv6=False, restrict=True)
-        devices = ['-machine', 'pc-i440fx-11.1', '-netdev', json.dumps(backend, separators=(',', ':')),
-                   '-device', net.DEVICE.format(legacy='on')]
     shutil.copyfile(kernel_run / 'esp/EFI/BOOT/BOOTX64.EFI', kernel)
     equal(run_kernel.sha256(kernel), kernel_digest, 'pinned kernel')
     (esp / 'Fonts').mkdir()
@@ -2420,7 +2604,7 @@ def launch_panel(folder, source, preflight, expected, mode):
     serial = folder / 'serial.log'
     cmd = [os.path.join(run_kernel.QEMU_DIR, 'qemu-system-x86_64'), '-m', '2048', '-accel', 'whpx',
            # Only the host monitor may inject rehearsal keys, after checking the scanout.
-           '-cpu', 'host', '-nic', 'none', *devices, '-display', 'none' if network else 'sdl',
+           '-cpu', 'host', '-nic', 'none', '-display', 'none' if network else 'sdl',
            '-monitor', 'stdio', '-no-reboot',
            '-drive', 'file=session.img,format=raw,if=none,id=nv0',
            '-drive', 'file=sdk.img,format=raw,if=none,id=sdk,readonly=on',
@@ -2429,10 +2613,19 @@ def launch_panel(folder, source, preflight, expected, mode):
            '-drive', 'if=pflash,format=raw,file=vars.fd', '-drive', 'format=raw,file=fat:rw:esp',
            '-serial', 'file:serial.log', '-device', 'isa-debug-exit,iobase=0xf4,iosize=0x04']
     frame = folder / 'panel.ppm'
-    with closing(run_kernel.Slot()), subprocess.Popen(cmd, cwd=folder, stdin=subprocess.PIPE,
-                                                      stdout=subprocess.DEVNULL) as vm:
+    with closing(run_kernel.Slot()), ExitStack() as stack:
+        armed = None
+        if network:
+            route_controls(folder, cmd)
+            # Even a broken panel cannot contact a real service in rehearsal.
+            stack.enter_context(patch.object(sys.modules[__name__], 'route_target',
+                                             side_effect=ValueError('unexpected live lookup')))
+            with patch.object(sys.modules[__name__], 'route_target', return_value=('127.0.0.1', 0)):
+                devices, armed = stack.enter_context(plan_forwarding())
+            cmd.extend(devices)
+        vm = stack.enter_context(subprocess.Popen(cmd, cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL))
         try:
-            close_panel(vm, serial, frame, network)
+            close_panel(vm, serial, frame, armed)
         finally:
             if vm.poll() is None:
                 vm.kill()
@@ -2466,7 +2659,7 @@ def main():
         if key.startswith('KERNEL_') or key in ('TOS_QEMU_ARGS', 'CARGO_TARGET_DIR'):
             del os.environ[key]
     if sys.argv[1:2] == ['--plan-operator']:
-        raise SystemExit('live launch disabled: destination filtering unavailable')
+        raise SystemExit('live launch disabled pending independent review')
     OUT.mkdir(parents=True, exist_ok=True)
     folder = Path(tempfile.mkdtemp(dir=OUT))
     print(folder, flush=True)
