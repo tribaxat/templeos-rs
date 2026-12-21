@@ -2,6 +2,7 @@
 
 The baseline and offline --session attach their pinned target/sdk/sdk.img. The normal run
 exercises the stock reference, missing image and missing VT-d controls only.
+--candidate runs a reviewed --plan-build result behind VT-d and contacts no provider.
 """
 import http.client
 import importlib.util
@@ -18,6 +19,7 @@ from copy import copy, deepcopy
 from enum import IntEnum
 import sqlite3
 import stat
+import struct
 from functools import partial
 import os
 from pathlib import Path
@@ -363,9 +365,14 @@ class Candidate:
 
 def candidate_trial(folder, stage_dir, build_dir, approved_sha):
     candidate = Candidate(stage_dir, build_dir, approved_sha)
-    trial(folder, 'candidate', author=(candidate, deepcopy(candidate.binding)))
-    # Acceptance 1 of #644: the same boot without the candidate must fail.
+    # The same boot without the candidate must do nothing on the network. It runs
+    # first, so a failed candidate still leaves its control behind.
     trial(folder, 'absent')
+    trial(folder, 'candidate', author=(candidate, deepcopy(candidate.binding)))
+    control, proof = (json.loads((folder / n).read_bytes()) for n in ('absent.json', 'candidate.json'))
+    guest.require_equal(proof['kernel'], control['kernel'], 'control kernel')
+    guest.require_equal({n: proof['files'][n] for n in ('Trial.ELF', 'Peer.ELF')},
+                        {n: control['files'][n] for n in ('Trial.ELF', 'Peer.ELF')}, 'control supervisor and peer')
 
 
 def check_refusal(lines):
@@ -428,6 +435,163 @@ def trial(folder, name, *, author=None):
             check_refusal(lines)
     proof.update(capture=run_kernel.sha256(pcap), arp=nic.arps(frames))
     save(folder, name, proof)
+
+
+def candidate_controls(folder, stage, approved, sample):
+    """Synthetic live receipt and boots. The host never executes the sample."""
+    module = sys.modules[__name__]
+    identity = uuid.uuid4().hex
+    files = sample(Mock(id=identity))
+    elf = files['App.ELF']
+
+    def write(build, receipt, attempt):
+        (build / 'plan-build.json').write_text(json.dumps(receipt), encoding='ascii', newline='\n')
+        (build / 'attempt.json').write_text(json.dumps(attempt), encoding='ascii', newline='\n')
+        return run_kernel.sha256(build / 'plan-build.json')
+
+    def make():
+        build = Path(tempfile.mkdtemp(dir=folder))
+        for name, data in (('session.img', b'built'), ('sdk.img', b'sdk'), ('serial.log', b'serial')):
+            (build / name).write_bytes(data)
+        binding = build_binding(files, stage, build.name, 1)
+        # The fields launch_panel saves and Candidate reads.
+        receipt = dict(operator_outcome='ready-revoked', binding=binding, attempt=identity, synthetic=False,
+                       model=PLAN_MODEL, approved=True, source_requests=1, final=guest.digest(b'built'),
+                       run=build.name, stage=approved, sdk=stage['sdk'], serial=guest.digest(b'serial'),
+                       build=binding['artifacts'], initial=stage['staged_sha256'], harness_head=BASE)
+        # Use the real writer, so that a changed attempt.json format fails here.
+        relay = RelayAttempt(identity, build=True)
+        relay.phase, relay.ready, relay.built, relay.requests = 'revoked', True, True, 1
+        write_attempt(build, BASE, relay, receipt['serial'], False, final=True)
+        return build, receipt, json.loads((build / 'attempt.json').read_bytes())
+
+    with (patch.object(guest, 'workspace', side_effect=lambda *a, **k: dict(files)) as read,
+          patch.object(module, 'compile_image', side_effect=lambda src, dest, *f: src.name.encode()) as compiled,
+          patch.object(module, 'boot') as boots):
+        build, receipt, attempt = make()
+        sha = write(build, receipt, attempt)
+        good = Candidate(folder, build, sha)
+        guest.require_equal(good.binding['mode'], 'independent', 'candidate mode')
+        guest.require_equal(good.consume(deepcopy(good.binding), b'stock'), elf, 'candidate bytes')
+        guest.refused(good.consume, deepcopy(good.binding), b'stock', reason='unexpected unused candidate')
+        guest.refused(Candidate, folder, build, '0' * 64, reason='unexpected reviewed build receipt')
+
+        # Even an approved digest cannot admit a rehearsal, an incomplete attempt or other inputs.
+        for key, value, reason in (
+                ('synthetic', True, 'one live approved build'), ('approved', False, 'one live approved build'),
+                ('source_requests', 2, 'one live approved build'), ('model', 'other', 'one live approved build'),
+                ('operator_outcome', 'cancelled-revoked', 'one live approved build'),
+                ('run', 'other', 'receipt run directory'), ('attempt', 'other', 'confirmed attempt'),
+                ('harness_head', '0' * 40, 'confirmed attempt'), ('serial', 'other', 'confirmed attempt'),
+                ('stage', 'other', 'approved stage'), ('initial', 'other', 'build started from the stage'),
+                ('final', 'other', 'build disk'), ('sdk', 'other', 'build SDK'),
+                ('binding', receipt['binding'] | dict(baseline='other'), 'receipt binding'),
+                ('build', {}, 'receipt artifacts')):
+            changed = write(build, receipt | {key: value}, attempt)
+            guest.refused(Candidate, folder, build, changed, reason='unexpected ' + reason)
+            missing = write(build, {k: v for k, v in receipt.items() if k != key}, attempt)
+            guest.refused(Candidate, folder, build, missing)
+        for key, value in (('forced', True), ('terminal', 'unconfirmed'), ('revocation', 'unconfirmed'),
+                           ('outcome', 'cancelled-revoked'), ('reported_built', False), ('synthetic', True),
+                           ('source_requests', 0), ('author_failure', 'deadline'), ('relay_failure', 'tls')):
+            guest.refused(Candidate, folder, build, write(build, receipt, attempt | {key: value}),
+                          reason='unexpected confirmed attempt')
+        sha = write(build, receipt, attempt)
+        for name, reason in (('session.img', 'build disk'), ('sdk.img', 'build SDK'),
+                             ('serial.log', 'attempt serial')):
+            kept = (build / name).read_bytes()
+            (build / name).write_bytes(b'changed')
+            guest.refused(Candidate, folder, build, sha, reason='unexpected ' + reason)
+            (build / name).write_bytes(kept)
+        for change in ({'rtl8139.rs': b'host'}, {'drv.rs': b'host'}, {'Task.txt': b'changed'},
+                       {'tos.rs': b'changed'}, {'main.rs': b'changed'}, {'App.ELF': b'\x7fELFother'}):
+            read.side_effect = lambda *a, **k: files | change
+            guest.refused(Candidate, folder, build, sha)
+        read.side_effect = lambda *a, **k: dict(files)
+
+        def refuse(change, reason):
+            candidate = Candidate(folder, build, sha)
+            approval = deepcopy(candidate.binding)
+            change(candidate, approval)
+            guest.refused(partial(trial, folder, 'candidate', author=(candidate, approval)), reason=reason)
+            guest.require_equal(candidate.state, 'closed', 'refusal closes the candidate')
+
+        for key in good.binding:
+            refuse(lambda c, a: a.update({key: 'wrong'}), 'unexpected controller approval')
+        refuse(lambda c, a: c.cancel(), 'unexpected unused candidate')
+        refuse(lambda c, a: c.disk.write_bytes(b'changed'), 'unexpected build disk')
+        (build / 'session.img').write_bytes(b'built')
+        compiled.side_effect = lambda *a: elf
+        refuse(lambda c, a: None, 'stock reference cannot be a candidate')
+        compiled.side_effect = lambda src, dest, *f: src.name.encode()
+        guest.refused(partial(trial, folder, 'candidate'), reason='missing authoring context')
+        boots.assert_not_called()
+
+        pcap = struct.pack('<IHHiIII', 0xa1b2c3d4, 2, 4, 0, 0, 65536, 1)
+        exchange = pcap + b''.join(struct.pack('<IIII', 0, 0, len(f), len(f)) + f for f in (guest.REQUEST, guest.REPLY))
+        peer = ['proc 1: trial peer alive', 'proc 1: test peer pass']
+        count = [f'modern counts {w}: {n}' for w, order in (('start', 'ab'), ('end', 'ba')) for n in order]
+        grant = [nic.STOP, 'proc 3 device grant 00:07.0 token 1 bar 0xc1000000', nic.STOP,
+                 'nic grant: closed stop=Ok(()) leaves=Ok(()) iotlb=Ok(()) buffers=6',
+                 'proc 3 device grant released: 6 pages freed']
+        reply = grant + ['proc 1: trial reply ' + nic.GATEWAY, *peer, *count, 'modern: every process has ended']
+        absent = ['proc 1: trial absent', *peer, *count]
+
+        def run(control=(absent, pcap), result=(reply, exchange), kernel='kernel'):
+            out = Path(tempfile.mkdtemp(dir=folder))
+            seen = []
+
+            def fake(path, name, contents, args, env):
+                seen.append((name, contents))
+                lines, capture = control if name == 'absent' else result
+                (path / (name + '.pcap')).write_bytes(capture)
+                return '\n'.join(lines), dict(run=name, files=guest.hashes(contents),
+                                              kernel='kernel' if name == 'absent' else kernel)
+
+            boots.side_effect = fake
+            try:
+                # A synthetic boot must not print a candidate PASS.
+                with patch('builtins.print'):
+                    candidate_trial(out, folder, build, sha)
+            finally:
+                run.seen, run.saved = seen, sorted(f.name for f in out.glob('*.json'))
+            return json.loads((out / 'candidate.json').read_bytes())
+
+        saved = run()
+        guest.require_equal([name for name, _ in run.seen], ['absent', 'candidate'], 'control before candidate')
+        guest.require_equal('Holder.ELF' in run.seen[0][1], False, 'control has no holder')
+        guest.require_equal(run.seen[1][1]['Holder.ELF'], elf, 'launched candidate')
+        guest.require_equal((saved['receipt']['receipt'], saved['receipt']['mode']), (sha, 'independent'), 'trial receipt')
+        # A control with frames, a reply or no absence report stops before the candidate.
+        for control in ((absent, exchange), (reply, exchange), (absent[1:], pcap)):
+            guest.refused(partial(run, control=control))
+            guest.require_equal((len(run.seen), run.saved), (1, []), 'failed control stops the trial')
+        # A failed candidate keeps its control and never gets a receipt.
+        silent = ['proc 1: trial no reply', *peer, *count, 'modern: every process has ended']
+        for lines, capture in ((silent, pcap), (reply, pcap), (absent, pcap),
+                               ([l for l in reply if 'test peer' not in l], exchange),
+                               ([l for l in reply if 'peer alive' not in l], exchange),
+                               ([l for l in reply if 'grant: closed' not in l], exchange),
+                               ([l for l in reply if 'grant released' not in l], exchange),
+                               (reply[:-2] + ['modern counts end: leak', reply[-1]], exchange),
+                               (['iommu: fault sid=0038', *reply], exchange)):
+            guest.refused(partial(run, result=(lines, capture)))
+            guest.require_equal(run.saved, ['absent.json'], 'failed candidate has no receipt')
+        guest.refused(partial(run, kernel='other'), reason='unexpected control kernel')
+
+    args = ['--candidate', 'stage', 'build', '0' * 64, '0' * 40, '--authorize-candidate-trial']
+    with (patch.object(module, 'OUT', Mock()) as out, patch.object(module, 'candidate_trial') as launched):
+        for argv, active, error in ((args[:-1], False, SystemExit), (args[:-1] + ['--authorize'], False, SystemExit),
+                                    (args, True, ValueError)):
+            with patch.object(sys, 'argv', [__file__, *argv]), patch.object(module, 'CANDIDATE', active):
+                try:
+                    main()
+                except error:
+                    continue
+                raise AssertionError('candidate trial without authorization or reviewed harness')
+        out.mkdir.assert_not_called()
+        launched.assert_not_called()
+    print('synthetic candidate receipt, control order and teardown refusals PASS', flush=True)
 
 
 def host(folder):
@@ -598,6 +762,7 @@ def host(folder):
                 continue
             raise AssertionError(key)
         runner.assert_not_called()
+    candidate_controls(folder, stage, approved, sample)
     print('synthetic receipt and pre-launch refusals PASS', flush=True)
 
 

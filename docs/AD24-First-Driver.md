@@ -320,6 +320,51 @@ a candidate boot. Live authorship still requires an approved direct plan
 session, browser consent and independent receipt review before any separate
 VT-d trial.
 
+### Candidate trial
+
+`--candidate` boots the ELF from one live `--plan-build` run behind VT-d. It
+has been checked only with synthetic receipts and boots. No candidate exists.
+The command contacts no provider and needs its own operator authorization
+after independent review of the build receipt. The operator supplies the
+SHA-256 of `plan-build.json` retained from that review and the reviewed
+harness commit. The digest is the approval, so a saved file alone cannot
+authorize a launch.
+
+These invariants hold before any boot:
+
+- The receipt matches the retained digest and names its own run directory.
+  It records one live source request, the expected model, a local build and
+  confirmed revocation. `attempt.json` and the serial log agree with it.
+  A rehearsal, cancelled, forced or unconfirmed attempt is refused.
+- The build began from the approved `cf622548` stage. The result disk and SDK
+  match their recorded digests. `Local` holds only the neutral inputs, the
+  guest's `main.rs` and the build outputs. An extra source file is refused.
+- The ELF is read again from the disk when it is consumed. It must match the
+  receipt and must differ from the stock driver.
+
+| State | Event | Next state |
+|---|---|---|
+| none | Every receipt, attempt, stage, disk and workspace check passes | built |
+| none | Any check fails | none, with no boot |
+| built | The `absent` control fails | built, with no candidate boot |
+| built | Consumption with the exact binding | closed, candidate booted once |
+| built | Mismatched binding, changed disk, stock ELF or cancellation | closed, with no candidate boot |
+| closed | Any further use | refused |
+
+The `absent` control runs first with the same kernel, supervisor and peer but
+no holder. It must report the missing holder and capture no frame while the
+peer answers. The candidate must then complete the exact ARP exchange, release
+its grant after a proven stop and leave the peer and resource counts intact.
+Only that result writes `candidate.json`. A failed candidate leaves
+`absent.json` and its run directory without a passing receipt. A hung candidate
+ends at the VM deadline. Interrupting the command also stops QEMU.
+
+The state belongs to one controller process. Each later invocation repeats all
+checks and needs its own authorization. It can boot the same reviewed ELF
+again but cannot request another provider turn. The trial does not cancel a
+running candidate inside the guest. The `cancel` case of the
+[NIC gate](#tests) covers that kernel path with the stock driver only.
+
 ### One operator-authorized turn
 
 Provider access and independent authorship remain unverified. Require independent review of the exact harness commit and explicit operator authorization before using [`--provider-once`](Commands.md#durability-ahci-usb-audio-and-the-network-device). Use a dedicated, clean harness checkout, separate from the detached guest baseline. Verify it against the independently retained full commit ID before starting Python and prevent writes or checkout changes through receipt capture. The controller and spawned worker check the host HEAD, clean status and script bytes. These checks cannot prevent code replacement between checks or before import. The mock accepts the same revision for offline verification.
@@ -328,7 +373,7 @@ Provider access and independent authorship remain unverified. Require independen
 2. Privately deliver the attempt-specific input defined by `operator_credential` only for this proposal. Create a new regular file directly in the reserved directory with inherited private Windows permissions or POSIX mode 0600. Use one printable ASCII token of 1 to 512 bytes with optional LF or CRLF. Never link, reuse or move an existing input. Keep the input and its location out of logs, arguments, environment, guest and shared evidence.
 3. Atomically rename a closed, self-contained SQLite database into that directory as `approval.db`. Use `CREATE TABLE approval(digest TEXT PRIMARY KEY, expires INTEGER NOT NULL, debit INTEGER)` and only the approved digest, expiry and null debit described above. Admission must reach the final pre-commit check strictly before 40 seconds from publication, within the sender’s 60 seconds. The harness never creates a live approval.
 4. The worker reads and unlinks the private input after debit. After success, failure or interruption ensure the worker has stopped and remove any residual private input before retaining the proposal and ledger. Stop on any error, refusal, safety block or interruption. Treat an uncertain debit as spent and never reset or replay it. A failed build grants no further turn.
-5. Check `provider.json` against the proposal, first exchange and ledger. The receipt’s `submission` records the exact body without headers, its SHA-256, approval digest and committed debit in microdollars. The controller independently checks the local build after shutdown. There is no candidate launcher. A subsequent VT-d trial requires separate authorization of the independently reviewed receipt and matching ELF.
+5. Check `provider.json` against the proposal, first exchange and ledger. The receipt’s `submission` records the exact body without headers, its SHA-256, approval digest and committed debit in microdollars. The controller independently checks the local build after shutdown. The [candidate trial](#candidate-trial) does not accept this receipt. It admits only a `--plan-build` receipt.
 
 ## Limits
 

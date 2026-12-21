@@ -961,6 +961,10 @@ py -I tools/scripts/test_ad24_trial.py --plan-build-rehearse STAGE_DIR PREFLIGHT
 # Live only after independent review, final checks on this head and fresh operator approval.
 # One fixed prompt can use plan allowance or credits. No retry, installation or execution.
 py -I tools/scripts/test_ad24_trial.py --plan-build STAGE_DIR PREFLIGHT_DIR REVIEWED_HEAD --authorize-one-local-build
+# Boot the ELF of one live --plan-build run behind VT-d, after its no-holder control. Requires
+# independent review of BUILD_DIR/plan-build.json, its retained SHA-256 and separate operator
+# authorization. Contacts no provider. --host checks this path with synthetic receipts and boots.
+py -I tools/scripts/test_ad24_trial.py --candidate STAGE_DIR BUILD_DIR RECEIPT_SHA256 REVIEWED_HEAD --authorize-candidate-trial
 # Offline only, from the same detached baseline with an approved stage. Exercise the
 # Agent Panel ChatGPT adapter, synthetic sign-in, native patch, local build
 # and six refused calls under Author :ad24-build-only Local.
