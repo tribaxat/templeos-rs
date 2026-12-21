@@ -941,6 +941,10 @@ py -I <absolute-path-to-current-test_ad24_trial.py> --provider-mock STAGE_DIR AP
 # Verify the installed Local project and tools, then build a disposable sample.
 # The output directory holds plan-preflight.json, main.rs, App.TXT, Build.REC and App.ELF.
 py -I <absolute-path-to-current-test_ad24_trial.py> --plan-preflight STAGE_DIR APPROVED_SHA256
+# From the current harness root, replay the approved offline panel launch.
+# Keep both directories in the pinned baseline's target/ad24trial, alongside
+# the original target/sdk and target/runs. The panel closes automatically.
+py -I tools/scripts/test_ad24_trial.py --plan-panel STAGE_DIR PREFLIGHT_DIR
 # Offline only, from the same detached baseline with an approved stage. Exercise the
 # Agent Panel ChatGPT adapter, synthetic sign-in, native patch, local build
 # and six refused calls under Author :ad24-build-only Local.

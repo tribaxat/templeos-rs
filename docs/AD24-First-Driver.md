@@ -144,6 +144,19 @@ prompts and checks that the ordinary record stays byte-for-byte unchanged.
 Patch and build notices must each appear once between the corresponding
 exchange and result. Kernel events keep their own strict order.
 
+`--plan-panel` opens a visible disposable QEMU window without a NIC. It
+accepts the production preflight receipt for run `20261221-010323-31844-0`
+by SHA-256. Preserve its directory, the approved stage, the matching run
+directory and the baseline SDK. The command checks the earlier sample build
+against its disk, serial trace, compiler arguments and linked bytes. It
+boots a fresh stage copy with that kernel and read-only SDK. Only the
+standalone Agent Panel and the pinned production Author are in the launch
+image. The panel installs Author and opens `Author :ad24-build-only Local`.
+The host waits for the locked local status, sends Ctrl+Q and checks the
+window, process sequence and complete application and file inventory.
+`plan-panel.json` records the hashes and QEMU arguments. Recreate the
+launch with the command in [Commands](Commands.md), never the used disk.
+
 These controls do not verify a live consent screen. The Demo sign-in image
 lacks this workspace and toolchain. Do not request consent for the trial
 until a reviewed live entry point selects the same restricted launch.

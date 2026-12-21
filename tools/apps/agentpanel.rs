@@ -157,6 +157,8 @@ fn show_code(parent: u64, code: &[u8; 32]) -> Result<bool, i64> {
 }
 
 fn report(parts: &[&[u8]]) {
+    // Standalone AD24 has no transcript consumer. Keep tasks out of serial.
+    if cfg!(ad24_panel) { return; }
     let mut l = parts.concat();
     if cfg!(session_trace) && !product() { debug(&l); }
     if product() {
@@ -814,6 +816,9 @@ impl App {
     }
 
     fn start(&mut self, project: &[u8]) {
+        if cfg!(ad24_panel) && project != b"Local" {
+            return self.note(b"AD24 requires Local");
+        }
         self.reset_view();
         self.set(0, b"enter a project name");
         if product() {
@@ -860,7 +865,11 @@ impl App {
 
     fn run_agent(&mut self, project: &[u8]) {
         self.plan_account = None;
-        let req = [&2u32.to_le_bytes()[..], b"Agent\0", project, b"\0/\0"].concat();
+        let req = if cfg!(ad24_panel) {
+            [&3u32.to_le_bytes()[..], b"Author\0:ad24-build-only\0Local\0/\0"].concat()
+        } else {
+            [&2u32.to_le_bytes()[..], b"Agent\0", project, b"\0/\0"].concat()
+        };
         let mut h = [0u64; 4];
         let r = launch(&req, 0, &mut h);
         if r < 0 {
@@ -1117,6 +1126,11 @@ impl App {
 
     /// One line of the agent's standard output.
     fn line(&mut self, raw: &[u8]) {
+        #[cfg(ad24_panel)]
+        if matches!(raw, b"agent AD24 build-only Local" | b"agent work new Local" |
+                         b"agent native locked none build local") {
+            debug(raw);
+        }
         // Keep a failed revocation visible even when it belongs to a login
         // that Esc just superseded. Only this fixed warning crosses a lock.
         if raw == b"agent native revocation unconfirmed" {
@@ -1556,6 +1570,19 @@ fn main() -> u32 {
     ui::load_theme(settings_get);
     let mut app = App::new(h);
     app.set(0, b"no project: type its name and Enter");
+    #[cfg(ad24_panel)]
+    {
+        let mut a = args();
+        let (Some(size), Some(crc), None) = (a.next(), a.next(), a.next()) else { return 2; };
+        let package = [b"name=Author\nabi=1\nversion=1\nsize=" as &[u8], size, b"\ncrc=", crc, b"\n"].concat();
+        if files_write(&[(b"Pkg/App.TXT", &package)]) != 1 || app_install(b"Pkg", 1) != 0 {
+            return 3;
+        }
+        app.run_agent(b"Local");
+        // Ask for locked status once, before accepting any keyboard input.
+        let Some(agent) = &app.agent else { return 4; };
+        if send(agent.to, &[0xff]) != 0 { return 5; }
+    }
     #[cfg(vault_fixture)]
     if !fixture::ordering(&mut app) { return 4; }
     if product() {

@@ -40,7 +40,8 @@ def git(*args):
 
 SESSION = len(sys.argv) == 4 and sys.argv[1] == '--session'
 PREFLIGHT = len(sys.argv) == 4 and sys.argv[1] == '--plan-preflight'
-if PREFLIGHT:
+PANEL = len(sys.argv) == 4 and sys.argv[1] == '--plan-panel'
+if PREFLIGHT or PANEL:
     # Set before importing either checkout's helpers. Their Cargo calls inherit
     # the process environment or copy it for SDK, Author, kernel and selector.
     os.environ['CARGO_NET_OFFLINE'] = 'true'
@@ -485,10 +486,14 @@ def host(folder):
     print('synthetic receipt and pre-launch refusals PASS', flush=True)
 
 
-def installed(apps, inputs):
-    """Only the three platform tools, their install records and the clean project."""
+def installed(apps, inputs, author=None):
+    """Only the platform tools, optional Author, install records and the clean project."""
     expected = {n: None for n in ('Modern', 'Modern/Apps', 'Modern/Files', 'Modern/Files/Pkg', 'Modern/Files/Local')}
-    for i, (app, filename) in enumerate([('Agent', 'Agent.ELF'), ('wasi', 'Wasi.ELF'), ('build', 'Build.ELF')], 1):
+    images = [(1, 'Agent', 'Agent.ELF'), (2, 'wasi', 'Wasi.ELF'), (3, 'build', 'Build.ELF')]
+    if author is not None:
+        images.append((1, 'Author', 'Author.ELF'))
+        apps = apps | {'Author.ELF': author}
+    for i, app, filename in images:
         prefix = 'Modern/Apps/' + app
         data = apps[filename]
         expected[prefix] = None
@@ -498,7 +503,7 @@ def installed(apps, inputs):
             info += 'memory=1024\n'
         expected[prefix + '/App.TXT'] = guest.digest(info.encode())
         expected[prefix + '/Source.TXT'] = guest.digest(f'source 1\nproject Pkg\nimage boot {i}\n'.encode())
-    expected['Modern/Files/Pkg/App.TXT'] = expected['Modern/Apps/build/App.TXT']
+    expected['Modern/Files/Pkg/App.TXT'] = expected[prefix + '/App.TXT']
     expected.update({'Modern/Files/Local/' + n: guest.digest(d) for n, d in inputs.items()})
     actual = {n.decode('ascii'): h.hex() if h else None for n, (_, h) in guest.shell.live_volume().items()}
     guest.require_equal(actual, expected, 'installed platform inventory')
@@ -2093,7 +2098,10 @@ class LockedPlan:
     submission = None
 
     def verify(self, session, log, marker, files):
-        tag = session.id.encode()
+        self.verify_sample(session.id, log, marker, files)
+
+    def verify_sample(self, session_id, log, marker, files):
+        tag = session_id.encode()
         source = b'#![no_std]\n#![no_main]\nmod tos;\nfn main() -> u32 { tos::debug(b"' + tag + b'"); 0 }\n'
         guest.require_equal(files['main.rs'], source, 'exact plan sample')
         guest.require_equal(files['Build.REC'].splitlines()[4:5], [self.flags], 'pinned compiler and linker argv')
@@ -2207,6 +2215,102 @@ def exercise_provider(folder, source, approved_sha, *, sender=None):
         return session, binding
 
 
+def offline_panel(folder, source, preflight):
+    """Reopen only the approved production inputs, never a used workspace or monitor command."""
+    import test_ad6_memory as ad6
+
+    equal = guest.require_equal
+    pin = 'f1e6050f6eda0c201f5292cebf8829b7528eac65d9d1b6b2c35d87b6c4e9f70e'
+    raw = (preflight / 'plan-preflight.json').read_bytes()
+    equal(guest.digest(raw), pin, 'approved production preflight')
+    proof = json.loads(raw)
+    receipt = proof['receipt']
+    target = preflight.parents[1]
+    prior = target / 'runs' / proof['run']
+    sdk = target / 'sdk/sdk.img'
+    if ',' in str(sdk):
+        raise ValueError('comma in QEMU drive path')
+    session = Session(folder, source, receipt['approved_stage'], sdk)
+    apps = {n: (source / n).read_bytes() for n in ('Agent.ELF', 'Wasi.ELF', 'Build.ELF')}
+    with patch.object(guest.shell, 'DISK', session.disk):
+        equal(installed(apps, materials()), session.stage['drive'], 'clean platform inventory')
+    author = (preflight / 'Agent.ELF').read_bytes()
+    equal(guest.digest(author), proof['files']['Author.ELF'], 'production Author')
+    # Recheck the separate real compiler run without importing its disk into this boot.
+    equal(run_kernel.sha256(prior / 'serial.log'), proof['serial'], 'build trace')
+    equal(run_kernel.sha256(preflight / 'session.img'), receipt['final'], 'build disk')
+    files = guest.workspace(preflight / 'session.img', documents=tuple(n.encode() for n in DOCS))
+    built = build_binding(files, session.stage, proof['run'], 1)
+    equal(built, {k: receipt[k] for k in built}, 'local build')
+    marker = f"proc 1: session {receipt['session']} attempt 1"
+    LockedPlan().verify_sample(receipt['session'], (prior / 'serial.log').read_text(encoding='ascii'), marker, files)
+
+    env = dict(os.environ, CARGO_TARGET_DIR=agent.GUEST_TARGET, CARGO_PROFILE_RELEASE_OPT_LEVEL='z')
+    subprocess.run([run_kernel.cargo(), 'build', '-p', 'tls', '--release', '--target', 'x86_64-unknown-none'],
+                   check=True, env=env)
+    panel = compile_image(HERE.parent / 'apps/agentpanel.rs', folder / 'Panel.ELF',
+                          '--cfg', 'ad24_panel', '-C', 'opt-level=1', *ad6.look_args(), *agent.tls_args())
+    launch = f'/Modern/Panel.ELF {len(author)} {zlib.crc32(author):08x}\n/Modern/Author.ELF\n'
+    contents = {'Panel.ELF': panel, 'Author.ELF': author, 'Run.TXT': launch.encode()}
+    esp = folder / 'esp'
+    (esp / 'EFI/BOOT').mkdir(parents=True)
+    kernel = esp / 'EFI/BOOT/BOOTX64.EFI'
+    shutil.copyfile(prior / 'esp/EFI/BOOT/BOOTX64.EFI', kernel)
+    equal(run_kernel.sha256(kernel), proof['kernel'], 'pinned kernel')
+    (esp / 'Fonts').mkdir()
+    for name, digest in [('Mono.TTF', '0b56dd3bc08c73f6969ba8414be2efb26ed205161f3f5f064022d2ef03d9dd7d'),
+                         ('Sans.TTF', '07d66536d3dde64ad0825837c6745a733db9e729f8afa0b78a2b099503854825')]:
+        path = esp / 'Fonts' / name
+        shutil.copyfile(prior / 'esp/Fonts' / name, path)
+        equal(run_kernel.sha256(path), digest, name)
+    (esp / 'Profile.TXT').write_bytes(b'modern\n')
+    image = esp / 'TempleOS.IMG'
+    image.write_bytes(guest.scripted_volume(contents))
+    guest.validate_image(image, contents)
+    shutil.copyfile(run_kernel.VARS_TEMPLATE, folder / 'vars.fd')
+    serial = folder / 'serial.log'
+    cmd = [os.path.join(run_kernel.QEMU_DIR, 'qemu-system-x86_64'), '-m', '2048', '-accel', 'whpx',
+           '-cpu', 'host', '-nic', 'none', '-display', 'sdl', '-monitor', 'stdio', '-no-reboot',
+           '-drive', 'file=session.img,format=raw,if=none,id=nv0',
+           '-drive', f'file={sdk.as_posix()},format=raw,if=none,id=sdk,readonly=on',
+           '-device', 'nvme,serial=ad24plan,id=nvme0,drive=nv0', '-device', 'nvme-ns,drive=sdk,bus=nvme0,nsid=2',
+           '-drive', f'if=pflash,format=raw,readonly=on,file={run_kernel.CODE}',
+           '-drive', 'if=pflash,format=raw,file=vars.fd', '-drive', 'format=raw,file=fat:rw:esp',
+           '-serial', 'file:serial.log', '-device', 'isa-debug-exit,iobase=0xf4,iosize=0x04']
+    with closing(run_kernel.Slot()), subprocess.Popen(cmd, cwd=folder, stdin=subprocess.PIPE,
+                                                      stdout=subprocess.DEVNULL) as vm:
+        try:
+            end = time.monotonic() + 90
+            while vm.poll() is None and time.monotonic() < end:
+                if serial.exists() and LockedPlan.lock.encode() in serial.read_bytes().splitlines():
+                    vm.stdin.write(b'sendkey ctrl-q\n')
+                    vm.stdin.flush()
+                    vm.wait(timeout=20)
+                    break
+                time.sleep(.2)
+        finally:
+            if vm.poll() is None:
+                vm.kill()
+                vm.wait()
+    log = serial.read_text(encoding='ascii')
+    check_boot_end(dict(timed_out=False, qemu_exit=vm.returncode), log.splitlines())
+    equal([line for line in log.splitlines() if line.startswith(('win 1 open:', 'win focus ', 'win 1 closed'))],
+          ['win 1 open: proc 1 560x360', 'win focus 1', 'win 1 closed'], 'visible panel lifecycle')
+    check_processes(log, [SDK_MOUNT, 'proc 1 start: image 0', START_EVENT + '1',
+                          'app install: Author version 1', 'proc 2 start: an installed app', START_EVENT + '2',
+                          'proc 1: agent AD24 build-only Local', LockedPlan.project, LockedPlan.lock,
+                          'proc 2 exit 0', 'proc 1 exit 0'], all_agent=True)
+    guest.validate_image(image, contents)
+    with patch.object(guest.shell, 'DISK', session.disk):
+        inventory = installed(apps, materials(), author)
+    equal(run_kernel.sha256(sdk), receipt['sdk'], 'read-only SDK')
+    equal(run_kernel.sha256(source / 'disk.img'), receipt['initial'], 'preserved stage')
+    save(folder, 'plan-panel', dict(run=folder.name, preflight=pin, stage=receipt['approved_stage'],
+                                   sdk=receipt['sdk'], kernel=proof['kernel'], files=guest.hashes(contents),
+                                   image=run_kernel.sha256(image), serial=run_kernel.sha256(serial), qemu=cmd,
+                                   inventory=inventory, build=built['artifacts'], initial=receipt['initial']))
+
+
 def main():
     for key in list(os.environ):
         if key.startswith('KERNEL_') or key in ('TOS_QEMU_ARGS', 'CARGO_TARGET_DIR'):
@@ -2214,7 +2318,9 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     folder = Path(tempfile.mkdtemp(dir=OUT))
     print(folder, flush=True)
-    if ONCE:
+    if PANEL:
+        offline_panel(folder, Path(sys.argv[2]).resolve(), Path(sys.argv[3]).resolve())
+    elif ONCE:
         sender = operator_sender(Path(sys.argv[4]).resolve())
         exercise_provider(folder, Path(sys.argv[2]), sys.argv[3], sender=sender)
     elif PROVIDER or PLAN:
@@ -2230,7 +2336,8 @@ def main():
                 trial(folder, name)
     else:
         raise SystemExit('usage: test_ad24_trial.py [--baseline | --host | --session STAGE_DIR APPROVED_SHA256 | '
-                         '--plan-preflight STAGE_DIR APPROVED_SHA256 | --plan-mock STAGE_DIR APPROVED_SHA256 | '
+                         '--plan-panel STAGE_DIR PREFLIGHT_DIR | --plan-preflight STAGE_DIR APPROVED_SHA256 | '
+                         '--plan-mock STAGE_DIR APPROVED_SHA256 | '
                          '--provider-mock STAGE_DIR APPROVED_SHA256 [REVIEWED_HEAD] | '
                          '--provider-once STAGE_DIR APPROVED_SHA256 NEW_REVIEW_DIR REVIEWED_HEAD]')
 
