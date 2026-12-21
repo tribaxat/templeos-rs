@@ -384,7 +384,12 @@ impl Session {
         Ok(())
     }
 
-    fn request(&mut self, work: &Work, check: &Deadline<'_>) -> Result<(String, Option<String>)> {
+    fn request(
+        &mut self,
+        work: &Work,
+        system: &str,
+        check: &Deadline<'_>,
+    ) -> Result<(String, Option<String>)> {
         check.ok()?;
         #[cfg(siwc_smoke)]
         if self.sent >= 2 {
@@ -396,7 +401,7 @@ impl Session {
             self.invalid = false;
         }
         check.ok()?;
-        let body = response::request(&self.model, work)?;
+        let body = response::request(&self.model, work, system)?;
         check.ok()?;
         #[cfg(siwc_smoke)]
         {
@@ -436,11 +441,12 @@ impl Session {
     pub fn exchange(
         &mut self,
         work: &Work,
+        system: &str,
         input: &mut Input,
         secs: u64,
     ) -> core::result::Result<(String, Option<String>), model::Error> {
         let check = Deadline::new(input, secs);
-        let r = self.request(work, &check);
+        let r = self.request(work, system, &check);
         if check.stopped.get() {
             return Err(model::Error::Cancelled);
         }

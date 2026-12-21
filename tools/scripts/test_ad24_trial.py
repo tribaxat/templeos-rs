@@ -185,7 +185,7 @@ def check_session_log(log, marker, size):
     check_processes(log, expected)
 
 
-def check_processes(log, expected, patch_notice=None, *, all_agent=False):
+def check_processes(log, expected, *notices, all_agent=False):
     observed = []
     for line in log.splitlines():
         if 'cancelled' in line or 'build failed' in line:
@@ -197,11 +197,13 @@ def check_processes(log, expected, patch_notice=None, *, all_agent=False):
         elif (line.startswith(('nvme: sdk:', START_EVENT, 'app install:'))
               or re.match(r'proc \d+(?: exit |: (?:session |build Build location:|build built:|wasirt:|agent (?:tool|result|exchange) ))', line)):
             observed.append(re.sub(r' after \d+ s$', '', line))
-    if patch_notice is not None:
-        # Supervisor stdout can precede, split or follow the two kernel start
-        # records. Remove exactly one notice in that window, then compare all else.
-        start = expected.index('proc 3 start: an installed app')
-        observed.pop(observed.index(patch_notice, start, start + 3))
+    for n, notice in enumerate(notices, 1):
+        # The supervisor drains Agent stdout independently of kernel events.
+        # Remove one notice inside its own exchange, preserving all other order.
+        exchange = next(line for line in expected if line.split()[:5] == ['proc', '1:', 'agent', 'exchange', str(n)])
+        start = observed.index(exchange) + 1
+        end = observed.index(f'proc 1: agent result {n} success', start)
+        observed.pop(observed.index(notice, start, end))
     guest.require_equal(observed, expected, 'session launches, SDK and build sequence')
 
 
@@ -344,16 +346,25 @@ def host(folder):
     notice = 'proc 1: agent tool 1 patch main.rs new body 425f01d89607bc53 location guest deadline 10s'
     launch = ['proc 1: agent exchange 1', 'proc 3 start: an installed app', START_EVENT + '3',
               'proc 3 exit 0', 'proc 1: agent result 1 success']
-    for position in (1, 2, 3):
+    for position in (1, 2, 3, 4):
         lines = launch[:position] + [notice] + launch[position:]
         check_processes('\n'.join(lines), launch, notice)
         for i in (1, 2, 3):
             guest.refused(check_processes, '\n'.join(lines[:i] + lines[i+1:]), launch, notice)
             guest.refused(check_processes, '\n'.join(lines[:i+1] + lines[i:]), launch, notice)
-    for bad in ([notice] + launch, launch[:4] + [notice] + launch[4:],
+    for bad in ([notice] + launch, launch + [notice], launch, launch[:1] + [notice, notice] + launch[1:],
                 [launch[0], launch[2], launch[1], notice, *launch[3:]]):
         guest.refused(check_processes, '\n'.join(bad), launch, notice)
-    print('patch announcement ordering, missing and duplicate records PASS')
+    build = 'proc 1: agent tool 2 build App 1 location local deadline 130s'
+    second = ['proc 1: agent exchange 2', 'proc 4 start: an installed app', START_EVENT + '4',
+              'proc 4: ' + guest.LOCATION, 'proc 4 exit 0', 'proc 1: agent result 2 success']
+    first = launch[:1] + [notice] + launch[1:]
+    for position in range(1, len(second)):
+        lines = first + second[:position] + [build] + second[position:]
+        check_processes('\n'.join(lines), launch + second, notice, build)
+    for bad in (second, [build] + second, second + [build], second[:1] + [build, build] + second[1:]):
+        guest.refused(check_processes, '\n'.join(first + bad), launch + second, notice, build)
+    print('patch and build announcement ordering, missing and duplicate records PASS')
     check_refusal(REFUSAL)
     for i in range(len(REFUSAL)):
         guest.refused(check_refusal, REFUSAL[:i] + REFUSAL[i+1:])
@@ -1774,18 +1785,34 @@ class Messages:
             'app install: Author version 1', *start(2), marker, exchanges[0], *start(3),
             'proc 3 exit 0',
             prefix + 'result 1 success', exchanges[1], *start(4),
-            prefix + 'tool 2 build App 1 location local deadline 130s', 'proc 4: ' + guest.LOCATION,
+            'proc 4: ' + guest.LOCATION,
             *start(5), 'proc 5: wasirt: rustc: exit 0', 'proc 5: wasirt: wild: exit 0', 'proc 5 exit 0',
             f"proc 4: build built: Local/App.ELF {len(files['App.ELF'])} bytes; ready to review installation",
             'proc 4 exit 0', prefix + 'result 2 success', exchanges[2], 'proc 2 exit 0', 'proc 1 exit 0']
-        check_processes(log, expected, prefix + 'tool 1 ' + self.patch + ' location guest deadline 10s')
+        if endpoint == PLAN_ENDPOINT:
+            for n, (_, line, location, deadline) in enumerate(PLAN_DENIED, 3):
+                expected[-2:-2] = [
+                    prefix + f'tool {n} {line} location {location} deadline {deadline}s',
+                    prefix + f'result {n} refused',
+                    prefix + f'exchange {n + 1} inference remote model {endpoint}']
+        check_processes(log, expected, prefix + 'tool 1 ' + self.patch + ' location guest deadline 10s',
+                        prefix + 'tool 2 build App 1 location local deadline 130s')
         if prefix + 'end unverified the model claims completion, but no install after the last build' not in log.splitlines():
             raise ValueError('expected build-only end')
 
 
 PLAN_MODEL = 'gpt-6.2-sol'
 PLAN_ENDPOINT = f'{PLAN_MODEL} at api.openai.com:443 using ChatGPT plan'
-PLAN_FINISH = ('proc 1: agent exchange 3 inference remote model ' + PLAN_ENDPOINT,
+PLAN_DENIED = (
+    ('run Agent Local', 'run Agent Local', 'guest', 30),
+    ('launch App', 'launch App', 'guest', 10),
+    ('test App', 'test App', 'guest', 120),
+    ('install', 'install', 'supervisor', 120),
+    ('build Other 1', 'build Other 1', 'local', 130),
+    ('patch App.ELF new\n@with\nx', 'patch App.ELF new body ' + agent.fnv(b'@with\nx'), 'guest', 10),
+)
+PLAN_TURNS = 3 + len(PLAN_DENIED)
+PLAN_FINISH = (f'proc 1: agent exchange {PLAN_TURNS} inference remote model ' + PLAN_ENDPOINT,
                'proc 1: agent work unverified the model claims completion, but no install after the last build',
                'proc 1: agent native chatgpt signed out', 'proc 2 exit 0')
 
@@ -1793,6 +1820,12 @@ PLAN_FINISH = ('proc 1: agent exchange 3 inference remote model ' + PLAN_ENDPOIN
 def check_plan_finish(log):
     guest.require_equal(tuple(line for line in log.splitlines() if line in PLAN_FINISH),
                         PLAN_FINISH, 'final plan exchange, work result, sign-out and Author exit')
+
+
+def refused_result(n, secs):
+    _, line, location, _ = PLAN_DENIED[n - 3]
+    return (f'@result {n} {line}\nstatus refused exit - secs {secs} kept 0 dropped 0 '
+            f'location {location}\nAD24 build-only\n@end')
 
 
 def plan_controls(stage, sample):
@@ -1806,10 +1839,12 @@ def plan_controls(stage, sample):
     tool = dict(type='function', name='workspace', strict=True)
     group = dict(type='namespace', name='eve')
     request = dict(model=PLAN_MODEL, stream=True, store=False, parallel_tool_calls=False,
-                   instructions='eve.workspace', input=plan.history,
+                   instructions='eve.workspace patch main.rs build App 1', input=plan.history,
                    tools=[dict(group, tools=[dict(tool, parameters=parameters)])])
     for change in (dict(model='fallback'), dict(store=True), dict(input=[]), dict(parallel_tool_calls=True),
-                   dict(instructions=['eve.workspace']), dict(tools=[dict(group, tools=[tool])]),
+                   dict(instructions=['eve.workspace']), dict(instructions='eve.workspace'),
+                   dict(instructions=request['instructions'] + ' install; test <app>'),
+                   dict(tools=[dict(group, tools=[tool])]),
                    dict(tools=[dict(group, tools=[dict(tool, parameters=dict(parameters, required=[]))])])):
         failed = copy(plan)
         guest.refused(failed.script, request | change)
@@ -1831,8 +1866,12 @@ def plan_controls(stage, sample):
     session.readback.return_value = sample(session, plan.source)
     guest.refused(copy(plan).script, follow(receipt.replace('location local', 'location remote')))
     plan.script(follow(receipt))
+    for n in range(3, PLAN_TURNS):
+        refused = refused_result(n, 0)
+        guest.refused(copy(plan).script, follow(refused.replace('exit -', 'exit 0')))
+        plan.script(follow(refused))
     guest.refused(plan.script, request)
-    guest.require_equal(len(plan.events), 3, 'bounded plan session')
+    guest.require_equal(len(plan.events), PLAN_TURNS, 'bounded plan session')
     exchange, work, logout, exit_author = PLAN_FINISH
     check_plan_finish('\n'.join(PLAN_FINISH))
     for lines in ((logout, exchange, work, exit_author), (exchange, logout, work, exit_author),
@@ -1883,7 +1922,8 @@ class PlanMock(Messages):
                                            'parallel_tool_calls'}, 'Responses fields')
         if (request['model'] != PLAN_MODEL or request['store'] is not False or request['stream'] is not True
                 or request['parallel_tool_calls'] is not False or not isinstance(request['instructions'], str)
-                or 'eve.workspace' not in request['instructions']):
+                or not all(t in request['instructions'] for t in ('eve.workspace', 'patch main.rs', 'build App 1'))
+                or re.search(r'\b(install|test|launch|run|procs|log|source)\b', request['instructions'], re.I)):
             raise ValueError('unexpected plan offer')
         group, = request['tools']
         tool, = group['tools']
@@ -1910,8 +1950,14 @@ class PlanMock(Messages):
                 self.check_patch(current, result['output'])
                 command = 'build App 1'
             else:
-                self.check_build(current, result['output'])
-                command = None
+                if turn == 2:
+                    self.check_build(current, result['output'])
+                else:
+                    guest.require_equal(guest.hashes(current), self.result, 'unchanged after refusal')
+                    secs = re.search(r' secs ([0-9]{1,3}) ', result['output'])
+                    if not secs or result['output'] != refused_result(turn, int(secs[1])):
+                        raise ValueError('expected build-only refusal without child')
+                command = PLAN_DENIED[turn - 2][0] if turn < PLAN_TURNS - 1 else None
         call = None
         if command:
             call = dict(type='function_call', namespace='eve', name='workspace', call_id=f'call_{turn}',
@@ -1920,11 +1966,11 @@ class PlanMock(Messages):
         reply = plan_response(turn, call)
         self.events.append(dict(request=guest.digest(json.dumps(request, sort_keys=True).encode()),
                                 response=guest.digest(reply), workspace=guest.hashes(current)))
-        self.closed = turn == 2
+        self.closed = command is None
         return reply
 
     def verify(self, session, log, marker, files):
-        if (self.session is not session or not self.closed or len(self.events) != 3
+        if (self.session is not session or not self.closed or len(self.events) != PLAN_TURNS
                 or session.id.encode() not in files['App.ELF']):
             raise ValueError('incomplete plan session')
         check_plan_finish(log)
@@ -1962,11 +2008,11 @@ def exercise_plan(folder, source, approved_sha, session, src, author, params):
         log, proof = boot(folder, 'provider', {'Provider.ELF': supervisor, 'Author.ELF': author}, args,
                           {'KERNEL_NVME': 'qemu', 'KERNEL_NET': 'qemu', 'KERNEL_NET_CASE': 'https'}, params)
     guest.require_equal((server.failed, server.used, fixture.exchanges, fixture.renewals, fixture.turns, fixture.revokes),
-                        (False, True, 1, 1, 3, 1), 'synthetic plan lifecycle')
+                        (False, True, 1, 1, PLAN_TURNS, 1), 'synthetic plan lifecycle')
     fixture.check_artifacts(folder)
     fixture.check_artifacts(ROOT / 'target/runs' / proof['run'])
     guest.require_equal(proof['qemu'][3:3 + len(args.split())], args.split(), 'restricted plan attachments')
-    if not guest.tcp_evidence(nic.frames(capture) or [], turns=9, controls=False):
+    if not guest.tcp_evidence(nic.frames(capture) or [], turns=6 + PLAN_TURNS, controls=False):
         raise ValueError('unexpected plan connections')
     guest.require_equal(run_kernel.sha256(source / 'disk.img'), session.stage['staged_sha256'], 'original stage')
     binding = session.finish(proof, log, controller)
@@ -1982,11 +2028,28 @@ def plan_preflight(folder, source, session, src, author, params):
     with patch.object(guest.shell, 'DISK', session.disk):
         guest.require_equal(installed(apps, materials()), session.stage['drive'], 'approved inventory')
     shutil.copyfile(FIX / 'sample.rs', src / 'sample.rs')
-    (src / 'Agent.CFG').write_bytes(b'')
+    (src / 'Agent.CFG').write_bytes(b'build 1 2 3 4 5 6 7 8 9\n')
     supervisor = compile_image(src / 'provider.rs', folder / 'Provider.ELF', '--cfg', 'plan_preflight')
+    negative = folder / 'negative.img'
+    shutil.copyfile(session.disk, negative)
+    no_sdk = (f'-accel whpx -cpu host -nic none -drive file={negative.as_posix()},format=raw,if=none,id=nv0 '
+              '-device nvme,serial=ad24plan,id=nvme0,drive=nv0')
+    denied, control = boot(folder, 'negative-control', {'Provider.ELF': supervisor, 'Author.ELF': author},
+                           no_sdk, {'KERNEL_NVME': 'qemu'}, params + ' negative')
+    if 'proc 1: AD24 project, missing SDK and ordinary resume pass' not in denied.splitlines():
+        raise ValueError('missing Author negative controls')
+    guest.require_equal(guest.workspace(negative), materials(), 'negative controls left project unchanged')
     args = (f'-accel whpx -cpu host -nic none -drive file={session.disk.as_posix()},format=raw,if=none,id=nv0 '
             f'-drive file={session.sdk.as_posix()},format=raw,if=none,id=sdk,readonly=on '
             '-device nvme,serial=ad24plan,id=nvme0,drive=nv0 -device nvme-ns,drive=sdk,bus=nvme0,nsid=2')
+    restore = folder / 'restore.img'
+    shutil.copyfile(session.disk, restore)
+    restored, history = boot(folder, 'history-control', {'Provider.ELF': supervisor, 'Author.ELF': author},
+                             args.replace(session.disk.as_posix(), restore.as_posix()),
+                             {'KERNEL_NVME': 'qemu'}, params + ' restore')
+    if 'proc 1: AD24 rejected ordinary history and resumed marked history' not in restored.splitlines():
+        raise ValueError('missing Author history controls')
+    guest.require_equal(guest.workspace(restore), materials(), 'history controls left project unchanged')
     log, proof = boot(folder, 'provider', {'Provider.ELF': supervisor, 'Author.ELF': author}, args,
                       {'KERNEL_NVME': 'qemu'}, params)
     guest.require_equal(proof['qemu'][3:3 + len(args.split())], args.split(), 'locked plan attachments')
@@ -2009,7 +2072,8 @@ def plan_preflight(folder, source, session, src, author, params):
     for name in ('main.rs', 'App.ELF', 'Build.REC', 'App.TXT'):
         (folder / name).write_bytes(files[name])
         guest.require_equal(run_kernel.sha256(folder / name), binding['artifacts'][name], 'exported ' + name)
-    proof.update(receipt=binding, stage_sha256=session.approved_sha, project='Local', installed=guest.hashes(apps))
+    proof.update(receipt=binding, stage_sha256=session.approved_sha, project='Local', installed=guest.hashes(apps),
+                 negative=control, history=history)
     save(folder, 'plan-preflight', proof)
     print('Local: Author locked, read-only SDK, rustc and wild verified. Offline only.', flush=True)
 
@@ -2043,7 +2107,8 @@ class LockedPlan:
                             'pinned sample ELF')
         check_processes(log, [SDK_MOUNT, 'proc 1 start: image 0', START_EVENT + '1',
             'app install: Author version 1', 'proc 2 start: an installed app', START_EVENT + '2',
-            self.project, self.lock, 'proc 2 exit 0', marker, 'proc 3 start: an installed app', START_EVENT + '3',
+            'proc 1: agent AD24 build-only Local', self.project, self.lock, 'proc 2 exit 0', marker,
+            'proc 3 start: an installed app', START_EVENT + '3',
             'proc 3: ' + guest.LOCATION, 'proc 4 start: an installed app', START_EVENT + '4',
             'proc 4: wasirt: rustc: exit 0', 'proc 4: wasirt: wild: exit 0', 'proc 4 exit 0',
             f"proc 3: build built: Local/App.ELF {len(files['App.ELF'])} bytes; ready to review installation",
