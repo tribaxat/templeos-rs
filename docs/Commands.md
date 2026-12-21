@@ -950,14 +950,13 @@ py -I tools/scripts/test_ad24_trial.py --plan-panel STAGE_DIR PREFLIGHT_DIR REVI
 py -I tools/scripts/test_ad24_trial.py --plan-rehearse STAGE_DIR PREFLIGHT_DIR REVIEWED_HEAD
 # --plan-rehearse probes synthetic routes, then drives an SDL window automatically.
 # Leave the window untouched. The monitor checks the locked screen before arming.
-# To test native keyboard focus offline, use the manual rehearsal instead.
-py -I tools/scripts/test_ad24_trial.py --plan-handoff STAGE_DIR PREFLIGHT_DIR REVIEWED_HEAD
-# For both manual modes wait for the locked Local prompt. Alt+Tab to the QEMU
-# window named "AD24 Eve", verify Local and press Ctrl+K once before expiry.
-# The terminal confirms delivery. The offline rehearsal locks automatically.
+# It waits 31 seconds before sending Ctrl+K and checking automatic lock.
 # Live sign-in only. Wait for independent review and final checks on the exact
 # commit, confirmation of prior disconnection and fresh operator consent.
 # Use the reviewed full commit ID and the same pinned directories as rehearsal.
+# After the locked Local prompt, Alt+Tab to QEMU (AD24 Eve-0). Verify the
+# Panel says Account locked / Local SDK. Press Ctrl+K once in that window
+# before the displayed five-minute deadline. Wait for terminal confirmation.
 py -I tools/scripts/test_ad24_trial.py --plan-operator STAGE_DIR PREFLIGHT_DIR REVIEWED_HEAD --authorize-sign-in-only
 # Offline only, from the same detached baseline with an approved stage. Exercise the
 # Agent Panel ChatGPT adapter, synthetic sign-in, native patch, local build
