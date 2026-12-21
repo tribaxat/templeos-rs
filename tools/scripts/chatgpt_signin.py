@@ -277,7 +277,8 @@ class Companion:
         self.redirect = browser.server_port
         browser.authority = f'{LOOP}:{self.redirect}'
         browser.panel, browser.smoke = panel, smoke
-        if panel and self.live:
+        self.ad24 = getattr(browser, 'ad24', False) is True
+        if panel and self.live and not self.ad24:
             # Route hints only. Guest TLS authenticates the exact public origins.
             self.hints = {label: socket.getaddrinfo(name,443,socket.AF_INET,socket.SOCK_STREAM)[0][4][0]
                           for label,name in (('auth_ip','auth.openai.com'),('api_ip','api.openai.com'))}
@@ -332,7 +333,7 @@ class Companion:
         if not s.result or s.expired():
             return response({}, 408)
         result, s.result = s.result, None
-        if s.panel and self.live:
+        if s.panel and self.live and not self.ad24:
             result.update(self.hints)
         return response(result)
 
@@ -356,7 +357,7 @@ class Companion:
             negotiated = False
             try:
                 with conn:
-                    conn.settimeout(120)
+                    conn.settimeout(5 if self.ad24 else 120)
                     if self.browser.panel and not self.used:
                         hello = bytearray()
                         while len(hello) < 6:
@@ -365,6 +366,8 @@ class Companion:
                                 break
                             hello.extend(part)
                         if hello != b'Eve/1\n':
+                            if self.ad24:
+                                raise ValueError('unexpected AD24 greeting')
                             continue
                         cert = self.ca.read_bytes()
                         conn.sendall(len(cert).to_bytes(2, 'big') + cert)
@@ -385,6 +388,12 @@ class Companion:
                 if not self.stop.is_set():
                     self.failed = True
                     print('Local channel stopped:', type(exc).__name__, flush=True)
+            finally:
+                if self.ad24:
+                    self.browser.server_close()
+                    self.listener.close()
+            if self.ad24:
+                return
             if self.live and self.used:
                 # The listener has no role in login completion, inference or revocation.
                 self.browser.server_close()
@@ -415,11 +424,11 @@ def verify_success(steps, live):
 
 @contextmanager
 def serve(mode, record, root, *, panel=False, folder=None, smoke=False, ad24=False):
-    if ad24 and (not panel or smoke):
+    if ad24 and (not panel or smoke or folder is not None or mode != 'live'):
         raise ValueError('AD24 requires the sign-in-only panel')
     with tempfile.TemporaryDirectory(prefix='eve-siwc-') as tmp, socket.socket() as listener, \
             Loopback((LOOP, BROWSER_PORT if panel else 0), Browser) as browser:
-        listener.bind((LOOP, PANEL_PORT if mode=='live' and panel else 0))
+        listener.bind((LOOP, PANEL_PORT if mode=='live' and panel and not ad24 else 0))
         listener.listen(2)
         listener.settimeout(0.25)
         browser.ad24 = ad24
@@ -431,7 +440,9 @@ def serve(mode, record, root, *, panel=False, folder=None, smoke=False, ad24=Fal
             yield channel
         finally:
             channel.stop.set()
-            thread.join(timeout=3)
+            thread.join(timeout=6 if ad24 else 3)
+            if ad24 and thread.is_alive():
+                raise ValueError('AD24 helper teardown incomplete; revocation unconfirmed')
 
 
 def main():

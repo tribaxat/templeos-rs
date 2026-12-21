@@ -698,6 +698,8 @@ struct App {
     arm_index: usize,
     #[cfg(ad24_operator)]
     ended: bool,
+    #[cfg(ad24_operator)]
+    unresolved: bool,
     /// The user confirmed; the supervisor's answer is awaited.
     asked: bool,
     // Sequence numbers never repeat on this panel's Session channel. Detached
@@ -769,6 +771,8 @@ impl App {
             arm_index: 0,
             #[cfg(ad24_operator)]
             ended: false,
+            #[cfg(ad24_operator)]
+            unresolved: false,
             asked: false,
             detached: Vec::new(),
             settlements: Vec::new(),
@@ -993,6 +997,7 @@ impl App {
                         match page.key(a.to, code) {
                             plan::Action::Back => {
                                 self.vault = None;
+                                self.ended = true;
                                 debug(b"operator back");
                             }
                             plan::Action::Lock => v.lock_plan(a.to),
@@ -1202,6 +1207,7 @@ impl App {
             {
                 // Lock acknowledges local state only. Never reopen after a second
                 // lock or a terminal notice, even if a late reply belongs to an older page.
+                self.unresolved |= raw == b"agent native revocation unconfirmed";
                 if self.ended || (raw == b"agent native locked none build local"
                     && (self.vault.is_some() || self.view[0] == b"Locked"))
                     || matches!(raw, b"agent native revocation unconfirmed" | b"agent native expired" |
@@ -1481,6 +1487,11 @@ impl App {
     }
 
     /// Reads what the agent and the supervisor wrote, without blocking; whether anything did.
+    #[cfg(ad24_operator)]
+    fn terminal_notice(&self) -> &'static [u8] {
+        if self.unresolved { b"operator revocation unconfirmed" } else { b"operator author closed" }
+    }
+
     fn pump(&mut self) -> bool {
         let mut changed = false;
         let mut buf = [0u8; CHUNK];
@@ -1538,6 +1549,10 @@ impl App {
         }
         let Some(a) = &self.agent else { return changed };
         if a.from.is_none() && wait_poll(&[a.proc]) == 0 {
+            // The same batch can contain the warning and EOF. Report it before
+            // detaching or exiting, even if there will be no further draw.
+            #[cfg(ad24_operator)]
+            debug(self.terminal_notice());
             let code = wait(a.proc);
             close(a.proc);
             close(a.to);
@@ -1597,8 +1612,12 @@ impl App {
         if cfg!(ad24_panel) && self.vault.is_none() {
             #[cfg(ad24_operator)]
             if self.ended {
-                c.text(20, 52, b"Session ended. Revocation unconfirmed.", 48, ui::pal().fg);
-                c.text(20, 80, b"Disconnect in ChatGPT settings. Ctrl+Q close", 48, ui::pal().focus);
+                if self.unresolved {
+                    c.text(20, 52, b"Session ended. Revocation unconfirmed.", 48, ui::pal().fg);
+                    c.text(20, 80, b"Disconnect in ChatGPT settings. Ctrl+Q close", 48, ui::pal().focus);
+                } else {
+                    c.text(20, 52, b"Session ended locally. Ctrl+Q close", 48, ui::pal().fg);
+                }
                 if window_draw(self.h, 0, 0, w as u32, &px) < 0 { exit(1); }
                 return;
             }
@@ -1723,6 +1742,8 @@ fn main() -> u32 {
                 if !probe.ended || probe.armed || probe.vault.is_some() { return 6; }
             }
             probe.line(b"agent native chatgpt 1 ready stale");
+            probe.quitting = true;
+            if probe.terminal_notice() != b"operator revocation unconfirmed" { return 6; }
             if !probe.ended || probe.armed || probe.vault.is_some() { return 6; }
         }
         let mut probe = App::new(h);

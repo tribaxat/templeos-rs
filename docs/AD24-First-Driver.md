@@ -178,13 +178,15 @@ and network lease before typing a fresh sequence compiled into this panel.
 The panel drains queued keys before accepting one Ctrl+K. The sequence
 guards against early keystrokes. It cannot authenticate the keyboard source
 against a host that can inspect the panel binary. The monitor opens the
-ChatGPT page, backs out with Esc and
-closes with Ctrl+Q. It never starts the helper or pairs. A second lock or
-terminal notice disables account actions and leaves a revocation warning.
+ChatGPT page, backs out with Esc and closes with Ctrl+Q. It never starts
+the helper or pairs. Back, a second lock or a terminal notice disables
+account actions. A revocation warning survives later status messages and
+is reported to the host before panel exit even without another draw.
 The receipt's kernel hash is checked against the archived EFI image.
 
-The host binds one loopback listener per route. The only production targets
-are the local helper at `127.0.0.1:47823` for `10.0.2.4:47823`, and
+The host binds one loopback listener per route. The relay currently refuses
+non-loopback destinations. The planned operator targets are an owned,
+one-shot helper on an ephemeral loopback port for `10.0.2.4:47823`, and
 `auth.openai.com` and `api.openai.com` over HTTPS for `10.0.2.5:443` and
 `10.0.2.6:443` respectively. The host checks public IPv4 answers before
 connecting by number. A separate resolver process has five seconds to
@@ -192,7 +194,16 @@ resolve both names and accepts at most 16 answers each. Before opening a
 public socket the relay requires one complete ClientHello in a single TLS
 record within five seconds. OpenSSL inspects a copy and aborts at the
 server name callback. Only the original bytes go upstream, and only for the
-matching route. TLS and hostname verification stay in Author.
+matching route. TLS, HTTP path selection and hostname verification stay in Author.
+
+Each relay belongs to one VM and can be armed once. A failed upstream
+connection does not cancel later cleanup. Cleanup permits at most two new
+auth connections in 91 seconds. Invalid admission, timeout, VM exit or
+explicit disarm closes the listeners and active sockets. The host tests
+exercise this budget synthetically. Operator activation still requires
+binding the helper and route transitions to one trusted Author attempt,
+including a signal before revocation starts. A hostname alone cannot
+distinguish token exchange from revocation.
 
 The separate route probe uses only synthetic loopback responders. It checks
 all three forwards, a second connection to the auth route, a wrong port,
