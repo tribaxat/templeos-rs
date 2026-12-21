@@ -2450,17 +2450,33 @@ def serial_text(serial, relay):
     return serial_snapshot(serial, relay).decode('ascii').replace('\r\n', '\n')
 
 
-def attempt_lines(batch):
-    """Validate the whole completed batch before dispatching even its first record."""
-    try:
-        return batch.decode('ascii').splitlines()
-    except UnicodeDecodeError:
-        return None
+AUTHOR_CLOSED = 'proc 1: operator author closed'
+REVOCATION_UNKNOWN = 'proc 1: operator revocation unconfirmed'
+
+
+def attempt_lines(batch, *, final=False):
+    """Require complete LF or CRLF records and an ordered, unique terminal sequence."""
+    if not batch.isascii():
+        raise ValueError('invalid lifecycle encoding')
+    text = batch.decode('ascii').replace('\r\n', '\n')
+    if (text and not text.endswith('\n')) or re.search(r'[\r\v\f\x1c-\x1e]', text):
+        raise ValueError('invalid lifecycle framing')
+    lines = text.split('\n')[:-1]
+    terminals = []
+    for line in lines:
+        if attempt_terminal(line):
+            terminals.append(line)
+        elif terminals and re.match(r'^proc \d+: ad24 ', line):
+            raise ValueError('lifecycle event after exit')
+    expected = ['proc 2 exit 0', REVOCATION_UNKNOWN if REVOCATION_UNKNOWN in terminals else AUTHOR_CLOSED,
+                'proc 1 exit 0']
+    if terminals != (expected if final else expected[:len(terminals)]):
+        raise ValueError('invalid panel or Author termination')
+    return lines
 
 
 def attempt_terminal(line):
-    return (line in ('proc 1: operator author closed', 'proc 1: operator revocation unconfirmed')
-            or line.startswith(('proc 2 exit ', 'proc 1 exit ')))
+    return bool(re.match(r'^proc\s+0*[12](?:\s+(?:exit|fault)|:\s*operator\s+(?:author|revocation))', line))
 
 
 class RelayAttempt:
@@ -2686,8 +2702,6 @@ class RelayAttempt:
             if (self.build and self.author_failure is None and self.stop.is_set() and self.ready
                     and self.phase in ('ready', 'source', 'completed')):
                 lines = attempt_lines(data[:data.rfind(b'\n') + 1])
-                if lines is None:
-                    raise ValueError('invalid lifecycle encoding')
                 self.author_failure = self.validated_failure(lines)
         except ValueError:
             self.lifecycle_rejected = True
@@ -2695,15 +2709,7 @@ class RelayAttempt:
 
     def validated_failure(self, lines, pending=None):
         """Check the whole snapshot, including records buffered after forwarding stopped."""
-        tagged = []
-        ended = False
-        for line in lines:
-            if attempt_terminal(line):
-                ended = True
-            if re.match(r'^proc \d+: ad24 ', line):
-                if ended:
-                    raise ValueError('lifecycle event after exit')
-                tagged.append(line)
+        tagged = [line for line in lines if re.match(r'^proc \d+: ad24 ', line)]
         if tagged[:len(self.events)] != self.events:
             raise ValueError('changed lifecycle transcript')
         author = f'proc 2: ad24 {self.identity} '
@@ -2729,8 +2735,6 @@ class RelayAttempt:
                 raise ValueError('invalid buffered lifecycle order')
         if pending is not None:
             self.check_locks(lines)
-            if lines.count('proc 1: operator author closed') > 1:
-                raise ValueError('duplicate Author exit notice')
         return pending
 
     def check_locks(self, lines):
@@ -3070,6 +3074,49 @@ def lifecycle_controls(owner, identity):
         stream.open.side_effect = [BytesIO(data) for data in batches]
         return stream
 
+    def panel_log(records):
+        return '\r\n'.join(['win 1 open: proc 1 560x360', 'win focus 1', *records,
+                            'proc 2 exit 0', AUTHOR_CLOSED, 'proc 1 exit 0', 'win 1 closed',
+                            'modern: every process has ended', HALT, '']).encode()
+
+    def finish(folder, trial, serial, code=1):
+        _, digest = final_panel_snapshot(serial, trial, code, False)
+        if trial.build:
+            write_attempt(folder, BASE, trial, digest, False, final=True)
+        return digest
+
+    def terminal_controls(trial, records):
+        data = panel_log(records)
+        prefix = data.split(b'proc 1 exit 0')[0]
+        before_exit = copy(trial)
+        before_exit.observe_serial(data.split(b'proc 2 exit 0')[0])
+        trial.observe_serial(prefix)
+        duplicate = prefix + AUTHOR_CLOSED.encode() + b'\r\n' + data[len(prefix):]
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            path = folder / 'attempt.json'
+            if trial.build:
+                record_attempt(folder, BASE, trial, snapshots(prefix), False)
+            for replacement in (b'proc 2 exit 0\r\nproc 2 exit 0', b'proc 2 exit invalid',
+                                b'proc 2 exit 0\v', b'proc 2 exit 1'):
+                invalid = data.replace(b'proc 2 exit 0', replacement)
+                guest.refused(finish, folder, copy(before_exit), snapshots(invalid))
+                if trial.build:
+                    equal(json.loads(path.read_bytes())['revocation'], 'unconfirmed', 'invalid Author exit')
+            for bad, code in ((duplicate, 1), (data, 0), (data[:-2], 1),
+                              (data.replace(HALT.encode(), b'incomplete'), 1),
+                              (data.replace(b'proc 1 exit 0', b'proc 1 exit 0\r\nproc 1 exit 0'), 1)):
+                guest.refused(finish, folder, copy(trial), snapshots(bad), code)
+                if trial.build:
+                    equal(json.loads(path.read_bytes())['revocation'], 'unconfirmed', 'invalid boot stays provisional')
+            final = snapshots(data)
+            equal(finish(folder, trial, final), guest.digest(data), 'validated snapshot digest')
+            equal(final.open.call_count, 1, 'one terminal read')
+            if trial.build:
+                saved = json.loads(path.read_bytes())
+                equal((saved['outcome'], saved['revocation'], saved['serial']),
+                      (trial.outcome(), 'confirmed', guest.digest(data)), 'confirmed final receipt')
+
     panel = f'proc 1: ad24 {identity} '
     author = f'proc 2: ad24 {identity} '
     equal = guest.require_equal
@@ -3174,10 +3221,9 @@ def lifecycle_controls(owner, identity):
             records.insert(records.index(cancel) + 1, ack)
             with tempfile.TemporaryDirectory() as tmp:
                 folder = Path(tmp)
-                terminal = '\n'.join(records + ['proc 1: operator author closed', ''])
                 serial = folder / 'serial.log'
-                serial.write_bytes(terminal.encode())
-                record_attempt(folder, BASE, trial, serial, False, terminal=terminal)
+                serial.write_bytes(panel_log(records))
+                finish(folder, trial, serial)
                 saved = json.loads((folder / 'attempt.json').read_bytes())
                 equal((saved['author_failure'], saved['relay_failure'], saved['revocation']),
                       (None if label == 'stopped' else label, None, 'confirmed'), 'first Author stop')
@@ -3198,6 +3244,20 @@ def lifecycle_controls(owner, identity):
             consumed = prefix.encode() + b'ordinary output\n'
             restored = consumed + failure.encode()
             duplicate_source = (author + 'source\n').encode()
+            for invalid in (b'proc 2 exit 0\n' * 2, b'proc 2 exit invalid\n', b'proc 2 exit\n',
+                            b'proc 2 exit 0\vproc 1 exit 0\n', b'proc 2 exit 0\rjunk\n'):
+                batch = restored + invalid
+                watched = through('ready', build=True)
+                watched.signal(owner, author + 'source')
+                with patch('builtins.print'), patch.object(time, 'sleep'):
+                    guest.refused(follow_attempt, owner, snapshots(batch), watched, False, prefix.encode())
+                equal((watched.author_failure, copy(buffered).buffered_failure(snapshots(batch))),
+                      (None, None), 'invalid terminal invalidates new diagnosis')
+                prior = through('ready', build=True)
+                prior.signal(owner, author + 'source')
+                with patch('builtins.print'), patch.object(time, 'sleep'):
+                    guest.refused(follow_attempt, owner, snapshots(restored, batch), prior, False, prefix.encode())
+                equal(prior.author_failure, 'deadline', 'previously validated diagnosis survives invalid terminal')
             for separate in (False, True):
                 watched = through('ready', build=True)
                 watched.signal(owner, author + 'source')
@@ -3325,31 +3385,21 @@ def lifecycle_controls(owner, identity):
                   'late notice preserves actual admission')
             records = trial.events.copy()
             records.insert(records.index(cancel) + 1, ack)
-            trace = '\n'.join(records)
-            closed = trace + '\nproc 1: operator author closed\n'
+            terminal_controls(copy(trial), records)
             with tempfile.TemporaryDirectory() as tmp:
                 folder = Path(tmp)
                 path = folder / 'attempt.json'
                 serial = folder / 'serial.log'
-                serial.write_bytes(closed.encode())
+                serial.write_bytes(panel_log(records))
                 record_attempt(folder, BASE, trial, serial, False)
                 stale = serial.read_text(encoding='ascii')
-                serial.write_bytes((closed + 'proc 1: operator author closed\n').encode())
-                guest.refused(partial(record_attempt, folder, BASE, copy(trial), serial, False, terminal=stale))
+                serial.write_bytes(panel_log(records) + b'proc 1: operator author closed\n')
+                guest.refused(finish, folder, copy(trial), serial)
                 equal(json.loads(path.read_bytes())['revocation'], 'unconfirmed', 'append cannot confirm stale EOF')
-                serial.write_bytes(closed.encode())
-                for bad in (trace, closed + '\n' + author + 'ready',
-                            closed + '\nproc 1: operator revocation unconfirmed'):
-                    bad += '\n'
-                    guest.refused(partial(record_attempt, folder, BASE, copy(trial), snapshots(bad.encode()),
-                                          False, terminal=bad))
+                for bad in (stale.replace(AUTHOR_CLOSED, ''), stale + author + 'ready\n',
+                            stale + REVOCATION_UNKNOWN + '\n'):
+                    guest.refused(finish, folder, copy(trial), snapshots(bad.encode()))
                     equal(json.loads(path.read_bytes())['revocation'], 'unconfirmed', 'tainted EOF cannot confirm')
-                final = snapshots(closed.encode())
-                record_attempt(folder, BASE, trial, final, False, terminal=closed)
-                equal(final.open.call_count, 1, 'one final receipt snapshot')
-                saved = json.loads(path.read_bytes())
-                equal((saved['outcome'], saved['serial']), ('cancelled-revoked', guest.digest(closed.encode())),
-                      'validated cancellation and matching digest')
         for case in ('missing', 'duplicate', 'late completion'):
             trial = through('ready', build=True)
             trial.signal(owner, author + 'source')
@@ -3400,6 +3450,9 @@ def lifecycle_controls(owner, identity):
             equal(trial.admit(None, PLAN_ROUTES[1]), True, 'build sign-out')
             trial.signal(owner, author + 'revoked')
             equal(trial.outcome(), 'ready-revoked', 'build cleanup')
+            records = trial.events.copy()
+            records.insert(records.index(cancel) + 1, ack)
+            terminal_controls(trial, records)
         for early in (True, False):
             trial = through('keys' if early else 'ready')
             trial.signal(owner, panel + 'cancel')
@@ -3419,6 +3472,7 @@ def lifecycle_controls(owner, identity):
                           f'proc 2: ad24 {uuid.uuid4().hex} ready'):
                 guest.refused(trial.check_eof, transcript + '\n' + extra)
             if not early:
+                terminal_controls(trial, records)
                 guest.refused(trial.check_eof, '\n'.join(trial.events))
                 guest.refused(trial.check_eof, '\n'.join([ack, *trial.events]))
         missing = through('ready')
@@ -3928,9 +3982,9 @@ def panel_capture_controls():
 
 
 def check_terminal(log):
-    if 'proc 1: operator revocation unconfirmed' in log.splitlines():
+    if REVOCATION_UNKNOWN in log.splitlines():
         raise ValueError('Remote revocation unconfirmed. Disconnect in ChatGPT settings.')
-    if log.splitlines().count('proc 1: operator author closed') != 1:
+    if log.splitlines().count(AUTHOR_CLOSED) != 1:
         raise ValueError('missing or duplicate Author exit notice; revocation unconfirmed')
 
 
@@ -3992,9 +4046,8 @@ def follow_attempt(vm, serial, relay, operator, prefix):
                     if operator:
                         purpose = 'One QEMU driver prompt and local build.' if relay.build else 'One sign-in only. No tasks.'
                         print('QEMU (AD24 Eve-0) account screen confirmed.', purpose, flush=True)
-                lines = attempt_lines(data[seen:complete])
-                if lines is None:
-                    raise ValueError('invalid lifecycle encoding')
+                transcript = attempt_lines(data[:complete])
+                lines = transcript[data.count(b'\n', 0, seen):]
                 pending = None
                 for line in lines:
                     if attempt_terminal(line):
@@ -4022,7 +4075,7 @@ def follow_attempt(vm, serial, relay, operator, prefix):
                                 relay.soft_deadline = time.monotonic()
                                 relay.expire(vm)
                 if pending is not None:
-                    relay.author_failure = relay.validated_failure(data[:complete].decode('ascii').splitlines(), pending)
+                    relay.author_failure = relay.validated_failure(transcript, pending)
                 seen = complete
                 if relay.cancelled or relay.cleanup_left is not None:
                     helper.close()
@@ -4222,25 +4275,37 @@ def synthetic_provider(stack, identity):
     return server
 
 
-def record_attempt(folder, head, relay, serial, forced, *, terminal=None):
-    confirmed = False
-    if terminal is not None and not forced:
-        # The caller checked boot and window records earlier. Require the
-        # same transcript and validate the exact bytes used for this receipt.
-        try:
-            data = serial_snapshot(serial, relay)
-            log = data.decode('ascii').replace('\r\n', '\n')
-            if log != terminal or not data.endswith(b'\n'):
-                raise ValueError('changed or incomplete terminal snapshot')
+def final_panel_snapshot(serial, relay, qemu_exit, operator):
+    """Use the same immutable boot transcript for all checks and both receipts."""
+    try:
+        data = serial_snapshot(serial, relay)
+        if relay is not None:
+            lines = attempt_lines(data, final=True)
+            log = '\n'.join([*lines, ''])
             relay.check_eof(log)
-            check_terminal(log)
-            digest = guest.digest(data)
-        except (ValueError, OSError):
+            if operator and not relay.build and REVOCATION_UNKNOWN in lines:
+                relay.unresolved = True
+            else:
+                check_terminal(log)
+        else:
+            log = data.decode('ascii').replace('\r\n', '\n')
+            lines = log.splitlines()
+        check_boot_end(dict(timed_out=False, qemu_exit=qemu_exit), lines)
+        guest.require_equal([line for line in lines if line.startswith(('win 1 open:', 'win focus ', 'win 1 closed'))],
+                            ['win 1 open: proc 1 560x360', 'win focus 1', 'win 1 closed'], 'visible panel lifecycle')
+        return log, guest.digest(data)
+    except (ValueError, OSError):
+        if relay is not None:
             relay.lifecycle_rejected = True
-            raise
-        confirmed = relay.phase == 'revoked' and not relay.unresolved
-    else:
-        digest = relay.capture_diagnostic(serial)
+        raise
+
+
+def record_attempt(folder, head, relay, serial, forced):
+    write_attempt(folder, head, relay, relay.capture_diagnostic(serial), forced, final=False)
+
+
+def write_attempt(folder, head, relay, digest, forced, *, final):
+    confirmed = final and not forced and not relay.lifecycle_rejected and relay.phase == 'revoked' and not relay.unresolved
     synthetic = getattr(relay, 'fixture', None) is not None
     observed = dict(head=head, attempt=relay.identity, synthetic=synthetic, approved=relay.ready and not synthetic,
                     source_requests=relay.requests, reported_built=relay.built,
@@ -4358,22 +4423,11 @@ def launch_panel(folder, source, preflight, expected, mode):
                 if relay is not None and relay.owner is None and sys.exc_info()[0] is not None:
                     raise
                 raise ValueError('forced panel teardown; revocation unconfirmed')
-            if network and not build:
-                terminal = serial_text(serial, relay)
-                relay.check_eof(terminal)
-                if operator and 'proc 1: operator revocation unconfirmed' in terminal.splitlines():
-                    relay.unresolved = True
-                else:
-                    check_terminal(terminal)
-    log = serial_text(serial, relay)
-    check_boot_end(dict(timed_out=False, qemu_exit=vm.returncode), log.splitlines())
-    equal([line for line in log.splitlines() if line.startswith(('win 1 open:', 'win focus ', 'win 1 closed'))],
-          ['win 1 open: proc 1 560x360', 'win focus 1', 'win 1 closed'], 'visible panel lifecycle')
-    if build:
-        record_attempt(folder, head, relay, serial, False, terminal=log)
-        if relay.outcome() != 'ready-revoked':
-            relay.check_registration(guest.registration(session.disk))
-            raise ValueError('build attempt ended: ' + relay.outcome())
+    log, serial_digest = final_panel_snapshot(serial, relay, vm.returncode, operator)
+    if build and relay.outcome() != 'ready-revoked':
+        relay.check_registration(guest.registration(session.disk))
+        write_attempt(folder, head, relay, serial_digest, False, final=True)
+        raise ValueError('build attempt ended: ' + relay.outcome())
     expected_events = [SDK_MOUNT, 'proc 1 start: image 0', START_EVENT + '1',
                        'app install: Author version 1', 'proc 2 start: an installed app', START_EVENT + '2',
                        'proc 1: agent AD24 build-only Local', LockedPlan.project, LockedPlan.lock]
@@ -4412,13 +4466,15 @@ def launch_panel(folder, source, preflight, expected, mode):
                                    inputs=inputs, frame=run_kernel.sha256(frame),
                                    sdk=receipt['sdk'], kernel=kernel_digest, files=guest.hashes(contents),
                                    image=run_kernel.sha256(image), qemu=cmd,
-                                   serial=relay.serial_digest if relay else run_kernel.sha256(serial),
+                                   serial=serial_digest,
                                    inventory=inventory, build=built['artifacts'], initial=receipt['initial']),
          snapshot=(head, harness))
     recorded = json.loads((folder / (mode[2:] + '.json')).read_bytes())
     equal(recorded['kernel'], run_kernel.sha256(kernel), 'archived panel kernel')
     if operator and recorded['operator_outcome'] != 'ready-revoked':
         raise ValueError('operator outcome ' + recorded['operator_outcome'])
+    if build:
+        write_attempt(folder, head, relay, serial_digest, False, final=True)
 
 
 def main():
