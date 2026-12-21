@@ -98,7 +98,8 @@ def export(disk, app, out):
                     raise SystemExit(f'checkpoint {rev} of {project}: {n} is missing or differs from the record')
                 sources.append((n, data))
         icon = None
-        if manifest.endswith(b'\nicon=Icon.RAW\n') and os.path.isfile(os.path.join(inst, 'Icon.RAW')):
+        if (manifest.endswith(b'\nicon=Icon.RAW\n') and not any(n == 'Icon.RAW' for n, _ in sources)
+                and os.path.isfile(os.path.join(inst, 'Icon.RAW'))):
             if os.path.getsize(os.path.join(inst, 'Icon.RAW')) == 5120:
                 icon = read(inst, 'Icon.RAW')
     data = pack(manifest, elf, rec, sources, icon=icon)

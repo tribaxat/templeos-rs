@@ -132,9 +132,43 @@ fn supervisor(w: u64, size: &[u8], crc: &[u8]) -> bool {
     }
 }
 
+fn sources() -> bool {
+    let package = 1 << 62;
+    // The wrong source has the right count. Dedicated art cannot satisfy the record.
+    if app_install(b"Import/wrong.XFILE", package) != E_INVAL {
+        return false;
+    }
+    if app_install(b"Import/source.XFILE", package) != 0 {
+        return false;
+    }
+    if !export(b"Edit/source.XFILE") || !same_export(b"Import/source.XFILE", b"Edit/source.XFILE") {
+        return false;
+    }
+    // Restore from the actual imported checkpoint and check both source files.
+    if restore(b"Import", 1) != 0 || !same_export(b"Import/Icon.RAW", b"Edit/Icon.RAW") {
+        return false;
+    }
+    // The staging directory has artwork, the selected package has none.
+    if app_install(b"Edit/missing.XFILE", package) != 0
+        || !export(b"Edit/missing-out.XFILE")
+        || !same_export(b"Edit/missing.XFILE", b"Edit/missing-out.XFILE")
+    {
+        return false;
+    }
+    sc(51, b"Edit".as_ptr() as u64, 4, 0, 0) == 3
+        && export(b"Edit/again.XFILE")
+        && same_export(b"Edit/source.XFILE", b"Edit/again.XFILE")
+}
+
 fn main() -> u32 {
     let mut argv = args();
     let params = (argv.next(), argv.next(), argv.next());
+    if params.0 == Some(b"swap") {
+        debug(b"gui34 cutting rollback");
+        sc(51, b"Edit".as_ptr() as u64, 4, 0, 0);
+        debug(b"gui34 fail");
+        return 1;
+    }
     if params.0 == Some(b"cut") {
         debug(b"gui34 cutting install");
         app_install(b"Edit/two.XFILE", 1 << 62);
@@ -152,14 +186,22 @@ fn main() -> u32 {
     };
     if let (Some(_), Some(size), Some(crc)) = params {
         window_title(w, b"Icon catalogue");
-        let ok = if matches!(params.0, Some(b"recover" | b"published" | b"short")) {
-            let expected: &[u8] = if params.0 == Some(b"published") {
+        let ok = if params.0 == Some(b"sources") {
+            sources()
+        } else if matches!(
+            params.0,
+            Some(b"recover" | b"published" | b"short" | b"before" | b"after")
+        ) {
+            let expected: &[u8] = if matches!(params.0, Some(b"published" | b"before")) {
                 b"Edit/two.XFILE"
             } else {
                 b"Edit/one.XFILE"
             };
             let mut out = [0; 4];
-            (params.0 != Some(b"short") || app_install(b"Edit/two.XFILE", 1 << 62) == E_LIMIT)
+            (params.0 != Some(b"short")
+                || (app_install(b"Edit/two.XFILE", 1 << 62) == E_LIMIT
+                    && app_install(b"Import/source.XFILE", 1 << 62) == E_LIMIT
+                    && restore(b"Import", 1) == E_NOENT))
                 && export(b"Edit/recover.XFILE")
                 && same_export(expected, b"Edit/recover.XFILE")
                 && app_spawn(b"Edit", 0, &mut out) == 0

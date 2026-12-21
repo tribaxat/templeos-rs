@@ -6,6 +6,8 @@ from pathlib import Path
 import sys
 import tempfile
 import time
+import zlib
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import app_export
@@ -78,6 +80,53 @@ def product(directory):
             print(f'GUI34 {name} installed artwork and export match')
 
 
+def source_cases(image):
+    """The compiler read Icon.RAW. Only an explicit source can satisfy its record."""
+    art = Path(ROOT, 'desktop/src/win/Files.raw').read_bytes()
+    inputs = [('Icon.RAW', art), ('main.rs', b'fn main() {}')]
+    digest = '1' * 64 + ' 1'
+    record = ('build 1\napp Edit 3\ntarget x86_64-unknown-none\nabi 1\nflags test\n'
+              f'rustc {digest}\nwild {digest}\ndep sysroot/lib/core {digest}\n')
+    for name, data in inputs:
+        record += f'src {name} {len(data)} {zlib.crc32(data):08x}\n'
+    record += f'image {len(image)} {zlib.crc32(image):08x}\n'
+    manifest = dict(xfile.unpack(xfile.binary('Edit', 3, image, icon=art)))['App.TXT']
+    good = xfile.pack(manifest, image, record.encode(), inputs)
+    wrong = xfile.pack(manifest, image, record.encode(), [inputs[1], ('other.rs', b'x')], icon=art)
+    missing = xfile.pack(manifest.replace(b'version=3', b'version=4'), image, None, [])
+    return good, wrong, missing
+
+
+def seed():
+    good, wrong, missing = source_cases((OUT / 'Edit.ELF').read_bytes())
+    tree = [('Modern', [('Files', [('Import', [('source.XFILE', good), ('wrong.XFILE', wrong)]),
+                                  ('Edit', [('missing.XFILE', missing)])])])]
+    rs = gui55.redsea_mkiso
+    start = gui55.mksdk.START
+    volume, _ = rs.build_volume(tree, start, 8192 + rs.tree_blks([]) - rs.tree_blks(tree))
+    assert len(volume) == len(rs.build_volume([], start, 8192)[0])
+    with (OUT / 'c.img').open('r+b') as disk:
+        disk.seek(start * 512)
+        disk.write(volume)
+
+
+def verify_disk():
+    # The disposable two-partition fixture has no release slots. Supply only
+    # its known C offset. Extraction and the host exporter read the real disk.
+    geometry = {4: (None, gui55.mksdk.START)}
+    with patch.object(app_export.check_install, 'parts_ok', return_value=geometry):
+        actual = app_export.export(OUT / 'c.img', 'Edit', OUT / 'host.XFILE')
+        with tempfile.TemporaryDirectory() as tmp:
+            app_export.extract(OUT / 'c.img', tmp)
+            modern = Path(tmp, 'Modern')
+            expected = dict(xfile.unpack(actual))['src/Icon.RAW']
+            assert (modern / 'History/Import/1/Icon.RAW').read_bytes() == expected
+            assert (modern / 'Apps/Edit/Icon.RAW').read_bytes() == expected
+            assert not (modern / 'Apps/Edit/Prev.RAW').exists()
+            assert (modern / 'Files/Edit/again.XFILE').read_bytes() == actual
+    assert actual == source_cases((OUT / 'Edit.ELF').read_bytes())[0]
+
+
 def interrupted(args):
     # Keep the installed volume intact on an otherwise identical short-journal disk.
     small = OUT / 'short'
@@ -91,8 +140,10 @@ def interrupted(args):
         volume, _ = gui55.redsea_mkiso.build_volume([], gui55.mksdk.START, 8192)
         dst.write(src.read(len(volume)))
     for mode, fault in [('short', None), ('cut', 'data'), ('recover', None),
-                        ('cut', 'commit'), ('published', None)]:
-        case = fault or mode
+                        ('cut', 'commit'), ('published', None),
+                        ('swap', 'data'), ('before', None), ('swap', 'commit'), ('after', None),
+                        ('sources', None)]:
+        case = ('swap-' + fault if mode == 'swap' else fault) or mode
         drive = args.replace('gui34/c.img', 'gui34/short/c.img') if mode == 'short' else args
         log = run_kernel.run(timeout=180, keys=None, image=pins.image(mode), boot_profile=b'modern\n',
                              ready=('modern', 1), qemu_args=drive,
@@ -101,14 +152,21 @@ def interrupted(args):
                              shot=None if fault else str(OUT / f'{case}.ppm'))
         (OUT / f'{case}.log').write_text(log, encoding='utf-8', newline='\n')
         if fault:
-            assert 'gui34 cutting install' in log and f'journal: fault {fault} stops the machine' in log
+            operation = 'rollback' if mode == 'swap' else 'install'
+            assert f'gui34 cutting {operation}' in log and f'journal: fault {fault} stops the machine' in log
         else:
             assert 'proc 1: gui34 pass' in log and 'win screen hash' in log
         assert 'gui34 fail' not in log
         print(f'GUI34 {case} passed')
+    verify_disk()
 
 
 def host():
+    good, wrong, missing = source_cases(b'image')
+    members = dict(xfile.unpack(good))
+    assert 'src/Icon.RAW' in members and 'Icon.RAW' not in members
+    assert 'src/Icon.RAW' not in dict(xfile.unpack(wrong))
+    assert 'Icon.RAW' not in dict(xfile.unpack(missing))
     sources = [(f's{i:02}', b'x') for i in range(29)]
     for icon, count in [(None, 29), (bytes(5120), 28)]:
         data = xfile.pack(b'm', b'i', b'r', sources[:count], icon=icon)
@@ -145,6 +203,7 @@ def main():
         for old in OUT.glob(f'*{scale}.ppm'):
             old.unlink()
         drive = gui55.disk().replace('serial=gui55', 'serial=gui34')
+        seed()
         base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
         start = time.monotonic()
         log = run_kernel.run(timeout=180, shot=str(OUT / f'end{scale}.ppm'), keys=inputs(scale),

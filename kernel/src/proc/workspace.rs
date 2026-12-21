@@ -468,6 +468,23 @@ pub(super) fn refresh_apps() {
     super::window::set_apps(ok, product_session(), dirs, icons);
 }
 
+// An empty disk call releases the reservation, so this also probes capacity
+// before a separate revision is created. Live RAM has no journal.
+fn reserve_install(cx: &dsk::Ctx, payload: i64, guarded: bool) -> Result<bool, dsk::Throw> {
+    // SAFETY: called only inside disk with exclusive access to C.
+    unsafe {
+        let bd = dsk::drv_is_writable(cx, b'C')?;
+        let (_, _, sectors) = dsk::red_sea_free(cx, b'C')?;
+        let bitmap = usize::try_from(sectors)
+            .map_err(|_| dsk::Throw::Drv)?
+            .div_ceil(4096);
+        let required = usize::try_from(payload)
+            .map_err(|_| dsk::Throw::Drv)?
+            .saturating_add(bitmap);
+        Ok(crate::journal::reserve_files(bd, required).unwrap_or(!guarded))
+    }
+}
+
 /// `app_install(project, len, index)`, the supervisor only: installs image `index` of
 /// `/Modern/Run.TXT`, or with `index` 0 the project's own `App.ELF` (AD14's verified remote
 /// build), as the application the project's `App.TXT` describes, which must name that image
@@ -609,7 +626,7 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64, deadline: u64) -> Resu
     };
     let icon = if m.icon {
         pack.as_ref()
-            .and_then(|k| k.icon)
+            .and_then(|k| k.artwork())
             .or_else(|| local_icon.as_ref().map(app::Icon::bytes))
     } else {
         None
@@ -628,10 +645,7 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64, deadline: u64) -> Resu
                 Some(_) => Files::new(),
                 None => project_files(&p)?,
             };
-            let view = match &pack {
-                Some(k) => k.revision_files(m.icon)?,
-                None => view(&own),
-            };
+            let local = view(&own);
             // A package carries exactly the record's sources; a project may hold more files.
             let exact = |r: &pkg::Record<'_>| {
                 pack.as_ref()
@@ -640,19 +654,35 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64, deadline: u64) -> Resu
             pkg::record(t)
                 .and_then(|r| {
                     if exact(&r) {
-                        r.check(&m, image, &view)
+                        // Only explicit src/ members can satisfy Build.REC.
+                        r.check(&m, image, pack.as_ref().map_or(&local, |k| &k.sources))
                     } else {
                         Err(E_INVAL)
                     }
                 })
                 .inspect_err(|e| log!("app install refused: build record error {e}"))?;
+            let view = match &pack {
+                Some(k) => k.revision_files(m.icon)?,
+                None => local,
+            };
             // Preflight both copies before staging any writes.
             let copy: i64 = view.iter().map(|(_, d)| blocks(d.len())).sum();
             // SAFETY: `disk`'s context.
             disk(|cx| unsafe {
-                Ok(match kept_files(cx, &dir)? {
-                    Ok(()) => room(cx, need + copy + 2 * DIR_SLACK).map(Ok)?,
-                    e => e,
+                if let Err(e) = kept_files(cx, &dir)? {
+                    return Ok(Err(e));
+                }
+                let both = need + copy + 2 * DIR_SLACK;
+                room(cx, both)?;
+                let largest = if guarded {
+                    both
+                } else {
+                    need.max(copy) + DIR_SLACK
+                };
+                Ok(if reserve_install(cx, largest, guarded)? {
+                    Ok(())
+                } else {
+                    Err(E_LIMIT)
                 })
             })??;
             if guarded {
@@ -696,25 +726,17 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64, deadline: u64) -> Resu
         // A split commit after the first rename would hide the active version.
         // Reserve the payload, directory growth, existing entries and bitmap
         // before any write. The ordinary disk commit releases this reservation.
-        let bd = dsk::drv_is_writable(cx, b'C')?;
-        let (_, _, sectors) = dsk::red_sea_free(cx, b'C')?;
-        let bitmap = usize::try_from(sectors)
-            .map_err(|_| dsk::Throw::Drv)?
-            .div_ceil(4096);
         let extra = checkpoint
             .as_ref()
             .map_or(0, |(_, _, copy)| copy + DIR_SLACK);
-        let required = (need + DIR_SLACK + extra) as usize + bitmap;
-        let reserved = crate::journal::reserve_files(bd, required);
-        // Live RAM has no journal. Guarded publication always requires one.
-        if reserved == Some(false) || (checkpoint.is_some() && reserved.is_none()) {
+        if !reserve_install(cx, need + DIR_SLACK + extra, checkpoint.is_some())? {
             return Ok(Err(E_LIMIT));
         }
         let device = if let Some((to, contents, _)) = &checkpoint {
             if let Err(e) = write_all(cx, to, &view(contents), false)? {
                 return Ok(Err(e));
             }
-            Some(bd)
+            Some(dsk::drv_is_writable(cx, b'C')?)
         } else {
             None
         };
@@ -807,7 +829,12 @@ pub(super) fn app_export(ptr: u64, len: u64, to: u64, tlen: u64) -> Result<i64, 
             .filter_map(|s| files.iter().find(|(n, _)| &n[..] == s.name).cloned())
             .collect();
     }
-    let icon = if m.icon { read_icon(&dir) } else { None };
+    // Icon.RAW read by the compiler already travels as a source.
+    let icon = if m.icon && !sources.iter().any(|(n, _)| n == app::ICON_FILE) {
+        read_icon(&dir)
+    } else {
+        None
+    };
     let package = xfile::Package {
         icon: icon.as_ref().map(app::Icon::bytes),
         manifest: &text,
@@ -892,6 +919,12 @@ pub(super) fn app_previous(ptr: u64, len: u64) -> Result<i64, i64> {
         }
         if dsk::file_find(cx, &at(SWAP), null_mut(), 0)? {
             return Ok(Err(E_EXIST));
+        }
+        // RedSea renames rewrite one entry in place. Swap.TMP reuses the
+        // original entry, so at most two distinct blocks per pair can change.
+        let bd = dsk::drv_is_writable(cx, b'C')?;
+        if crate::journal::reserve_files(bd, 2 * KEPT.len()) == Some(false) {
+            return Ok(Err(E_LIMIT));
         }
         let mv = |from: &[u8], to: &[u8]| dsk::rename(cx, &at(from), to);
         for (cur, prev) in KEPT {

@@ -39,6 +39,19 @@ pub struct Package<'a> {
 }
 
 impl<'a> Package<'a> {
+    /// A source named Icon.RAW doubles as the artwork. The format forbids
+    /// a second dedicated member with the same checkpoint name.
+    pub fn artwork(&self) -> Option<&'a [u8]> {
+        self.icon
+            .or_else(|| {
+                self.sources
+                    .iter()
+                    .find(|(n, _)| *n == app::ICON_FILE)
+                    .map(|(_, d)| *d)
+            })
+            .filter(|data| data.len() == app::ICON_BYTES)
+    }
+
     /// A source-bearing import checkpoints the exact installed artwork alongside
     /// the build inputs. An unreferenced member never becomes a project file.
     pub fn revision_files(&self, referenced: bool) -> Result<Vec<app::File<'a>>, i64> {
