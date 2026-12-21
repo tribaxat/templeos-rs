@@ -382,6 +382,7 @@ def host(folder):
     frame = folder / 'missing.ppm'
     guest.refused(panel_frame, frame, LockedPlan.lock + '\nproc 1: panel draw failed')
     guest.refused(panel_frame, frame, LockedPlan.lock + '\nproc 1: offline frame 0000000000000000')
+    panel_capture_controls()
     # A killed process can return the same code as the guest's debug exit.
     guest.refused(close_panel, Mock(**{'poll.return_value': 1}), folder / 'serial.log', frame)
     with patch.object(time, 'monotonic', side_effect=[0, 91]):
@@ -3195,6 +3196,10 @@ def route_controls(folder, cmd):
                 image=run_kernel.sha256(image), serial=run_kernel.sha256(probe / 'serial.log'))
 
 
+class BlankPanel(ValueError):
+    """The compositor has not displayed the panel contents yet."""
+
+
 def panel_frame(path, log):
     from test_display import BORDER, TITLE, fnv, placed, ppm
 
@@ -3206,7 +3211,71 @@ def panel_frame(path, log):
     x, y = placed((w, h), 1, 560, 360)
     start = ((y + TITLE) * w + x + BORDER) * 3
     rows = b''.join(pixels[i:i + 560 * 3] for i in range(start, start + 136 * w * 3, w * 3))
+    if not any(rows):
+        raise BlankPanel('blank Local status')
     guest.require_equal(f'{fnv(rows):016x}', frames[-1], 'displayed Local status')
+
+
+def capture_panel(vm, monitor, serial, frame):
+    # window_draw can return before scanout. Never reuse a previous dump.
+    end = time.monotonic() + 10
+    attempt = 0
+    while vm.poll() is None and time.monotonic() < end:
+        dump = frame.with_name(f'{frame.stem}-{attempt}.ppm')
+        if dump.exists() or frame.exists():
+            raise ValueError('stale panel capture')
+        monitor(b'screendump ' + dump.name.encode('ascii'))
+        while not dump.exists() or dump.stat().st_size < 1280 * 800 * 3:
+            if vm.poll() is not None or time.monotonic() >= end:
+                raise ValueError('panel capture failed')
+            time.sleep(.1)
+        try:
+            panel_frame(dump, serial.read_text(encoding='ascii'))
+        except BlankPanel:
+            attempt += 1
+            time.sleep(.1)
+            continue
+        if vm.poll() is not None or time.monotonic() >= end:
+            break
+        dump.rename(frame)
+        return
+    raise ValueError('panel ended or timed out before locked Local presentation')
+
+
+def panel_capture_controls():
+    from test_display import BORDER, TITLE, fnv, placed
+
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        serial = folder / 'serial.log'
+        frame = folder / 'panel.ppm'
+        vm = Mock(**{'poll.return_value': None})
+        header = b'P6\n1280 800\n255\n'
+        black = header + bytes(1280 * 800 * 3)
+        x, y = placed((1280, 800), 1, 560, 360)
+        first = len(header) + ((y + TITLE) * 1280 + x + BORDER) * 3
+        painted = bytearray(black)
+        painted[first] = 1
+
+        def capture(command):
+            (folder / command.split()[1].decode()).write_bytes(next(images))
+
+        def status(hash_value):
+            serial.write_text(f'{LockedPlan.lock}\nproc 1: offline frame {hash_value}\n', encoding='ascii')
+
+        status('03f245cbf6fe3331')
+        images = iter([black, painted])
+        guest.refused(capture_panel, vm, capture, serial, frame)
+        if frame.exists():
+            raise AssertionError('accepted mismatched Local status')
+        guest.refused(capture_panel, vm, capture, serial, frame)
+        images = iter([black])
+        with patch.object(time, 'monotonic', side_effect=[0, 0, 11]):
+            guest.refused(capture_panel, vm, capture, serial, folder / 'expired.ppm')
+        status(f'{fnv(bytes([1]) + bytes(560 * 136 * 3 - 1)):016x}')
+        images = iter([black, painted])
+        capture_panel(vm, capture, serial, folder / 'fresh.ppm')
+        guest.require_equal((folder / 'fresh.ppm').read_bytes() == painted, True, 'fresh Local capture')
 
 
 def check_terminal(log):
@@ -3279,18 +3348,14 @@ def close_panel(vm, serial, frame, relay=None, sequence='', operator=False):
 
     wait_for(b'proc 1: offline frame ', 90)
     if relay is not None and not operator:
+        # Exercise operator timing before the rehearsal keys give scanout time.
+        capture_panel(vm, monitor, serial, frame.with_name('initial.ppm'))
         monitor(b'sendkey ctrl-l 40')
         time.sleep(.15)
     for key, action in ([] if operator else [(b'ctrl-k', b'account'), (b'x', b'text'), (b'ret', b'submit')]):
         monitor(b'sendkey ' + key + b' 40')
         wait_for(b'proc 1: offline ' + action + b' ignored')
-    monitor(b'screendump panel.ppm')
-    end = time.monotonic() + 10
-    while not frame.exists() or frame.stat().st_size < 1280 * 800 * 3:
-        if vm.poll() is not None or time.monotonic() >= end:
-            raise ValueError('panel capture failed')
-        time.sleep(.1)
-    panel_frame(frame, serial.read_text(encoding='ascii'))
+    capture_panel(vm, monitor, serial, frame)
     if relay is not None:
         wait_for(b'proc 1: operator terminal ordering checked')
         wait_for(b'net: lease addr=[10, 0, 2, 15] router=[0, 0, 0, 0] mask=[255, 255, 255, 0]')

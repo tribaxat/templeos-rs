@@ -172,7 +172,10 @@ rehearsal builds a separate production-root Author with `ad24_routes` from
 the reviewed tree. Its receipt records both hashes. Its fixed TCP routes
 ignore callback address hints. QEMU user networking stays restricted with
 three guest forwards and no default router. The rehearsal opens an SDL
-display. Its private monitor tries the old Ctrl+L shortcut and checks that
+display and checks the locked Local pixels before sending any test keys.
+If the entire status area is still black, the monitor requests fresh captures
+within the original ten-second deadline. Any other pixel mismatch stops the
+launch. The monitor tries the old Ctrl+L shortcut and checks that
 Ctrl+K, text and submission are ignored. It verifies the locked Local pixels
 and network lease before typing a fresh sequence compiled into this panel.
 The panel drains queued keys before accepting one Ctrl+K. The sequence
