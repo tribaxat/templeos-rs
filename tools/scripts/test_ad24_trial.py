@@ -58,6 +58,7 @@ if PREFLIGHT or PANEL:
     os.environ['CARGO_NET_OFFLINE'] = 'true'
 PLAN = PREFLIGHT or (len(sys.argv) == 4 and sys.argv[1] == '--plan-mock')
 ONCE = len(sys.argv) == 6 and sys.argv[1] == '--provider-once'
+CANDIDATE = len(sys.argv) == 7 and sys.argv[1] == '--candidate' and sys.argv[6] == '--authorize-candidate-trial'
 PROVIDER = ONCE or (len(sys.argv) in (4, 5) and sys.argv[1] == '--provider-mock')
 REVIEWED = sys.argv[-1] if PROVIDER and len(sys.argv) >= 5 else None
 BASELINE = sys.argv[1:] == ['--baseline'] or SESSION or PROVIDER or PLAN
@@ -298,6 +299,75 @@ class Session:
         return files['App.ELF']
 
 
+class Candidate:
+    """One independently reviewed --plan-build receipt, consumed at most once by this controller.
+
+    The operator retains the receipt's SHA-256 from its review. Nothing in the
+    build directory can choose the stage, the attempt or the executable.
+    """
+
+    def __init__(self, stage_dir, build_dir, approved_sha):
+        equal = guest.require_equal
+        raw = (build_dir / 'plan-build.json').read_bytes()
+        equal(guest.digest(raw), approved_sha, 'reviewed build receipt')
+        receipt = json.loads(raw)
+        equal(receipt['run'], build_dir.name, 'receipt run directory')
+        equal({k: receipt[k] for k in ('operator_outcome', 'synthetic', 'approved', 'source_requests', 'model')},
+              dict(operator_outcome='ready-revoked', synthetic=False, approved=True, source_requests=1,
+                   model=PLAN_MODEL), 'one live approved build')
+        attempt = json.loads((build_dir / 'attempt.json').read_bytes())
+        equal(attempt, dict(head=receipt['harness_head'], attempt=receipt['attempt'], synthetic=False, approved=True,
+                            source_requests=1, reported_built=True, terminal='revoked', forced=False,
+                            outcome='ready-revoked', revocation='confirmed', serial=receipt['serial'],
+                            author_failure=None, relay_failure=None), 'confirmed attempt')
+        equal(run_kernel.sha256(build_dir / 'serial.log'), receipt['serial'], 'attempt serial')
+        stage = (stage_dir / 'stage.json').read_bytes()
+        equal(guest.digest(stage), receipt['stage'], 'approved stage')
+        self.stage = json.loads(stage)
+        equal(receipt['initial'], self.stage['staged_sha256'], 'build started from the stage')
+        self.disk, self.sdk = build_dir / 'session.img', build_dir / 'sdk.img'
+        self.receipt, self.approved_sha = receipt, approved_sha
+        files = self.readback()
+        self.binding = dict(self.check(files), mode='independent', session=receipt['attempt'], receipt=approved_sha,
+                            final=receipt['final'], harness_head=receipt['harness_head'], model=PLAN_MODEL)
+        self.state = 'built'
+
+    def check(self, files):
+        equal = guest.require_equal
+        equal(run_kernel.sha256(self.disk), self.receipt['final'], 'build disk')
+        equal(run_kernel.sha256(self.sdk), self.receipt['sdk'], 'build SDK')
+        equal(self.receipt['sdk'], self.stage['sdk'], 'stage SDK')
+        # build_binding requires the cf622548 stage, its pins, the neutral inputs and
+        # exactly main.rs, tos.rs and the build outputs: no host driver source.
+        binding = build_binding(files, self.stage, self.receipt['run'], 1)
+        equal(binding, self.receipt['binding'], 'receipt binding')
+        equal(binding['artifacts'], self.receipt['build'], 'receipt artifacts')
+        return binding
+
+    def readback(self):
+        return guest.workspace(self.disk, documents=tuple(n.encode() for n in DOCS))
+
+    def cancel(self):
+        self.state = 'closed'
+
+    def consume(self, approved, stock):
+        state, self.state = self.state, 'closed'
+        guest.require_equal(state, 'built', 'unused candidate')
+        guest.require_equal(approved, self.binding, 'controller approval')
+        files = self.readback()
+        guest.require_equal(self.check(files), {k: approved[k] for k in self.receipt['binding']}, 'read-back build')
+        if files['App.ELF'] == stock:
+            raise ValueError('stock reference cannot be a candidate')
+        return files['App.ELF']
+
+
+def candidate_trial(folder, stage_dir, build_dir, approved_sha):
+    candidate = Candidate(stage_dir, build_dir, approved_sha)
+    trial(folder, 'candidate', author=(candidate, deepcopy(candidate.binding)))
+    # Acceptance 1 of #644: the same boot without the candidate must fail.
+    trial(folder, 'absent')
+
+
 def check_refusal(lines):
     guest.require_equal([line for line in lines if line in REFUSAL], REFUSAL, 'holder DMAR refusal')
 
@@ -311,8 +381,8 @@ def trial(folder, name, *, author=None):
     elif name in ('candidate', 'reference', 'noiommu') and not BASELINE:
         stock = compile_image(FIX / 'drv.rs', folder / 'Stock.ELF')
         if name == 'candidate':
-            # No CLI path or saved JSON can authorize execution. A future reviewed
-            # controller must supply the active run and receipt out of band.
+            # Only a controller object reaches here: Candidate, from a receipt
+            # whose digest the operator retained from independent review.
             if not author:
                 raise ValueError('missing authoring context')
             session, binding = author
@@ -4669,12 +4739,19 @@ def main():
         raise SystemExit('expected --plan-build STAGE_DIR PREFLIGHT_DIR REVIEWED_HEAD --authorize-one-local-build')
     if sys.argv[1:2] == ['--plan-operator'] and not OPERATOR:
         raise SystemExit('expected --plan-operator STAGE_DIR PREFLIGHT_DIR REVIEWED_HEAD --authorize-sign-in-only')
+    if sys.argv[1:2] == ['--candidate'] and not CANDIDATE:
+        raise SystemExit('expected --candidate STAGE_DIR BUILD_DIR RECEIPT_SHA256 REVIEWED_HEAD '
+                         '--authorize-candidate-trial')
     if OPERATOR:
         verified_harness(sys.argv[4])
+    if CANDIDATE:
+        verified_harness(sys.argv[5])
     OUT.mkdir(parents=True, exist_ok=True)
     folder = Path(tempfile.mkdtemp(dir=OUT))
     print(folder, flush=True)
-    if PANEL:
+    if CANDIDATE:
+        candidate_trial(folder, Path(sys.argv[2]).resolve(), Path(sys.argv[3]).resolve(), sys.argv[4])
+    elif PANEL:
         launch_panel(folder, Path(sys.argv[2]).resolve(), Path(sys.argv[3]).resolve(), sys.argv[4], sys.argv[1])
     elif ONCE:
         sender = operator_sender(Path(sys.argv[4]).resolve())
@@ -4696,7 +4773,8 @@ def main():
                          '--plan-preflight STAGE_DIR APPROVED_SHA256 | '
                          '--plan-mock STAGE_DIR APPROVED_SHA256 | '
                          '--provider-mock STAGE_DIR APPROVED_SHA256 [REVIEWED_HEAD] | '
-                         '--provider-once STAGE_DIR APPROVED_SHA256 NEW_REVIEW_DIR REVIEWED_HEAD]')
+                         '--provider-once STAGE_DIR APPROVED_SHA256 NEW_REVIEW_DIR REVIEWED_HEAD | '
+                         '--candidate STAGE_DIR BUILD_DIR RECEIPT_SHA256 REVIEWED_HEAD --authorize-candidate-trial]')
 
 
 if __name__ == '__main__':
