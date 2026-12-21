@@ -186,7 +186,24 @@ fn main() -> u32 {
     };
     if let (Some(_), Some(size), Some(crc)) = params {
         window_title(w, b"Icon catalogue");
-        let ok = if params.0 == Some(b"sources") {
+        let ok = if params.0 == Some(b"swapshort") {
+            sc(51, b"Edit".as_ptr() as u64, 4, 0, 0) == E_LIMIT
+        } else if params.0 == Some(b"growshort") {
+            app_install(b"Import/source.XFILE", 1 << 62) == E_LIMIT
+                && restore(b"Import", 1022) == E_NOENT
+        } else if params.0 == Some(b"grow") {
+            app_install(b"Import/source.XFILE", 1 << 62) == 0
+                && export(b"Edit/grown.XFILE")
+                && same_export(b"Edit/grown.XFILE", b"Import/source.XFILE")
+        } else if params.0 == Some(b"growcut") {
+            debug(b"gui34 cutting checkpoint");
+            app_install(b"Import/source.XFILE", 1 << 62);
+            false
+        } else if params.0 == Some(b"growreplay") {
+            restore(b"Import", 1022) == 0
+                && same_export(b"Import/Icon.RAW", b"Edit/Icon.RAW")
+                && same_export(b"Import/App.ELF", b"Edit/reference")
+        } else if params.0 == Some(b"sources") {
             sources()
         } else if matches!(
             params.0,

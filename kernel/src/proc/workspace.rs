@@ -316,7 +316,7 @@ unsafe fn next(cx: &dsk::Ctx, hist: &[u8]) -> Result<u32, dsk::Throw> {
 pub(super) fn checkpoint(ptr: u64, len: u64) -> Result<i64, i64> {
     unconfined()?;
     let p = name_in(ptr, len)?;
-    Ok(keep(&p, &view(&project_files(&p)?))? as i64)
+    Ok(keep(&p, &view(&project_files(&p)?), 0)? as i64)
 }
 
 /// Every file of the project `p`, as a checkpoint copies them (`read_all`).
@@ -326,17 +326,42 @@ fn project_files(p: &[u8]) -> Result<Files, i64> {
     disk(|cx| unsafe { read_all(cx, &dir) })?
 }
 
-/// Writes `files` as the project `p`'s next checkpoint, in one transaction; its number.
-fn keep(p: &[u8], files: &View<'_>) -> Result<u32, i64> {
+/// Only the deepest existing ancestor receives a new entry. Allow for
+/// dir_grow relocating its complete run even when there are deleted slots.
+/// DIR_SLACK separately covers new directories and the parent entry.
+fn history_growth(cx: &dsk::Ctx, project: &[u8]) -> Result<i64, dsk::Throw> {
+    let history = &HISTORY[..HISTORY.len() - 1];
+    for path in [project, history, b"C:/Modern", b"C:/"] {
+        // SAFETY: disk owns C throughout the scan and subsequent writes.
+        if unsafe { dsk::is_dir(cx, path) }? {
+            // SAFETY: the existing directory remains locked during enumeration.
+            return Ok(unsafe { dir_blocks(cx, path) }? + 1);
+        }
+    }
+    Err(dsk::Throw::Drv)
+}
+
+/// Reserve through checkpoint publication. An ordinary install follows in
+/// its own transaction, so check both budgets before creating the revision.
+fn keep(p: &[u8], files: &View<'_>, install: i64) -> Result<u32, i64> {
     let hist = [HISTORY, p, b"/"].concat();
-    // SAFETY: `disk`'s context.
-    let n = disk(|cx| unsafe {
-        let n = next(cx, &hist)?;
+    let n = disk(|cx| {
+        let copy = files.iter().map(|(_, d)| blocks(d.len())).sum::<i64>()
+            + DIR_SLACK
+            + history_growth(cx, &hist[..hist.len() - 1])?;
+        // SAFETY: disk holds C and no blocks have been staged.
+        unsafe { room(cx, copy + install) }?;
+        // SAFETY: the same disk lock protects the revision number.
+        let n = unsafe { next(cx, &hist) }?;
         if n == u32::MAX {
             return Ok(Err(E_LIMIT));
         }
         let to = [&hist[..], alloc::format!("{n}/").as_bytes()].concat();
-        Ok(write_all(cx, &to, files, false)?.map(|()| n))
+        if !reserve_install(cx, copy.max(install), false)? {
+            return Ok(Err(E_LIMIT));
+        }
+        // SAFETY: disk still owns the same drive and reservation.
+        Ok(unsafe { write_all(cx, &to, files, false) }?.map(|()| n))
     })??;
     log!(
         "checkpoint {n} of project {}",
@@ -468,8 +493,7 @@ pub(super) fn refresh_apps() {
     super::window::set_apps(ok, product_session(), dirs, icons);
 }
 
-// An empty disk call releases the reservation, so this also probes capacity
-// before a separate revision is created. Live RAM has no journal.
+// Reserve inside the disk call that performs the writes. Live RAM has no journal.
 fn reserve_install(cx: &dsk::Ctx, payload: i64, guarded: bool) -> Result<bool, dsk::Throw> {
     // SAFETY: called only inside disk with exclusive access to C.
     let bd = unsafe { dsk::drv_is_writable(cx, b'C')? };
@@ -664,27 +688,8 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64, deadline: u64) -> Resu
                 Some(k) => k.revision_files(m.icon)?,
                 None => local,
             };
-            // Preflight both copies before staging any writes.
-            let copy: i64 = view.iter().map(|(_, d)| blocks(d.len())).sum();
-            // SAFETY: `disk`'s context.
-            disk(|cx| unsafe {
-                if let Err(e) = kept_files(cx, &dir)? {
-                    return Ok(Err(e));
-                }
-                let both = need + copy + 2 * DIR_SLACK;
-                room(cx, both)?;
-                let largest = if guarded {
-                    both
-                } else {
-                    need.max(copy) + DIR_SLACK
-                };
-                Ok(if reserve_install(cx, largest, guarded)? {
-                    Ok(())
-                } else {
-                    Err(E_LIMIT)
-                })
-            })??;
             if guarded {
+                let copy: i64 = view.iter().map(|(_, d)| blocks(d.len())).sum();
                 let hist = [HISTORY, &p, b"/"].concat();
                 // SAFETY: disk holds the filesystem lock. No process switch occurs
                 // between selecting this revision and staging it in this call.
@@ -699,7 +704,9 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64, deadline: u64) -> Resu
                 ));
                 Some(n)
             } else {
-                Some(keep(&p, &view)?)
+                // SAFETY: disk holds C for the installed file checks.
+                disk(|cx| unsafe { kept_files(cx, &dir) })??;
+                Some(keep(&p, &view, need + DIR_SLACK)?)
             }
         }
     };
@@ -721,14 +728,17 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64, deadline: u64) -> Resu
         if let Err(e) = kept_files(cx, &dir)? {
             return Ok(Err(e));
         }
-        room(cx, need + DIR_SLACK)?;
         // A split commit after the first rename would hide the active version.
         // Reserve the payload, directory growth, existing entries and bitmap
         // before any write. The ordinary disk commit releases this reservation.
-        let extra = checkpoint
-            .as_ref()
-            .map_or(0, |(_, _, copy)| copy + DIR_SLACK);
-        if !reserve_install(cx, need + DIR_SLACK + extra, checkpoint.is_some())? {
+        let extra = if let Some((_, _, copy)) = &checkpoint {
+            copy + DIR_SLACK + history_growth(cx, &[HISTORY, &p].concat())?
+        } else {
+            0
+        };
+        let total = need + DIR_SLACK + extra;
+        room(cx, total)?;
+        if !reserve_install(cx, total, checkpoint.is_some())? {
             return Ok(Err(E_LIMIT));
         }
         let device = if let Some((to, contents, _)) = &checkpoint {

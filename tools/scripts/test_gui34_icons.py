@@ -97,15 +97,25 @@ def source_cases(image):
     return good, wrong, missing
 
 
-def seed():
-    good, wrong, missing = source_cases((OUT / 'Edit.ELF').read_bytes())
-    tree = [('Modern', [('Files', [('Import', [('source.XFILE', good), ('wrong.XFILE', wrong)]),
-                                  ('Edit', [('missing.XFILE', missing)])])])]
+def seed(folder=OUT, growing=False):
+    image = (OUT / 'Edit.ELF').read_bytes()
+    good, wrong, missing = source_cases(image)
+    edit = [('missing.XFILE', missing)]
+    inputs = [('source.XFILE', good), ('wrong.XFILE', wrong)]
+    modern = [('Files', [('Import', inputs), ('Edit', edit)])]
+    tree = [('Modern', modern)]
     rs = gui55.redsea_mkiso
+    if growing:
+        # Two header entries, 1021 numbered revisions and the terminator
+        # fill 128 blocks. Creating 1022 relocates the entire directory.
+        revisions = [(str(i), []) for i in range(1, 1022)]
+        assert rs.dir_blks(revisions) == 128
+        modern.append(('History', [('Import', revisions)]))
+        edit.extend([('reference', image), ('Icon.RAW', Path(ROOT, 'desktop/src/win/Files.raw').read_bytes())])
     start = gui55.mksdk.START
     volume, _ = rs.build_volume(tree, start, 8192 + rs.tree_blks([]) - rs.tree_blks(tree))
     assert len(volume) == len(rs.build_volume([], start, 8192)[0])
-    with (OUT / 'c.img').open('r+b') as disk:
+    with (folder / 'c.img').open('r+b') as disk:
         disk.seek(start * 512)
         disk.write(volume)
 
@@ -125,6 +135,63 @@ def verify_disk():
             assert not (modern / 'Apps/Edit/Prev.RAW').exists()
             assert (modern / 'Files/Edit/again.XFILE').read_bytes() == actual
     assert actual == source_cases((OUT / 'Edit.ELF').read_bytes())[0]
+
+
+def boundary(args, mode, blocks, fault=None):
+    folder = OUT / ('growcut' if mode == 'growreplay' else mode)
+    folder.mkdir(exist_ok=True)
+    disk = folder / 'c.img'
+    start = gui55.mksdk.START * 512
+    length = len(gui55.redsea_mkiso.build_volume([], gui55.mksdk.START, 8192)[0])
+    if mode != 'growreplay':
+        gui55.OUT = str(folder)
+        gui55.disk(blocks)
+        if mode == 'swapshort':
+            # Copy the two installed versions immediately after the install replay.
+            with (OUT / 'c.img').open('rb') as src, disk.open('r+b') as dst:
+                src.seek(start)
+                dst.seek(start)
+                dst.write(src.read(length))
+        else:
+            seed(folder, growing=True)
+
+    def volume():
+        with disk.open('rb') as f:
+            f.seek(start)
+            return f.read(length)
+
+    if mode == 'swapshort':
+        geometry = {4: (None, gui55.mksdk.START)}
+        with patch.object(app_export.check_install, 'parts_ok', return_value=geometry), tempfile.TemporaryDirectory() as tmp:
+            app_export.extract(disk, tmp)
+            modern = Path(tmp, 'Modern')
+            app = modern / 'Apps/Edit'
+            for prefix, version in [('App', 'two'), ('Prev', 'one')]:
+                members = dict(xfile.unpack((modern / f'Files/Edit/{version}.XFILE').read_bytes()))
+                for ext in ('TXT', 'ELF'):
+                    assert (app / f'{prefix}.{ext}').read_bytes() == members[f'App.{ext}']
+                icon = 'Icon.RAW' if prefix == 'App' else 'Prev.RAW'
+                assert (app / icon).read_bytes() == members['Icon.RAW']
+    before = volume()
+    drive = args.replace('gui34/c.img', f'gui34/{folder.name}/c.img')
+    log = run_kernel.run(timeout=180, keys=None, image=pins.image(mode), boot_profile=b'modern\n',
+                         ready=('modern', 1), qemu_args=drive,
+                         build_env={'KERNEL_NVME': 'qemu', 'KERNEL_JOURNAL_FAULT': fault},
+                         finish_after=None if fault else 'proc 1: gui34 done',
+                         shot=None if fault else str(folder / f'{mode}.ppm'))
+    (OUT / f'{mode}.log').write_text(log, encoding='utf-8', newline='\n')
+    assert f'size {blocks} Journal' in log and 'gui34 fail' not in log
+    if fault:
+        assert 'gui34 cutting checkpoint' in log and 'journal: fault commit stops the machine' in log
+    else:
+        assert 'proc 1: gui34 pass' in log and 'win screen hash' in log
+    if mode.endswith('short'):
+        assert volume() == before, f'{mode}: changed home blocks'
+    if mode == 'grow':
+        assert 'checkpoint 1022 of project Import' in log
+    if mode == 'growreplay':
+        assert 'replayed 0 blocks' not in log
+    print(f'GUI34 {mode} passed')
 
 
 def interrupted(args):
@@ -158,6 +225,8 @@ def interrupted(args):
             assert 'proc 1: gui34 pass' in log and 'win screen hash' in log
         assert 'gui34 fail' not in log
         print(f'GUI34 {case} passed')
+        if case == 'published':
+            boundary(args, 'swapshort', 10)
     verify_disk()
 
 
@@ -199,12 +268,18 @@ def main():
     pins.OUT = gui55.OUT = str(OUT)
     pins.BUILDS = [(elf, 'tools/fixtures/gui34/icons.rs') for elf in ('Pins.ELF', 'Edit.ELF')]
     pins.build()
+    base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
+    args = base + ' -smp 1 -nic none' + gui55.disk().replace('serial=gui55', 'serial=gui34')
+    boundary(args, 'growshort', 128)
+    boundary(args, 'grow', 256)
+    boundary(args, 'growcut', 256, 'commit')
+    boundary(args, 'growreplay', 256)
+    gui55.OUT = str(OUT)
     for scale, size, display in [(1, (1280, 800), None), (2, (1920, 1080), b'1920x1080\n')]:
         for old in OUT.glob(f'*{scale}.ppm'):
             old.unlink()
         drive = gui55.disk().replace('serial=gui55', 'serial=gui34')
         seed()
-        base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
         start = time.monotonic()
         log = run_kernel.run(timeout=180, shot=str(OUT / f'end{scale}.ppm'), keys=inputs(scale),
                              ready=('modern', 1), image=pins.image('icons'), boot_profile=b'modern\n',
