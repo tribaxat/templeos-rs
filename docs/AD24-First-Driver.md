@@ -165,9 +165,22 @@ cannot select another build source or relabel the receipt.
 frame digest, read-only SDK copy digest and QEMU arguments. Recreate the
 launch with the command in [Commands](Commands.md), never the used disk.
 
-These controls do not verify a live consent screen. The Demo sign-in image
-lacks this workspace and toolchain. Do not request consent for the trial
-until a reviewed live entry point selects the same restricted launch.
+`--plan-rehearse` uses the same inputs with the pinned network kernel from
+run `20261221-010420-38364-0`. It copies only the kernel from that run.
+QEMU user networking is restricted with no forwarding. The rehearsal checks
+the lease and locked Local frame, opens the ChatGPT page with Ctrl+K, backs
+out with Esc and closes with Ctrl+Q. It never starts the helper or pairs.
+
+Only after independent review and separate live authorization, use
+`--plan-operator` for a ten-minute window with unrestricted QEMU user
+networking. Start the regular helper separately as described in
+[Commands](Commands.md). Check the locked Local build-only screen.
+Ctrl+K opens ChatGPT directly. Follow the usual pairing and browser code
+checks. Esc cancels pending approval. Ctrl+K on the account page locks
+Author. Ctrl+Q closes the window. Pointer and task input are disabled.
+The ready page stays open without sending a task. The launcher removes its
+temporary disk on exit and takes no live screenshot. A timeout forces
+shutdown. Neither closure nor rehearsal confirms remote revocation.
 
 The [offline plan command](Commands.md#durability-ahci-usb-audio-and-the-network-device)
 uses the [Agent Panel adapter](AD34-Subscription-Paths.md#agent-panel) on a fresh

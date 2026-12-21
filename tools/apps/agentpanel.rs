@@ -969,6 +969,38 @@ impl App {
         let ctrl = mods & (MOD_CTRL | MOD_ALT) == MOD_CTRL;
         #[cfg(ad24_panel)]
         if !(ctrl && code | 32 == 0x71) {
+            #[cfg(ad24_operator)]
+            {
+                if !self.active || !self.armed || self.quitting { return; }
+                let Some(a) = &self.agent else { return };
+                if let Some(v) = &mut self.vault {
+                    let Some(page) = &mut v.plan else { return };
+                    if ctrl && code | 32 == 0x6b {
+                        v.lock_plan(a.to);
+                    } else if mods & !MOD_SHIFT == 0 {
+                        match page.key(a.to, code) {
+                            plan::Action::Back => {
+                                self.vault = None;
+                                debug(b"operator back");
+                            }
+                            plan::Action::Lock => v.lock_plan(a.to),
+                            plan::Action::Done => return, // Stay on the signed-in page. No task input.
+                            plan::Action::Stay => {}
+                        }
+                    }
+                    self.armed = false;
+                    return;
+                }
+                if mods == MOD_CTRL && code | 32 == 0x6b && self.view[0] == b"Locked" {
+                    let Ok(page) = plan::Page::open() else { exit(1) };
+                    let mut v = Vault::new(Stage::Plan, None);
+                    v.build = b"local";
+                    v.plan = Some(page);
+                    self.vault = Some(v);
+                    self.armed = false;
+                    return;
+                }
+            }
             // Acknowledge the test inputs without echoing typed text.
             match (ctrl, code) {
                 (true, 107) => { debug(b"offline account ignored"); }
@@ -1138,6 +1170,23 @@ impl App {
     /// One line of the agent's standard output.
     fn line(&mut self, raw: &[u8]) {
         if cfg!(ad24_panel) {
+            #[cfg(ad24_operator)]
+            if let Some(v) = &mut self.vault {
+                if raw == b"agent native locked none build local" {
+                    self.vault = None;
+                    self.armed = false;
+                } else if let Some(status) = raw.strip_prefix(b"agent native chatgpt ")
+                    && let Some(page) = &mut v.plan {
+                    let _ = page.reply(status);
+                }
+                if matches!(raw, b"agent native revocation unconfirmed" | b"agent native expired" |
+                    b"agent native refused: session expired" | b"agent native chatgpt ended" |
+                    b"agent native chatgpt signed out") {
+                    self.vault = None;
+                    self.set(0, b"Ended");
+                }
+                return;
+            }
             if matches!(raw, b"agent AD24 build-only Local" | b"agent work new Local" |
                              b"agent native locked none build local") {
                 debug(raw);
@@ -1511,16 +1560,20 @@ impl App {
         let mut px = alloc::vec![ui::pal().bg; w * h];
         let Some(c) = Canvas::new(&mut px, w) else { return };
         let mut c = c.styled(&mut self.look, 1);
-        if cfg!(ad24_panel) {
+        if cfg!(ad24_panel) && self.vault.is_none() {
             let ready = self.view[0] == b"Locked" && self.project == b"Local" && self.agent.is_some();
-            c.text(20, 20, b"AD24   /   Offline check", 48, ui::pal().focus);
+            let title: &[u8] = if cfg!(ad24_operator) { b"AD24   /   ChatGPT sign-in only" } else { b"AD24   /   Offline check" };
+            c.text(20, 20, title, 48, ui::pal().focus);
             if ready {
                 c.text(20, 52, b"Local   /   Build only", 48, ui::pal().fg);
                 c.text(20, 80, b"Account locked   /   Local SDK", 48, ui::pal().fg);
+            } else if self.view[0] == b"Ended" {
+                c.text(20, 52, b"Session ended. Revocation unconfirmed.", 48, ui::pal().fg);
             } else {
                 c.text(20, 52, b"Waiting for Author", 48, ui::pal().fg);
             }
-            c.text(20, 108, b"Ctrl+Q to close", 48, ui::pal().dim);
+            let hint: &[u8] = if ready && cfg!(ad24_operator) { b"Ctrl+K ChatGPT   Ctrl+Q close" } else { b"Ctrl+Q to close" };
+            c.text(20, 108, hint, 48, ui::pal().dim);
             if window_draw(self.h, 0, 0, w as u32, &px) < 0 { exit(1); }
             if ready {
                 // Compare the status area above the pointer with the QEMU capture.
@@ -1531,6 +1584,7 @@ impl App {
                     }
                 }
                 debug(format!("offline frame {hash:016x}").as_bytes());
+                if cfg!(ad24_operator) && !self.armed { self.arm(); }
             }
             return;
         }
@@ -1543,6 +1597,10 @@ impl App {
             px.fill(0);
             core::hint::black_box(&px);
             if r < 0 { exit(1); }
+            if cfg!(ad24_operator) && !self.armed {
+                self.arm();
+                debug(b"operator account drawn");
+            }
             return;
         }
         for (i, (label, v)) in LABELS.iter().zip(&self.view).enumerate() {

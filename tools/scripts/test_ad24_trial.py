@@ -41,7 +41,7 @@ def git(*args):
 
 SESSION = len(sys.argv) == 4 and sys.argv[1] == '--session'
 PREFLIGHT = len(sys.argv) == 4 and sys.argv[1] == '--plan-preflight'
-PANEL = len(sys.argv) == 5 and sys.argv[1] == '--plan-panel'
+PANEL = len(sys.argv) == 5 and sys.argv[1] in ('--plan-panel', '--plan-rehearse', '--plan-operator')
 if PREFLIGHT or PANEL:
     # Set before importing either checkout's helpers. Their Cargo calls inherit
     # the process environment or copy it for SDK, Author, kernel and selector.
@@ -2241,7 +2241,7 @@ def panel_frame(path, log):
     guest.require_equal(f'{fnv(rows):016x}', frames[-1], 'displayed Local status')
 
 
-def close_panel(vm, serial, frame):
+def close_panel(vm, serial, frame, network=False):
     def wait_for(marker, seconds=10):
         end = time.monotonic() + seconds
         while vm.poll() is None and time.monotonic() < end:
@@ -2255,7 +2255,10 @@ def close_panel(vm, serial, frame):
         vm.stdin.flush()
 
     wait_for(b'proc 1: offline frame ', 90)
-    for key, action in [(b'ctrl-k', b'account'), (b'x', b'text'), (b'ret', b'submit')]:
+    keys = [(b'x', b'text'), (b'ret', b'submit')]
+    if not network:
+        keys.insert(0, (b'ctrl-k', b'account'))
+    for key, action in keys:
         monitor(b'sendkey ' + key + b' 40')
         wait_for(b'proc 1: offline ' + action + b' ignored')
     monitor(b'screendump panel.ppm')
@@ -2265,6 +2268,12 @@ def close_panel(vm, serial, frame):
             raise ValueError('panel capture failed')
         time.sleep(.1)
     panel_frame(frame, serial.read_text(encoding='ascii'))
+    if network:
+        wait_for(b'net: lease addr=[10, 0, 2, 15]')
+        monitor(b'sendkey ctrl-k 40')
+        wait_for(b'proc 1: operator account drawn')
+        monitor(b'sendkey esc 40')
+        wait_for(b'proc 1: operator back')
     if vm.poll() is not None:
         raise ValueError('panel exited before close')
     monitor(b'sendkey ctrl-q')
@@ -2314,7 +2323,7 @@ def panel_source_control(folder):
     print('Panel, TLS and desktop use the same isolated committed tree PASS')
 
 
-def panel_build(folder, tree):
+def panel_build(folder, tree, network=False):
     """Build outside the checkout so Cargo cannot inherit its mutable .cargo/config.toml."""
     import test_ad6_memory as ad6
 
@@ -2336,7 +2345,8 @@ def panel_build(folder, tree):
         subprocess.run([run_kernel.cargo(), 'build', '--locked', '-p', 'tls', '--release', '--target',
                         'x86_64-unknown-none'], cwd=root, check=True, env=env)
         with patch.object(agent, 'GUEST_TARGET', env['CARGO_TARGET_DIR']), patch.object(ad6, 'ROOT', root):
-            panel = compile_image(src, folder / 'Panel.ELF', '--cfg', 'ad24_panel', '-C', 'opt-level=1',
+            extra = ('--cfg', 'ad24_operator') if network else ()
+            panel = compile_image(src, folder / 'Panel.ELF', '--cfg', 'ad24_panel', *extra, '-C', 'opt-level=1',
                                   *ad6.look_args(), *agent.tls_args(), cwd=root)
         inputs = dict(tree=tree, panel=run_kernel.sha256(src), tls_tree=git('rev-parse', tree + ':tls'),
                       lock=run_kernel.sha256(root / 'Cargo.lock'),
@@ -2344,7 +2354,7 @@ def panel_build(folder, tree):
         return panel, inputs, harness
 
 
-def offline_panel(folder, source, preflight, expected):
+def launch_panel(folder, source, preflight, expected, mode):
     """Reopen only the approved production inputs, never a used workspace or monitor command."""
     head = verified_harness(expected)
     tree = git('rev-parse', head + '^{tree}')
@@ -2373,14 +2383,25 @@ def offline_panel(folder, source, preflight, expected):
     marker = f"proc 1: session {receipt['session']} attempt 1"
     LockedPlan().verify_sample(receipt['session'], (prior / 'serial.log').read_text(encoding='ascii'), marker, files)
 
-    panel, inputs, harness = panel_build(folder, tree)
+    network = mode in ('--plan-rehearse', '--plan-operator')
+    live = mode == '--plan-operator'
+    panel, inputs, harness = panel_build(folder, tree, network)
     launch = f'/Modern/Panel.ELF {len(author)} {zlib.crc32(author):08x}\n/Modern/Author.ELF\n'
     contents = {'Panel.ELF': panel, 'Author.ELF': author, 'Run.TXT': launch.encode()}
     esp = folder / 'esp'
     (esp / 'EFI/BOOT').mkdir(parents=True)
     kernel = esp / 'EFI/BOOT/BOOTX64.EFI'
-    shutil.copyfile(prior / 'esp/EFI/BOOT/BOOTX64.EFI', kernel)
-    equal(run_kernel.sha256(kernel), proof['kernel'], 'pinned kernel')
+    kernel_run, digest = prior, proof['kernel']
+    devices = []
+    if network:
+        import test_ad13_net as net
+        kernel_run = target / 'runs/20261221-010420-38364-0'
+        digest = 'd02babed4adfeac09b7325908c5a300625105198a1e73a0afd4de5d6cb0fbb09'
+        backend = dict(type='user', id='ad13net', ipv6=False, restrict=not live)
+        devices = ['-machine', 'pc-i440fx-11.1', '-netdev', json.dumps(backend, separators=(',', ':')),
+                   '-device', net.DEVICE.format(legacy='on')]
+    shutil.copyfile(kernel_run / 'esp/EFI/BOOT/BOOTX64.EFI', kernel)
+    equal(run_kernel.sha256(kernel), digest, 'pinned kernel')
     (esp / 'Fonts').mkdir()
     for name, digest in [('Mono.TTF', '0b56dd3bc08c73f6969ba8414be2efb26ed205161f3f5f064022d2ef03d9dd7d'),
                          ('Sans.TTF', '07d66536d3dde64ad0825837c6745a733db9e729f8afa0b78a2b099503854825')]:
@@ -2394,7 +2415,7 @@ def offline_panel(folder, source, preflight, expected):
     shutil.copyfile(run_kernel.VARS_TEMPLATE, folder / 'vars.fd')
     serial = folder / 'serial.log'
     cmd = [os.path.join(run_kernel.QEMU_DIR, 'qemu-system-x86_64'), '-m', '2048', '-accel', 'whpx',
-           '-cpu', 'host', '-nic', 'none', '-display', 'sdl', '-monitor', 'stdio', '-no-reboot',
+           '-cpu', 'host', '-nic', 'none', *devices, '-display', 'sdl', '-monitor', 'none' if live else 'stdio', '-no-reboot',
            '-drive', 'file=session.img,format=raw,if=none,id=nv0',
            '-drive', 'file=sdk.img,format=raw,if=none,id=sdk,readonly=on',
            '-device', 'nvme,serial=ad24plan,id=nvme0,drive=nv0', '-device', 'nvme-ns,drive=sdk,bus=nvme0,nsid=2',
@@ -2405,12 +2426,15 @@ def offline_panel(folder, source, preflight, expected):
     with closing(run_kernel.Slot()), subprocess.Popen(cmd, cwd=folder, stdin=subprocess.PIPE,
                                                       stdout=subprocess.DEVNULL) as vm:
         try:
-            close_panel(vm, serial, frame)
+            if live:
+                vm.wait(timeout=600)
+            else:
+                close_panel(vm, serial, frame, network)
         finally:
             if vm.poll() is None:
                 vm.kill()
                 vm.wait()
-                raise ValueError('forced offline panel teardown')
+                raise ValueError('forced panel teardown; revocation unconfirmed')
     log = serial.read_text(encoding='ascii')
     check_boot_end(dict(timed_out=False, qemu_exit=vm.returncode), log.splitlines())
     equal([line for line in log.splitlines() if line.startswith(('win 1 open:', 'win focus ', 'win 1 closed'))],
@@ -2420,13 +2444,17 @@ def offline_panel(folder, source, preflight, expected):
                           'proc 1: agent AD24 build-only Local', LockedPlan.project, LockedPlan.lock,
                           'proc 2 exit 0', 'proc 1 exit 0'], all_agent=True)
     guest.validate_image(image, contents)
-    with patch.object(guest.shell, 'DISK', session.disk):
-        inventory = installed(apps, materials(), author)
     equal(run_kernel.sha256(sdk), receipt['sdk'], 'read-only SDK')
     equal(run_kernel.sha256(source / 'disk.img'), receipt['initial'], 'preserved stage')
-    save(folder, 'plan-panel', dict(run=folder.name, preflight=pin, stage=receipt['approved_stage'],
+    if live:
+        # Account registration changes the disposable volume. Never export it or a live frame.
+        print('Operator window closed. Remote revocation unconfirmed.')
+        return
+    with patch.object(guest.shell, 'DISK', session.disk):
+        inventory = installed(apps, materials(), author)
+    save(folder, mode[2:], dict(run=folder.name, preflight=pin, stage=receipt['approved_stage'],
                                    inputs=inputs, frame=run_kernel.sha256(frame),
-                                   sdk=receipt['sdk'], kernel=proof['kernel'], files=guest.hashes(contents),
+                                   sdk=receipt['sdk'], kernel=digest, files=guest.hashes(contents),
                                    image=run_kernel.sha256(image), serial=run_kernel.sha256(serial), qemu=cmd,
                                    inventory=inventory, build=built['artifacts'], initial=receipt['initial']),
          snapshot=(head, harness))
@@ -2437,10 +2465,13 @@ def main():
         if key.startswith('KERNEL_') or key in ('TOS_QEMU_ARGS', 'CARGO_TARGET_DIR'):
             del os.environ[key]
     OUT.mkdir(parents=True, exist_ok=True)
+    if PANEL and sys.argv[1] == '--plan-operator':
+        with tempfile.TemporaryDirectory(dir=OUT) as tmp:
+            return launch_panel(Path(tmp), Path(sys.argv[2]).resolve(), Path(sys.argv[3]).resolve(), sys.argv[4], sys.argv[1])
     folder = Path(tempfile.mkdtemp(dir=OUT))
     print(folder, flush=True)
     if PANEL:
-        offline_panel(folder, Path(sys.argv[2]).resolve(), Path(sys.argv[3]).resolve(), sys.argv[4])
+        launch_panel(folder, Path(sys.argv[2]).resolve(), Path(sys.argv[3]).resolve(), sys.argv[4], sys.argv[1])
     elif ONCE:
         sender = operator_sender(Path(sys.argv[4]).resolve())
         exercise_provider(folder, Path(sys.argv[2]), sys.argv[3], sender=sender)
@@ -2457,7 +2488,8 @@ def main():
                 trial(folder, name)
     else:
         raise SystemExit('usage: test_ad24_trial.py [--baseline | --host | --session STAGE_DIR APPROVED_SHA256 | '
-                         '--plan-panel STAGE_DIR PREFLIGHT_DIR REVIEWED_HEAD | --plan-preflight STAGE_DIR APPROVED_SHA256 | '
+                         '(--plan-panel|--plan-rehearse|--plan-operator) STAGE_DIR PREFLIGHT_DIR REVIEWED_HEAD | '
+                         '--plan-preflight STAGE_DIR APPROVED_SHA256 | '
                          '--plan-mock STAGE_DIR APPROVED_SHA256 | '
                          '--provider-mock STAGE_DIR APPROVED_SHA256 [REVIEWED_HEAD] | '
                          '--provider-once STAGE_DIR APPROVED_SHA256 NEW_REVIEW_DIR REVIEWED_HEAD]')
