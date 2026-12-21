@@ -2267,12 +2267,44 @@ def relay_bytes(peer, upstream, stop):
             (peer if src is upstream else upstream).sendall(data)
 
 
+def qemu_peer(peer, pid):
+    """Match this loopback connection's client end to our running QEMU on Windows."""
+    import ctypes
+    import struct
+    client, local = peer.getpeername(), peer.getsockname()
+    if client[0] != '127.0.0.1' or local[0] != '127.0.0.1':
+        return False
+    # TCP_TABLE_OWNER_PID_CONNECTIONS, rows of MIB_TCPROW_OWNER_PID.
+    size = ctypes.c_ulong(0)
+    query = ctypes.windll.iphlpapi.GetExtendedTcpTable
+    if query(None, ctypes.byref(size), False, socket.AF_INET, 4, 0) != 122 or not 4 <= size.value <= 16 << 20:
+        return False
+    table = ctypes.create_string_buffer(size.value)
+    if query(table, ctypes.byref(size), False, socket.AF_INET, 4, 0):
+        return False
+    count, = struct.unpack_from('<I', table)
+    row = struct.Struct('<I4sI4sII')
+    if 4 + count * row.size > len(table):
+        return False
+    expected = (5, socket.inet_aton(client[0]), socket.htons(client[1]),
+                socket.inet_aton(local[0]), socket.htons(local[1]), pid)
+    return any(row.unpack_from(table, 4 + i * row.size) == expected for i in range(count))
+
+
 @contextmanager
 def plan_forwarding():
     """Private listeners for this VM only. No upstream socket until the host arms the route."""
     import test_ad13_net as net
     stop, armed = Event(), Event()
-    errors, workers, rules = [], [], []
+    owner = None
+
+    def arm(vm):
+        nonlocal owner
+        if vm.poll() is not None or armed.is_set() or stop.is_set():
+            raise ValueError('invalid relay activation')
+        owner = vm
+        armed.set()
+    errors, workers, rules, devices = [], [], [], []
     targets = {route: route_target(route) for route in PLAN_ROUTES}
 
     def serve(listener, route):
@@ -2288,10 +2320,18 @@ def plan_forwarding():
                         pass
                     if stop.is_set():
                         return
-                    if not peer.recv(1, socket.MSG_PEEK):
+                    try:
+                        first = peer.recv(1, socket.MSG_PEEK)
+                    except ConnectionResetError:
+                        continue
+                    if not first:
                         continue
                     if not armed.is_set():
                         raise ValueError('traffic before presentation')
+                    if owner.poll() is not None or not qemu_peer(peer, owner.pid):
+                        raise ValueError('unowned relay peer')
+                    if targets[route] is None:
+                        raise ValueError('unexpected traffic during panel rehearsal')
                     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as upstream:
                         upstream.settimeout(4)
                         upstream.connect(targets[route])
@@ -2309,13 +2349,16 @@ def plan_forwarding():
                 listener.bind(('127.0.0.1', 0))
                 listener.listen(1)
                 last, _, port = route
-                rules.append(dict(str=f'tcp:10.0.2.{last}:{port}-tcp:127.0.0.1:{listener.getsockname()[1]},reconnect-ms=1000'))
+                # QEMU names inline socket chardevs by port, which collides for the two HTTPS peers.
+                devices.extend(['-chardev', f'socket,id=route{last},host=127.0.0.1,'
+                                f'port={listener.getsockname()[1]},reconnect-ms=1000'])
+                rules.append(dict(str=f'tcp:10.0.2.{last}:{port}-chardev:route{last}'))
                 worker = Thread(target=serve, args=(listener, route), daemon=True)
                 worker.start()
                 workers.append(worker)
             backend = dict(type='user', id='ad13net', ipv6=False, restrict=True, guestfwd=rules)
-            yield ['-machine', 'pc-i440fx-11.1', '-netdev', json.dumps(backend, separators=(',', ':')),
-                   '-device', net.DEVICE.format(legacy='on')], armed
+            yield [*devices, '-machine', 'pc-i440fx-11.1', '-netdev', json.dumps(backend, separators=(',', ':')),
+                   '-device', net.DEVICE.format(legacy='on')], arm
         finally:
             stop.set()
             for worker in workers:
@@ -2328,6 +2371,12 @@ def route_controls(folder, cmd):
     """A separate disposable VM with only a one-byte probe and loopback responders."""
     import struct
     equal = guest.require_equal
+    with socket.socket() as server, socket.socket() as client:
+        server.bind(('127.0.0.1', 0))
+        server.listen(1)
+        client.connect(server.getsockname())
+        with server.accept()[0] as peer:
+            equal((qemu_peer(peer, os.getpid()), qemu_peer(peer, 0)), (True, False), 'local peer ownership')
     with patch.object(socket, 'getaddrinfo') as lookup:
         equal(route_target(PLAN_ROUTES[0]), ('127.0.0.1', 47823), 'helper')
         lookup.assert_not_called()
@@ -2364,18 +2413,30 @@ def route_controls(folder, cmd):
 
     with ExitStack() as stack:
         targets = {}
+        responders = []
         for route in PLAN_ROUTES:
             listener = stack.enter_context(socket.socket())
             listener.bind(('127.0.0.1', 0))
             listener.listen(1)
             listener.settimeout(240)
             targets[route] = listener.getsockname()
-            Thread(target=respond, args=(listener, route[0]), daemon=True).start()
+            responder = Thread(target=respond, args=(listener, route[0]), daemon=True)
+            responder.start()
+            responders.append(responder)
         with patch.object(sys.modules[__name__], 'route_target', side_effect=targets.__getitem__):
-            devices, armed = stack.enter_context(plan_forwarding())
-        armed.set()
-        result = subprocess.run(args + devices, cwd=probe, timeout=300, stdin=subprocess.DEVNULL,
-                                stdout=subprocess.DEVNULL)
+            devices, arm = stack.enter_context(plan_forwarding())
+        with subprocess.Popen(args + devices, cwd=probe, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL) as result:
+            try:
+                arm(result)
+                result.wait(timeout=300)
+            finally:
+                if result.poll() is None:
+                    result.kill()
+        for responder in responders:
+            responder.join(1)
+            if responder.is_alive():
+                raise ValueError('unfinished synthetic responder')
     log = (probe / 'serial.log').read_text(encoding='ascii')
     check_boot_end(dict(timed_out=False, qemu_exit=result.returncode), log.splitlines())
     equal(served, [4, 5, 6], 'fixed relay responses')
@@ -2404,6 +2465,8 @@ def route_controls(folder, cmd):
     denied = {(4, 443), (2, 47823)}
     equal((syn, replies, resets & denied), (allowed | denied, allowed, denied), 'route capture')
     print('Synthetic fixed routes, gateway, wrong port and off-subnet controls PASS', flush=True)
+    return dict(qemu=args + devices, capture=run_kernel.sha256(probe / 'routes.pcap'),
+                image=run_kernel.sha256(image), serial=run_kernel.sha256(probe / 'serial.log'))
 
 
 def panel_frame(path, log):
@@ -2420,7 +2483,7 @@ def panel_frame(path, log):
     guest.require_equal(f'{fnv(rows):016x}', frames[-1], 'displayed Local status')
 
 
-def close_panel(vm, serial, frame, armed=None):
+def close_panel(vm, serial, frame, arm=None):
     def wait_for(marker, seconds=10):
         end = time.monotonic() + seconds
         while vm.poll() is None and time.monotonic() < end:
@@ -2444,14 +2507,14 @@ def close_panel(vm, serial, frame, armed=None):
             raise ValueError('panel capture failed')
         time.sleep(.1)
     panel_frame(frame, serial.read_text(encoding='ascii'))
-    if armed is not None:
+    if arm is not None:
         wait_for(b'proc 1: operator terminal ordering checked')
         wait_for(b'net: lease addr=[10, 0, 2, 15] router=[0, 0, 0, 0] mask=[255, 255, 255, 0]')
         if b'operator account drawn' in serial.read_bytes():
             raise ValueError('account opened before verified presentation')
         monitor(b'sendkey ctrl-l 40')
         wait_for(b'proc 1: operator armed')
-        armed.set()
+        arm(vm)
         monitor(b'sendkey ctrl-k 40')
         wait_for(b'proc 1: operator account drawn')
         monitor(b'sendkey esc 40')
@@ -2614,18 +2677,16 @@ def launch_panel(folder, source, preflight, expected, mode):
            '-serial', 'file:serial.log', '-device', 'isa-debug-exit,iobase=0xf4,iosize=0x04']
     frame = folder / 'panel.ppm'
     with closing(run_kernel.Slot()), ExitStack() as stack:
-        armed = None
+        arm = None
         if network:
-            route_controls(folder, cmd)
+            inputs['route_controls'] = route_controls(folder, cmd)
             # Even a broken panel cannot contact a real service in rehearsal.
-            stack.enter_context(patch.object(sys.modules[__name__], 'route_target',
-                                             side_effect=ValueError('unexpected live lookup')))
-            with patch.object(sys.modules[__name__], 'route_target', return_value=('127.0.0.1', 0)):
-                devices, armed = stack.enter_context(plan_forwarding())
+            with patch.object(sys.modules[__name__], 'route_target', return_value=None):
+                devices, arm = stack.enter_context(plan_forwarding())
             cmd.extend(devices)
         vm = stack.enter_context(subprocess.Popen(cmd, cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL))
         try:
-            close_panel(vm, serial, frame, armed)
+            close_panel(vm, serial, frame, arm)
         finally:
             if vm.poll() is None:
                 vm.kill()
