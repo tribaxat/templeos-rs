@@ -18,15 +18,15 @@ Both sets live in one place and replace the single Claude table of [Fast path it
 | `codex` | Investigation | `codex` | `gpt-6.2-sol` | `reasoningEffort: high`, `serviceTier: default` |
 | `codex` | Implementer and repairs | `codex` | `gpt-6.3-astra` | `reasoningEffort: medium`, `serviceTier: default` |
 | `codex` | Independent reviewer and rechecks | `codex` | `gpt-6.2-sol` | `reasoningEffort: high`, `serviceTier: default` |
-| `claude` | Coordinator and discovery | `claudeAgent` | `claude-sonnet-5-5` | `effort: medium` |
-| `claude` | Implementer and repairs | `claudeAgent` | `claude-opus-5-5` | `effort: medium`, `fastMode: false` |
-| `claude` | Independent reviewer and rechecks | `claudeAgent` | `claude-sonnet-5-5` | `effort: high` |
+| `claude` | Coordinator and discovery | `claudeAgent` | `claude-sonnet-5-6` | `effort: medium` |
+| `claude` | Implementer and repairs | `claudeAgent` | `claude-opus-5-6` | `effort: medium`, `fastMode: false` |
+| `claude` | Independent reviewer and rechecks | `claudeAgent` | `claude-sonnet-5-6` | `effort: high` |
 
 T3 uses `serviceTier: default` for Standard speed. The three extra Codex assignments are read-only and follow Fast path item 19.
 
 Reselecting Codex refreshes stale role settings while preserving pending rollovers.
 
-- The Claude reviewer passes `high` explicitly instead of omitting effort. Sonnet 5.5 already defaults to `high`, so behaviour is unchanged until that default moves.
+- The Claude reviewer passes `high` explicitly instead of omitting effort. Sonnet 5.6 already defaults to `high`, so behaviour is unchanged until that default moves.
 
 ## Command
 
@@ -92,6 +92,6 @@ The external `~/.codex/skills/t3-task-coordinator/` skill keeps its own Codex ta
 ## Acceptance
 
 1. `fleet_profile.py --self-test` passes. It covers both sets, a no-op re-set, the held lock, unknown names and a missing ledger.
-2. `resolve reviewer --set claude` prints `claudeAgent`, `claude-sonnet-5-5`, `{"effort": "high"}`; `resolve coordinator --set codex` prints `codex`, `gpt-6.2-sol`, `{"reasoningEffort": "medium", "serviceTier": "default"}`.
+2. `resolve reviewer --set claude` prints `claudeAgent`, `claude-sonnet-5-6`, `{"effort": "high"}`; `resolve coordinator --set codex` prints `codex`, `gpt-6.2-sol`, `{"reasoningEffort": "medium", "serviceTier": "default"}`.
 3. A live trial with one owner and the coordinator: after `set codex --now`, both threads keep their T3 IDs and worktree, `t3_thread_configure` shows the Codex models, and the owner's next commit lands on the same branch.
 4. `py -I tools/scripts/check_docs.py` passes.

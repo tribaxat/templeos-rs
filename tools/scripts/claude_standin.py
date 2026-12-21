@@ -3,7 +3,7 @@
 no subscription. claude_bridge.py starts it in place of `claude`; it is never run by hand.
 
 It checks its command line, environment and working directory as the bridge must set them (ARGS
-present, FORBIDDEN and any --effort absent, no ANTHROPIC_* or CLAUDE_CODE_USE_* variable, the working directory named
+present, FORBIDDEN absent, no ANTHROPIC_* or CLAUDE_CODE_USE_* variable, the working directory named
 `workspace`, inside no git repository and without .claude, .mcp.json or CLAUDE.md), reads the
 prompt from standard input and records `<case> ok|bad <session>` in standin.log of its working
 directory. A failed check answers with a result of subtype error_standin_check. The case is the
@@ -26,7 +26,7 @@ import sys
 import time
 
 ARGS = ['-p', '--output-format=stream-json', '--verbose', '--include-partial-messages',
-        '--tools=',
+        '--effort=medium', '--tools=',
         '--permission-mode=dontAsk', '--permission-prompts=none', '--restricted', '--safe-mode',
         '--strict-mcp-config', '--disable-slash-commands', '--no-session-persistence']
 FORBIDDEN = ('--dangerously-skip-permissions', '--allow-dangerously-skip-permissions', '--add-dir', '--mcp-config',
@@ -66,7 +66,7 @@ def checked():
     while os.path.dirname(d) != d:
         git = git or os.path.exists(os.path.join(d, '.git'))
         d = os.path.dirname(d)
-    return (all(a in args for a in ARGS) and not any(a in FORBIDDEN or a.startswith(('--add-dir', '--settings', '--effort'))
+    return (all(a in args for a in ARGS) and not any(a in FORBIDDEN or a.startswith(('--add-dir', '--settings'))
                                                      for a in args)
             and any(a.startswith('--model=') for a in args) and os.path.basename(cwd) == 'workspace' and not git
             and not any(k.upper().startswith(('ANTHROPIC_', 'CLAUDE_CODE_USE_')) for k in os.environ)

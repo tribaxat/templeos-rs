@@ -50,13 +50,13 @@ The user found that per-step slicing, per-command admissions, read receipts and 
 
 18. **New documentation is indexed before the merge (user decision 2026-12-12).** A document that no index names is not found by the next agent. Every new file of `docs/` gets a line in `docs/README.md`, every new skill a row in "Skills to use" of `AGENTS.md`. `py -I tools/scripts/check_docs.py` is the last line of `gate_overlap.py --gates` for every branch, and the merge hook of `.claude/hooks/guard.py` runs it on the head of the pull request and refuses the merge when it fails. An owner fixes the index in its branch; the coordinator does not merge around the check.
 
-19. **Switchable fleet sets (user decisions 2026-12-14 and 2026-12-15).** The fleet runs one of two model sets, Codex or Claude, chosen by the user. The sets are in `tools/scripts/fleet_profile.py`; the active one is the ledger's `fleetProfile` record, which supersedes `modelPolicy`. Take every dispatch, repair, recheck, configure and rollover model from `py -I tools/scripts/fleet_profile.py resolve ROLE` and pass all its options explicitly. This overrides older task cards, handoffs, profile defaults and any model profile in the external `t3-task-coordinator` skill.
+19. **Switchable fleet sets (user decisions 2026-12-14, 2026-12-15 and 2026-12-21).** The fleet runs one of two model sets, Codex or Claude, chosen by the user. The sets are in `tools/scripts/fleet_profile.py`; the active one is the ledger's `fleetProfile` record, which supersedes `modelPolicy`. Take every dispatch, repair, recheck, configure and rollover model from `py -I tools/scripts/fleet_profile.py resolve ROLE` and pass all its options explicitly. This overrides older task cards, handoffs, profile defaults and any model profile in the external `t3-task-coordinator` skill.
 
     | Role | Codex (`codex`, `serviceTier: default`) | Claude (`claudeAgent`) |
     | --- | --- | --- |
-    | Coordinator | `gpt-6.2-sol`, `reasoningEffort: medium` | `claude-sonnet-5-5`, `effort: medium` |
-    | Implementer and repairs | `gpt-6.3-astra`, `reasoningEffort: medium` | `claude-opus-5-5`, `effort: medium`, `fastMode: false` |
-    | Independent reviewer and rechecks | `gpt-6.2-sol`, `reasoningEffort: high` | `claude-sonnet-5-5`, `effort: high` |
+    | Coordinator | `gpt-6.2-sol`, `reasoningEffort: medium` | `claude-sonnet-5-6`, `effort: medium` |
+    | Implementer and repairs | `gpt-6.3-astra`, `reasoningEffort: medium` | `claude-opus-5-6`, `effort: medium`, `fastMode: false` |
+    | Independent reviewer and rechecks | `gpt-6.2-sol`, `reasoningEffort: high` | `claude-sonnet-5-6`, `effort: high` |
 
     For Codex only, use Standard speed (`serviceTier: default`) and resolve these short, read-only assignments when needed. Use `discovery` (Terra Medium) for bounded lookups and `monitoring` (Terra Low) for routine status checks. Use `py -I tools/scripts/fleet_watch.py --dry-run` for read-only event checks. Reserve recording and acknowledgement for the scheduled watchdog. Avoid extra polling threads. Use `investigation` (Sol High) for ambiguous evidence, complex failures or safety questions. Return unresolved findings to the owner. These assignments cannot approve work, edit code, waive gates or replace the independent reviewer. Keep the cross-provider watchdog rule below. Claude discovery stays with its coordinator.
 

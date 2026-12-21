@@ -25,10 +25,10 @@ SETS = {
         'reviewer': ('codex', 'gpt-6.2-sol', {'reasoningEffort': 'high', **_STANDARD}),
     },
     'claude': {
-        # Sonnet 5.5 has no fastMode option; Opus keeps it off.
-        'coordinator': ('claudeAgent', 'claude-sonnet-5-5', {'effort': 'medium'}),
-        'implementer': ('claudeAgent', 'claude-opus-5-5', {'effort': 'medium', 'fastMode': False}),
-        'reviewer': ('claudeAgent', 'claude-sonnet-5-5', {'effort': 'high'}),
+        # Sonnet 5.6 has no fastMode option; Opus keeps it off.
+        'coordinator': ('claudeAgent', 'claude-sonnet-5-6', {'effort': 'medium'}),
+        'implementer': ('claudeAgent', 'claude-opus-5-6', {'effort': 'medium', 'fastMode': False}),
+        'reviewer': ('claudeAgent', 'claude-sonnet-5-6', {'effort': 'high'}),
     },
 }
 DEFAULT_SET = 'claude'  # item 19 before the first switch
@@ -163,7 +163,7 @@ def selftest():
         if resolve('codex', 'coordinator') != {'providerInstanceId': 'codex', 'model': 'gpt-6.2-sol',
                                                'options': {'reasoningEffort': 'medium', 'serviceTier': 'default'}}:
             bad.append('codex coordinator resolves wrongly')
-        if resolve('claude', 'reviewer') != {'providerInstanceId': 'claudeAgent', 'model': 'claude-sonnet-5-5',
+        if resolve('claude', 'reviewer') != {'providerInstanceId': 'claudeAgent', 'model': 'claude-sonnet-5-6',
                                              'options': {'effort': 'high'}}:
             bad.append('claude reviewer resolves wrongly')
         for role, model, effort in [('discovery', 'gpt-6.1-terra', 'medium'),

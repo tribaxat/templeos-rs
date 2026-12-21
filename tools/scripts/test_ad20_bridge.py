@@ -72,8 +72,8 @@ class Smoke(unittest.TestCase):
         cli.write_bytes(b'')
         os.environ['CODEX_CLI'] = str(cli)
         self.assertEqual(cb.pick(cb.MODEL), (cb.Bridge, str(cb.DEFAULT), str(cli.resolve())))
-        self.assertEqual(cb.pick('claude-sonnet-5-5'), (product.claude_bridge.Bridge, str(self.root), None))
-        for name, want in ((None, 'claude-sonnet-5-5'), ('codex', cb.MODEL), ('claude', 'claude-sonnet-5-5')):
+        self.assertEqual(cb.pick('claude-sonnet-5-6'), (product.claude_bridge.Bridge, str(self.root), None))
+        for name, want in ((None, 'claude-sonnet-5-6'), ('codex', cb.MODEL), ('claude', 'claude-sonnet-5-6')):
             with patch.object(bp, 'STATE', self.root / 'bridge-profile'):
                 if name:
                     bp.use(name)

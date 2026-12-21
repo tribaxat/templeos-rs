@@ -16,10 +16,10 @@ init   makes DIR (default: DEFAULT_DIR): a P-256 root and a leaf for NAME (the r
 serve  listens on 127.0.0.1:PORT only, which QEMU's user network (restrict=off) shows the guest as
        10.0.2.2, with TLS under the leaf. Each request must be POST /v1/messages with the token as
        x-api-key (compared in constant time; anything else is 401 before the body is read), JSON
-       with "stream": true, the model claude-sonnet-5-5 (any other is 400), an optional system
+       with "stream": true, the model claude-sonnet-5-6 (any other is 400), an optional system
        prompt and a conversation of text messages that alternate from user to assistant and end
        with the user's. It then runs the CLI (`claude`, or PATH; a .py PATH runs under this
-       Python) in DIR/workspace with ARGV: print mode, stream-json output, no effort flag,
+       Python) in DIR/workspace with ARGV: print mode, stream-json output, medium effort,
        no tools, the permission mode dontAsk, restricted and safe mode, no MCP servers, no
        session saved; the prompt (see prompt()) goes on standard input.
        The CLI's top-level text deltas go to the guest as
@@ -68,16 +68,15 @@ DEADLINE = 600
 MESSAGES_MAX = 129      # the guest agent sends at most 2 * EXCHANGES_MAX + 1 (klib/src/agent.rs)
 MODEL = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,63}')
 WORD = re.compile(r'[a-z_]{1,40}')
-# The only model this bridge runs (I82d, user decision 2026-12-15). It passes no --effort, so the
-# model's default effort applies, and sets no fast mode.
-PINNED = 'claude-sonnet-5-5'
+# The only model this bridge runs (I82g, user decision 2026-12-21), at medium effort and with no fast mode.
+PINNED = 'claude-sonnet-5-6'
 
 
 def argv(cli, model, system):
     """The CLI's command line. Values use --flag=value so none can be read as another flag.
     `--tools=` offers no tool at all: the guest runs its own tools, the model only answers."""
     a = [*cli, '-p', '--output-format=stream-json', '--verbose', '--include-partial-messages',
-         '--model=' + model, '--tools=', '--permission-mode=dontAsk',
+         '--model=' + model, '--effort=medium', '--tools=', '--permission-mode=dontAsk',
          '--permission-prompts=none', '--restricted', '--safe-mode', '--strict-mcp-config',
          '--disable-slash-commands', '--no-session-persistence']
     if system:
@@ -616,7 +615,7 @@ def selftest():
             ('good', client(b.port, token, ca), lambda r: r[1] == 'eof' and b'message_stop' in r[0]
              and said(r[0]) == standin.GOOD and b'session' not in r[0]),
             ('pinned', client(b.port, token, ca, req=http(token, doc({'model': 'claude-opus-5-5'}))),
-             lambda r: b' 400 ' in r[0] and b'claude-sonnet-5-5' in r[0]),
+             lambda r: b' 400 ' in r[0] and b'claude-sonnet-5-6' in r[0]),
             ('badkey', client(b.port, 'f' * 64, ca), lambda r: b' 401 ' in r[0] and b'text_delta' not in r[0]),
             ('impostor', client(b.port, token, other_ca), lambda r: r[1] == 'SSLCertVerificationError'),
             ('two', client(b.port, token, ca, messages=[{'role': 'user', 'content': 'a'},

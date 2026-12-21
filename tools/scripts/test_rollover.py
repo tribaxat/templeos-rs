@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import checkpoint
 import rollover
 
-CLAUDE = {'providerInstanceId': 'claudeAgent', 'model': 'claude-sonnet-5-5', 'options': {'effort': 'medium'}}
+CLAUDE = {'providerInstanceId': 'claudeAgent', 'model': 'claude-sonnet-5-6', 'options': {'effort': 'medium'}}
 
 
 class T3:
@@ -48,7 +48,7 @@ class T3:
                         (thread, title, None, None, json.dumps(payload)))
 
     def run(self, thread, ordinal, session, status='completed', at='2026-12-17T10:00:00.000Z', done=None,
-            instance='claudeAgent', model='claude-sonnet-5-5', used=None, request=None, fresh=False, handoff=None,
+            instance='claudeAgent', model='claude-sonnet-5-6', used=None, request=None, fresh=False, handoff=None,
             limit=False):
         run_id = f'run:{thread}:{ordinal}'
         self.db.execute('INSERT INTO orchestration_v2_projection_runs VALUES (?,?,?,?,?,?,?,?,?)',
@@ -212,7 +212,7 @@ class Plan(unittest.TestCase):
         self.assertEqual(tools, ['t3_thread_configure', 't3_thread_send', 'verify'])
         configure, send, verify = first['calls']
         self.assertEqual(configure['args']['modelSelection'],
-                         {'instanceId': 'claudeAgent', 'model': 'claude-sonnet-5-5', 'options': {'effort': 'medium'}})
+                         {'instanceId': 'claudeAgent', 'model': 'claude-sonnet-5-6', 'options': {'effort': 'medium'}})
         self.assertTrue(send['args']['freshContext'])
         self.assertEqual(send['args']['mode'], 'queue')
         self.assertIn('checkpoint.py read', send['args']['message'])
@@ -231,7 +231,7 @@ class Plan(unittest.TestCase):
             code = rollover.main(['verify', self.thread, 'reviewer', '--request-id', 'nope', '--ledger', str(ledger),
                                   '--database', str(self.t3.path)])
         self.assertEqual(code, 2)
-        self.assertEqual(json.loads(out.getvalue())['expected']['model'], 'claude-sonnet-5-5')
+        self.assertEqual(json.loads(out.getvalue())['expected']['model'], 'claude-sonnet-5-6')
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
             rollover.main(['verify', self.thread, 'reviewer', '--since', '2026-12-17T10:00:00', '--ledger', str(ledger)])
 

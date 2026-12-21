@@ -232,7 +232,7 @@ py -I tools/scripts/test_ad14_bridge.py
 py -I tools/scripts/test_ad14_bridge.py --live
 # Using the bridge by hand: make the bridge directory (default %LOCALAPPDATA%/TempleOS/claude-bridge; --dir to change),
 # copy its guest/Bridge.KEY and guest/Bridge.CA to C:/Modern/Files/ on drive C, then serve on 127.0.0.1:47821.
-# The bridge runs only claude-sonnet-5-5 at the model's default effort; the Agent.CFG model line must name that model.
+# The bridge runs only claude-sonnet-5-6 at medium effort; the Agent.CFG model line must name that model.
 py -I tools/scripts/claude_bridge.py init
 py -I tools/scripts/claude_bridge.py serve
 # Choose which bridge serves Eve (I82d; claude unless `use codex` ran). show prints the active profile and its
@@ -367,9 +367,9 @@ py -I tools/scripts/test_ad15_ui.py --capture
 # Exercise Session admission and settlement with a synthetic publication callback.
 py -I tools/scripts/test_ad15_ui.py --settlement
 # Subscription bridge (I82d). The model defaults to the active
-# bridge_profile.py profile: claude-sonnet-5-5, or gpt-6.2-sol after `use codex`. With gpt-6.2-sol it
+# bridge_profile.py profile: claude-sonnet-5-6, or gpt-6.2-sol after `use codex`. With gpt-6.2-sol it
 # starts the Codex bridge from codex_bridge.py's default directory (made and signed in once, see the Codex bridge
-# above) with the native Codex of `serve`. With claude-sonnet-5-5 it starts the Claude bridge from claude_bridge.py's
+# above) with the native Codex of `serve`. With claude-sonnet-5-6 it starts the Claude bridge from claude_bridge.py's
 # default directory (made once with `py -I tools/scripts/claude_bridge.py init`) with `claude` from PATH. Either
 # way it stores that directory's Bridge.KEY and Bridge.CA and also wants the bridge to log `served`.
 # test_ad20_product.py --bridge chooses its bridge the same way.
