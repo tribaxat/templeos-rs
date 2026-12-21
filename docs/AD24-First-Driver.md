@@ -184,8 +184,8 @@ account actions. A revocation warning survives later status messages and
 is reported to the host before panel exit even without another draw.
 The receipt's kernel hash is checked against the archived EFI image.
 
-The host binds one loopback listener per route. The relay currently refuses
-non-loopback destinations. The planned operator targets are an owned,
+The host binds one loopback listener per route. Rehearsal refuses
+non-loopback destinations. The disabled operator path selects an owned,
 one-shot helper on an ephemeral loopback port for `10.0.2.4:47823`, and
 `auth.openai.com` and `api.openai.com` over HTTPS for `10.0.2.5:443` and
 `10.0.2.6:443` respectively. The host checks public IPv4 answers before
@@ -200,10 +200,16 @@ Each relay belongs to one VM and can be armed once. A failed upstream
 connection does not cancel later cleanup. Cleanup permits at most two new
 auth connections in 91 seconds. Invalid admission, timeout, VM exit or
 explicit disarm closes the listeners and active sockets. The host tests
-exercise this budget synthetically. Operator activation still requires
-binding the helper and route transitions to one trusted Author attempt,
-including a signal before revocation starts. A hostname alone cannot
-distinguish token exchange from revocation.
+exercise this budget synthetically. The launcher builds Panel and Author
+with one fresh attempt ID, separate from the monitor sequence. After the
+screen check only the panel's Ctrl+K event opens the account page. Author
+signals each allowed connection and the transition to cleanup. Only fixed
+events tagged by process number and attempt ID can advance the relay.
+No task, credential, pairing code or token belongs in those events.
+Focus loss or cancellation ends new work. A grant already in flight may
+still require revocation. The host reports uncertain cleanup even on exit.
+The operator path requires a separate review switch and explicit opt-in.
+It never types a login, accepts browser consent or submits a task.
 
 The separate route probe uses only synthetic loopback responders. It checks
 all three forwards, a second connection to the auth route, a wrong port,

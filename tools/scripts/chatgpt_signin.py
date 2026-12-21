@@ -117,6 +117,8 @@ class Browser(BaseHTTPRequestHandler):
         pass
 
     def setup(self):
+        if getattr(self.server, 'ad24', False):
+            self.server.active = self.request
         self.request.settimeout(5)
         super().setup()
 
@@ -357,6 +359,8 @@ class Companion:
             negotiated = False
             try:
                 with conn:
+                    if self.ad24:
+                        self.active = conn
                     conn.settimeout(5 if self.ad24 else 120)
                     if self.browser.panel and not self.used:
                         hello = bytearray()
@@ -372,6 +376,8 @@ class Companion:
                         cert = self.ca.read_bytes()
                         conn.sendall(len(cert).to_bytes(2, 'big') + cert)
                     with self.ctx.wrap_socket(conn, server_side=True) as secured:
+                        if self.ad24:
+                            self.active = secured
                         negotiated = True
                         payload = self.handle(secured)
                         secured.sendall(payload)
@@ -440,6 +446,15 @@ def serve(mode, record, root, *, panel=False, folder=None, smoke=False, ad24=Fal
             yield channel
         finally:
             channel.stop.set()
+            if ad24:
+                listener.close()
+                for peer in (getattr(browser, 'active', None), getattr(channel, 'active', None)):
+                    if peer is not None:
+                        try:
+                            peer.shutdown(socket.SHUT_RDWR)
+                        except OSError:
+                            pass
+                        peer.close()
             thread.join(timeout=6 if ad24 else 3)
             if ad24 and thread.is_alive():
                 raise ValueError('AD24 helper teardown incomplete; revocation unconfirmed')

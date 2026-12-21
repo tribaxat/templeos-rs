@@ -44,7 +44,10 @@ def git(*args):
 
 SESSION = len(sys.argv) == 4 and sys.argv[1] == '--session'
 PREFLIGHT = len(sys.argv) == 4 and sys.argv[1] == '--plan-preflight'
-PANEL = len(sys.argv) == 5 and sys.argv[1] in ('--plan-panel', '--plan-rehearse')
+OPERATOR_REVIEWED = False
+OPERATOR = (OPERATOR_REVIEWED and len(sys.argv) == 6 and sys.argv[1] == '--plan-operator'
+            and sys.argv[5] == '--authorize-sign-in-only')
+PANEL = OPERATOR or (len(sys.argv) == 5 and sys.argv[1] in ('--plan-panel', '--plan-rehearse'))
 if PREFLIGHT or PANEL:
     # Set before importing either checkout's helpers. Their Cargo calls inherit
     # the process environment or copy it for SDK, Author, kernel and selector.
@@ -2365,7 +2368,13 @@ def qemu_peer(peer, pid):
 
 class RelayAttempt:
     """One VM, one Author account page. No transition out of closed."""
-    def __init__(self):
+    def __init__(self, identity=None):
+        self.identity = identity
+        self.phase = 'locked'
+        self.ticket = None
+        self.permit = Event()
+        self.unresolved = False
+        self.cancelled = False
         self.lock = Lock()
         self.stop = Event()
         self.sockets = set()
@@ -2373,6 +2382,56 @@ class RelayAttempt:
         self.cleanup_left = None
         self.deadline = 0
         self.helper_used = False
+
+    def signal(self, vm, line):
+        """Only exact process-tagged control records from the disposable boot."""
+        if not re.match(r'^proc \d+: ad24 ', line):
+            return
+        try:
+            match = re.fullmatch(r'proc ([12]): ad24 ([0-9a-f]{32}) ([a-z]+)', line)
+            if not match or match[2] != self.identity or self.stop.is_set():
+                raise ValueError('stale attempt')
+            event = match[3]
+            if (match[1] == '1') != (event in ('open', 'cancel')):
+                raise ValueError('wrong lifecycle source')
+            if self.owner is not None and self.owner is not vm:
+                raise ValueError('changed VM')
+            if event == 'open' and self.phase == 'locked':
+                self.arm(vm)
+            elif event == 'cancel' and not self.cancelled:
+                self.cancelled = True
+                with self.lock:
+                    self.ticket = None
+                    if self.cleanup_left is None:
+                        self.permit.clear()
+                        self.deadline = min(self.deadline, time.monotonic() + 45)
+                if not self.unresolved:
+                    self.close()
+                return
+            elif event == 'cleanup' and self.phase in ('grant', 'keys', 'ready'):
+                self.cleanup()
+                self.permit.set()
+            elif event in ('revoked', 'unconfirmed') and self.phase == 'cleanup':
+                self.unresolved = event != 'revoked'
+                self.close()
+            elif event == 'failed' and self.phase in ('start', 'discovery', 'grant', 'keys'):
+                self.close()
+            elif (not self.cancelled and event == dict(open='start', start='discovery', discovery='grant',
+                                                       grant='keys', keys='ready').get(self.phase)):
+                with self.lock:
+                    if self.ticket is not None or not self.valid():
+                        raise ValueError('unconsumed or expired authorization')
+                    if event == 'grant':
+                        self.unresolved = True
+                    if event != 'ready':
+                        self.ticket = PLAN_ROUTES[0 if event == 'start' else 1]
+                        self.permit.set()
+            else:
+                raise ValueError('invalid lifecycle order')
+            self.phase = event
+        except ValueError:
+            self.close()
+            raise
 
     def arm(self, vm):
         with self.lock:
@@ -2387,6 +2446,7 @@ class RelayAttempt:
                 raise ValueError('invalid relay cleanup')
             # Author finishes any in-flight token rotation before revoking.
             self.cleanup_left = 2
+            self.ticket = None
             self.deadline = time.monotonic() + 2 * 45 + 1
 
     def valid(self):
@@ -2394,6 +2454,8 @@ class RelayAttempt:
                 and time.monotonic() < self.deadline)
 
     def admit(self, peer, route):
+        if self.identity is not None and not self.permit.wait(1):
+            raise ValueError('no Author authorization')
         with self.lock:
             if not self.valid() or not qemu_peer(peer, self.owner.pid):
                 raise ValueError('unowned relay peer')
@@ -2401,6 +2463,11 @@ class RelayAttempt:
                 if route != PLAN_ROUTES[1] or not self.cleanup_left:
                     raise ValueError('outside revocation budget')
                 self.cleanup_left -= 1
+            elif self.identity is not None:
+                if self.ticket != route:
+                    raise ValueError('unexpected Author route')
+                self.ticket = None
+                self.permit.clear()
             if route == PLAN_ROUTES[0]:
                 if self.helper_used:
                     raise ValueError('duplicate helper attempt')
@@ -2422,6 +2489,7 @@ class RelayAttempt:
     def close(self):
         with self.lock:
             self.stop.set()
+            self.permit.set()
             for stream in self.sockets:
                 try:
                     stream.shutdown(socket.SHUT_RDWR)
@@ -2438,15 +2506,20 @@ class RelayAttempt:
 
 
 @contextmanager
-def plan_forwarding(targets):
+def plan_forwarding(targets, identity=None):
     """Private listeners for this VM only. No upstream socket until the host arms the route."""
     import test_ad13_net as net
-    # No live capabilities until the trusted Author lifecycle is wired.
-    if set(targets) != set(PLAN_ROUTES) or any(
+    if targets is None:
+        if not OPERATOR or not identity:
+            raise ValueError('operator disabled')
+        targets = bounded_routes()
+        targets[PLAN_ROUTES[0]] = None
+    elif set(targets) != set(PLAN_ROUTES) or any(
             target is not None and target[0] != '127.0.0.1' for target in targets.values()):
         raise ValueError('only isolated rehearsal targets allowed')
     targets = targets.copy()
-    attempt = RelayAttempt()
+    attempt = RelayAttempt(identity)
+    attempt.helper = None
     stop = attempt.stop
     errors, workers, rules, devices = [], [], [], []
 
@@ -2469,16 +2542,19 @@ def plan_forwarding(targets):
                         continue
                     if not first:
                         continue
-                    if targets[route] is None:
-                        raise ValueError('unexpected traffic during panel rehearsal')
                     if not attempt.valid():
                         raise ValueError('traffic outside attempt')
                     hello = approved_hello(peer, route) if route[0] != 4 else b''
                     attempt.admit(peer, route)
+                    target = targets[route]
+                    if route == PLAN_ROUTES[0] and attempt.helper is not None:
+                        target = ('127.0.0.1', attempt.helper.port)
+                    if target is None:
+                        raise ValueError('unexpected traffic during panel rehearsal')
                     with attempt.track(socket.socket(socket.AF_INET, socket.SOCK_STREAM)) as upstream:
                         try:
                             upstream.settimeout(4)
-                            upstream.connect(targets[route])
+                            upstream.connect(target)
                             if hello:
                                 upstream.sendall(hello)
                             relay_bytes(peer, upstream, stop)
@@ -2582,6 +2658,18 @@ def relay_controls():
     route = PLAN_ROUTES[1]
     hello = synthetic_hello(route[1])
     owner = Mock(pid=os.getpid(), **{'poll.return_value': None})
+    identity = uuid.uuid4().hex
+    panel = f'proc 1: ad24 {identity} '
+    author = f'proc 2: ad24 {identity} '
+    for bad in (panel + 'open', panel + 'start', author + 'grant',
+                f'proc 2: ad24 {uuid.uuid4().hex} start'):
+        trial = RelayAttempt(identity)
+        trial.signal(owner, panel + 'open')
+        trial.signal(owner, 'proc 1: agent task ' + author + 'start')
+        guest.require_equal(trial.phase, 'open', 'task text ignored')
+        guest.refused(trial.signal, owner, bad)
+        guest.refused(trial.signal, owner, author + 'start')
+        guest.require_equal(trial.stop.is_set(), True, 'failed admission is terminal')
     with socket.socket() as sink:
         sink.bind(('127.0.0.1', 0))
         sink.listen(1)
@@ -2591,6 +2679,23 @@ def relay_controls():
         def endpoint(devices, last):
             port = re.search(fr'id=route{last},host=127[.]0[.]0[.]1,port=(\d+)', ' '.join(devices))
             return '127.0.0.1', int(port[1])
+
+        with plan_forwarding(targets, identity) as (devices, trial):
+            trial.signal(owner, panel + 'open')
+            trial.helper = Mock(port=sink.getsockname()[1])
+            for event, last in [('start', 4), ('discovery', 5), ('grant', 5), ('keys', 5),
+                                ('ready', None), ('cancel', None), ('cleanup', 5)]:
+                trial.signal(owner, (panel if event == 'cancel' else author) + event)
+                if last:
+                    data = b'Eve/1\n' if last == 4 else hello
+                    with socket.create_connection(endpoint(devices, last), 3) as client:
+                        client.sendall(data)
+                        with sink.accept()[0] as conn, conn.makefile('rb') as stream:
+                            conn.settimeout(3)
+                            guest.require_equal(stream.read(len(data)), data, 'attempt-bound exchange')
+            trial.signal(owner, author + 'unconfirmed')
+            guest.require_equal((trial.stop.is_set(), trial.unresolved), (True, True), 'warning preserved')
+            guest.refused(trial.signal, owner, panel + 'open')
 
         # Reuse both listeners for the discovery, token and revocation rounds.
         with plan_forwarding(targets) as (devices, session):
@@ -2799,7 +2904,52 @@ def check_terminal(log):
         raise ValueError('missing or duplicate Author exit notice; revocation unconfirmed')
 
 
-def close_panel(vm, serial, frame, relay=None, sequence=''):
+def follow_attempt(vm, serial, relay, operator):
+    import chatgpt_signin as signin
+    seen = 0
+    until = time.monotonic() + 30
+    with ExitStack() as helper:
+        try:
+            while True:
+                running = vm.poll() is None
+                data = serial.read_bytes()
+                if len(data) > 2 << 20 or len(data) < seen:
+                    raise ValueError('invalid lifecycle log')
+                complete = data.rfind(b'\n') + 1
+                for line in data[seen:complete].decode('ascii').splitlines():
+                    if line in ('proc 1: operator author closed', 'proc 1: operator revocation unconfirmed') or (
+                            line.startswith(('proc 2 exit ', 'proc 1 exit '))):
+                        relay.close()
+                    elif not relay.stop.is_set():
+                        before = relay.phase
+                        relay.signal(vm, line)
+                        if before == 'locked' and relay.phase == 'open':
+                            if operator:
+                                channel = helper.enter_context(signin.serve('live', None, None, panel=True, ad24=True))
+                                relay.helper = channel
+                                print('Pair only with this Eve window:', ' '.join(re.findall('.{4}', channel.pin)),
+                                      flush=True)
+                                until = relay.deadline
+                            else:
+                                vm.stdin.write(b'sendkey esc 40\n')
+                                vm.stdin.flush()
+                seen = complete
+                if relay.cancelled or relay.cleanup_left is not None:
+                    helper.close()
+                if relay.stop.is_set() or not running:
+                    break
+                if time.monotonic() >= until and relay.cleanup_left is None:
+                    raise ValueError('operator deadline')
+                time.sleep(.02)
+        finally:
+            relay.close()
+            if relay.unresolved:
+                print('Remote revocation unconfirmed. Disconnect in ChatGPT settings.', flush=True)
+    if relay.unresolved:
+        raise ValueError('revocation unconfirmed')
+
+
+def close_panel(vm, serial, frame, relay=None, sequence='', operator=False):
     def wait_for(marker, seconds=10):
         end = time.monotonic() + seconds
         while vm.poll() is None and time.monotonic() < end:
@@ -2813,10 +2963,10 @@ def close_panel(vm, serial, frame, relay=None, sequence=''):
         vm.stdin.flush()
 
     wait_for(b'proc 1: offline frame ', 90)
-    if relay is not None:
+    if relay is not None and not operator:
         monitor(b'sendkey ctrl-l 40')
         time.sleep(.15)
-    for key, action in [(b'ctrl-k', b'account'), (b'x', b'text'), (b'ret', b'submit')]:
+    for key, action in ([] if operator else [(b'ctrl-k', b'account'), (b'x', b'text'), (b'ret', b'submit')]):
         monitor(b'sendkey ' + key + b' 40')
         wait_for(b'proc 1: offline ' + action + b' ignored')
     monitor(b'screendump panel.ppm')
@@ -2831,16 +2981,23 @@ def close_panel(vm, serial, frame, relay=None, sequence=''):
         wait_for(b'net: lease addr=[10, 0, 2, 15] router=[0, 0, 0, 0] mask=[255, 255, 255, 0]')
         if b'operator account drawn' in serial.read_bytes():
             raise ValueError('account opened before verified presentation')
-        if b'operator armed' in serial.read_bytes():
+        if b'operator armed' in serial.read_bytes() or b': ad24 ' in serial.read_bytes():
             raise ValueError('early monitor activation')
         for key in sequence:
             monitor(b'sendkey ' + key.encode() + b' 40')
             time.sleep(.12)
         wait_for(b'proc 1: operator armed')
-        monitor(b'sendkey ctrl-k 40')
-        wait_for(b'proc 1: operator account drawn')
-        relay.arm(vm)
-        monitor(b'sendkey esc 40')
+        if operator:
+            print('Press Ctrl+K in Eve to begin one sign-in. No tasks will be sent.', flush=True)
+        else:
+            monitor(b'sendkey ctrl-k 40')
+            wait_for(b'proc 1: operator account drawn')
+        follow_attempt(vm, serial, relay, operator)
+        if operator:
+            if vm.poll() is None:
+                monitor(b'sendkey ctrl-q')
+                vm.wait(timeout=20)
+            return
         wait_for(b'proc 1: operator back')
         relay.close()
         guest.refused(relay.arm, vm)
@@ -2893,7 +3050,7 @@ def panel_source_control(folder):
     print('Panel, TLS and desktop use the same isolated committed tree PASS')
 
 
-def panel_build(folder, tree, sequence=''):
+def panel_build(folder, tree, sequence='', identity=''):
     """Build outside the checkout so Cargo cannot inherit its mutable .cargo/config.toml."""
     import test_ad6_memory as ad6
 
@@ -2916,12 +3073,13 @@ def panel_build(folder, tree, sequence=''):
                         'x86_64-unknown-none'], cwd=root, check=True, env=env)
         with patch.object(agent, 'GUEST_TARGET', env['CARGO_TARGET_DIR']), patch.object(ad6, 'ROOT', root):
             extra = ('--cfg', 'ad24_operator') if sequence else ()
-            with patch.dict(os.environ, AD24_ARM=sequence):
+            with patch.dict(os.environ, AD24_ARM=sequence, AD24_ATTEMPT=identity):
                 panel = compile_image(src, folder / 'Panel.ELF', '--cfg', 'ad24_panel', *extra, '-C', 'opt-level=1',
                                       *ad6.look_args(), *agent.tls_args(), cwd=root)
             if sequence:
-                compile_image(root / 'tools/apps/agent.rs', folder / 'Author.ELF', '--cfg', 'ad24_routes',
-                              '-C', 'opt-level=z', '-C', 'strip=symbols', *agent.tls_args(), cwd=root)
+                with patch.dict(os.environ, AD24_ATTEMPT=identity):
+                    compile_image(root / 'tools/apps/agent.rs', folder / 'Author.ELF', '--cfg', 'ad24_routes',
+                                  '-C', 'opt-level=z', '-C', 'strip=symbols', *agent.tls_args(), cwd=root)
                 for last, name, _ in PLAN_ROUTES[1:]:
                     data = synthetic_hello(name)
                     (folder / f'hello{last}.bin').write_bytes(data)
@@ -2936,7 +3094,8 @@ def panel_build(folder, tree, sequence=''):
 
 def launch_panel(folder, source, preflight, expected, mode):
     """Reopen only the approved production inputs, never a used workspace or monitor command."""
-    if mode not in ('--plan-panel', '--plan-rehearse'):
+    operator = mode == '--plan-operator' and OPERATOR
+    if not operator and mode not in ('--plan-panel', '--plan-rehearse'):
         raise ValueError('live launch disabled pending independent review')
     head = verified_harness(expected)
     tree = git('rev-parse', head + '^{tree}')
@@ -2965,9 +3124,10 @@ def launch_panel(folder, source, preflight, expected, mode):
     marker = f"proc 1: session {receipt['session']} attempt 1"
     LockedPlan().verify_sample(receipt['session'], (prior / 'serial.log').read_text(encoding='ascii'), marker, files)
 
-    network = mode == '--plan-rehearse'
+    network = operator or mode == '--plan-rehearse'
     sequence = uuid.uuid4().hex if network else ''
-    panel, inputs, harness = panel_build(folder, tree, sequence)
+    identity = uuid.uuid4().hex if network else ''
+    panel, inputs, harness = panel_build(folder, tree, sequence, identity)
     if network:
         inputs['prior_author'] = guest.digest(author)
         author = (folder / 'Author.ELF').read_bytes()
@@ -3011,11 +3171,12 @@ def launch_panel(folder, source, preflight, expected, mode):
         if network:
             inputs['route_controls'] = route_controls(folder, cmd)
             # Even a broken panel cannot contact a real service in rehearsal.
-            devices, relay = stack.enter_context(plan_forwarding(dict.fromkeys(PLAN_ROUTES)))
+            targets = None if operator else dict.fromkeys(PLAN_ROUTES)
+            devices, relay = stack.enter_context(plan_forwarding(targets, identity))
             cmd.extend(devices)
         vm = stack.enter_context(subprocess.Popen(cmd, cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL))
         try:
-            close_panel(vm, serial, frame, relay, sequence)
+            close_panel(vm, serial, frame, relay, sequence, operator)
         finally:
             if vm.poll() is None:
                 vm.kill()
@@ -3050,7 +3211,7 @@ def main():
     for key in list(os.environ):
         if key.startswith('KERNEL_') or key in ('TOS_QEMU_ARGS', 'CARGO_TARGET_DIR'):
             del os.environ[key]
-    if sys.argv[1:2] == ['--plan-operator']:
+    if sys.argv[1:2] == ['--plan-operator'] and not OPERATOR:
         raise SystemExit('live launch disabled pending independent review')
     OUT.mkdir(parents=True, exist_ok=True)
     folder = Path(tempfile.mkdtemp(dir=OUT))

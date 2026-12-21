@@ -981,8 +981,23 @@ impl App {
         }
     }
 
+    #[cfg(ad24_operator)]
+    fn stop_attempt(&mut self) {
+        if self.ended { return; }
+        self.ended = true;
+        self.armed = false;
+        self.presented = false;
+        debug(concat!("ad24 ", env!("AD24_ATTEMPT"), " cancel").as_bytes());
+        if let (Some(v), Some(a)) = (&mut self.vault, &self.agent) {
+            v.lock_plan(a.to);
+        }
+        self.vault = None;
+    }
+
     fn key(&mut self, code: u32, mods: u32) {
         let ctrl = mods & (MOD_CTRL | MOD_ALT) == MOD_CTRL;
+        #[cfg(ad24_operator)]
+        if ctrl && code | 32 == 0x71 { self.stop_attempt(); }
         #[cfg(ad24_panel)]
         if !(ctrl && code | 32 == 0x71) {
             #[cfg(ad24_operator)]
@@ -992,15 +1007,15 @@ impl App {
                 if let Some(v) = &mut self.vault {
                     let Some(page) = &mut v.plan else { return };
                     if ctrl && code | 32 == 0x6b {
-                        v.lock_plan(a.to);
+                        return self.stop_attempt();
                     } else if mods & !MOD_SHIFT == 0 {
                         match page.key(a.to, code) {
                             plan::Action::Back => {
-                                self.vault = None;
-                                self.ended = true;
+                                self.stop_attempt();
                                 debug(b"operator back");
+                                return;
                             }
-                            plan::Action::Lock => v.lock_plan(a.to),
+                            plan::Action::Lock => return self.stop_attempt(),
                             plan::Action::Done => return, // Stay on the signed-in page. No task input.
                             plan::Action::Stay => {}
                         }
@@ -1029,6 +1044,7 @@ impl App {
                     v.build = b"local";
                     v.plan = Some(page);
                     self.vault = Some(v);
+                    debug(concat!("ad24 ", env!("AD24_ATTEMPT"), " open").as_bytes());
                     self.presented = false;
                     self.armed = false;
                     return;
@@ -1181,6 +1197,8 @@ impl App {
                 EV_POINTER => self.buttons = ev[3],
                 EV_FOCUS => {
                     self.active = ev[1] == 1;
+                    #[cfg(ad24_operator)]
+                    if !self.active { self.stop_attempt(); }
                     if !self.active && let Some(v) = &mut self.vault {
                         v.blur(self.agent.as_ref().map_or(0, |a| a.to));
                         repaint = true;
@@ -1194,6 +1212,8 @@ impl App {
                 _ => {}
             }
         }
+        #[cfg(ad24_operator)]
+        if self.ended { return; }
         self.armed = true;
         if repaint {
             self.draw();
@@ -1213,6 +1233,9 @@ impl App {
                     || matches!(raw, b"agent native revocation unconfirmed" | b"agent native expired" |
                     b"agent native refused: session expired" | b"agent native chatgpt ended" |
                     b"agent native chatgpt signed out") {
+                    if !self.ended && self.project == b"Local" {
+                        debug(concat!("ad24 ", env!("AD24_ATTEMPT"), " cancel").as_bytes());
+                    }
                     self.vault = None;
                     self.ended = true;
                     self.presented = false;
@@ -1815,6 +1838,8 @@ fn main() -> u32 {
                         EV_WHEEL => app.visible().wheel(ev[3] as i32),
                         EV_FOCUS => {
                             app.active = ev[1] == 1;
+                            #[cfg(ad24_operator)]
+                            if !app.active { app.stop_attempt(); }
                             if !app.active && let Some(v) = &mut app.vault {
                                 v.blur(app.agent.as_ref().map_or(0, |a| a.to));
                             }
