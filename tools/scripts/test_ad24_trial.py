@@ -2463,9 +2463,11 @@ PANEL_NOTICES = {'proc 1: operator terminal ordering checked', 'proc 1: operator
 def process_end(line):
     # kernel/src/proc/sched.rs Cause: exit status is u32, device reason u8,
     # and vector, page, error code and addresses are u64.
-    end = re.fullmatch(r'proc ([1-5]) (?:exit (0|[1-9]\d{0,9})|cancelled|'
-                       r'fault (0|[1-9]\d{0,19}) err 0x[\da-f]{1,16} rip 0x[\da-f]{1,16} cr2 0x[\da-f]{1,16}|'
-                       r'device fault reason (0|[1-9]\d{0,2}) page 0x[\da-f]{1,16})', line)
+    # Rust {:#x} prints no leading zeros, so only canonical numbers are accepted.
+    hex = r'0x(?:0|[1-9a-f][\da-f]{0,15})'
+    end = re.fullmatch(rf'proc ([1-5]) (?:exit (0|[1-9]\d{{0,9}})|cancelled|'
+                       rf'fault (0|[1-9]\d{{0,19}}) err {hex} rip {hex} cr2 {hex}|'
+                       rf'device fault reason (0|[1-9]\d{{0,2}}) page {hex})', line)
     if not end or int(end[2] or 0) >= 2**32 or int(end[3] or 0) >= 2**64 or int(end[4] or 0) >= 256:
         raise ValueError('invalid process termination')
     return end[1], end[2] == '0'
@@ -2504,7 +2506,7 @@ def check_panel_processes(lines, final):
         if re.match(r'^proc\s+\d+\s+start', line):
             pid = str(next_pid)
             label = 'image 0' if pid == '1' else 'an installed app'
-            start = re.fullmatch(rf'proc {pid} start: {label}, (\d{{1,20}}) frames of (\d{{1,20}})', line)
+            start = re.fullmatch(rf'proc {pid} start: {label}, ([1-9]\d{{0,19}}) frames of ([1-9]\d{{0,19}})', line)
             if terminals or not start or not 0 < int(start[1]) <= int(start[2]) < 2**64:
                 raise ValueError('invalid process start')
             # Author runs Patch, then Build, which alone launches WASI.
@@ -3270,6 +3272,34 @@ def lifecycle_controls(owner, identity):
     panel = f'proc 1: ad24 {identity} '
     author = f'proc 2: ad24 {identity} '
     equal = guest.require_equal
+
+    def processes(*records):
+        check_panel_processes([*starts, *records], False)
+
+    # A failed tool cannot be reported as built, and Author cannot leave the
+    # build while Build (4) or WASI (5) still runs.
+    for failed in (end(3, 'exit 1'), launch(4) + end(4, 'exit 1'),
+                   launch(4) + launch(5) + end(5, 'cancelled') + end(4)):
+        tools = launch(3) + (failed if failed[0].startswith('proc 3 ') else end(3) + failed)
+        guest.refused(processes, author + 'completed', *tools, author + 'built',
+                      reason='build without successful tools')
+    for running in (launch(4), launch(4) + launch(5)):
+        for event in ('cleanup', 'revoked', 'built'):
+            guest.refused(processes, author + 'completed', *patch_ok, *running, author + event,
+                          reason='Author advanced with a running tool')
+    for number in ('err 0x00', 'rip 0x0f', 'cr2 0x00ff'):
+        bad = 'fault 14 err 0x0 rip 0x0 cr2 0x0'.replace(number.split()[0] + ' 0x0', number)
+        guest.refused(processes, author + 'completed', *launch(3), f'proc 3 {bad}',
+                      reason='invalid process termination')
+    for bad in ('device fault reason 01 page 0x0', 'device fault reason 1 page 0x01', 'exit 01',
+                'fault 01 err 0x0 rip 0x0 cr2 0x0'):
+        guest.refused(processes, author + 'completed', *launch(3), f'proc 3 {bad}',
+                      reason='invalid process termination')
+    for frames in ('0307 frames of 4096', '307 frames of 04096', '0 frames of 4096'):
+        guest.refused(processes, author + 'completed', f'proc 3 start: an installed app, {frames}',
+                      START_EVENT + '3', reason='invalid process start')
+    # Panel cancellation may precede Author's completed notice; the tools still run.
+    processes(panel + 'cancel', author + 'completed', *built, author + 'built')
 
     armed = '\r\n'.join([*starts, 'proc 1: operator armed', '']).encode()
     opened = (panel + 'open\n').encode()

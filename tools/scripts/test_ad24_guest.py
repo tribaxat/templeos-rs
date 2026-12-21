@@ -309,10 +309,12 @@ def host():
     print('AD24 mock, authoring inputs, build receipt and synthetic trial controls PASS')
 
 
-def refused(fn, *args):
+def refused(fn, *args, reason=None):
     try:
         fn(*args)
-    except (ValueError, KeyError):
+    except (ValueError, KeyError) as error:
+        if reason is not None and str(error) != reason:
+            raise AssertionError(f'{fn.__name__} refused for {error!r}, expected {reason!r}') from error
         return
     raise AssertionError(f'{fn.__name__} accepted invalid evidence')
 

@@ -268,6 +268,18 @@ sign-out records `cancelled-revoked` and produces no build receipt.
 `attempt.json` starts with unconfirmed revocation and retains the admission
 count on forced teardown. Confirmation requires a complete, consistent
 lifecycle transcript, the panel closure notice and a clean VM exit.
+The transcript pairs every kernel `proc N start` note with the next
+`proc.start` event and every termination with its `proc.end` event; only
+handle cleanup such as `win N closed` may come between a termination and
+its event. Panel is process 1 and Author process 2. After Author reports
+`completed`, it may launch Patch (3), then Build (4) only after Patch
+succeeded, and WASI (5) only while Build runs. Build cannot end before
+WASI. Author reports `built` only after all three tools succeeded and
+sends no record while a tool runs. Termination numbers must be canonical
+decimal or `0x` hexadecimal without leading zeros. The families
+`proc N: ad24`, `proc N: operator` and the `proc.start` and `proc.end`
+events are reserved: a malformed, misplaced or unpaired record fails the
+transcript.
 The receipt counts admitted source connections. It checks
 the accepted source digest against Local, the compiler and linker arguments,
 the process sequence, the ELF and the build record. A ready account adds
