@@ -29,7 +29,7 @@ import tempfile
 from threading import Event, Lock, Thread
 import uuid
 import zipfile
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 import zlib
 
 HERE = Path(__file__).resolve().parent
@@ -360,6 +360,7 @@ def trial(folder, name, *, author=None):
 
 def host(folder):
     """Synthetic record. Never run the sample, even for the positive admission check."""
+    resolver_controls()
     panel_source_control(folder)
     if os.name == 'nt':
         relay_controls()
@@ -2261,11 +2262,26 @@ PLAN_ROUTES = ((4, '127.0.0.1', 47823), (5, 'auth.openai.com', 443), (6, 'api.op
 
 def resolve_routes(sender):
     with sender:
-        sender.send({route: route_target(route) for route in PLAN_ROUTES})
+        targets = {}
+        for route in PLAN_ROUTES:
+            try:
+                targets[route] = route_target(route)
+            except OSError as exc:
+                sender.send(f'{route[1]}: lookup error {exc.errno}')
+                return
+            except ValueError:
+                sender.send(f'{route[1]}: rejected DNS answer')
+                return
+        sender.send(targets)
 
 
-def bounded_routes(worker=resolve_routes, timeout=5):
+class RouteResolutionError(ValueError):
+    """Only fixed route names, numeric status and safe diagnostic text."""
+
+
+def bounded_routes(worker=resolve_routes, timeout=30):
     # getaddrinfo has no socket timeout. Reap a stalled resolver before binding.
+    # Two sequential Windows lookups can each take about 12 seconds.
     ctx = multiprocessing.get_context('spawn')
     reader, writer = ctx.Pipe(duplex=False)
     with reader, writer, closing(ctx.Process(target=worker, args=(writer,))) as child:
@@ -2273,13 +2289,29 @@ def bounded_routes(worker=resolve_routes, timeout=5):
         writer.close()
         try:
             child.join(timeout)
+            if child.exitcode is None:
+                raise RouteResolutionError(f'resolver timed out after {timeout}s')
             if child.exitcode != 0 or not reader.poll():
-                raise ValueError('plan resolution failed or timed out')
-            return reader.recv()
+                raise RouteResolutionError(f'resolver exited without a result (exit {child.exitcode})')
+            result = reader.recv()
+            if isinstance(result, str):
+                raise RouteResolutionError(result)
+            return result
         finally:
             if child.is_alive():
                 child.kill()
                 child.join()
+
+
+def operator_routes(folder, phase):
+    try:
+        return bounded_routes()
+    except (ValueError, EOFError, OSError) as exc:
+        reason = str(exc) if isinstance(exc, RouteResolutionError) else type(exc).__name__
+        message = f'Operator DNS {phase}: {reason}'
+        print(message, file=sys.stderr, flush=True)
+        (folder / 'operator-dns-error.txt').write_text(message + '\n', encoding='ascii', newline='\n')
+        raise ValueError(message) from None
 
 
 def route_target(route):
@@ -2600,13 +2632,13 @@ class RelayAttempt:
 
 
 @contextmanager
-def plan_forwarding(targets, identity=None):
+def plan_forwarding(targets, identity=None, *, folder=None):
     """Private listeners for this VM only. No upstream socket until the host arms the route."""
     import test_ad13_net as net
     if targets is None:
-        if not OPERATOR or not identity:
+        if not OPERATOR or not identity or folder is None:
             raise ValueError('operator disabled')
-        targets = bounded_routes()
+        targets = operator_routes(folder, 'activation')
         targets[PLAN_ROUTES[0]] = None
     elif set(targets) != set(PLAN_ROUTES) or any(
             target is not None and target[0] != '127.0.0.1' for target in targets.values()):
@@ -2732,6 +2764,44 @@ def hello_controls():
 
 def stalled_lookup(sender):
     time.sleep(30)
+
+
+def resolver_controls():
+    """Simulate slow Windows resolution without DNS, listeners or a VM."""
+    with patch.object(multiprocessing, 'get_context') as context:
+        ctx = context.return_value
+        reader, writer = MagicMock(), MagicMock()
+        ctx.Pipe.return_value = (reader, writer)
+        child = ctx.Process.return_value
+        child.is_alive.side_effect = lambda: child.exitcode is None
+
+        lookup_seconds = 12
+
+        def finish(seconds=None):
+            child.exitcode = 0 if seconds is None or seconds >= lookup_seconds else None
+
+        child.join.side_effect = finish
+        reader.recv.return_value = dict.fromkeys(PLAN_ROUTES)
+        guest.require_equal(bounded_routes(), reader.recv.return_value, 'slow DNS within budget')
+        child.join.assert_called_once_with(30)
+        guest.refused(bounded_routes, resolve_routes, 5)
+        child.kill.assert_called_once()
+        child.join.assert_called_with()
+        with (tempfile.TemporaryDirectory() as tmp, patch.object(sys.modules[__name__], 'OPERATOR', True),
+              patch.object(subprocess, 'Popen') as launch, patch.object(sys, 'stderr') as stderr,
+              patch.object(socket, 'getaddrinfo', side_effect=socket.gaierror(11001, 'private detail'))):
+            resolve_routes(writer)
+            reader.recv.return_value = writer.send.call_args.args[0]
+            guest.refused(route_controls, Path(tmp), [])
+            launch.assert_not_called()
+            expected = 'Operator DNS preflight: auth.openai.com: lookup error 11001'
+            stderr.write.assert_any_call(expected)
+            guest.require_equal((Path(tmp) / 'operator-dns-error.txt').read_text(), expected + '\n', 'DNS error')
+            lookup_seconds = 31
+            with patch.object(socket, 'socket') as listener:
+                guest.refused(plan_forwarding(None, 'fixture', folder=Path(tmp)).__enter__)
+                listener.assert_not_called()
+            stderr.write.assert_any_call('Operator DNS activation: resolver timed out after 30s')
 
 
 def foreign_helper_client(port):
@@ -3008,6 +3078,9 @@ def relay_controls():
 def route_controls(folder, cmd):
     """A separate disposable VM with synthetic handshakes and loopback responders."""
     import struct
+    if OPERATOR:
+        # Discard the preflight answers. The route probe can take several minutes.
+        operator_routes(folder, 'preflight')
     hello_controls()
     guest.refused(bounded_routes, stalled_lookup, .1)
     equal = guest.require_equal
@@ -3414,7 +3487,7 @@ def launch_panel(folder, source, preflight, expected, mode):
             inputs['route_controls'] = route_controls(folder, cmd)
             # Even a broken panel cannot contact a real service in rehearsal.
             targets = None if operator else dict.fromkeys(PLAN_ROUTES)
-            devices, relay = stack.enter_context(plan_forwarding(targets, identity))
+            devices, relay = stack.enter_context(plan_forwarding(targets, identity, folder=folder))
             cmd.extend(devices)
         vm = stack.enter_context(subprocess.Popen(cmd, cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL))
         try:
