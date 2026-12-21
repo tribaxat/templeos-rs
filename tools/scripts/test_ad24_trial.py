@@ -3029,6 +3029,33 @@ def lifecycle_controls(owner, identity):
         for bad in (bound[:-1], bound + b'extra\n', bound.replace(b'synthetic', b'dynamic_agent_client'),
                     bound.replace(b'0 synthetic', b'4 synthetic'), host + b'-\nextra\n'):
             guest.refused(guest._registration_kind, bad)
+        for label in (*AUTHOR_FAILURES, 'stopped'):
+            trial = through('ready', build=True)
+            equal((trial.author_failure, trial.relay_failure), (None, None), 'fresh attempt')
+            trial.signal(owner, author + 'source')
+            equal(trial.admit(None, PLAN_ROUTES[2]), True, 'one source ticket')
+            if label == 'cancelled':
+                trial.signal(owner, cancel)
+            trial.signal(owner, author + label)
+            if label != 'cancelled':
+                trial.signal(owner, cancel)
+            trial.signal(owner, author + 'cleanup')
+            equal(trial.admit(None, PLAN_ROUTES[1]), True, 'failure permits cleanup')
+            trial.signal(owner, author + 'revoked')
+            records = trial.events.copy()
+            records.insert(records.index(cancel) + 1, ack)
+            with tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp)
+                record_attempt(folder, BASE, trial, folder / 'missing', False,
+                               terminal='\n'.join(records + ['proc 1: operator author closed']))
+                saved = json.loads((folder / 'attempt.json').read_bytes())
+                equal((saved['author_failure'], saved['relay_failure'], saved['revocation']),
+                      (None if label == 'stopped' else label, None, 'confirmed'), 'first Author stop')
+        duplicate = through('ready', build=True)
+        duplicate.signal(owner, author + 'transport')
+        guest.refused(duplicate.signal, owner, author + 'cancelled')
+        equal(duplicate.author_failure, 'transport', 'second failure cannot overwrite first')
+        guest.refused(through('ready', build=True).signal, owner, author + 'arbitrary')
         for active in (False, True):
             trial = through('ready', build=True)
             trial.signal(owner, author + 'source')
@@ -3319,7 +3346,7 @@ def relay_controls():
         guest.require_equal((local.fileno(), helper.relay.fileno()), (-1, -1), 'helper sockets closed')
 
         # Cancel before and after source admission while auth remains available.
-        def cancel_source(partial_hello):
+        def cancel_source(partial_hello, refused=False):
             reading = Event()
             original = approved_hello
 
@@ -3330,10 +3357,15 @@ def relay_controls():
 
             with ExitStack() as stack:
                 stack.enter_context(patch.object(sys.modules[__name__], 'approved_hello', observe))
-                devices, trial = stack.enter_context(plan_forwarding(targets, identity, fixture=Mock(live=False)))
-                exercise_cancel(devices, trial, partial_hello, reading)
+                routes = targets.copy()
+                if refused:
+                    unused = stack.enter_context(socket.socket())
+                    unused.bind(('127.0.0.1', 0))
+                    routes[PLAN_ROUTES[2]] = unused.getsockname()
+                devices, trial = stack.enter_context(plan_forwarding(routes, identity, fixture=Mock(live=False)))
+                exercise_cancel(devices, trial, partial_hello, reading, refused)
 
-        def exercise_cancel(devices, trial, partial_hello, reading):
+        def exercise_cancel(devices, trial, partial_hello, reading, refused):
             trial.signal(owner, panel + 'open')
             for event in ('start', 'discovery', 'grant', 'keys', 'registered', 'ready', 'source'):
                 trial.signal(owner, author + event)
@@ -3345,8 +3377,9 @@ def relay_controls():
                 data = synthetic_hello('api.eve.test')
                 client.sendall(data[:6] if partial_hello else data)
                 guest.require_equal(reading.wait(3), True, 'source handshake started')
-                if partial_hello:
-                    trial.signal(owner, panel + 'cancel')
+                if partial_hello or refused:
+                    if partial_hello:
+                        trial.signal(owner, panel + 'cancel')
                     try:
                         guest.require_equal(client.recv(1), b'', 'partial source closed')
                     except ConnectionResetError:
@@ -3357,7 +3390,9 @@ def relay_controls():
                         guest.require_equal(stream.read(len(data)), data, 'source connected')
                         trial.signal(owner, panel + 'cancel')
                         guest.require_equal(stream.read(1), b'', 'source closed before cleanup')
-            trial.signal(owner, author + 'stopped')
+            trial.signal(owner, author + ('transport' if refused else 'stopped'))
+            if refused:
+                trial.signal(owner, panel + 'cancel')
             trial.signal(owner, author + 'cleanup')
             with socket.create_connection(endpoint(devices, 5), 3) as client:
                 data = synthetic_hello('auth.eve.test')
@@ -3368,8 +3403,11 @@ def relay_controls():
             trial.signal(owner, author + 'revoked')
             guest.require_equal((trial.requests, trial.built, trial.outcome()),
                                 (int(not partial_hello), False, 'cancelled-revoked'), 'cancelled source cleanup')
+            guest.require_equal((trial.author_failure, trial.relay_failure),
+                                ('transport', 'upstream-connect') if refused else (None, None), 'source evidence')
 
         cancel_source(True)
+        cancel_source(False, refused=True)
         cancel_source(False)
 
         # Reuse both listeners for the discovery, token and revocation rounds.
@@ -4102,6 +4140,7 @@ def launch_panel(folder, source, preflight, expected, mode):
                   (False, True, 1, 0, 1, 1), 'synthetic sign-in, source request and revoke')
             provider.check_artifacts(folder)
         equal((relay.requests, relay.built, relay.outcome()), (1, True, 'ready-revoked'), 'one approved build')
+        equal((relay.author_failure, relay.relay_failure), (None, None), 'successful build diagnostics')
         local = guest.workspace(session.disk, documents=tuple(n.encode() for n in DOCS))
         built = build_binding(local, session.stage, folder.name, 1)
         if fixture:

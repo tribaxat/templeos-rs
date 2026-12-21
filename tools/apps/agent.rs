@@ -1295,6 +1295,22 @@ impl Rt {
     // retain model text in history, or offer a second exchange.
     #[cfg(ad24_plan_build)]
     fn plan_build(&mut self) -> Result<(), &'static str> {
+        #[cfg(ad24_build_fixture)]
+        {
+            use model::Error::{Cancelled, Protocol};
+            let mut probe = Input::default();
+            probe.lines.push_back("cancel".into());
+            if probe.plan_failure(Protocol("TCP unavailable")) != "transport"
+                || probe.plan_failure(Protocol("ChatGPT deadline passed")) != "deadline"
+                || probe.plan_failure(Protocol("ChatGPT refused the request")) != "response"
+                || probe.plan_failure(Protocol("Incomplete ChatGPT response")) != "response"
+                || probe.plan_failure(Protocol("unknown fixture")) != "stopped"
+                || probe.plan_failure(Cancelled) != "stopped"
+                || !probe.take_cancel() || probe.plan_failure(Cancelled) != "cancelled"
+                || probe.plan_failure(Protocol("TLS receive failed")) != "transport" {
+                return Err("stopped");
+            }
+        }
         self.input.explicit_cancel = false;
         if !self.ad24 || !self.local || self.project != "Local" { return Err("stopped"); }
         if self.input.cancel() { return Err(self.input.plan_stop()); }
