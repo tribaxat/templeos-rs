@@ -2296,7 +2296,7 @@ def offline_panel(folder, source, preflight):
     marker = f"proc 1: session {receipt['session']} attempt 1"
     LockedPlan().verify_sample(receipt['session'], (prior / 'serial.log').read_text(encoding='ascii'), marker, files)
 
-    env = dict(os.environ, CARGO_TARGET_DIR=folder / 'tls', CARGO_PROFILE_RELEASE_OPT_LEVEL='z')
+    env = dict(os.environ, CARGO_TARGET_DIR=str(folder / 'tls'), CARGO_PROFILE_RELEASE_OPT_LEVEL='z')
     subprocess.run([run_kernel.cargo(), 'build', '--locked', '-p', 'tls', '--release', '--target', 'x86_64-unknown-none'],
                    check=True, env=env)
     src = HERE.parent / 'apps/agentpanel.rs'
