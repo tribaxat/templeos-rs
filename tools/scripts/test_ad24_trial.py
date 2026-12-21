@@ -2379,6 +2379,9 @@ class RelayAttempt:
         self.unresolved = False
         self.cancelled = False
         self.ready = False
+        self.events = []
+        self.lock_requested = False
+        self.browser_cancelled = False
         self.soft_deadline = 0
         self.lock = Lock()
         self.stop = Event()
@@ -2401,6 +2404,7 @@ class RelayAttempt:
                 raise ValueError('wrong lifecycle source')
             if self.owner is not None and self.owner is not vm:
                 raise ValueError('changed VM')
+            self.events.append(line)
             if self.owner is vm and event in ('keys', 'ready'):
                 self.expire(vm)
                 if self.stop.is_set():
@@ -2470,15 +2474,34 @@ class RelayAttempt:
                 and time.monotonic() >= self.soft_deadline):
             self.cancel()
             # Ask Panel to lock even when a signed-in operator is idle.
-            vm.stdin.write(b'sendkey ctrl-k 40\n')
+            self.lock_requested = True
+            vm.stdin.write(b'sendkey ctrl-l 40\n')
             vm.stdin.flush()
+
+    def check_eof(self, log):
+        # Forwarding stops at the first terminal event. Reconcile everything
+        # through VM exit, including records already buffered in that batch.
+        lines = log.splitlines()
+        tagged = [line for line in lines if re.match(r'^proc \d+: ad24 ', line)]
+        if tagged[:len(self.events)] != self.events:
+            raise ValueError('changed lifecycle transcript')
+        tail = tagged[len(self.events):]
+        cancel = f'proc 1: ad24 {self.identity} cancel'
+        failed = f'proc 2: ad24 {self.identity} failed'
+        # Verification failure retires the grant before login returns Err.
+        if not self.ready and self.phase in ('revoked', 'unconfirmed') and tail[:1] == [failed]:
+            tail = tail[1:]
+        if tail and not (tail == [cancel] and cancel not in self.events):
+            raise ValueError('unexpected trailing lifecycle event')
+        if self.lock_requested and lines.count(f'proc 1: operator lock sent {self.identity}') != 1:
+            raise ValueError('Author lock request not acknowledged; revocation unconfirmed')
 
     def outcome(self):
         if self.unresolved:
             return 'revocation-unconfirmed'
         if self.ready and self.phase == 'revoked':
             return 'ready-revoked'
-        if self.cancelled or self.phase == 'locked':
+        if self.cancelled or self.phase == 'locked' or (self.phase == 'failed' and self.browser_cancelled):
             return 'cancelled'
         return 'sign-in-failed'
 
@@ -2719,6 +2742,18 @@ def lifecycle_controls(owner, identity):
             equal(trial.admit(None, PLAN_ROUTES[1]), True, 'cleanup after cancel')
             trial.signal(owner, author + 'revoked')
             equal(trial.outcome(), 'cancelled' if early else 'ready-revoked', 'ready ordering')
+            transcript = '\n'.join(trial.events)
+            trial.check_eof(transcript)
+            for extra in (author + 'ready', author + 'revoked', author + 'unconfirmed',
+                          f'proc 2: ad24 {uuid.uuid4().hex} ready'):
+                guest.refused(trial.check_eof, transcript + '\n' + extra)
+        retired = through('keys')
+        retired.signal(owner, author + 'cleanup')
+        retired.signal(owner, author + 'revoked')
+        trace = '\n'.join([*retired.events, author + 'failed'])
+        retired.check_eof(trace)
+        guest.refused(retired.check_eof, trace + '\n' + author + 'failed')
+        equal(retired.outcome(), 'sign-in-failed', 'verification failed after grant')
         trial = through('keys')
         trial.cancel()
         guest.refused(trial.signal, owner, f'proc 2: ad24 {uuid.uuid4().hex} ready')
@@ -2726,6 +2761,23 @@ def lifecycle_controls(owner, identity):
         failed = through('start')
         failed.signal(owner, author + 'failed')
         equal(failed.outcome(), 'sign-in-failed', 'failure before grant')
+        import chatgpt_signin as signin
+        for query, cancelled in [('state=s&error=access_denied', True), ('state=s&error=server_error', False),
+                                 ('state=other&error=access_denied', False), ('state=s', False)]:
+            browser = Mock(path='/auth/callback?' + query)
+            browser.server = Mock(ad24=True, started=True, result=None, cancelled=False,
+                                  fields={'state': 's'}, live=True)
+            signin.Browser.do_GET(browser)
+            failed.browser_cancelled = browser.server.cancelled
+            equal(failed.outcome(), 'cancelled' if cancelled else 'sign-in-failed', 'browser outcome')
+        browser = Mock(path='/cancel')
+        browser.server = Mock(ad24=True, started=False, result=None, cancelled=False,
+                              fields={'state': 's'}, csrf='test', authority='localhost')
+        browser.headers.get_all.return_value = ['http://localhost']
+        browser.headers.get.return_value = '9'
+        browser.rfile.read.return_value = b'csrf=test'
+        signin.Browser.do_POST(browser)
+        equal(browser.server.cancelled, True, 'validated browser Cancel')
         cancelled = RelayAttempt(identity)
         cancelled.signal(owner, panel + 'open')
         cancelled.signal(owner, panel + 'cancel')
@@ -2744,7 +2796,9 @@ def lifecycle_controls(owner, identity):
             with patch.object(time, 'monotonic', return_value=trial.soft_deadline):
                 trial.expire(owner)
                 trial.expire(owner)
-                owner.stdin.write.assert_called_once_with(b'sendkey ctrl-k 40\n')
+                owner.stdin.write.assert_called_once_with(b'sendkey ctrl-l 40\n')
+                guest.refused(trial.check_eof, '\n'.join(trial.events))
+                trial.check_eof('\n'.join([*trial.events, f'proc 1: operator lock sent {identity}']))
                 if phase == 'grant':
                     trial.signal(owner, author + 'keys')
                 equal((trial.ticket, trial.stop.is_set()), (None, False), 'reserved cleanup')
@@ -3073,8 +3127,10 @@ def follow_attempt(vm, serial, relay, operator):
                                 print('Pair only with this Eve window:', ' '.join(re.findall('.{4}', channel.pin)),
                                       flush=True)
                             else:
-                                vm.stdin.write(b'sendkey esc 40\n')
-                                vm.stdin.flush()
+                                # Exercise the same lock request and confirmation
+                                # as idle expiry without waiting ten minutes.
+                                relay.soft_deadline = time.monotonic()
+                                relay.expire(vm)
                 seen = complete
                 if relay.cancelled or relay.cleanup_left is not None:
                     helper.close()
@@ -3085,6 +3141,8 @@ def follow_attempt(vm, serial, relay, operator):
                 time.sleep(.02)
         finally:
             relay.close()
+            if operator and relay.helper is not None:
+                relay.browser_cancelled = relay.helper.browser.cancelled
             if relay.unresolved:
                 print('Remote revocation unconfirmed. Disconnect in ChatGPT settings.', flush=True)
 
@@ -3138,7 +3196,7 @@ def close_panel(vm, serial, frame, relay=None, sequence='', operator=False):
                 monitor(b'sendkey ctrl-q')
                 vm.wait(timeout=20)
             return
-        wait_for(b'proc 1: operator back')
+        wait_for(f'proc 1: operator lock sent {relay.identity}'.encode())
         relay.close()
         guest.refused(relay.arm, vm)
     if vm.poll() is not None:
@@ -3324,6 +3382,7 @@ def launch_panel(folder, source, preflight, expected, mode):
                 raise ValueError('forced panel teardown; revocation unconfirmed')
             if network:
                 terminal = serial.read_text(encoding='ascii')
+                relay.check_eof(terminal)
                 if operator and 'proc 1: operator revocation unconfirmed' in terminal.splitlines():
                     relay.unresolved = True
                 else:

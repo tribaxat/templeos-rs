@@ -987,14 +987,30 @@ impl App {
         self.ended = true;
         self.armed = false;
         self.presented = false;
-        debug(concat!("ad24 ", env!("AD24_ATTEMPT"), " cancel").as_bytes());
         if let (Some(v), Some(a)) = (&mut self.vault, &self.agent) {
             v.lock_plan(a.to);
+            if v.stage == Stage::Locking {
+                debug(concat!("operator lock sent ", env!("AD24_ATTEMPT")).as_bytes());
+            }
+        }
+        if self.agent.is_some() {
+            debug(concat!("ad24 ", env!("AD24_ATTEMPT"), " cancel").as_bytes());
         }
         self.vault = None;
     }
 
+    // Lock only. This cannot open an account or submit any input, even
+    // while the normal key consumer is disarmed or draining stale events.
+    #[cfg(ad24_operator)]
+    fn lock_control(&mut self, code: u32, mods: u32) -> bool {
+        if mods != MOD_CTRL || code | 32 != 0x6c || self.vault.is_none() { return false; }
+        self.stop_attempt();
+        true
+    }
+
     fn key(&mut self, code: u32, mods: u32) {
+        #[cfg(ad24_operator)]
+        if self.lock_control(code, mods) { return; }
         let ctrl = mods & (MOD_CTRL | MOD_ALT) == MOD_CTRL;
         #[cfg(ad24_operator)]
         if ctrl && code | 32 == 0x71 { self.stop_attempt(); }
@@ -1194,6 +1210,8 @@ impl App {
         let mut repaint = false;
         while let Ok(Some(ev)) = window_event(self.h) {
             match ev[0] {
+                #[cfg(ad24_operator)]
+                EV_KEY => { self.lock_control(ev[1], ev[2]); }
                 EV_POINTER => self.buttons = ev[3],
                 EV_FOCUS => {
                     self.active = ev[1] == 1;
@@ -1753,6 +1771,15 @@ fn main() -> u32 {
     #[cfg(ad24_operator)]
     {
         // Exercise both notice orders on disposable state, without sending to Author.
+        for armed in [false, true] {
+            let mut probe = App::new(h);
+            probe.vault = Some(Vault::new(Stage::Plan, None));
+            probe.armed = armed;
+            if probe.lock_control(107, MOD_CTRL) || probe.lock_control(10, 0) { return 6; }
+            if armed { probe.key(108, MOD_CTRL); }
+            else if !probe.lock_control(108, MOD_CTRL) { return 6; }
+            if !probe.ended || probe.armed || probe.vault.is_some() { return 6; }
+        }
         let lock = b"agent native locked none build local".as_slice();
         let warning = b"agent native revocation unconfirmed".as_slice();
         for order in [[lock, warning], [warning, lock]] {

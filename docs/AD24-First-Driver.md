@@ -178,7 +178,7 @@ and network lease before typing a fresh sequence compiled into this panel.
 The panel drains queued keys before accepting one Ctrl+K. The sequence
 guards against early keystrokes. It cannot authenticate the keyboard source
 against a host that can inspect the panel binary. The monitor opens the
-ChatGPT page, backs out with Esc and closes with Ctrl+Q. It never starts
+ChatGPT page, simulates expiry and closes with Ctrl+Q. It never starts
 the helper or pairs. Back, a second lock or a terminal notice disables
 account actions. A revocation warning survives later status messages and
 is reported to the host before panel exit even without another draw.
@@ -207,11 +207,17 @@ signals each allowed connection and the transition to cleanup. Only fixed
 events tagged by process number and attempt ID can advance the relay.
 No task, credential, pairing code or token belongs in those events.
 Focus loss or cancellation ends new work. After ten minutes the monitor
-requests account lock even for an idle signed-in panel. Cancellation and
+requests account lock with Ctrl+L even for an idle signed-in panel. The
+panel handles this lock-only command during key draining and acknowledges
+it only after sending the lock to Author. Cancellation and
 expiry reserve up to 45 seconds for a pending grant and 91 seconds for
 cleanup. A late ready notice cannot restore access. Only ready before
 cancellation followed by confirmed revocation yields an operator PASS.
-The receipt distinguishes cancellation, failure and unconfirmed revocation.
+The host checks the complete lifecycle transcript after VM exit, including
+records following the first terminal notice. Browser Cancel and validated
+access denial count as cancellation. Malformed callbacks and other provider
+errors cannot establish cancellation. The receipt distinguishes cancellation,
+failure and unconfirmed revocation.
 The host reports uncertain cleanup even on exit.
 The operator path requires a separate review switch and explicit opt-in.
 It never types a login, accepts browser consent or submits a task.

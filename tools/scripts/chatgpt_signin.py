@@ -180,6 +180,11 @@ class Browser(BaseHTTPRequestHandler):
             except (ValueError, UnicodeError):
                 return self.respond(400, page('Sign-in could not be matched', 'Return to the original sign-in window.'))
             s.result = result
+            if getattr(s, 'ad24', False):
+                # callback() deliberately normalizes provider errors for Eve.
+                # Classify only a validated denial as operator cancellation.
+                query = fields(urlsplit(self.path).query)
+                s.cancelled = query.get('error') == 'access_denied' and 'code' not in query
             # Clear the callback from the address bar. Only the guest can
             # verify identity or report completion of the actual request.
             return self.respond(303, location='/auth/complete')
@@ -204,6 +209,8 @@ class Browser(BaseHTTPRequestHandler):
             return self.respond(400)
         s.started = True
         if self.path == '/cancel':
+            if getattr(s, 'ad24', False):
+                s.cancelled = True
             s.result = dict(state=s.fields['state'], error='access_denied')
             return self.respond(303, location='/auth/complete')
         self.respond(303, location=s.authorize)
@@ -450,6 +457,7 @@ def serve(mode, record, root, *, panel=False, folder=None, smoke=False, ad24=Fal
             listener.listen(2)
             listener.settimeout(0.25)
         browser.ad24 = ad24
+        browser.cancelled = False
         channel = Companion(mode, folder or Path(tmp), record, root, browser, listener,
                             panel=panel, persistent=folder is not None, smoke=smoke)
         if ad24:
