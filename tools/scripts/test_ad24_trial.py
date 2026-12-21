@@ -1,4 +1,4 @@
-"""AD24 controls. Only --provider-once can submit a paid request.
+"""AD24 controls. --provider-once and --plan-build can consume provider allowance.
 
 The baseline and offline --session attach their pinned target/sdk/sdk.img. The normal run
 exercises the stock reference, missing image and missing VT-d controls only.
@@ -49,8 +49,9 @@ def operator_requested(args):
 
 SESSION = len(sys.argv) == 4 and sys.argv[1] == '--session'
 PREFLIGHT = len(sys.argv) == 4 and sys.argv[1] == '--plan-preflight'
-OPERATOR = operator_requested(sys.argv[1:])
-PANEL = OPERATOR or (len(sys.argv) == 5 and sys.argv[1] in ('--plan-panel', '--plan-rehearse'))
+BUILD = len(sys.argv) == 6 and sys.argv[1] == '--plan-build' and sys.argv[5] == '--authorize-one-local-build'
+OPERATOR = BUILD or operator_requested(sys.argv[1:])
+PANEL = OPERATOR or (len(sys.argv) == 5 and sys.argv[1] in ('--plan-panel', '--plan-rehearse', '--plan-build-rehearse'))
 if PREFLIGHT or PANEL:
     # Set before importing either checkout's helpers. Their Cargo calls inherit
     # the process environment or copy it for SDK, Author, kernel and selector.
@@ -166,7 +167,7 @@ def save(folder, name, proof, *, snapshot=None):
         guest.require_equal(proof['harness_head'], verified_harness(REVIEWED), 'reviewed harness')
     (folder / (name + '.json')).write_text(json.dumps(proof, indent=2) + '\n', encoding='ascii', newline='\n')
     status = 'PASS'
-    if name == 'plan-operator' and proof['operator_outcome'] != 'ready-revoked':
+    if name in ('plan-operator', 'plan-build') and proof['operator_outcome'] != 'ready-revoked':
         status = proof['operator_outcome']
     print(name, proof['run'], status, flush=True)
 
@@ -529,7 +530,7 @@ def host(folder):
     print('synthetic receipt and pre-launch refusals PASS', flush=True)
 
 
-def installed(apps, inputs, author=None):
+def installed(apps, inputs, author=None, *, relay=None):
     """Only the platform tools, optional Author, install records and the clean project."""
     expected = {n: None for n in ('Modern', 'Modern/Apps', 'Modern/Files', 'Modern/Files/Pkg', 'Modern/Files/Local')}
     images = [(1, 'Agent', 'Agent.ELF'), (2, 'wasi', 'Wasi.ELF'), (3, 'build', 'Build.ELF')]
@@ -548,7 +549,15 @@ def installed(apps, inputs, author=None):
         expected[prefix + '/Source.TXT'] = guest.digest(f'source 1\nproject Pkg\nimage boot {i}\n'.encode())
     expected['Modern/Files/Pkg/App.TXT'] = expected[prefix + '/App.TXT']
     expected.update({'Modern/Files/Local/' + n: guest.digest(d) for n, d in inputs.items()})
+    kind = guest.registration(guest.shell.DISK) if relay else None
+    if relay:
+        relay.check_registration(kind)
     actual = {n.decode('ascii'): h.hex() if h else None for n, (_, h) in guest.shell.live_volume().items()}
+    if kind:
+        key = 'Modern/Files/ChatGPT.ID'
+        if not actual.get(key):
+            raise ValueError('missing registration')
+        actual[key] = expected[key] = kind
     guest.require_equal(actual, expected, 'installed platform inventory')
     return actual
 
@@ -2144,6 +2153,17 @@ class LockedPlan:
         self.verify_sample(session.id, log, marker, files)
 
     def verify_sample(self, session_id, log, marker, files):
+        self.verify_outputs(session_id, files)
+        check_processes(log, [SDK_MOUNT, 'proc 1 start: image 0', START_EVENT + '1',
+            'app install: Author version 1', 'proc 2 start: an installed app', START_EVENT + '2',
+            'proc 1: agent AD24 build-only Local', self.project, self.lock, 'proc 2 exit 0', marker,
+            'proc 3 start: an installed app', START_EVENT + '3',
+            'proc 3: ' + guest.LOCATION, 'proc 4 start: an installed app', START_EVENT + '4',
+            'proc 4: wasirt: rustc: exit 0', 'proc 4: wasirt: wild: exit 0', 'proc 4 exit 0',
+            f"proc 3: build built: Local/App.ELF {len(files['App.ELF'])} bytes; ready to review installation",
+            'proc 3 exit 0', 'proc 1 exit 0'], all_agent=True)
+
+    def verify_outputs(self, session_id, files):
         tag = session_id.encode()
         source = b'#![no_std]\n#![no_main]\nmod tos;\nfn main() -> u32 { tos::debug(b"' + tag + b'"); 0 }\n'
         guest.require_equal(files['main.rs'], source, 'exact plan sample')
@@ -2156,14 +2176,6 @@ class LockedPlan:
         guest.require_equal(guest.digest(elf[:897] + bytes(32) + elf[929:]),
                             'a86779a94e0804fcc3c428325e443920e10dd164c40520a5252ae6058d4ef60b',
                             'pinned sample ELF')
-        check_processes(log, [SDK_MOUNT, 'proc 1 start: image 0', START_EVENT + '1',
-            'app install: Author version 1', 'proc 2 start: an installed app', START_EVENT + '2',
-            'proc 1: agent AD24 build-only Local', self.project, self.lock, 'proc 2 exit 0', marker,
-            'proc 3 start: an installed app', START_EVENT + '3',
-            'proc 3: ' + guest.LOCATION, 'proc 4 start: an installed app', START_EVENT + '4',
-            'proc 4: wasirt: rustc: exit 0', 'proc 4: wasirt: wild: exit 0', 'proc 4 exit 0',
-            f"proc 3: build built: Local/App.ELF {len(files['App.ELF'])} bytes; ready to review installation",
-            'proc 3 exit 0', 'proc 1 exit 0'], all_agent=True)
 
 
 def exercise_provider(folder, source, approved_sha, *, sender=None):
@@ -2333,7 +2345,7 @@ def route_target(route):
     return answers[0][4]
 
 
-def approved_hello(peer, route):
+def approved_hello(peer, route, *, fixture=False):
     """Read one complete ClientHello. No server response or keys cross this boundary."""
     if route not in PLAN_ROUTES[1:]:
         raise ValueError('unknown HTTPS origin')
@@ -2375,7 +2387,8 @@ def approved_hello(peer, route):
     try:
         parser.do_handshake()
     except ssl.SSLError as exc:
-        if exc.reason == 'CALLBACK_FAILED' and names == [route[1]] and not incoming.pending:
+        name = route[1].replace('openai.com', 'eve.test') if fixture else route[1]
+        if exc.reason == 'CALLBACK_FAILED' and names == [name] and not incoming.pending:
             return bytes(record)
     raise ValueError('unapproved TLS origin')
 
@@ -2421,7 +2434,12 @@ def qemu_peer(peer, pid):
 
 class RelayAttempt:
     """One VM, one Author account page. No transition out of closed."""
-    def __init__(self, identity=None):
+    def __init__(self, identity=None, *, build=False):
+        self.build = build
+        self.requests = 0
+        self.source_stop = Event()
+        self.source_pair = ()
+        self.built = False
         self.identity = identity
         self.phase = 'locked'
         self.ticket = None
@@ -2464,12 +2482,29 @@ class RelayAttempt:
             elif event == 'cancel':
                 self.cancel()
                 return
-            elif self.cancelled and (self.phase, event) in (('grant', 'keys'), ('keys', 'ready')):
+            elif self.cancelled and (self.phase, event) in (('grant', 'keys'), ('keys', 'registered'),
+                                                          ('registered', 'ready')):
                 # A check in Author can precede cancellation while its notice
                 # follows it. Consume the notice without granting any ticket.
                 self.phase = event
                 return
-            elif event == 'cleanup' and self.phase in ('grant', 'keys', 'ready'):
+            elif self.build and event == 'source' and self.phase == 'ready':
+                with self.lock:
+                    self.phase = event
+                    if not self.cancelled and self.valid() and time.monotonic() < self.soft_deadline:
+                        self.ticket = PLAN_ROUTES[2]
+                        self.permit.set()
+                return
+            elif self.build and event == 'completed' and self.phase == 'source' and self.requests == 1:
+                self.phase = event
+                return
+            elif self.build and ((event == 'built' and self.phase == 'completed')
+                                 or (event == 'stopped' and self.phase in ('ready', 'source', 'completed'))):
+                self.built = event == 'built' and not self.cancelled and time.monotonic() < self.soft_deadline
+                self.soft_deadline = time.monotonic()
+                self.expire(vm)
+            elif event == 'cleanup' and self.phase in ('grant', 'keys', 'registered', 'ready', 'source',
+                                                       'completed', 'built', 'stopped'):
                 self.cleanup()
                 self.permit.set()
             elif event in ('revoked', 'unconfirmed') and self.phase == 'cleanup':
@@ -2478,7 +2513,7 @@ class RelayAttempt:
             elif event == 'failed' and self.phase in ('start', 'discovery', 'grant', 'keys'):
                 self.close()
             elif (not self.cancelled and event == dict(open='start', start='discovery', discovery='grant',
-                                                       grant='keys', keys='ready').get(self.phase)):
+                                                       grant='keys', keys='registered', registered='ready').get(self.phase)):
                 with self.lock:
                     if self.ticket is not None or not self.valid():
                         raise ValueError('unconsumed or expired authorization')
@@ -2486,7 +2521,7 @@ class RelayAttempt:
                         self.unresolved = True
                     if event == 'ready':
                         self.ready = True
-                    if event != 'ready':
+                    if event not in ('registered', 'ready'):
                         self.ticket = PLAN_ROUTES[0 if event == 'start' else 1]
                         self.permit.set()
             else:
@@ -2504,11 +2539,55 @@ class RelayAttempt:
             self.soft_deadline = time.monotonic() + 600
             self.deadline = self.soft_deadline + 45 + 91
 
+    def check_registration(self, kind):
+        def seen(event):
+            return f'proc 2: ad24 {self.identity} {event}' in self.events
+
+        if seen('registered'):
+            guest.require_equal(kind, 'registered', 'persisted registration')
+        elif self.helper_used or seen('discovery'):
+            guest.require_equal(kind, 'host', 'pre-consent host')
+        elif kind is not None and not (seen('start') and kind == 'host'):
+            raise ValueError('unexpected account record')
+
+    def source_hello(self, peer, route, fixture):
+        # A partial ClientHello already belongs to the cancellable source
+        # stream. It consumes no admission and cannot outlive the lock.
+        with self.lock:
+            if self.source_stop.is_set():
+                return None
+            if self.source_pair:
+                raise ValueError('duplicate source handshake')
+            self.source_pair = (peer,)
+        return approved_hello(peer, route, fixture=fixture)
+
+    def start_source(self, peer, upstream):
+        # Admission consumes the budget. Cancellation before connect must
+        # still prevent forwarding, including during upstream setup.
+        with self.lock:
+            if (self.source_stop.is_set() or self.phase != 'source' or self.requests != 1
+                    or self.source_pair != (peer,) or not self.valid() or time.monotonic() >= self.soft_deadline):
+                return False
+            self.source_pair = peer, upstream
+            return True
+
+    def stop_source(self):
+        # Caller holds the attempt lock. Keep the auth listener for revocation.
+        self.source_stop.set()
+        for stream in self.source_pair:
+            try:
+                stream.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            stream.close()
+        self.source_pair = ()
+
     def cancel(self):
         with self.lock:
             if self.cancelled:
                 return
             self.cancelled = True
+            self.stop_source()
             self.ticket = None
             if self.cleanup_left is None:
                 self.permit.clear()
@@ -2545,9 +2624,16 @@ class RelayAttempt:
         success = self.ready and self.phase == 'revoked'
         if (self.lock_requested or success) and locks != [cancel, ack]:
             raise ValueError('Author lock request not acknowledged; revocation unconfirmed')
-        if success and tagged[-3:] != [cancel, f'proc 2: ad24 {self.identity} cleanup',
-                                      f'proc 2: ad24 {self.identity} revoked']:
-            raise ValueError('expected cancellation before cleanup')
+        if success:
+            after = tagged[tagged.index(cancel) + 1:]
+            end = [f'proc 2: ad24 {self.identity} {event}' for event in ('cleanup', 'revoked')]
+            # signal() accepts built only after an admitted, completed response.
+            # A lone late built therefore requires completion before cancellation.
+            pending = [line.split()[-1] for line in after[:-2]]
+            if after[-2:] != end or (pending and not (
+                    self.build and not self.built and pending in (
+                        ['built'], ['stopped'], ['source', 'stopped'], ['completed', 'stopped']))):
+                raise ValueError('expected cancellation before cleanup')
         # Panel can stop while Author is returning from rollback.
         tail = [line for line in tail if line != cancel]
         # Verification failure retires the grant before login returns Err.
@@ -2558,6 +2644,8 @@ class RelayAttempt:
         if self.unresolved:
             return 'revocation-unconfirmed'
         if self.ready and self.phase == 'revoked':
+            if self.build and not self.built:
+                return 'cancelled-revoked'
             return 'ready-revoked'
         if self.cancelled or self.phase == 'locked' or (self.phase == 'failed' and self.browser_cancelled):
             return 'cancelled'
@@ -2569,6 +2657,7 @@ class RelayAttempt:
                 raise ValueError('invalid relay cleanup')
             # Author finishes any in-flight token rotation before revoking.
             self.cleanup_left = 2
+            self.stop_source()
             self.ticket = None
             self.deadline = min(self.deadline, time.monotonic() + 2 * 45 + 1)
 
@@ -2592,6 +2681,10 @@ class RelayAttempt:
             elif self.identity is not None:
                 if self.ticket != route:
                     raise ValueError('unexpected Author route')
+                if route == PLAN_ROUTES[2]:
+                    if not self.build or self.phase != 'source' or self.requests:
+                        raise ValueError('source budget exhausted')
+                    self.requests += 1
                 self.ticket = None
                 self.permit.clear()
             if route == PLAN_ROUTES[0]:
@@ -2615,6 +2708,7 @@ class RelayAttempt:
 
     def close(self):
         with self.lock:
+            self.stop_source()
             self.stop.set()
             self.permit.set()
             for stream in self.sockets:
@@ -2633,9 +2727,11 @@ class RelayAttempt:
 
 
 @contextmanager
-def plan_forwarding(targets, identity=None, *, folder=None):
+def plan_forwarding(targets, identity=None, *, folder=None, fixture=None):
     """Private listeners for this VM only. No upstream socket until the host arms the route."""
     import test_ad13_net as net
+    if fixture is not None and (targets is None or OPERATOR or fixture.live or not identity):
+        raise ValueError('fixture requires isolated loopback routes')
     if targets is None:
         if not OPERATOR or not identity or folder is None:
             raise ValueError('operator disabled')
@@ -2645,12 +2741,14 @@ def plan_forwarding(targets, identity=None, *, folder=None):
             target is not None and target[0] != '127.0.0.1' for target in targets.values()):
         raise ValueError('only isolated rehearsal targets allowed')
     targets = targets.copy()
-    attempt = RelayAttempt(identity)
+    attempt = RelayAttempt(identity, build=fixture is not None or (BUILD and identity is not None))
+    attempt.fixture = fixture
     attempt.helper = None
     stop = attempt.stop
     errors, workers, rules, devices = [], [], [], []
 
     def serve(listener, route):
+        source = route == PLAN_ROUTES[2] and attempt.build
         try:
             for _ in range(32):
                 while not stop.is_set() and not select.select([listener], [], [], .2)[0]:
@@ -2671,7 +2769,12 @@ def plan_forwarding(targets, identity=None, *, folder=None):
                         continue
                     if not attempt.valid():
                         raise ValueError('traffic outside attempt')
-                    hello = approved_hello(peer, route) if route[0] != 4 else b''
+                    if source:
+                        hello = attempt.source_hello(peer, route, fixture is not None)
+                        if hello is None:
+                            return
+                    else:
+                        hello = approved_hello(peer, route, fixture=fixture is not None) if route[0] != 4 else b''
                     if not attempt.admit(peer, route):
                         continue
                     target = targets[route]
@@ -2682,16 +2785,22 @@ def plan_forwarding(targets, identity=None, *, folder=None):
                     with attempt.track(stream) as upstream:
                         try:
                             upstream.settimeout(4)
+                            if source and not attempt.start_source(peer, upstream):
+                                continue
                             if not owned:
                                 upstream.connect(target)
                             if hello:
                                 upstream.sendall(hello)
-                            relay_bytes(peer, upstream, stop)
+                            relay_bytes(peer, upstream, attempt.source_stop if source else stop)
+                        except ValueError:
+                            # select() can observe a socket closed during cancellation.
+                            if not source or not attempt.source_stop.is_set():
+                                raise
                         except OSError:
                             # A failed exchange must not disable the next revocation.
                             continue
         except (OSError, ValueError) as exc:
-            if not stop.is_set():
+            if not stop.is_set() and not (source and attempt.source_stop.is_set()):
                 errors.append(type(exc).__name__)
                 attempt.close()
 
@@ -2739,12 +2848,14 @@ def hello_controls():
     import chatgpt_signin as signin
     browser = Mock(path='/')
     browser.server = Mock(started=False, panel=True, smoke=False, tag='0123abcd', csrf='fixture')
-    for ad24 in (True, False):
+    for ad24, build in ((True, False), (False, False), (True, True)):
+        browser.server.plan_build = build
         browser.server.ad24 = ad24
         signin.Browser.do_GET(browser)
         body = browser.respond.call_args.args[1]
         guest.require_equal((b'0123abcd' in body, b'No prompts or tool results' in body,
-                             b'plan allowance' in body), (True, ad24, not ad24), 'panel consent text')
+                             b'plan allowance' in body, b'fixed QEMU driver' in body),
+                            (True, ad24 and not build, not ad24 or build, build), 'panel consent text')
 
     def check(data, route):
         reader, writer = socket.socketpair()
@@ -2857,12 +2968,12 @@ def lifecycle_controls(owner, identity):
                 equal(trial.owner, None, 'invalid startup cannot arm')
                 serve.assert_not_called()
 
-    def through(last):
-        trial = RelayAttempt(identity)
+    def through(last, *, build=False):
+        trial = RelayAttempt(identity, build=build)
         trial.signal(owner, panel + 'open')
-        for event in ('start', 'discovery', 'grant', 'keys', 'ready'):
+        for event in ('start', 'discovery', 'grant', 'keys', 'registered', 'ready'):
             trial.signal(owner, author + event)
-            if event != 'ready':
+            if event not in ('registered', 'ready'):
                 equal(trial.admit(None, PLAN_ROUTES[int(event != 'start')]), True, 'phase admission')
             if event == last:
                 return trial
@@ -2870,10 +2981,157 @@ def lifecycle_controls(owner, identity):
     with patch.object(sys.modules[__name__], 'qemu_peer', return_value=True):
         cancel = panel + 'cancel'
         ack = f'proc 1: operator lock sent {identity}'
+        guest.refused(through('ready').signal, owner, author + 'source')
+        host = b'eve-chatgpt 1\nurn:uuid:00000000-0000-4000-8000-000000000000\n'
+        bound = host + b'0' * 32 + b'\n0 synthetic ' + b'0' * 64 + b'\n'
+        early = through('start')
+        early.signal(owner, cancel)
+        early.check_registration(guest._registration_kind(host + b'-\n'))
+        guest.refused(early.check_registration, 'registered')
+        ready = through('ready')
+        ready.check_registration(guest._registration_kind(bound))
+        for build in (True, False):
+            for cancel_first in (True, False):
+                saved = through('keys', build=build)
+                guest.refused(saved.check_registration, 'registered')
+                if cancel_first:
+                    saved.signal(owner, cancel)
+                saved.signal(owner, author + 'registered')
+                if not cancel_first:
+                    saved.signal(owner, cancel)
+                saved.check_registration('registered')
+                guest.refused(saved.check_registration, 'host')
+                saved.signal(owner, author + 'cleanup')
+                equal(saved.admit(None, PLAN_ROUTES[1]), True, 'post-save cleanup')
+                saved.signal(owner, author + 'revoked')
+                saved.check_eof('\n'.join([*saved.events, author + 'failed']))
+                equal((saved.ready, saved.requests, saved.outcome()), (False, 0, 'cancelled'), 'no ready after save')
+            guest.refused(through('keys', build=build).signal, owner, author + 'ready')
+        for kind in (None, 'host'):
+            guest.refused(ready.check_registration, kind)
+        for bad in (bound[:-1], bound + b'extra\n', bound.replace(b'synthetic', b'dynamic_agent_client'),
+                    bound.replace(b'0 synthetic', b'4 synthetic'), host + b'-\nextra\n'):
+            guest.refused(guest._registration_kind, bad)
+        for active in (False, True):
+            trial = through('ready', build=True)
+            trial.signal(owner, author + 'source')
+            equal(trial.admit(None, PLAN_ROUTES[2]), True, 'admitted before cancellation')
+            with ExitStack() as stack:
+                left, peer = socket.socketpair()
+                upstream, right = socket.socketpair()
+                for stream in (left, peer, upstream, right):
+                    stack.enter_context(stream)
+                    stream.settimeout(2)
+                left.sendall(synthetic_hello('api.eve.test'))
+                trial.source_hello(peer, PLAN_ROUTES[2], True)
+                if active:
+                    equal(trial.start_source(peer, upstream), True, 'source started')
+                trial.signal(owner, cancel)
+                equal(trial.start_source(peer, upstream), False, 'cancel before connect')
+                if active:
+                    equal((left.recv(1), right.recv(1)), (b'', b''), 'both source ends closed')
+            trial.signal(owner, author + 'stopped')
+            with tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp)
+                record_attempt(folder, BASE, trial, folder / 'missing', True)
+                observation = json.loads((folder / 'attempt.json').read_bytes())
+                equal((observation['source_requests'], observation['revocation'], observation['forced']),
+                      (1, 'unconfirmed', True), 'forced exit preserves admission')
+            trial.signal(owner, author + 'cleanup')
+            equal(trial.admit(None, PLAN_ROUTES[1]), True, 'cancelled source permits sign-out')
+            trial.signal(owner, author + 'revoked')
+            records = trial.events.copy()
+            records.insert(records.index(cancel) + 1, ack)
+            trial.check_eof('\n'.join(records))
+            equal((trial.built, trial.outcome()), (False, 'cancelled-revoked'), 'cancelled build revoked')
+            guest.refused(trial.check_eof, '\n'.join(records + [author + 'stopped']))
+        for late in ('source', 'completed', 'built'):
+            trial = through('ready', build=True)
+            if late != 'source':
+                trial.signal(owner, author + 'source')
+                equal(trial.admit(None, PLAN_ROUTES[2]), True, 'in-flight response')
+            if late == 'built':
+                trial.signal(owner, author + 'completed')
+            trial.signal(owner, cancel)
+            trial.signal(owner, author + late)
+            if late != 'built':
+                trial.signal(owner, author + 'stopped')
+            equal((trial.ticket, trial.permit.is_set()), (None, False), 'late notice cannot rearm')
+            trial.signal(owner, author + 'cleanup')
+            equal(trial.admit(None, PLAN_ROUTES[1]), True, 'late cleanup')
+            trial.signal(owner, author + 'revoked')
+            equal((trial.requests, trial.built, trial.outcome()), (int(late != 'source'), False, 'cancelled-revoked'),
+                  'late notice preserves actual admission')
+            records = trial.events.copy()
+            records.insert(records.index(cancel) + 1, ack)
+            trace = '\n'.join(records)
+            closed = trace + '\nproc 1: operator author closed'
+            with tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp)
+                path = folder / 'attempt.json'
+                serial = folder / 'serial.log'
+                record_attempt(folder, BASE, trial, serial, False)
+                for bad in (trace, closed + '\n' + author + 'ready',
+                            closed + '\nproc 1: operator revocation unconfirmed'):
+                    guest.refused(partial(record_attempt, folder, BASE, trial, serial, False, terminal=bad))
+                    equal(json.loads(path.read_bytes())['revocation'], 'unconfirmed', 'tainted EOF cannot confirm')
+                record_attempt(folder, BASE, trial, serial, False, terminal=closed)
+                equal(json.loads(path.read_bytes())['outcome'], 'cancelled-revoked', 'validated cancellation')
+        for case in ('missing', 'duplicate', 'late completion'):
+            trial = through('ready', build=True)
+            trial.signal(owner, author + 'source')
+            equal(trial.admit(None, PLAN_ROUTES[2]), True, 'admitted source')
+            if case == 'duplicate':
+                trial.signal(owner, author + 'completed')
+            trial.signal(owner, cancel)
+            if case == 'missing':
+                guest.refused(trial.signal, owner, author + 'built')
+                continue
+            if case == 'late completion':
+                trial.signal(owner, author + 'completed')
+            trial.signal(owner, author + 'built')
+            if case == 'duplicate':
+                guest.refused(trial.signal, owner, author + 'built')
+                continue
+            trial.signal(owner, author + 'cleanup')
+            trial.admit(None, PLAN_ROUTES[1])
+            trial.signal(owner, author + 'revoked')
+            records = trial.events.copy()
+            records.insert(records.index(cancel) + 1, ack)
+            guest.refused(trial.check_eof, '\n'.join(records))
+        invalid = through('ready', build=True)
+        invalid.signal(owner, cancel)
+        invalid.signal(owner, author + 'source')
+        guest.refused(invalid.signal, owner, author + 'completed')
+        guest.refused(through('keys', build=True).signal, owner, author + 'source')
+        for stop in ('cancel', 'duplicate', 'early', 'success'):
+            trial = through('ready', build=True)
+            trial.signal(owner, author + 'source')
+            if stop == 'early':
+                guest.refused(trial.signal, owner, author + 'completed')
+                continue
+            if stop == 'cancel':
+                trial.signal(owner, cancel)
+                equal(trial.ticket, None, 'cancel removes source ticket')
+                continue
+            equal(trial.admit(None, PLAN_ROUTES[2]), True, 'one source request')
+            if stop == 'duplicate':
+                guest.refused(trial.signal, owner, author + 'source')
+                continue
+            trial.signal(owner, author + 'completed')
+            trial.signal(owner, author + 'built')
+            equal((trial.requests, trial.built, trial.ticket, trial.lock_requested),
+                  (1, True, None, True), 'build closes source budget')
+            trial.signal(owner, cancel)
+            trial.signal(owner, author + 'cleanup')
+            equal(trial.admit(None, PLAN_ROUTES[1]), True, 'build sign-out')
+            trial.signal(owner, author + 'revoked')
+            equal(trial.outcome(), 'ready-revoked', 'build cleanup')
         for early in (True, False):
             trial = through('keys' if early else 'ready')
             trial.signal(owner, panel + 'cancel')
             if early:
+                trial.signal(owner, author + 'registered')
                 trial.signal(owner, author + 'ready')
             equal((trial.ticket, trial.permit.is_set()), (None, False), 'no late ready admission')
             trial.signal(owner, author + 'cleanup')
@@ -3029,7 +3287,7 @@ def relay_controls():
                     foreign.join()
                 guest.require_equal(foreign.exitcode, 0, 'foreign helper client denied')
             for event, last in [('start', 4), ('discovery', 5), ('grant', 5), ('keys', 5),
-                                ('ready', None), ('cancel', None), ('cleanup', 5)]:
+                                ('registered', None), ('ready', None), ('cancel', None), ('cleanup', 5)]:
                 trial.signal(owner, (panel if event == 'cancel' else author) + event)
                 if last:
                     data = b'Eve/1\n' if last == 4 else hello
@@ -3042,6 +3300,60 @@ def relay_controls():
             guest.require_equal((trial.stop.is_set(), trial.unresolved), (True, True), 'warning preserved')
             guest.refused(trial.signal, owner, panel + 'open')
         guest.require_equal((local.fileno(), helper.relay.fileno()), (-1, -1), 'helper sockets closed')
+
+        # Cancel before and after source admission while auth remains available.
+        def cancel_source(partial_hello):
+            reading = Event()
+            original = approved_hello
+
+            def observe(peer, route, **kwargs):
+                if route == PLAN_ROUTES[2]:
+                    reading.set()
+                return original(peer, route, **kwargs)
+
+            with ExitStack() as stack:
+                stack.enter_context(patch.object(sys.modules[__name__], 'approved_hello', observe))
+                devices, trial = stack.enter_context(plan_forwarding(targets, identity, fixture=Mock(live=False)))
+                exercise_cancel(devices, trial, partial_hello, reading)
+
+        def exercise_cancel(devices, trial, partial_hello, reading):
+            trial.signal(owner, panel + 'open')
+            for event in ('start', 'discovery', 'grant', 'keys', 'registered', 'ready', 'source'):
+                trial.signal(owner, author + event)
+                if event not in ('registered', 'ready', 'source'):
+                    setup_route = PLAN_ROUTES[int(event != 'start')]
+                    with patch.object(sys.modules[__name__], 'qemu_peer', return_value=True):
+                        guest.require_equal(trial.admit(None, setup_route), True, 'setup ticket')
+            with socket.create_connection(endpoint(devices, 6), 3) as client:
+                data = synthetic_hello('api.eve.test')
+                client.sendall(data[:6] if partial_hello else data)
+                guest.require_equal(reading.wait(3), True, 'source handshake started')
+                if partial_hello:
+                    trial.signal(owner, panel + 'cancel')
+                    try:
+                        guest.require_equal(client.recv(1), b'', 'partial source closed')
+                    except ConnectionResetError:
+                        pass
+                else:
+                    with sink.accept()[0] as conn, conn.makefile('rb') as stream:
+                        conn.settimeout(3)
+                        guest.require_equal(stream.read(len(data)), data, 'source connected')
+                        trial.signal(owner, panel + 'cancel')
+                        guest.require_equal(stream.read(1), b'', 'source closed before cleanup')
+            trial.signal(owner, author + 'stopped')
+            trial.signal(owner, author + 'cleanup')
+            with socket.create_connection(endpoint(devices, 5), 3) as client:
+                data = synthetic_hello('auth.eve.test')
+                client.sendall(data)
+                with sink.accept()[0] as conn, conn.makefile('rb') as stream:
+                    conn.settimeout(3)
+                    guest.require_equal(stream.read(len(data)), data, 'auth survived cancellation')
+            trial.signal(owner, author + 'revoked')
+            guest.require_equal((trial.requests, trial.built, trial.outcome()),
+                                (int(not partial_hello), False, 'cancelled-revoked'), 'cancelled source cleanup')
+
+        cancel_source(True)
+        cancel_source(False)
 
         # Reuse both listeners for the discovery, token and revocation rounds.
         with plan_forwarding(targets) as (devices, session):
@@ -3399,7 +3711,8 @@ def follow_attempt(vm, serial, relay, operator, prefix):
                         time.sleep(.02)
                         continue
                     if operator:
-                        print('QEMU (AD24 Eve-0) account screen confirmed. One sign-in only. No tasks.', flush=True)
+                        purpose = 'One QEMU driver prompt and local build.' if relay.build else 'One sign-in only. No tasks.'
+                        print('QEMU (AD24 Eve-0) account screen confirmed.', purpose, flush=True)
                 for line in data[seen:complete].decode('ascii').splitlines():
                     if line in ('proc 1: operator author closed', 'proc 1: operator revocation unconfirmed') or (
                             line.startswith(('proc 2 exit ', 'proc 1 exit '))):
@@ -3410,10 +3723,17 @@ def follow_attempt(vm, serial, relay, operator, prefix):
                         if before == 'locked' and relay.phase == 'open':
                             print('Eve received Ctrl+K.', flush=True)
                             if operator:
-                                channel = helper.enter_context(signin.serve('live', None, None, panel=True, ad24=True))
+                                channel = helper.enter_context(signin.serve('live', None, None, panel=True, ad24=True,
+                                                                            plan_build=relay.build))
                                 relay.helper = channel
                                 print('Pair only with this Eve window:', ' '.join(re.findall('.{4}', channel.pin)),
                                       flush=True)
+                            elif relay.build:
+                                # Only the isolated synthetic helper supplies these keys.
+                                for key in ['p', *relay.fixture.pin, 'ret']:
+                                    vm.stdin.write(f'sendkey {key} 40\n'.encode())
+                                    vm.stdin.flush()
+                                    time.sleep(.2)
                             else:
                                 # Exercise the same lock request and confirmation
                                 # as idle expiry without waiting ten minutes.
@@ -3461,6 +3781,11 @@ def close_panel(vm, serial, frame, relay=None, sequence='', operator=False):
         wait_for(b'proc 1: offline ' + action + b' ignored')
     capture_panel(vm, monitor, serial, frame)
     if relay is not None:
+        if relay.build:
+            check_processes(serial.read_text(encoding='ascii'), [SDK_MOUNT, 'proc 1 start: image 0',
+                START_EVENT + '1', 'app install: Author version 1', 'proc 2 start: an installed app',
+                START_EVENT + '2', 'proc 1: agent AD24 build-only Local', LockedPlan.project, LockedPlan.lock],
+                all_agent=True)
         wait_for(b'proc 1: operator terminal ordering checked')
         wait_for(b'net: lease addr=[10, 0, 2, 15] router=[0, 0, 0, 0] mask=[255, 255, 255, 0]')
         if b'operator account drawn' in serial.read_bytes():
@@ -3530,7 +3855,7 @@ def panel_source_control(folder):
     print('Panel, TLS and desktop use the same isolated committed tree PASS')
 
 
-def panel_build(folder, tree, sequence='', identity=''):
+def panel_build(folder, tree, sequence='', identity='', *, build=False, fixture=False):
     """Build outside the checkout so Cargo cannot inherit its mutable .cargo/config.toml."""
     import test_ad6_memory as ad6
 
@@ -3543,7 +3868,8 @@ def panel_build(folder, tree, sequence='', identity=''):
         subprocess.run(['git', 'archive', '--format=zip', '-o', archive, tree, '--',
                         '.cargo', 'Cargo.toml', 'Cargo.lock', 'desktop', 'hcbindgen', 'holyc', 'kernel',
                         'klib', 'select', 'tls', 'wasirt', 'tools/apps', 'tools/fonts', 'tools/sdk',
-                        'tools/fixtures/ad24/transport.rs', 'tools/scripts/test_ad24_trial.py'], cwd=ROOT, check=True)
+                        'tools/fixtures/ad24/transport.rs', 'tools/fixtures/ad24/Task.txt',
+                        'tools/fixtures/ad24/Device.txt', 'tools/scripts/test_ad24_trial.py'], cwd=ROOT, check=True)
         with zipfile.ZipFile(archive) as source:
             source.extractall(root)
         src = root / 'tools/apps/agentpanel.rs'
@@ -3553,13 +3879,17 @@ def panel_build(folder, tree, sequence='', identity=''):
                         'x86_64-unknown-none'], cwd=root, check=True, env=env)
         with patch.object(agent, 'GUEST_TARGET', env['CARGO_TARGET_DIR']), patch.object(ad6, 'ROOT', root):
             extra = ('--cfg', 'ad24_operator') if sequence else ()
+            flags = ('--cfg', 'ad24_plan_build') if build else ()
+            if fixture:
+                flags += ('--cfg', 'ad24_build_fixture', '--cfg', 'siwc_fixture')
+            extra += flags
             with patch.dict(os.environ, AD24_ARM=sequence, AD24_ATTEMPT=identity):
                 panel = compile_image(src, folder / 'Panel.ELF', '--cfg', 'ad24_panel', *extra, '-C', 'opt-level=1',
                                       *ad6.look_args(), *agent.tls_args(), cwd=root)
             if sequence:
                 with patch.dict(os.environ, AD24_ATTEMPT=identity):
                     compile_image(root / 'tools/apps/agent.rs', folder / 'Author.ELF', '--cfg', 'ad24_routes',
-                                  '-C', 'opt-level=z', '-C', 'strip=symbols', *agent.tls_args(), cwd=root)
+                                  *flags, '-C', 'opt-level=z', '-C', 'strip=symbols', *agent.tls_args(), cwd=root)
                 for last, name, _ in PLAN_ROUTES[1:]:
                     data = synthetic_hello(name)
                     (folder / f'hello{last}.bin').write_bytes(data)
@@ -3572,10 +3902,62 @@ def panel_build(folder, tree, sequence='', identity=''):
         return panel, inputs, harness
 
 
+def synthetic_provider(stack, identity):
+    sys.path.insert(0, str(HERE.parent / 'prototypes/siwc'))
+    import chatgpt_signin
+
+    server = stack.enter_context(chatgpt_signin.serve('offline', {}, ROOT, panel=True))
+    provider = server.fixture
+    provider.lifetime = lambda: 3600
+    inputs = materials()
+    prompt_text = ('One response only. Return a single native patch main.rs new. The controller builds it. '
+                   'No follow-up requests. The pinned SDK supplies mod tos.\n'
+                   + inputs['Task.txt'].decode() + '\n' + inputs['Device.txt'].decode())
+
+    def inference(headers, body):
+        if (headers.get('authorization') != 'Bearer ' + provider.access or provider.revokes
+                or provider.renewals or provider.exchanges != 1 or provider.turns
+                or headers.get('content-type') != 'application/json'):
+            raise ValueError('unexpected synthetic session')
+        provider.turns += 1
+        request = json.loads(body)
+        if (request['model'] != PLAN_MODEL or request['input'] != [dict(role='user', content=prompt_text)]
+                or request['store'] is not False or request['stream'] is not True
+                or request['parallel_tool_calls'] is not False or 'patch main.rs new only' not in request['instructions']):
+            raise ValueError('unexpected synthetic request')
+        command = ('patch main.rs new\n@with\n#![no_std]\n#![no_main]\nmod tos;\n'
+                   'fn main() -> u32 { tos::debug(b"' + identity + '"); 0 }')
+        return plan_response(0, dict(type='function_call', namespace='eve', name='workspace', call_id='call_0',
+                                     arguments=json.dumps(dict(command=command), separators=(',', ':'))))
+
+    provider.inference = inference
+    return server
+
+
+def record_attempt(folder, head, relay, serial, forced, *, terminal=None):
+    confirmed = False
+    if terminal is not None and not forced:
+        relay.check_eof(terminal)
+        check_terminal(terminal)
+        confirmed = relay.phase == 'revoked' and not relay.unresolved
+    synthetic = getattr(relay, 'fixture', None) is not None
+    observed = dict(head=head, attempt=relay.identity, synthetic=synthetic, approved=relay.ready and not synthetic,
+                    source_requests=relay.requests, reported_built=relay.built,
+                    terminal=relay.phase if confirmed else 'unconfirmed', forced=forced,
+                    outcome=relay.outcome() if confirmed else 'revocation-unconfirmed',
+                    revocation='confirmed' if confirmed else 'unconfirmed',
+                    serial=run_kernel.sha256(serial) if serial.exists() else None)
+    temporary = folder / 'attempt.tmp'
+    temporary.write_text(json.dumps(observed) + '\n', encoding='ascii', newline='\n')
+    temporary.replace(folder / 'attempt.json')
+
+
 def launch_panel(folder, source, preflight, expected, mode):
     """Reopen only the approved production inputs, never a used workspace or monitor command."""
-    operator = mode == '--plan-operator' and OPERATOR
-    if not operator and mode not in ('--plan-panel', '--plan-rehearse'):
+    fixture = mode == '--plan-build-rehearse'
+    build = fixture or (mode == '--plan-build' and BUILD)
+    operator = OPERATOR and mode == ('--plan-build' if BUILD else '--plan-operator')
+    if not operator and mode not in ('--plan-panel', '--plan-rehearse', '--plan-build-rehearse'):
         raise ValueError('missing explicit sign-in-only request')
     head = verified_harness(expected)
     tree = git('rev-parse', head + '^{tree}')
@@ -3604,10 +3986,10 @@ def launch_panel(folder, source, preflight, expected, mode):
     marker = f"proc 1: session {receipt['session']} attempt 1"
     LockedPlan().verify_sample(receipt['session'], (prior / 'serial.log').read_text(encoding='ascii'), marker, files)
 
-    network = operator or mode == '--plan-rehearse'
+    network = operator or fixture or mode == '--plan-rehearse'
     sequence = uuid.uuid4().hex if network else ''
     identity = uuid.uuid4().hex if network else ''
-    panel, inputs, harness = panel_build(folder, tree, sequence, identity)
+    panel, inputs, harness = panel_build(folder, tree, sequence, identity, build=build, fixture=fixture)
     if network:
         inputs['prior_author'] = guest.digest(author)
         author = (folder / 'Author.ELF').read_bytes()
@@ -3650,21 +4032,29 @@ def launch_panel(folder, source, preflight, expected, mode):
         relay = None
         if network:
             inputs['route_controls'] = route_controls(folder, cmd)
-            # Even a broken panel cannot contact a real service in rehearsal.
+            server = synthetic_provider(stack, identity) if fixture else None
             targets = None if operator else dict.fromkeys(PLAN_ROUTES)
-            devices, relay = stack.enter_context(plan_forwarding(targets, identity, folder=folder))
+            if fixture:
+                targets = dict.fromkeys(PLAN_ROUTES, server.listener.getsockname())
+            devices, relay = stack.enter_context(plan_forwarding(targets, identity, folder=folder, fixture=server))
             cmd.extend(devices)
+        if build:
+            record_attempt(folder, head, relay, serial, False)
         vm = stack.enter_context(subprocess.Popen(cmd, cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL))
         try:
             close_panel(vm, serial, frame, relay, sequence, operator)
         finally:
-            if vm.poll() is None:
+            forced = vm.poll() is None
+            if forced:
                 vm.kill()
                 vm.wait()
+            if build:
+                record_attempt(folder, head, relay, serial, forced)
+            if forced:
                 if relay is not None and relay.owner is None and sys.exc_info()[0] is not None:
                     raise
                 raise ValueError('forced panel teardown; revocation unconfirmed')
-            if network:
+            if network and not build:
                 terminal = serial.read_text(encoding='ascii')
                 relay.check_eof(terminal)
                 if operator and 'proc 1: operator revocation unconfirmed' in terminal.splitlines():
@@ -3675,16 +4065,44 @@ def launch_panel(folder, source, preflight, expected, mode):
     check_boot_end(dict(timed_out=False, qemu_exit=vm.returncode), log.splitlines())
     equal([line for line in log.splitlines() if line.startswith(('win 1 open:', 'win focus ', 'win 1 closed'))],
           ['win 1 open: proc 1 560x360', 'win focus 1', 'win 1 closed'], 'visible panel lifecycle')
-    check_processes(log, [SDK_MOUNT, 'proc 1 start: image 0', START_EVENT + '1',
-                          'app install: Author version 1', 'proc 2 start: an installed app', START_EVENT + '2',
-                          'proc 1: agent AD24 build-only Local', LockedPlan.project, LockedPlan.lock,
-                          'proc 2 exit 0', 'proc 1 exit 0'], all_agent=True)
+    if build:
+        record_attempt(folder, head, relay, serial, False, terminal=log)
+        if relay.outcome() != 'ready-revoked':
+            relay.check_registration(guest.registration(session.disk))
+            raise ValueError('build attempt ended: ' + relay.outcome())
+    expected_events = [SDK_MOUNT, 'proc 1 start: image 0', START_EVENT + '1',
+                       'app install: Author version 1', 'proc 2 start: an installed app', START_EVENT + '2',
+                       'proc 1: agent AD24 build-only Local', LockedPlan.project, LockedPlan.lock]
+    outcome = dict(operator_outcome=relay.outcome()) if operator else {}
+    local = materials()
+    if build:
+        if fixture:
+            provider = server.fixture
+            equal((server.failed, server.used, provider.exchanges, provider.renewals, provider.turns, provider.revokes),
+                  (False, True, 1, 0, 1, 1), 'synthetic sign-in, source request and revoke')
+            provider.check_artifacts(folder)
+        equal((relay.requests, relay.built, relay.outcome()), (1, True, 'ready-revoked'), 'one approved build')
+        local = guest.workspace(session.disk, documents=tuple(n.encode() for n in DOCS))
+        built = build_binding(local, session.stage, folder.name, 1)
+        if fixture:
+            LockedPlan().verify_outputs(identity, local)
+        equal(local['Build.REC'].splitlines()[4:5], [LockedPlan.flags], 'local compiler and linker')
+        equal([s for s in log.splitlines() if s.startswith('proc 2: source sha256 ')],
+              ['proc 2: source sha256 ' + built['sources']['main.rs']], 'accepted source')
+        expected_events.extend(['proc 3 start: an installed app', START_EVENT + '3', 'proc 3 exit 0',
+                                'proc 4 start: an installed app', START_EVENT + '4', 'proc 4: ' + guest.LOCATION,
+                                'proc 5 start: an installed app', START_EVENT + '5',
+                                'proc 5: wasirt: rustc: exit 0', 'proc 5: wasirt: wild: exit 0', 'proc 5 exit 0',
+                                f"proc 4: build built: Local/App.ELF {len(local['App.ELF'])} bytes; ready to review installation",
+                                'proc 4 exit 0'])
+        outcome.update(binding=built, attempt=identity, synthetic=fixture, model=PLAN_MODEL,
+                       approved=not fixture, source_requests=relay.requests, final=run_kernel.sha256(session.disk))
+    check_processes(log, expected_events + ['proc 2 exit 0', 'proc 1 exit 0'], all_agent=True)
     guest.validate_image(image, contents)
     equal(run_kernel.sha256(sdk), receipt['sdk'], 'read-only SDK')
     equal(run_kernel.sha256(source / 'disk.img'), receipt['initial'], 'preserved stage')
     with patch.object(guest.shell, 'DISK', session.disk):
-        inventory = installed(apps, materials(), author)
-    outcome = dict(operator_outcome=relay.outcome()) if operator else {}
+        inventory = installed(apps, local, author, relay=relay if operator or fixture else None)
     save(folder, mode[2:], dict(**outcome, run=folder.name, preflight=pin, stage=receipt['approved_stage'],
                                    inputs=inputs, frame=run_kernel.sha256(frame),
                                    sdk=receipt['sdk'], kernel=kernel_digest, files=guest.hashes(contents),
@@ -3701,6 +4119,8 @@ def main():
     for key in list(os.environ):
         if key.startswith('KERNEL_') or key in ('TOS_QEMU_ARGS', 'CARGO_TARGET_DIR'):
             del os.environ[key]
+    if sys.argv[1:2] == ['--plan-build'] and not BUILD:
+        raise SystemExit('expected --plan-build STAGE_DIR PREFLIGHT_DIR REVIEWED_HEAD --authorize-one-local-build')
     if sys.argv[1:2] == ['--plan-operator'] and not OPERATOR:
         raise SystemExit('expected --plan-operator STAGE_DIR PREFLIGHT_DIR REVIEWED_HEAD --authorize-sign-in-only')
     if OPERATOR:

@@ -956,6 +956,11 @@ py -I tools/scripts/test_ad24_trial.py --plan-rehearse STAGE_DIR PREFLIGHT_DIR R
 # The monitor opens the account screen automatically. Do not press Ctrl+K.
 # Pair only with QEMU (AD24 Eve-0). Use the link when Browser ready appears.
 py -I tools/scripts/test_ad24_trial.py --plan-operator STAGE_DIR PREFLIGHT_DIR REVIEWED_HEAD --authorize-sign-in-only
+# Separate one-response build. Rehearsal uses the local synthetic account and provider only.
+py -I tools/scripts/test_ad24_trial.py --plan-build-rehearse STAGE_DIR PREFLIGHT_DIR REVIEWED_HEAD
+# Live only after independent review, final checks on this head and fresh operator approval.
+# One fixed prompt can use plan allowance or credits. No retry, installation or execution.
+py -I tools/scripts/test_ad24_trial.py --plan-build STAGE_DIR PREFLIGHT_DIR REVIEWED_HEAD --authorize-one-local-build
 # Offline only, from the same detached baseline with an approved stage. Exercise the
 # Agent Panel ChatGPT adapter, synthetic sign-in, native patch, local build
 # and six refused calls under Author :ad24-build-only Local.

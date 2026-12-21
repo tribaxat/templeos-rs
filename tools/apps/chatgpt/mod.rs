@@ -15,7 +15,8 @@ use crate::{
     agent::{Msg, Work},
     model, tos,
 };
-use account::{Accounts, digest};
+use account::Accounts;
+pub(super) use account::digest;
 use alloc::{format, string::String};
 use core::{
     cell::{Cell, RefCell},
@@ -28,7 +29,7 @@ use wire::{Bytes, Check, Endpoint, Reply};
 type Result<T> = core::result::Result<T, &'static str>;
 pub const LIVE: bool = !cfg!(any(agent_test_root, session_test_ca, siwc_fixture));
 #[cfg(ad24_routes)]
-const _: () = assert!(LIVE);
+const _: () = assert!(LIVE != cfg!(ad24_build_fixture));
 #[cfg(ad24_routes)]
 fn lifecycle(event: &str) {
     tos::debug(format!("ad24 {} {event}", env!("AD24_ATTEMPT")).as_bytes());
@@ -165,7 +166,7 @@ impl Services {
         } else {
             local
         };
-        let port = if LIVE { 443 } else { FIXTURE_PORT };
+        let port = if LIVE || cfg!(ad24_routes) { 443 } else { FIXTURE_PORT };
         Ok(Self {
             auth: Endpoint {
                 host: if LIVE {
@@ -376,6 +377,8 @@ fn login(req: Login, input: &mut Input) -> Result<Session> {
         accounts.bind(req.slot, &renew.client, &sub.0, req.pin)?;
         if accounts.version() != previous {
             accounts.save(&previous)?;
+            #[cfg(ad24_routes)]
+            lifecycle("registered");
         }
         check.ok()?;
         Ok((access, expires))
@@ -438,8 +441,16 @@ impl Session {
         system: &str,
         check: &Deadline<'_>,
     ) -> Result<(String, Option<String>)> {
-        if cfg!(ad24_routes) {
+        if cfg!(ad24_routes) && !cfg!(ad24_plan_build) {
             return Err("AD24 sign-in only");
+        }
+        #[cfg(ad24_plan_build)]
+        {
+            use core::sync::atomic::{AtomicBool, Ordering};
+            static SENT: AtomicBool = AtomicBool::new(false);
+            if SENT.swap(true, Ordering::Relaxed) || self.expires <= check.at {
+                return Err("AD24 request unavailable");
+            }
         }
         check.ok()?;
         #[cfg(siwc_smoke)]
@@ -458,6 +469,8 @@ impl Session {
         {
             self.sent += 1;
         }
+        #[cfg(ad24_plan_build)]
+        lifecycle("source");
         let reply =
             self.api
                 .request("/v1/responses", body.as_bytes(), Some(&self.access), check)?;

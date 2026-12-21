@@ -153,6 +153,13 @@ class Browser(BaseHTTPRequestHandler):
                 return self.respond(409, page('Already started', 'Finish in the tab where you began.'))
             if getattr(s, 'panel', False):
                 if getattr(s, 'ad24', False):
+                    if getattr(s, 'plan_build', False):
+                        return self.respond(200, page('AD24 · One ChatGPT local build',
+                            f'Continue only if Eve shows <strong>{s.tag}</strong>. '
+                            'Send the fixed QEMU driver task and device notes to OpenAI once. '
+                            'This may use plan allowance or eligible credits. Eve builds locally, '
+                            'never installs or runs the result, then signs out. Ctrl+K cancels in Eve. '
+                            'Closing this tab does not confirm revocation.', s.csrf))
                     return self.respond(200, page('AD24 · ChatGPT sign-in only',
                         f'Check that Eve shows the code <strong>{s.tag}</strong>. Continue only if it matches.'
                         '<br><br>No prompts or tool results will be sent. Ctrl+K locks the account in Eve. '
@@ -442,7 +449,9 @@ def verify_success(steps, live):
 
 
 @contextmanager
-def serve(mode, record, root, *, panel=False, folder=None, smoke=False, ad24=False):
+def serve(mode, record, root, *, panel=False, folder=None, smoke=False, ad24=False, plan_build=False):
+    if plan_build and not ad24:
+        raise ValueError('build requires AD24')
     if ad24 and (not panel or smoke or folder is not None or mode != 'live'):
         raise ValueError('AD24 requires the sign-in-only panel')
     with tempfile.TemporaryDirectory(prefix='eve-siwc-') as tmp, ExitStack() as sockets, \
@@ -457,6 +466,7 @@ def serve(mode, record, root, *, panel=False, folder=None, smoke=False, ad24=Fal
             listener.listen(2)
             listener.settimeout(0.25)
         browser.ad24 = ad24
+        browser.plan_build = plan_build
         browser.cancelled = False
         channel = Companion(mode, folder or Path(tmp), record, root, browser, listener,
                             panel=panel, persistent=folder is not None, smoke=smoke)

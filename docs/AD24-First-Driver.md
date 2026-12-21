@@ -252,6 +252,39 @@ Before using `--plan-operator`, complete independent review and final checks
 on that commit, confirm prior disconnection and obtain fresh operator consent.
 Rehearsal does not verify live consent or remote revocation.
 
+### One-response local build
+
+The separate `--plan-build` command requires `--authorize-one-local-build`,
+the reviewed commit, the pinned stage and preflight, and fresh browser consent.
+Only this live mode admits one Responses connection after verified sign-in.
+Author sends the fixed Task.txt and Device.txt prompt to GPT-6.2 Sol.
+It accepts one native patch creating main.rs and chooses the local App 1
+build itself. No second response, refresh, installation or execution is allowed.
+Completion or refusal requests a lock. Ctrl+K cancels in Eve. Cancellation
+closes the source connection even during its TLS handshake and leaves the
+auth route available for revocation. Author may report a pending request or
+completion before it reports that it stopped. A cancelled build with confirmed
+sign-out records `cancelled-revoked` and produces no build receipt.
+`attempt.json` starts with unconfirmed revocation and retains the admission
+count on forced teardown. Confirmation requires a complete, consistent
+lifecycle transcript, the panel closure notice and a clean VM exit.
+The receipt counts admitted source connections. It checks
+the accepted source digest against Local, the compiler and linker arguments,
+the process sequence, the ELF and the build record. A ready account adds
+only a canonical single-slot ChatGPT.ID registration to the allowed inventory.
+Before consent the guest may have created only a host record. Both operator
+modes record a `registered` event after the verified account is saved.
+Cancellation between that event and readiness preserves the registration
+without authorizing a source request. The reader checks at most 2048 bytes
+and reports only the classification.
+
+`--plan-build-rehearse` uses the loopback sign-in fixture and test certificates.
+It checks the fixed authenticated request, a single synthetic streamed patch,
+refusal of other commands, local compilation and linking, and one revocation
+without refresh. Its receipt cannot establish live authorization.
+Use the same independent review, final checks and disconnection requirements
+as for sign-in. A failed attempt grants no retry.
+
 The [offline plan command](Commands.md#durability-ahci-usb-audio-and-the-network-device)
 uses the [Agent Panel adapter](AD34-Subscription-Paths.md#agent-panel) on a fresh
 copy of the baseline stage. The pinned baseline predates that adapter. The
