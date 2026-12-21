@@ -2886,9 +2886,14 @@ def relay_controls():
                 client = stack.enter_context(socket.create_connection(endpoint(devices, 5), 3))
                 client.sendall(data)
                 if armed and data == hello:
-                    conn = sink.accept()[0]
-                    conn.settimeout(3)
-                    return conn
+                    # Accept can win the race with sendall. Establish that the
+                    # exchange is active before cancelling the relay.
+                    with sink.accept()[0] as conn, conn.makefile('rb') as stream:
+                        conn.settimeout(3)
+                        guest.require_equal(stream.read(len(hello)), hello, 'unchanged hello before cancel')
+                        session.close()
+                        guest.require_equal(stream.read(), b'', 'cancel closes active upstream')
+                    return
                 try:
                     guest.require_equal(client.recv(1), b'', 'rejected relay closed')
                 except ConnectionResetError:
@@ -2898,8 +2903,7 @@ def relay_controls():
             guest.refused(attempt, data, armed)
             if select.select([sink], [], [], 0)[0]:
                 raise AssertionError('upstream connected before admission')
-        with attempt(hello, True) as conn, conn.makefile('rb') as stream:
-            guest.require_equal(stream.read(), hello, 'cancel closes upstream after unchanged hello')
+        attempt(hello, True)
     print('Relay admission, wrong origin and active teardown PASS')
 
 
