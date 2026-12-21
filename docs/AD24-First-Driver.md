@@ -362,8 +362,9 @@ Only that result writes `candidate.json`. A failed candidate leaves
 `absent.json` and its run directory without a passing receipt. A hung candidate
 ends at the VM deadline. Interrupting the command also stops QEMU.
 
-The fixture uses `intremap=off`, so this would be the first untrusted ELF to
-run on a VM without interrupt remapping, while the host records its packets.
+The fixture uses `intremap=off`, so this would be the first untrusted ELF
+granted a DMA-capable device, on a VT-d unit without interrupt remapping. The
+host records its packets.
 
 The state belongs to one controller process. Each later invocation repeats all
 checks and needs its own authorization. It can boot the same reviewed ELF

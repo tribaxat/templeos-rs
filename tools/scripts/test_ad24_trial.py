@@ -597,20 +597,13 @@ def candidate_controls(folder, stage, approved, sample):
     guest.require_equal(candidate_requested(args), True, 'explicit candidate request')
     for invalid in ([], args[:-1], args + [args[-1]], args[:-1] + ['--authorize'], ['--plan-build', *args[1:]]):
         guest.require_equal(candidate_requested(invalid), False, 'no implicit candidate trial')
-    with patch.object(module, 'OUT', Mock()) as out, patch.object(module, 'candidate_trial') as launched:
-        for argv in (args[:-1], args[:-1] + ['--authorize']):
-            with patch.object(sys, 'argv', [__file__, *argv]):
-                try:
-                    main()
-                except SystemExit:
-                    continue
-                raise AssertionError('candidate trial without authorization')
-        out.mkdir.assert_not_called()
-        launched.assert_not_called()
-    # The reviewed commit is read at import, so check it in a new process.
-    child = subprocess.run([sys.executable, '-I', __file__, *args], capture_output=True, text=True, timeout=60)
-    guest.require_equal((child.returncode, child.stdout, child.stderr.splitlines()[-1]),
-                        (1, '', 'ValueError: unverified host harness'), 'unreviewed harness')
+    # The flag and the reviewed commit are read at import, so check them in new processes.
+    for argv, refusal in ((args, 'ValueError: unverified host harness'),
+                          (args[:-1], 'expected --candidate STAGE_DIR BUILD_DIR RECEIPT_SHA256 REVIEWED_HEAD '
+                                      '--authorize-candidate-trial')):
+        child = subprocess.run([sys.executable, '-I', __file__, *argv], capture_output=True, text=True, timeout=60)
+        guest.require_equal((child.returncode, child.stdout, child.stderr.splitlines()[-1]), (1, '', refusal),
+                            'candidate command refusal')
     print('synthetic candidate receipt, control order and teardown refusals PASS', flush=True)
 
 
