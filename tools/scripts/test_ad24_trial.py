@@ -2496,6 +2496,11 @@ class RelayAttempt:
         self.helper_used = False
 
     def signal(self, vm, line):
+        failure = self.apply_signal(vm, line)
+        if failure is not None:
+            self.author_failure = failure
+
+    def apply_signal(self, vm, line):
         """Only exact process-tagged control records from the disposable boot."""
         if not re.match(r'^proc \d+: ad24 ', line):
             return
@@ -2539,7 +2544,6 @@ class RelayAttempt:
                                  or (event in ('stopped', *AUTHOR_FAILURES)
                                      and self.phase in ('ready', 'source', 'completed'))):
                 if event in AUTHOR_FAILURES:
-                    self.author_failure = event
                     event = 'stopped'
                 self.built = event == 'built' and not self.cancelled and time.monotonic() < self.soft_deadline
                 self.soft_deadline = time.monotonic()
@@ -2568,6 +2572,8 @@ class RelayAttempt:
             else:
                 raise ValueError('invalid lifecycle order')
             self.phase = event
+            if event == 'stopped' and match[3] in AUTHOR_FAILURES:
+                return match[3]
         except ValueError:
             del self.events[validated:]
             self.lifecycle_rejected = True
@@ -2662,31 +2668,44 @@ class RelayAttempt:
 
     def buffered_failure(self, serial):
         """Recover a late diagnostic only. Never replay signals into a closed relay."""
-        if self.lifecycle_rejected:
-            return self.author_failure
-        if not serial.exists():
-            self.lifecycle_rejected = self.serial_size != 0
-            return self.author_failure
+        self.capture_diagnostic(serial)
+        return self.author_failure
+
+    def capture_diagnostic(self, serial):
+        """Bind provisional evidence to one bounded read, even on forced exit."""
         try:
-            data = serial_snapshot(serial, self)
+            data = serial_snapshot(serial)
+        except FileNotFoundError:
+            self.lifecycle_rejected |= self.serial_size != 0
+            return None
         except (OSError, ValueError):
             self.lifecycle_rejected = True
-            return self.author_failure
-        if (self.author_failure is not None or not self.stop.is_set() or not self.ready
-                or self.phase not in ('ready', 'source', 'completed')):
-            return self.author_failure
-        lines = attempt_lines(data[:data.rfind(b'\n') + 1])
-        if lines is None:
-            self.lifecycle_rejected = True
             return None
+        try:
+            self.observe_serial(data)
+            if (self.build and self.author_failure is None and self.stop.is_set() and self.ready
+                    and self.phase in ('ready', 'source', 'completed')):
+                lines = attempt_lines(data[:data.rfind(b'\n') + 1])
+                if lines is None:
+                    raise ValueError('invalid lifecycle encoding')
+                self.author_failure = self.validated_failure(lines)
+        except ValueError:
+            self.lifecycle_rejected = True
+        return guest.digest(data)
+
+    def validated_failure(self, lines, pending=None):
+        """Check the whole snapshot, including records buffered after forwarding stopped."""
         tagged = []
+        ended = False
         for line in lines:
             if attempt_terminal(line):
-                break
+                ended = True
             if re.match(r'^proc \d+: ad24 ', line):
+                if ended:
+                    raise ValueError('lifecycle event after exit')
                 tagged.append(line)
         if tagged[:len(self.events)] != self.events:
-            return None
+            raise ValueError('changed lifecycle transcript')
         author = f'proc 2: ad24 {self.identity} '
         cancel = f'proc 1: ad24 {self.identity} cancel'
         phase = self.phase
@@ -2698,12 +2717,29 @@ class RelayAttempt:
                 phase = 'source'
             elif line == author + 'completed' and phase == 'source' and self.requests == 1:
                 phase = 'completed'
-            elif line.startswith(author) and line[len(author):] in AUTHOR_FAILURES:
-                self.author_failure = line[len(author):]
-                return self.author_failure
+            elif (phase in ('ready', 'source', 'completed') and line.startswith(author)
+                  and line[len(author):] in AUTHOR_FAILURES):
+                pending = line[len(author):]
+                phase = 'stopped'
+            elif phase == 'stopped' and line == author + 'cleanup':
+                phase = 'cleanup'
+            elif phase == 'cleanup' and line in (author + 'revoked', author + 'unconfirmed'):
+                phase = 'closed'
             else:
-                break
-        return None
+                raise ValueError('invalid buffered lifecycle order')
+        if pending is not None:
+            self.check_locks(lines)
+            if lines.count('proc 1: operator author closed') > 1:
+                raise ValueError('duplicate Author exit notice')
+        return pending
+
+    def check_locks(self, lines):
+        cancel = f'proc 1: ad24 {self.identity} cancel'
+        ack = f'proc 1: operator lock sent {self.identity}'
+        locks = [line for line in lines if line == cancel or line.startswith('proc 1: operator lock sent ')]
+        if locks not in ([], [cancel], [cancel, ack]):
+            raise ValueError('unexpected lock sequence')
+        return locks == [cancel, ack]
 
     def check_eof(self, log):
         # Forwarding stops at the first terminal event. Reconcile everything
@@ -2715,12 +2751,9 @@ class RelayAttempt:
         tail = tagged[len(self.events):]
         cancel = f'proc 1: ad24 {self.identity} cancel'
         failed = f'proc 2: ad24 {self.identity} failed'
-        ack = f'proc 1: operator lock sent {self.identity}'
-        locks = [line for line in lines if line == cancel or line.startswith('proc 1: operator lock sent ')]
-        if locks not in ([], [cancel], [cancel, ack]):
-            raise ValueError('unexpected lock sequence')
+        acknowledged = self.check_locks(lines)
         success = self.ready and self.phase == 'revoked'
-        if (self.lock_requested or success) and locks != [cancel, ack]:
+        if (self.lock_requested or success) and not acknowledged:
             raise ValueError('Author lock request not acknowledged; revocation unconfirmed')
         if success:
             after = tagged[tagged.index(cancel) + 1:]
@@ -3141,8 +3174,10 @@ def lifecycle_controls(owner, identity):
             records.insert(records.index(cancel) + 1, ack)
             with tempfile.TemporaryDirectory() as tmp:
                 folder = Path(tmp)
-                record_attempt(folder, BASE, trial, folder / 'missing', False,
-                               terminal='\n'.join(records + ['proc 1: operator author closed']))
+                terminal = '\n'.join(records + ['proc 1: operator author closed', ''])
+                serial = folder / 'serial.log'
+                serial.write_bytes(terminal.encode())
+                record_attempt(folder, BASE, trial, serial, False, terminal=terminal)
                 saved = json.loads((folder / 'attempt.json').read_bytes())
                 equal((saved['author_failure'], saved['relay_failure'], saved['revocation']),
                       (None if label == 'stopped' else label, None, 'confirmed'), 'first Author stop')
@@ -3162,6 +3197,25 @@ def lifecycle_controls(owner, identity):
             failure = author + 'deadline\n'
             consumed = prefix.encode() + b'ordinary output\n'
             restored = consumed + failure.encode()
+            duplicate_source = (author + 'source\n').encode()
+            for separate in (False, True):
+                watched = through('ready', build=True)
+                watched.signal(owner, author + 'source')
+                batches = ([restored] if separate else []) + [restored + duplicate_source]
+                with patch('builtins.print'), patch.object(time, 'sleep'):
+                    guest.refused(follow_attempt, owner, snapshots(*batches), watched, False, prefix.encode())
+                serial.write_bytes(batches[-1])
+                record_attempt(folder, BASE, watched, serial, True)
+                saved = json.loads((folder / 'attempt.json').read_bytes())
+                equal((saved['author_failure'], saved['revocation'], watched.stop.is_set()),
+                      ('deadline' if separate else None, 'unconfirmed', True), 'only prior batches survive rejection')
+            for invalid in (duplicate_source, (author + 'cancelled\n').encode(), (panel + 'deadline\n').encode()):
+                late = copy(buffered)
+                stream = snapshots(restored + invalid)
+                record_attempt(folder, BASE, late, stream, True)
+                saved = json.loads((folder / 'attempt.json').read_bytes())
+                equal((stream.open.call_count, saved['author_failure'], saved['serial'], saved['revocation']),
+                      (1, None, guest.digest(restored + invalid), 'unconfirmed'), 'invalid late batch')
             for invalid in (consumed[:-1], consumed + b'x' * (2 << 20),
                             consumed.replace(b'ordinary', b'modified')):
                 for prior in (b'', (author + 'transport\n').encode()):
@@ -3212,7 +3266,7 @@ def lifecycle_controls(owner, identity):
                 equal((saved['author_failure'], saved['reported_built'], saved['revocation'], buffered.stop.is_set()),
                       (None, False, 'unconfirmed', True), 'non-ASCII batch cannot establish a failure')
             buffered.observe_serial(consumed)
-            serial.write_bytes(consumed + (cancel + '\n' + failure + author + 'cancelled\n').encode())
+            serial.write_bytes(consumed + (cancel + '\n' + failure + author + 'cleanup\n' + author + 'revoked\n').encode())
             record_attempt(folder, BASE, buffered, serial, True)
             saved = json.loads((folder / 'attempt.json').read_bytes())
             equal((saved['author_failure'], saved['reported_built'], saved['revocation']),
@@ -3272,18 +3326,30 @@ def lifecycle_controls(owner, identity):
             records = trial.events.copy()
             records.insert(records.index(cancel) + 1, ack)
             trace = '\n'.join(records)
-            closed = trace + '\nproc 1: operator author closed'
+            closed = trace + '\nproc 1: operator author closed\n'
             with tempfile.TemporaryDirectory() as tmp:
                 folder = Path(tmp)
                 path = folder / 'attempt.json'
                 serial = folder / 'serial.log'
+                serial.write_bytes(closed.encode())
                 record_attempt(folder, BASE, trial, serial, False)
+                stale = serial.read_text(encoding='ascii')
+                serial.write_bytes((closed + 'proc 1: operator author closed\n').encode())
+                guest.refused(partial(record_attempt, folder, BASE, copy(trial), serial, False, terminal=stale))
+                equal(json.loads(path.read_bytes())['revocation'], 'unconfirmed', 'append cannot confirm stale EOF')
+                serial.write_bytes(closed.encode())
                 for bad in (trace, closed + '\n' + author + 'ready',
                             closed + '\nproc 1: operator revocation unconfirmed'):
-                    guest.refused(partial(record_attempt, folder, BASE, trial, serial, False, terminal=bad))
+                    bad += '\n'
+                    guest.refused(partial(record_attempt, folder, BASE, copy(trial), snapshots(bad.encode()),
+                                          False, terminal=bad))
                     equal(json.loads(path.read_bytes())['revocation'], 'unconfirmed', 'tainted EOF cannot confirm')
-                record_attempt(folder, BASE, trial, serial, False, terminal=closed)
-                equal(json.loads(path.read_bytes())['outcome'], 'cancelled-revoked', 'validated cancellation')
+                final = snapshots(closed.encode())
+                record_attempt(folder, BASE, trial, final, False, terminal=closed)
+                equal(final.open.call_count, 1, 'one final receipt snapshot')
+                saved = json.loads(path.read_bytes())
+                equal((saved['outcome'], saved['serial']), ('cancelled-revoked', guest.digest(closed.encode())),
+                      'validated cancellation and matching digest')
         for case in ('missing', 'duplicate', 'late completion'):
             trial = through('ready', build=True)
             trial.signal(owner, author + 'source')
@@ -3929,12 +3995,13 @@ def follow_attempt(vm, serial, relay, operator, prefix):
                 lines = attempt_lines(data[seen:complete])
                 if lines is None:
                     raise ValueError('invalid lifecycle encoding')
+                pending = None
                 for line in lines:
                     if attempt_terminal(line):
                         relay.close()
                     elif not relay.stop.is_set():
                         before = relay.phase
-                        relay.signal(vm, line)
+                        pending = relay.apply_signal(vm, line) or pending
                         if before == 'locked' and relay.phase == 'open':
                             print('Eve received Ctrl+K.', flush=True)
                             if operator:
@@ -3954,6 +4021,8 @@ def follow_attempt(vm, serial, relay, operator, prefix):
                                 # as idle expiry without waiting ten minutes.
                                 relay.soft_deadline = time.monotonic()
                                 relay.expire(vm)
+                if pending is not None:
+                    relay.author_failure = relay.validated_failure(data[:complete].decode('ascii').splitlines(), pending)
                 seen = complete
                 if relay.cancelled or relay.cleanup_left is not None:
                     helper.close()
@@ -4154,20 +4223,25 @@ def synthetic_provider(stack, identity):
 
 
 def record_attempt(folder, head, relay, serial, forced, *, terminal=None):
-    author_failure = relay.buffered_failure(serial) if relay.build else None
     confirmed = False
     if terminal is not None and not forced:
-        if relay.lifecycle_rejected:
-            raise ValueError('rejected lifecycle log cannot confirm revocation')
-        relay.check_eof(terminal)
-        check_terminal(terminal)
+        # The caller checked boot and window records earlier. Require the
+        # same transcript and validate the exact bytes used for this receipt.
+        try:
+            data = serial_snapshot(serial, relay)
+            log = data.decode('ascii').replace('\r\n', '\n')
+            if log != terminal or not data.endswith(b'\n'):
+                raise ValueError('changed or incomplete terminal snapshot')
+            relay.check_eof(log)
+            check_terminal(log)
+            digest = guest.digest(data)
+        except (ValueError, OSError):
+            relay.lifecycle_rejected = True
+            raise
         confirmed = relay.phase == 'revoked' and not relay.unresolved
+    else:
+        digest = relay.capture_diagnostic(serial)
     synthetic = getattr(relay, 'fixture', None) is not None
-    digest = None
-    if serial.exists():
-        # Bind accepted evidence to the checked snapshot. Keep the existing
-        # streaming artifact hash for rejected logs without parsing them again.
-        digest = relay.serial_digest if relay.build and not relay.lifecycle_rejected else run_kernel.sha256(serial)
     observed = dict(head=head, attempt=relay.identity, synthetic=synthetic, approved=relay.ready and not synthetic,
                     source_requests=relay.requests, reported_built=relay.built,
                     terminal=relay.phase if confirmed else 'unconfirmed', forced=forced,
@@ -4176,7 +4250,7 @@ def record_attempt(folder, head, relay, serial, forced, *, terminal=None):
                     serial=digest)
     if relay.build:
         # Independent observations. Admission alone says nothing about delivery.
-        observed.update(author_failure=author_failure, relay_failure=relay.relay_failure)
+        observed.update(author_failure=relay.author_failure, relay_failure=relay.relay_failure)
     temporary = folder / 'attempt.tmp'
     temporary.write_text(json.dumps(observed) + '\n', encoding='ascii', newline='\n')
     temporary.replace(folder / 'attempt.json')
@@ -4337,7 +4411,8 @@ def launch_panel(folder, source, preflight, expected, mode):
     save(folder, mode[2:], dict(**outcome, run=folder.name, preflight=pin, stage=receipt['approved_stage'],
                                    inputs=inputs, frame=run_kernel.sha256(frame),
                                    sdk=receipt['sdk'], kernel=kernel_digest, files=guest.hashes(contents),
-                                   image=run_kernel.sha256(image), serial=run_kernel.sha256(serial), qemu=cmd,
+                                   image=run_kernel.sha256(image), qemu=cmd,
+                                   serial=relay.serial_digest if relay else run_kernel.sha256(serial),
                                    inventory=inventory, build=built['artifacts'], initial=receipt['initial']),
          snapshot=(head, harness))
     recorded = json.loads((folder / (mode[2:] + '.json')).read_bytes())
