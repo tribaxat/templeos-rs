@@ -705,8 +705,10 @@ py -I tools/scripts/test_gui33_themes.py
 # GUI34 (#385). Regenerate the checked-in raw artwork only when the prototype paths change.
 powershell -NoProfile -STA -File tools/scripts/gui34_icons.ps1
 # Launch with valid, missing and invalid icons and change the icon while a window is open.
-# Check package limits alone with --host. WHPX boots cover both scales, a short journal
-# and recovery before and after publication. Evidence goes to target/gui34/.
+# Check package limits and source membership without QEMU.
+py -I tools/scripts/test_gui34_icons.py --host
+# WHPX boots cover both scales, short journal refusal, install and rollback cuts,
+# revision restore and matching guest and host exports. Evidence goes to target/gui34/.
 py -I tools/scripts/test_gui34_icons.py
 # Check bundled artwork and host export after a fresh desktop distribution boot.
 py -I tools/scripts/distribution.py desktop gui34fresh

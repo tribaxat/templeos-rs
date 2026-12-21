@@ -472,17 +472,16 @@ pub(super) fn refresh_apps() {
 // before a separate revision is created. Live RAM has no journal.
 fn reserve_install(cx: &dsk::Ctx, payload: i64, guarded: bool) -> Result<bool, dsk::Throw> {
     // SAFETY: called only inside disk with exclusive access to C.
-    unsafe {
-        let bd = dsk::drv_is_writable(cx, b'C')?;
-        let (_, _, sectors) = dsk::red_sea_free(cx, b'C')?;
-        let bitmap = usize::try_from(sectors)
-            .map_err(|_| dsk::Throw::Drv)?
-            .div_ceil(4096);
-        let required = usize::try_from(payload)
-            .map_err(|_| dsk::Throw::Drv)?
-            .saturating_add(bitmap);
-        Ok(crate::journal::reserve_files(bd, required).unwrap_or(!guarded))
-    }
+    let bd = unsafe { dsk::drv_is_writable(cx, b'C')? };
+    // SAFETY: the same disk lock keeps the drive mounted for this scan.
+    let (_, _, sectors) = unsafe { dsk::red_sea_free(cx, b'C')? };
+    let bitmap = usize::try_from(sectors)
+        .map_err(|_| dsk::Throw::Drv)?
+        .div_ceil(4096);
+    let required = usize::try_from(payload)
+        .map_err(|_| dsk::Throw::Drv)?
+        .saturating_add(bitmap);
+    Ok(crate::journal::reserve_files(bd, required).unwrap_or(!guarded))
 }
 
 /// `app_install(project, len, index)`, the supervisor only: installs image `index` of

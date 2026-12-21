@@ -90,9 +90,9 @@ sha256 <64 hex digits>         over every byte before this line
 
 The [manifest](AD8-Install.md#the-manifest) selects `Icon.RAW`. Installation ignores a missing or wrong-length raster and never substitutes a staging file for a missing member. The package framing and digest remain mandatory. The journal moves the installed icon to `Prev.RAW` with its version. Rollback swaps the pair, and export reads the installed copy independently of the source checkpoint.
 
-A package without `Build.REC` holds no sources. An imported build checkpoints the manifest, image, record, validated artwork and sources. The 32-file limit permits 29 sources without an icon and 28 with one. An icon member and a source named `Icon.RAW` cannot coexist. The host checker bounds the package at 4 MiB and stops before copying a 33rd member.
+A package without `Build.REC` holds no sources. The kernel checks the record against the explicit `src/` members before assembling the revision. A dedicated icon cannot satisfy a missing source. If the build reads `Icon.RAW`, both exporters write it once as `src/Icon.RAW`. A manifest selecting that file also uses it for artwork when its length is valid. The 32-file checkpoint permits 29 sources, or 28 with a separate icon. An icon member and a source named `Icon.RAW` cannot coexist. The host checker bounds the package at 4 MiB and stops before copying a 33rd member.
 
-Before moving the active version, the kernel reserves one journal transaction for the installed payload, bitmap and directory updates. A short journal returns `E_LIMIT` with the old application intact. A cut before the durable header keeps the old version. After publication, recovery replays the new version including its icon.
+Before creating a revision, the kernel checks journal capacity for the larger of the two transactions, or for both copies together when approval guards publication. Before moving the active version it reserves the installed payload, bitmap and directory updates. Rollback reserves up to two directory blocks per file pair before the first rename. A short journal returns `E_LIMIT` with the old application and revision history intact. For either operation a cut before the durable header keeps the old version. After publication, recovery replays the selected version including its icon.
 
 | No. | Call | Meaning |
 |---|---|---|
