@@ -2151,6 +2151,17 @@ class LockedPlan:
         self.verify_sample(session.id, log, marker, files)
 
     def verify_sample(self, session_id, log, marker, files):
+        self.verify_outputs(session_id, files)
+        check_processes(log, [SDK_MOUNT, 'proc 1 start: image 0', START_EVENT + '1',
+            'app install: Author version 1', 'proc 2 start: an installed app', START_EVENT + '2',
+            'proc 1: agent AD24 build-only Local', self.project, self.lock, 'proc 2 exit 0', marker,
+            'proc 3 start: an installed app', START_EVENT + '3',
+            'proc 3: ' + guest.LOCATION, 'proc 4 start: an installed app', START_EVENT + '4',
+            'proc 4: wasirt: rustc: exit 0', 'proc 4: wasirt: wild: exit 0', 'proc 4 exit 0',
+            f"proc 3: build built: Local/App.ELF {len(files['App.ELF'])} bytes; ready to review installation",
+            'proc 3 exit 0', 'proc 1 exit 0'], all_agent=True)
+
+    def verify_outputs(self, session_id, files):
         tag = session_id.encode()
         source = b'#![no_std]\n#![no_main]\nmod tos;\nfn main() -> u32 { tos::debug(b"' + tag + b'"); 0 }\n'
         guest.require_equal(files['main.rs'], source, 'exact plan sample')
@@ -2163,14 +2174,6 @@ class LockedPlan:
         guest.require_equal(guest.digest(elf[:897] + bytes(32) + elf[929:]),
                             'a86779a94e0804fcc3c428325e443920e10dd164c40520a5252ae6058d4ef60b',
                             'pinned sample ELF')
-        check_processes(log, [SDK_MOUNT, 'proc 1 start: image 0', START_EVENT + '1',
-            'app install: Author version 1', 'proc 2 start: an installed app', START_EVENT + '2',
-            'proc 1: agent AD24 build-only Local', self.project, self.lock, 'proc 2 exit 0', marker,
-            'proc 3 start: an installed app', START_EVENT + '3',
-            'proc 3: ' + guest.LOCATION, 'proc 4 start: an installed app', START_EVENT + '4',
-            'proc 4: wasirt: rustc: exit 0', 'proc 4: wasirt: wild: exit 0', 'proc 4 exit 0',
-            f"proc 3: build built: Local/App.ELF {len(files['App.ELF'])} bytes; ready to review installation",
-            'proc 3 exit 0', 'proc 1 exit 0'], all_agent=True)
 
 
 def exercise_provider(folder, source, approved_sha, *, sender=None):
@@ -3519,6 +3522,11 @@ def close_panel(vm, serial, frame, relay=None, sequence='', operator=False):
         wait_for(b'proc 1: offline ' + action + b' ignored')
     capture_panel(vm, monitor, serial, frame)
     if relay is not None:
+        if relay.build:
+            check_processes(serial.read_text(encoding='ascii'), [SDK_MOUNT, 'proc 1 start: image 0',
+                START_EVENT + '1', 'app install: Author version 1', 'proc 2 start: an installed app',
+                START_EVENT + '2', 'proc 1: agent AD24 build-only Local', LockedPlan.project, LockedPlan.lock],
+                all_agent=True)
         wait_for(b'proc 1: operator terminal ordering checked')
         wait_for(b'net: lease addr=[10, 0, 2, 15] router=[0, 0, 0, 0] mask=[255, 255, 255, 0]')
         if b'operator account drawn' in serial.read_bytes():
@@ -3613,9 +3621,9 @@ def panel_build(folder, tree, sequence='', identity='', *, build=False, fixture=
         with patch.object(agent, 'GUEST_TARGET', env['CARGO_TARGET_DIR']), patch.object(ad6, 'ROOT', root):
             extra = ('--cfg', 'ad24_operator') if sequence else ()
             flags = ('--cfg', 'ad24_plan_build') if build else ()
-            extra += flags
             if fixture:
                 flags += ('--cfg', 'ad24_build_fixture')
+            extra += flags
             with patch.dict(os.environ, AD24_ARM=sequence, AD24_ATTEMPT=identity):
                 panel = compile_image(src, folder / 'Panel.ELF', '--cfg', 'ad24_panel', *extra, '-C', 'opt-level=1',
                                       *ad6.look_args(), *agent.tls_args(), cwd=root)
@@ -3724,7 +3732,8 @@ def launch_panel(folder, source, preflight, expected, mode):
             if fixture:
                 until = time.monotonic() + 240
                 while not serial.exists() or b'proc 2: synthetic build verified' not in serial.read_bytes():
-                    if vm.poll() is not None or time.monotonic() >= until:
+                    if (vm.poll() is not None or time.monotonic() >= until
+                            or (serial.exists() and b'proc 2 exit ' in serial.read_bytes())):
                         raise ValueError('synthetic build failed')
                     time.sleep(.1)
             close_panel(vm, serial, frame, relay, sequence, operator)
@@ -3737,6 +3746,12 @@ def launch_panel(folder, source, preflight, expected, mode):
                 raise ValueError('forced panel teardown; revocation unconfirmed')
             if network:
                 terminal = serial.read_text(encoding='ascii')
+                if operator and build:
+                    # Keep usage and cleanup observations even if no artifact can be certified.
+                    observed = dict(head=head, attempt=identity, approved=relay.ready,
+                                    source_requests=relay.requests, reported_built=relay.built,
+                                    terminal=relay.phase, serial=run_kernel.sha256(serial))
+                    (folder / 'attempt.json').write_text(json.dumps(observed) + '\n', encoding='ascii', newline='\n')
                 relay.check_eof(terminal)
                 if operator and 'proc 1: operator revocation unconfirmed' in terminal.splitlines():
                     relay.unresolved = True
@@ -3756,6 +3771,8 @@ def launch_panel(folder, source, preflight, expected, mode):
             equal((relay.requests, relay.built, relay.outcome()), (1, True, 'ready-revoked'), 'one approved build')
         local = guest.workspace(session.disk, documents=tuple(n.encode() for n in DOCS))
         built = build_binding(local, session.stage, folder.name, 1)
+        if fixture:
+            LockedPlan().verify_outputs(identity, local)
         equal(local['Build.REC'].splitlines()[4:5], [LockedPlan.flags], 'local compiler and linker')
         equal([s for s in log.splitlines() if s.startswith('proc 2: source sha256 ')],
               ['proc 2: source sha256 ' + built['sources']['main.rs']], 'accepted source')

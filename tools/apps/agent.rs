@@ -2563,18 +2563,6 @@ fn runtime(project: &[u8], ad24: bool) -> u32 {
     }
     rt.progress();
     rt.publish();
-    #[cfg(ad24_build_fixture)]
-    {
-        let sample = concat!("@tool patch main.rs new\n@with\n#![no_std]\n#![no_main]\nmod tos;\n",
-            "fn main() -> u32 { tos::debug(b\"", env!("AD24_ATTEMPT"), "\"); 0 }\n@end");
-        if !ad24 || project != "Local" || rt.build_response(sample, None).is_some()
-            || rt.build_response("@tool build App 1\n@end", Some("fixture")).is_some()
-            || rt.build_response("@tool install App\n@end", Some("fixture")).is_some()
-            || rt.build_response(sample, Some("fixture")).is_none() {
-            return 4;
-        }
-        tos::debug(b"synthetic build verified");
-    }
     if let Err(e) = &rt.model {
         say(&format!("model unavailable: {e}; manual use is unaffected"));
     }
@@ -2652,6 +2640,18 @@ fn runtime(project: &[u8], ad24: bool) -> u32 {
                 }
             }
             continue;
+        }
+        #[cfg(ad24_build_fixture)]
+        if l == "fixture" {
+            let sample = concat!("@tool patch main.rs new\n@with\n#![no_std]\n#![no_main]\nmod tos;\n",
+                "fn main() -> u32 { tos::debug(b\"", env!("AD24_ATTEMPT"), "\"); 0 }\n@end");
+            if !ad24 || project != "Local" || rt.build_response(sample, None).is_some()
+                || rt.build_response("@tool build App 1\n@end", Some("fixture")).is_some()
+                || rt.build_response("@tool install App\n@end", Some("fixture")).is_some()
+                || rt.build_response(sample, Some("fixture")).is_none() {
+                return 4;
+            }
+            tos::debug(b"synthetic build verified");
         }
         if cfg!(ad24_plan_build) && l != "quit" { continue; }
         if let Some((generation, slot)) = rt.input.test.take() {
