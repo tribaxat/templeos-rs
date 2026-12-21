@@ -7,6 +7,7 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-21 03:09:46 | [2026-12-21-030946-ad24-panel.png](2026-12-21-030946-ad24-panel.png) | fc9624c8e830 | `target/ad24trial/tmpjinismg1/panel.ppm` | Offline Local build-only status at 4e34d271 after ignored account and task inputs. No NIC or sign-in. |
 | 2026-12-20 11:47:45 | [2026-12-20-114745-ad15-chatgpt-reply.png](2026-12-20-114745-ad15-chatgpt-reply.png) | f0ded6cd9179 | `target/chatgpt-panel/sample-uxsojg1u/chatgpt-reply.ppm` | Agent Panel after a synthetic plan returned a workspace call, Eve listed Demo, and the provider accepted the result. |
 | 2026-12-20 11:46:15 | [2026-12-20-114615-ad15-chatgpt-ready.png](2026-12-20-114615-ad15-chatgpt-ready.png) | 4ba5b0769b66 | `target/chatgpt-panel/sample-uxsojg1u/chatgpt-ready.ppm` | The installed Agent Panel after verifying a synthetic ChatGPT identity and plan permission. |
 | 2026-12-20 11:44:36 | [2026-12-20-114436-ad15-chatgpt-accounts.png](2026-12-20-114436-ad15-chatgpt-accounts.png) | 034606a035e5 | `target/chatgpt-panel/sample-uxsojg1u/chatgpt-accounts.ppm` | ChatGPT account selection in the installed Agent Panel, on a disposable image with a synthetic provider. |
