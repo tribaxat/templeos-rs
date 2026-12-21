@@ -426,7 +426,8 @@ pub fn init() {
     // descriptors written here, and the MSRs are architectural on every CPU `proc` admitted.
     unsafe {
         // shortcut: no guard page below DF_STACK; every user of it but the ring-3 #DB path
-        // halts, and that path runs `proc::end`, which the process stack also bounds.
+        // halts, and that path runs `proc::end`, whose depth on these 16 KiB is unmeasured. Add
+        // a guard page or measure it before `proc::end` grows.
         (&raw mut TSS.ist1).write_unaligned(&raw const DF_STACK as u64 + 0x4000);
         let gdt = &raw mut GDT;
         (*gdt)[5] = limit | (tss & 0xFF_FFFF) << 16 | 0x89 << 40 | (tss >> 24 & 0xFF) << 56;

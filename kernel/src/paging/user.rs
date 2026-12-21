@@ -46,7 +46,9 @@ static MMIO_NEXT: AtomicU64 = AtomicU64::new(MMIO);
 /// `screen` call composed (#752).
 const KSTACK_SLOT: u64 = 0x1_0000;
 const KSTACK_PAGES: u64 = 8;
-/// What every process leaves unused of its kernel stack, checked by [`kstack_unused`]'s caller.
+/// The slots of the 2 MiB window. `proc` asserts that `MAX_PROCS` fits.
+pub const KSTACK_SLOTS: usize = (MB2 / KSTACK_SLOT) as usize;
+/// What the supervisor leaves unused of its kernel stack, checked by [`kstack_unused`]'s caller.
 pub const KSTACK_SPARE: u64 = 2 * PAGE;
 
 /// The head of the free frames, each holding the address of the next; 0 ends the list.
@@ -290,11 +292,14 @@ pub fn kstack(slot: usize) -> Result<u64, i64> {
 
 /// Bytes at the bottom of the mapped stack of `slot` that nothing has written since `kstack`
 /// mapped it: the pool hands out zeroed frames.
-pub fn kstack_unused(slot: usize) -> u64 {
+///
+/// # Safety
+/// `slot` is below `MAX_PROCS`, and its stack is mapped by [`kstack`] and stays so during the call.
+pub unsafe fn kstack_unused(slot: usize) -> u64 {
     let base = KSTACKS + slot as u64 * KSTACK_SLOT + PAGE;
     (base..base + KSTACK_PAGES * PAGE)
         .step_by(8)
-        // SAFETY: the caller's live process has its stack mapped here, and the read is aligned and
+        // SAFETY: the caller promises that the stack is mapped, and the read is aligned and
         // volatile, so it needs nothing of what a running frame keeps there.
         .take_while(|&a| unsafe { (a as *const u64).read_volatile() } == 0)
         .count() as u64

@@ -182,8 +182,9 @@ impl Look {
 
     /// Rasterizes every printable character of both faces and the corners of `radii` at scale
     /// `k` now, so that drawing them later only reads the cache. The kernel's window service
-    /// draws in the timer tick, on a process's 32 KiB kernel stack, which the rasterizers'
-    /// frames do not fit. Afterwards nothing is rasterized: what was not warmed is left out.
+    /// draws in the timer tick, on a process's kernel stack. The rasterizers' frames overflowed
+    /// it at 16 KiB and are unmeasured at today's 32 KiB. Afterwards nothing is rasterized: what
+    /// was not warmed is left out.
     pub fn warm(&mut self, k: i64, radii: &[i64]) {
         for face in [Face::Sans, Face::Mono] {
             for b in FIRST..=LAST {
