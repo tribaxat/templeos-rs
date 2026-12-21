@@ -215,11 +215,14 @@ fn main() -> u32 {
         } else if params.0 == Some(b"growshort") {
             app_install(b"Import/source.XFILE", 1 << 62) == E_LIMIT
                 && restore(b"Import", 1022) == E_NOENT
+        } else if params.0 == Some(b"sharedshort") {
+            app_install(b"Import/source.XFILE", 1 << 62) == E_LIMIT
+                && restore(b"Import", 1) == E_NOENT
         } else if params.0 == Some(b"appshort") {
             app_install(b"Import/source.XFILE", 1 << 62) == E_LIMIT
                 && restore(b"Import", 1) == E_NOENT
                 && app_install(b"Edit/missing.XFILE", 1 << 62) == E_LIMIT
-        } else if matches!(params.0, Some(b"grow" | b"appgrow")) {
+        } else if matches!(params.0, Some(b"grow" | b"appgrow" | b"shared")) {
             app_install(b"Import/source.XFILE", 1 << 62) == 0
                 && export(b"Edit/grown.XFILE")
                 && same_export(b"Edit/grown.XFILE", b"Import/source.XFILE")

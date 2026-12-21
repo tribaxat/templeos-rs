@@ -106,6 +106,10 @@ def seed(folder=OUT, mode=''):
     modern = [('Files', [('Import', inputs), ('Edit', edit)])]
     tree = [('Modern', modern)]
     rs = gui55.redsea_mkiso
+    if mode.startswith('shared'):
+        # Files plus 1020 leaves put the terminator in the last slot.
+        modern.extend((f'Pad{i}', b'') for i in range(1020))
+        assert rs.dir_blks(modern) == 128
     if mode.startswith(('app', 'guard')):
         # Fill the Apps directory without adding launcher entries.
         entries = [(f'Pad{i}', b'') for i in range(1021)]
@@ -211,7 +215,18 @@ def boundary(args, mode, blocks, fault=None):
         assert volume() == before, f'{mode}: changed home blocks'
     if mode.startswith('guard'):
         assert 'modern: session supervisor /Modern/Session.ELF' in log
-    if mode == 'appgrow':
+    if mode == 'shared':
+        geometry = {4: (None, gui55.mksdk.START)}
+        with patch.object(app_export.check_install, 'parts_ok', return_value=geometry), tempfile.TemporaryDirectory() as tmp:
+            app_export.extract(disk, tmp)
+            modern = Path(tmp, 'Modern')
+            package = (modern / 'Files/Import/source.XFILE').read_bytes()
+            for name, data in xfile.unpack(package):
+                leaf = name.removeprefix('src/')
+                assert (modern / 'History/Import/1' / leaf).read_bytes() == data
+                if leaf != 'main.rs':
+                    assert (modern / 'Apps/Edit' / leaf).read_bytes() == data
+    if mode in ('appgrow', 'shared'):
         assert 'checkpoint 1 of project Import' in log
     if mode == 'grow':
         assert 'checkpoint 1022 of project Import' in log
@@ -296,6 +311,18 @@ def main():
     pins.build()
     base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
     args = base + ' -smp 1 -nic none' + gui55.disk().replace('serial=gui55', 'serial=gui34')
+    # In this package main.rs and Source.TXT each occupy one block, so
+    # the checkpoint and install payloads match. Account for three bitmap
+    # blocks, directory slack and Modern growing from 128 to 129 blocks.
+    package = source_cases((OUT / 'Edit.ELF').read_bytes())[0]
+    payload = sum((len(data) + 511) // 512 for _, data in xfile.unpack(package))
+    old = payload + 3 + 24 + 129
+    # One header plus one descriptor per 64 data blocks.
+    def journal(n):
+        return 1 + (n + 63) // 64 + n
+
+    boundary(args, 'sharedshort', journal(old))
+    boundary(args, 'shared', journal(old + 1))
     boundary(args, 'appshort', 152)
     boundary(args, 'appgrow', 288)
     boundary(args, 'guardshort', 400)
