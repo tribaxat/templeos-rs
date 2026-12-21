@@ -50,7 +50,7 @@ def operator_requested(args):
 SESSION = len(sys.argv) == 4 and sys.argv[1] == '--session'
 PREFLIGHT = len(sys.argv) == 4 and sys.argv[1] == '--plan-preflight'
 OPERATOR = operator_requested(sys.argv[1:])
-PANEL = OPERATOR or (len(sys.argv) == 5 and sys.argv[1] in ('--plan-panel', '--plan-rehearse'))
+PANEL = OPERATOR or (len(sys.argv) == 5 and sys.argv[1] in ('--plan-panel', '--plan-rehearse', '--plan-handoff'))
 if PREFLIGHT or PANEL:
     # Set before importing either checkout's helpers. Their Cargo calls inherit
     # the process environment or copy it for SDK, Author, kernel and selector.
@@ -2817,6 +2817,26 @@ def lifecycle_controls(owner, identity):
     author = f'proc 2: ad24 {identity} '
     equal = guest.require_equal
 
+    import chatgpt_signin as signin
+    from itertools import chain, repeat
+    for elapsed in (31, 300, 301):
+        trial = RelayAttempt(identity)
+        trial.helper = None
+        serial = Mock()
+        serial.read_bytes.return_value = (panel + 'open\nproc 1: operator author closed\n').encode()
+        if elapsed == 301:
+            serial.read_bytes.return_value = b''
+        with (patch.object(time, 'monotonic', side_effect=chain([0], repeat(elapsed))),
+              patch.object(signin, 'serve') as serve, patch('builtins.print')):
+            if elapsed < 300:
+                follow_attempt(owner, serial, trial, False, True)
+                equal(trial.owner is owner, True, 'manual key after 30 seconds')
+            else:
+                guest.refused(follow_attempt, owner, serial, trial, True, True)
+                equal(trial.owner, None, 'expired key cannot arm')
+            serve.assert_not_called()
+            equal(trial.valid(), False, 'no forwarding after handoff')
+
     def through(last):
         trial = RelayAttempt(identity)
         trial.signal(owner, panel + 'open')
@@ -3298,10 +3318,17 @@ def check_terminal(log):
         raise ValueError('missing or duplicate Author exit notice; revocation unconfirmed')
 
 
-def follow_attempt(vm, serial, relay, operator):
+def follow_attempt(vm, serial, relay, operator, manual):
     import chatgpt_signin as signin
     seen = 0
-    until = time.monotonic() + 30
+    until = time.monotonic() + (300 if manual else 30)
+    if manual:
+        expiry = time.strftime('%H:%M:%S %Z', time.localtime(time.time() + 300))
+        print('One sign-in. No tasks.' if operator else 'Offline rehearsal. No sign-in.',
+              'Locked Local verified. Alt+Tab to the QEMU window named "AD24 Eve",',
+              'check Eve shows Local, then press Ctrl+K once inside that window',
+              f'before {expiry} (5 minutes). Wait here for confirmation. Do not enter credentials in Eve.',
+              flush=True)
     with ExitStack() as helper:
         try:
             while True:
@@ -3312,14 +3339,21 @@ def follow_attempt(vm, serial, relay, operator):
                 if len(data) > 2 << 20 or len(data) < seen:
                     raise ValueError('invalid lifecycle log')
                 complete = data.rfind(b'\n') + 1
+                if running and relay.owner is None and not relay.stop.is_set() and time.monotonic() >= until:
+                    raise ValueError('Ctrl+K handoff expired before sign-in. No helper started.')
                 for line in data[seen:complete].decode('ascii').splitlines():
                     if line in ('proc 1: operator author closed', 'proc 1: operator revocation unconfirmed') or (
                             line.startswith(('proc 2 exit ', 'proc 1 exit '))):
                         relay.close()
                     elif not relay.stop.is_set():
                         before = relay.phase
+                        if not running and relay.owner is None:
+                            relay.close()
+                            break
                         relay.signal(vm, line)
                         if before == 'locked' and relay.phase == 'open':
+                            if manual:
+                                print('Eve received Ctrl+K.', flush=True)
                             if operator:
                                 channel = helper.enter_context(signin.serve('live', None, None, panel=True, ad24=True))
                                 relay.helper = channel
@@ -3335,8 +3369,6 @@ def follow_attempt(vm, serial, relay, operator):
                     helper.close()
                 if relay.stop.is_set() or not running:
                     break
-                if time.monotonic() >= until and relay.owner is None:
-                    raise ValueError('operator deadline')
                 time.sleep(.02)
         finally:
             relay.close()
@@ -3346,7 +3378,8 @@ def follow_attempt(vm, serial, relay, operator):
                 print('Remote revocation unconfirmed. Disconnect in ChatGPT settings.', flush=True)
 
 
-def close_panel(vm, serial, frame, relay=None, sequence='', operator=False):
+def close_panel(vm, serial, frame, relay=None, sequence='', operator=False, handoff=False):
+    manual = operator or handoff
     def wait_for(marker, seconds=10):
         end = time.monotonic() + seconds
         while vm.poll() is None and time.monotonic() < end:
@@ -3360,12 +3393,12 @@ def close_panel(vm, serial, frame, relay=None, sequence='', operator=False):
         vm.stdin.flush()
 
     wait_for(b'proc 1: offline frame ', 90)
-    if relay is not None and not operator:
+    if relay is not None and not manual:
         # Exercise operator timing before the rehearsal keys give scanout time.
         capture_panel(vm, monitor, serial, frame.with_name('initial.ppm'))
         monitor(b'sendkey ctrl-l 40')
         time.sleep(.15)
-    for key, action in ([] if operator else [(b'ctrl-k', b'account'), (b'x', b'text'), (b'ret', b'submit')]):
+    for key, action in ([] if manual else [(b'ctrl-k', b'account'), (b'x', b'text'), (b'ret', b'submit')]):
         monitor(b'sendkey ' + key + b' 40')
         wait_for(b'proc 1: offline ' + action + b' ignored')
     capture_panel(vm, monitor, serial, frame)
@@ -3380,17 +3413,16 @@ def close_panel(vm, serial, frame, relay=None, sequence='', operator=False):
             monitor(b'sendkey ' + key.encode() + b' 40')
             time.sleep(.12)
         wait_for(b'proc 1: operator armed')
-        if operator:
-            print('Press Ctrl+K in Eve to begin one sign-in. No tasks will be sent.', flush=True)
-        else:
+        if not manual:
             monitor(b'sendkey ctrl-k 40')
             wait_for(b'proc 1: operator account drawn')
-        follow_attempt(vm, serial, relay, operator)
+        follow_attempt(vm, serial, relay, operator, manual)
         if operator:
             if vm.poll() is None:
                 monitor(b'sendkey ctrl-q')
                 vm.wait(timeout=20)
             return
+        wait_for(b'proc 1: operator account drawn')
         wait_for(f'proc 1: operator lock sent {relay.identity}'.encode())
         relay.close()
         guest.refused(relay.arm, vm)
@@ -3488,7 +3520,7 @@ def panel_build(folder, tree, sequence='', identity=''):
 def launch_panel(folder, source, preflight, expected, mode):
     """Reopen only the approved production inputs, never a used workspace or monitor command."""
     operator = mode == '--plan-operator' and OPERATOR
-    if not operator and mode not in ('--plan-panel', '--plan-rehearse'):
+    if not operator and mode not in ('--plan-panel', '--plan-rehearse', '--plan-handoff'):
         raise ValueError('missing explicit sign-in-only request')
     head = verified_harness(expected)
     tree = git('rev-parse', head + '^{tree}')
@@ -3517,7 +3549,7 @@ def launch_panel(folder, source, preflight, expected, mode):
     marker = f"proc 1: session {receipt['session']} attempt 1"
     LockedPlan().verify_sample(receipt['session'], (prior / 'serial.log').read_text(encoding='ascii'), marker, files)
 
-    network = operator or mode == '--plan-rehearse'
+    network = operator or mode in ('--plan-rehearse', '--plan-handoff')
     sequence = uuid.uuid4().hex if network else ''
     identity = uuid.uuid4().hex if network else ''
     panel, inputs, harness = panel_build(folder, tree, sequence, identity)
@@ -3550,7 +3582,7 @@ def launch_panel(folder, source, preflight, expected, mode):
     shutil.copyfile(run_kernel.VARS_TEMPLATE, folder / 'vars.fd')
     serial = folder / 'serial.log'
     cmd = [os.path.join(run_kernel.QEMU_DIR, 'qemu-system-x86_64'), '-m', '2048', '-accel', 'whpx',
-           '-cpu', 'host', '-nic', 'none', '-display', 'sdl',
+           '-cpu', 'host', '-nic', 'none', '-display', 'sdl', '-name', 'AD24 Eve',
            '-monitor', 'stdio', '-no-reboot',
            '-drive', 'file=session.img,format=raw,if=none,id=nv0',
            '-drive', 'file=sdk.img,format=raw,if=none,id=sdk,readonly=on',
@@ -3569,11 +3601,13 @@ def launch_panel(folder, source, preflight, expected, mode):
             cmd.extend(devices)
         vm = stack.enter_context(subprocess.Popen(cmd, cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL))
         try:
-            close_panel(vm, serial, frame, relay, sequence, operator)
+            close_panel(vm, serial, frame, relay, sequence, operator, mode == '--plan-handoff')
         finally:
             if vm.poll() is None:
                 vm.kill()
                 vm.wait()
+                if relay is not None and relay.owner is None and sys.exc_info()[0] is not None:
+                    raise
                 raise ValueError('forced panel teardown; revocation unconfirmed')
             if network:
                 terminal = serial.read_text(encoding='ascii')
@@ -3637,7 +3671,7 @@ def main():
                 trial(folder, name)
     else:
         raise SystemExit('usage: test_ad24_trial.py [--baseline | --host | --session STAGE_DIR APPROVED_SHA256 | '
-                         '(--plan-panel|--plan-rehearse) STAGE_DIR PREFLIGHT_DIR REVIEWED_HEAD | '
+                         '(--plan-panel|--plan-rehearse|--plan-handoff) STAGE_DIR PREFLIGHT_DIR REVIEWED_HEAD | '
                          '--plan-preflight STAGE_DIR APPROVED_SHA256 | '
                          '--plan-mock STAGE_DIR APPROVED_SHA256 | '
                          '--provider-mock STAGE_DIR APPROVED_SHA256 [REVIEWED_HEAD] | '

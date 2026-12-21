@@ -187,6 +187,14 @@ account actions. A revocation warning survives later status messages and
 is reported to the host before panel exit even without another draw.
 The receipt's kernel hash is checked against the archived EFI image.
 
+`--plan-handoff` uses the same synthetic routes with the operator's manual
+keyboard path. After the locked screen check and arming sequence, both
+manual modes print a five-minute deadline. Use Alt+Tab to focus the QEMU
+window named "AD24 Eve", verify Local and press Ctrl+K once. Wait for the terminal to
+confirm receipt. Without a timely guest open event the VM stops before
+helper startup or relay admission. The offline handoff immediately tests
+lock and shutdown. It never pairs or starts the helper.
+
 The host binds one loopback listener per route. Rehearsal refuses
 non-loopback destinations. With explicit sign-in-only opt-in and a verified
 commit, the operator path selects an owned,
