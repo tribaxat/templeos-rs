@@ -17,7 +17,7 @@ The first release target, the original desktop in QEMU under UEFI, was reached i
 - [x] AD30 (#494) lets live Eve and Adam [select a blank QEMU NVMe disk and default profile](P7-Install.md). Cancellation and refusal leave the target unchanged.
 
 - [x] AD14 subscription selection (#540). The modern agent can use the [Codex bridge](AD14-Bridge.md) with Astra at medium effort and Fast speed. Stand-in checks cover the guest tool loop. A live subscription exchange needs separate approval.
-- [x] AD14 bridge switch (I82d). The Claude bridge serves `claude-sonnet-5-5` at default effort and is the default again. `bridge_profile.py use claude|codex` switches the host listener, the `--bridge` harness default and, with `guest IMAGE`, an installed disk's bridge files.
+- [x] AD14 bridge switch (I82d). The Claude bridge serves `claude-sonnet-5-6` at medium effort (I82g) and is the default again. `bridge_profile.py use claude|codex` switches the host listener, the `--bridge` harness default and, with `guest IMAGE`, an installed disk's bridge files.
 
 Phases 0 to 7 and 9 to 11 are done. Phase 8 physical validation waits for Phase 14 QEMU acceptance and driver isolation for the hardware test configuration (D16, D31). The kernel boots under OVMF to the original desktop, compiles all of Adam at boot, and every program of `Apps/` reaches its first screen.
 

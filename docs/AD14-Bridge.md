@@ -6,7 +6,7 @@ Two bridges serve subscription runs, and `tools/scripts/bridge_profile.py` selec
 
 | Profile | Listener | Model | Port |
 |---|---|---|---|
-| `claude` (default) | `claude_bridge.py` | `claude-sonnet-5-5` at the model's default effort; the bridge passes no `--effort` | 47821 |
+| `claude` (default) | `claude_bridge.py` | `claude-sonnet-5-6` at medium effort (`--effort=medium`) | 47821 |
 | `codex` | `codex_bridge.py` | `gpt-6.2-sol` at high effort with Codex's Fast speed (service tier `priority`, twice the speed at increased subscription usage) | 47822 |
 
 Each bridge refuses any other model with 400. Both listeners speak the same streamed Messages protocol, so the modern agent, its work record and its tool loop stay unchanged. The TLS name `claude-bridge.internal` is the existing guest selector for the pinned bridge transport. The port, certificate root, token and model select the installation.
@@ -105,6 +105,7 @@ For an accepted request the bridge answers `200` with `content-type: text/event-
 | `-p` | Print mode: one prompt, no interactive session; it skips the workspace trust dialog |
 | `--output-format=stream-json --verbose --include-partial-messages` | One JSON object per line, with the model's stream events as they arrive |
 | `--model=<model>` | The request's model |
+| `--effort=medium` | The pinned effort |
 | `--tools=` | No built-in tool is offered to the model (the CLI's `init` line lists `tools: []`): the model only answers, and the guest runs its own tools |
 | `--permission-mode=dontAsk`, `--permission-prompts=none` | Anything not allowed is denied; nobody is asked |
 | `--restricted` | Removes the code-running tools and WebFetch, ignores the user, project and local settings files, confines file tools to the working directory and refuses `bypassPermissions` |
@@ -114,7 +115,7 @@ For an accepted request the bridge answers `200` with `content-type: text/event-
 | `--no-session-persistence` | No transcript is saved; no session can be resumed |
 | `--append-system-prompt=<system>` | The request's system prompt, after Claude Code's own |
 
-Every value is passed as `--flag=value`, so a model name or system prompt cannot become another flag, and the prompt itself travels on standard input. The bridge refuses a CLI path ending in `.cmd` or `.bat`, because `cmd.exe` would parse the arguments again. The CLI gets the bridge's environment without every variable that starts with `ANTHROPIC_` (API keys, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, the Foundry settings), `CLAUDE_CODE_USE_` (the Bedrock, Vertex and Foundry switches) or `AWS_BEARER_TOKEN_BEDROCK`. With any of them the CLI would silently bill an API account or another provider instead of the subscription. `CLAUDE_CODE_OAUTH_TOKEN`, a subscription token from `claude setup-token`, stays; otherwise the CLI finds the user's sign-in in its configuration directory as usual. The bridge never reads, copies or passes the credentials itself.
+Every value is passed as `--flag=value`, so a model name or system prompt cannot become another flag, and the prompt itself travels on standard input. The bridge refuses a CLI path ending in `.cmd` or `.bat`, because `cmd.exe` would parse the arguments again. The CLI gets the bridge's environment without every variable that starts with `ANTHROPIC_` (API keys, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, the Foundry settings), `CLAUDE_CODE_USE_` (the Bedrock, Vertex and Foundry switches) or `AWS_BEARER_TOKEN_BEDROCK`. With any of them the CLI would silently bill an API account or another provider instead of the subscription. It also gets no `CLAUDE_CODE_EFFORT_LEVEL`, which would override `--effort`. `CLAUDE_CODE_OAUTH_TOKEN`, a subscription token from `claude setup-token`, stays; otherwise the CLI finds the user's sign-in in its configuration directory as usual. The bridge never reads, copies or passes the credentials itself.
 
 Before each run the bridge removes `.claude`, `.mcp.json` and every `CLAUDE*.md` from the top of the workspace (a link is removed as a link, never followed), so that settings, hooks, MCP servers or instructions that an earlier run wrote there cannot configure the next one, even if `--restricted` or `--safe-mode` did not already ignore them.
 

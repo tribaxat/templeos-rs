@@ -6,7 +6,7 @@ Usage:
   py -I tools/scripts/bridge_profile.py serve [listener options]
   py -I tools/scripts/bridge_profile.py guest IMAGE
 
-The profile `claude` is claude_bridge.py with claude-sonnet-5-5 on port 47821, the profile `codex`
+The profile `claude` is claude_bridge.py with claude-sonnet-5-6 on port 47821, the profile `codex`
 is codex_bridge.py with gpt-6.2-sol on port 47822. The active profile is one word in STATE, next to
 both bridge directories; without the file it is `claude`. `serve` starts the active listener with
 its own defaults and passes further options through. test_ad15_ui.py --bridge and
@@ -177,13 +177,13 @@ def selftest():
     assert dumped('0hex=41\n0hex=41\n', 0) is None and dumped('1hex=41\n', 0) is None
     assert fnv(b'') == 0xcbf29ce484222325 and fnv(b'a') == 0xaf63dc4c8601ec8c
     assert summed('2sum=5 AF63DC4C8601EC8C\r\n', 2) == (5, fnv(b'a')) and summed('2none\n', 2) is None
-    assert model_line('claude') == 'model 10.0.2.2 47821 claude-bridge.internal claude-sonnet-5-5'
+    assert model_line('claude') == 'model 10.0.2.2 47821 claude-bridge.internal claude-sonnet-5-6'
     global STATE
     saved = STATE
     with tempfile.TemporaryDirectory() as tmp:
         STATE = Path(tmp) / 'bridge-profile'
         try:
-            assert active() == 'claude' and model() == 'claude-sonnet-5-5'
+            assert active() == 'claude' and model() == 'claude-sonnet-5-6'
             use('codex')
             assert active() == 'codex' and model() == 'gpt-6.2-sol'
             try:

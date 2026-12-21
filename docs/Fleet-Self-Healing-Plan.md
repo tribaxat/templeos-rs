@@ -22,7 +22,7 @@ Not checked: threads older than the newest hundred, reviewer-only stalls, and wh
 
 ## Decisions (user, 2026-12-17)
 
-1. The Codex bridge keeps `gpt-6.2-sol` at high effort with service tier `priority`. The Claude bridge keeps `claude-sonnet-5-5` at its default effort.
+1. The Codex bridge keeps `gpt-6.2-sol` at high effort with service tier `priority`. The Claude bridge runs `claude-sonnet-5-6` at medium effort (I82g).
 2. A quota stop is detected automatically. The user is asked once before the fleet switches provider. This replaces "A quota stop never switches by itself" in item 19.
 3. `fleet_profile.py set` also switches the bridge profile.
 4. One neutral bridge replaces the two guest-visible bridges.
