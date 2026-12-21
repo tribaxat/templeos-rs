@@ -369,6 +369,15 @@ def host(folder):
     for invalid in ([], args[:-1], args + [args[-1]], args[:-1] + ['--authorize'],
                     ['--plan-rehearse', *args[1:]]):
         guest.require_equal(operator_requested(invalid), False, 'no implicit sign-in')
+    with (patch.multiple(sys.modules[__name__], OPERATOR=True, PANEL=True, OUT=Mock(), launch_panel=Mock()),
+          patch.object(tempfile, 'mkdtemp') as allocate, patch('builtins.print') as announce):
+        for invalid in ('', BASE[:8], BASE, '0' * 40):
+            with patch.object(sys, 'argv', [__file__, *args[:3], invalid, args[-1]]):
+                guest.refused(main)
+        OUT.mkdir.assert_not_called()
+        allocate.assert_not_called()
+        announce.assert_not_called()
+        launch_panel.assert_not_called()
     frame = folder / 'missing.ppm'
     guest.refused(panel_frame, frame, LockedPlan.lock + '\nproc 1: panel draw failed')
     guest.refused(panel_frame, frame, LockedPlan.lock + '\nproc 1: offline frame 0000000000000000')
@@ -3454,6 +3463,8 @@ def main():
             del os.environ[key]
     if sys.argv[1:2] == ['--plan-operator'] and not OPERATOR:
         raise SystemExit('expected --plan-operator STAGE_DIR PREFLIGHT_DIR REVIEWED_HEAD --authorize-sign-in-only')
+    if OPERATOR:
+        verified_harness(sys.argv[4])
     OUT.mkdir(parents=True, exist_ok=True)
     folder = Path(tempfile.mkdtemp(dir=OUT))
     print(folder, flush=True)

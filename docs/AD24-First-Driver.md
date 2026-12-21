@@ -185,7 +185,8 @@ is reported to the host before panel exit even without another draw.
 The receipt's kernel hash is checked against the archived EFI image.
 
 The host binds one loopback listener per route. Rehearsal refuses
-non-loopback destinations. The disabled operator path selects an owned,
+non-loopback destinations. With explicit sign-in-only opt-in and a verified
+commit, the operator path selects an owned,
 one-shot helper over a private connected socket pair for `10.0.2.4:47823`, and
 `auth.openai.com` and `api.openai.com` over HTTPS for `10.0.2.5:443` and
 `10.0.2.6:443` respectively. The host checks public IPv4 answers before
