@@ -2452,6 +2452,59 @@ def serial_text(serial, relay):
 
 AUTHOR_CLOSED = 'proc 1: operator author closed'
 REVOCATION_UNKNOWN = 'proc 1: operator revocation unconfirmed'
+PROCESS_END = re.compile(r'^proc\s+(\d+)\s+(?:exit|fault|cancelled|device\s+fault)')
+
+
+def check_panel_processes(lines, final):
+    # proc/sched.rs started() emits a start note and a diagnostic event.
+    # terminate() ends launched children first and records exactly one Cause.
+    live = set()
+    next_pid = 1
+    pending = None
+    terminals = []
+    for line in lines:
+        if not line:
+            continue
+        if pending is not None:
+            if line != START_EVENT + pending:
+                raise ValueError('missing process start event')
+            live.add(pending)
+            pending = None
+            continue
+        if line.startswith(START_EVENT):
+            raise ValueError('unpaired process start event')
+        if re.match(r'^proc\s+\d+\s+start', line):
+            pid = str(next_pid)
+            label = 'image 0' if pid == '1' else 'an installed app'
+            if terminals or not re.fullmatch(rf'proc {pid} start: {label}, \d+ frames of \d+', line):
+                raise ValueError('invalid process start')
+            pending = pid
+            next_pid += 1
+        elif PROCESS_END.match(line):
+            end = re.fullmatch(r'proc ([1-9]\d*) (?:exit (0|[1-9]\d{0,9})|cancelled|'
+                               r'fault \d+ err 0x[\da-f]+ rip 0x[\da-f]+ cr2 0x[\da-f]+|'
+                               r'device fault reason (\d{1,3}) page 0x[\da-f]+)', line)
+            if (not end or end[1] not in live or int(end[2] or 0) >= 2**32 or int(end[3] or 0) >= 256):
+                raise ValueError('invalid or unpaired process termination')
+            live.remove(end[1])
+            if end[1] in ('1', '2'):
+                if live != ({'1'} if end[1] == '2' else set()):
+                    raise ValueError('process ended before its children')
+                terminals.append(line)
+        elif attempt_terminal(line):
+            terminals.append(line)
+        elif re.match(r'^proc \d+: ad24 ', line):
+            if terminals or '2' not in live:
+                raise ValueError('lifecycle event outside Author lifetime')
+        elif re.match(r'^proc\s+\d+:\s*operator\s+lock sent', line):
+            # Panel sends the lock before detaching Author and reporting EOF.
+            if ('1' not in live or len(terminals) >= 2
+                    or not re.fullmatch(r'proc 1: operator lock sent [0-9a-f]{32}', line)):
+                raise ValueError('invalid or late lock acknowledgement')
+    expected = ['proc 2 exit 0', REVOCATION_UNKNOWN if REVOCATION_UNKNOWN in terminals else AUTHOR_CLOSED,
+                'proc 1 exit 0']
+    if terminals != (expected if final else expected[:len(terminals)]) or (final and (live or pending)):
+        raise ValueError('invalid panel or Author termination')
 
 
 def attempt_lines(batch, *, final=False):
@@ -2462,21 +2515,15 @@ def attempt_lines(batch, *, final=False):
     if (text and not text.endswith('\n')) or re.search(r'[\r\v\f\x1c-\x1e]', text):
         raise ValueError('invalid lifecycle framing')
     lines = text.split('\n')[:-1]
-    terminals = []
-    for line in lines:
-        if attempt_terminal(line):
-            terminals.append(line)
-        elif terminals and re.match(r'^proc \d+: ad24 ', line):
-            raise ValueError('lifecycle event after exit')
-    expected = ['proc 2 exit 0', REVOCATION_UNKNOWN if REVOCATION_UNKNOWN in terminals else AUTHOR_CLOSED,
-                'proc 1 exit 0']
-    if terminals != (expected if final else expected[:len(terminals)]):
-        raise ValueError('invalid panel or Author termination')
+    check_panel_processes(lines, final)
     return lines
 
 
 def attempt_terminal(line):
-    return bool(re.match(r'^proc\s+0*[12](?:\s+(?:exit|fault)|:\s*operator\s+(?:author|revocation))', line))
+    end = PROCESS_END.match(line)
+    if end:
+        return end[1] in ('1', '2')
+    return bool(re.match(r'^proc\s+0*[12]:\s*operator\s+(?:author|revocation)', line))
 
 
 class RelayAttempt:
@@ -3074,8 +3121,13 @@ def lifecycle_controls(owner, identity):
         stream.open.side_effect = [BytesIO(data) for data in batches]
         return stream
 
+    starts = ['proc 1 start: image 0, 340 frames of 4096', START_EVENT + '1',
+              'proc 2 start: an installed app, 325 frames of 4096', START_EVENT + '2']
+    child = 'proc 3 start: an installed app, 307 frames of 4096'
+    endings = ['exit 7', 'cancelled', 'device fault reason 1 page 0x1000', 'fault 14 err 0x2 rip 0x100 cr2 0x0']
+
     def panel_log(records):
-        return '\r\n'.join(['win 1 open: proc 1 560x360', 'win focus 1', *records,
+        return '\r\n'.join([*starts, 'win 1 open: proc 1 560x360', 'win focus 1', *records,
                             'proc 2 exit 0', AUTHOR_CLOSED, 'proc 1 exit 0', 'win 1 closed',
                             'modern: every process has ended', HALT, '']).encode()
 
@@ -3087,6 +3139,7 @@ def lifecycle_controls(owner, identity):
 
     def terminal_controls(trial, records):
         data = panel_log(records)
+        fresh = copy(trial)
         prefix = data.split(b'proc 1 exit 0')[0]
         before_exit = copy(trial)
         before_exit.observe_serial(data.split(b'proc 2 exit 0')[0])
@@ -3096,6 +3149,21 @@ def lifecycle_controls(owner, identity):
             folder = Path(tmp)
             path = folder / 'attempt.json'
             if trial.build:
+                record_attempt(folder, BASE, trial, snapshots(prefix), False)
+            for marker in (b'proc 1 exit 0', b'win 1 closed'):
+                late_ack = data.replace((ack + '\r\n').encode(), b'').replace(
+                    marker, (ack + '\r\n').encode() + marker)
+                guest.refused(finish, folder, copy(fresh), snapshots(late_ack))
+            tool = [child, START_EVENT + '3']
+            for extra in (['proc 3 exit 0'] * 2, tool, [*tool, 'proc 3 exit 0', 'proc 3 cancelled'],
+                          [*tool, *tool, 'proc 3 exit 0'], ['proc 3 cancelled', *tool],
+                          *[[f'proc 2 {end}'] for end in endings], ['proc 1 cancelled']):
+                guest.refused(finish, folder, copy(fresh), snapshots(panel_log(records + extra)))
+            if trial.build and not trial.built and author + 'completed' in records:
+                index = records.index(author + 'completed') + 1
+                for end in endings:
+                    failed = panel_log([*records[:index], *tool, 'proc 3 ' + end, *records[index:]])
+                    equal(finish(folder, copy(fresh), snapshots(failed)), guest.digest(failed), 'failed tool paired')
                 record_attempt(folder, BASE, trial, snapshots(prefix), False)
             for replacement in (b'proc 2 exit 0\r\nproc 2 exit 0', b'proc 2 exit invalid',
                                 b'proc 2 exit 0\v', b'proc 2 exit 1'):
@@ -3121,7 +3189,7 @@ def lifecycle_controls(owner, identity):
     author = f'proc 2: ad24 {identity} '
     equal = guest.require_equal
 
-    armed = b'proc 1: operator armed\r\n'
+    armed = '\r\n'.join([*starts, 'proc 1: operator armed', '']).encode()
     opened = (panel + 'open\n').encode()
     drawn = b'proc 1: operator account drawn\r\n'
     for prior in (b'', armed + opened, armed + drawn, armed * 2, armed + b'proc 2 exit 0\n'):
@@ -3239,12 +3307,16 @@ def lifecycle_controls(owner, identity):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             serial = folder / 'serial.log'
-            prefix = '\n'.join(buffered.events) + '\n'
+            prefix = '\n'.join([*starts, *buffered.events]) + '\n'
             failure = author + 'deadline\n'
             consumed = prefix.encode() + b'ordinary output\n'
             restored = consumed + failure.encode()
             duplicate_source = (author + 'source\n').encode()
-            for invalid in (b'proc 2 exit 0\n' * 2, b'proc 2 exit invalid\n', b'proc 2 exit\n',
+            for invalid in (b'proc 2 cancelled\n', b'proc 2 device fault reason 1 page 0x1000\n',
+                            b'proc 1 cancelled\n', b'proc 1 device fault reason 1 page 0x1000\n',
+                            b'proc 3 exit 0\n' * 2, (cancel + '\nproc 2 exit 0\n' + AUTHOR_CLOSED
+                                                      + '\nproc 1 exit 0\n' + ack + '\n').encode(),
+                            b'proc 2 exit 0\n' * 2, b'proc 2 exit invalid\n', b'proc 2 exit\n',
                             b'proc 2 exit 0\vproc 1 exit 0\n', b'proc 2 exit 0\rjunk\n'):
                 batch = restored + invalid
                 watched = through('ready', build=True)
