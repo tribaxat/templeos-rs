@@ -300,11 +300,13 @@ def main():
     boundary(args, 'appgrow', 288)
     boundary(args, 'guardshort', 400)
     boundary(args, 'guard', 640)
-    boundary(args, 'growdata', 256, 'data')
-    boundary(args, 'growshort', 128)
-    boundary(args, 'grow', 256)
-    boundary(args, 'growcut', 256, 'commit')
-    boundary(args, 'growreplay', 256)
+    # The larger supervisor is also the installed ELF. Leave enough room
+    # for its payload and metadata on both sides of the relocation boundary.
+    boundary(args, 'growshort', 152)
+    boundary(args, 'grow', 288)
+    boundary(args, 'growdata', 288, 'data')
+    boundary(args, 'growcut', 288, 'commit')
+    boundary(args, 'growreplay', 288)
     gui55.OUT = str(OUT)
     for scale, size, display in [(1, (1280, 800), None), (2, (1920, 1080), b'1920x1080\n')]:
         for old in OUT.glob(f'*{scale}.ppm'):
