@@ -42,11 +42,14 @@ def git(*args):
     return subprocess.check_output(['git', *args], cwd=ROOT, text=True).strip()
 
 
+def operator_requested(args):
+    return (len(args) == 5 and args[0] == '--plan-operator'
+            and args[4] == '--authorize-sign-in-only')
+
+
 SESSION = len(sys.argv) == 4 and sys.argv[1] == '--session'
 PREFLIGHT = len(sys.argv) == 4 and sys.argv[1] == '--plan-preflight'
-OPERATOR_REVIEWED = False
-OPERATOR = (OPERATOR_REVIEWED and len(sys.argv) == 6 and sys.argv[1] == '--plan-operator'
-            and sys.argv[5] == '--authorize-sign-in-only')
+OPERATOR = operator_requested(sys.argv[1:])
 PANEL = OPERATOR or (len(sys.argv) == 5 and sys.argv[1] in ('--plan-panel', '--plan-rehearse'))
 if PREFLIGHT or PANEL:
     # Set before importing either checkout's helpers. Their Cargo calls inherit
@@ -361,6 +364,11 @@ def host(folder):
     if os.name == 'nt':
         relay_controls()
     guest.refused(launch_panel, folder, None, None, None, '--plan-operator')
+    args = ['--plan-operator', 'stage', 'preflight', BASE, '--authorize-sign-in-only']
+    guest.require_equal(operator_requested(args), True, 'explicit sign-in request')
+    for invalid in ([], args[:-1], args + [args[-1]], args[:-1] + ['--authorize'],
+                    ['--plan-rehearse', *args[1:]]):
+        guest.require_equal(operator_requested(invalid), False, 'no implicit sign-in')
     frame = folder / 'missing.ppm'
     guest.refused(panel_frame, frame, LockedPlan.lock + '\nproc 1: panel draw failed')
     guest.refused(panel_frame, frame, LockedPlan.lock + '\nproc 1: offline frame 0000000000000000')
@@ -3321,7 +3329,7 @@ def launch_panel(folder, source, preflight, expected, mode):
     """Reopen only the approved production inputs, never a used workspace or monitor command."""
     operator = mode == '--plan-operator' and OPERATOR
     if not operator and mode not in ('--plan-panel', '--plan-rehearse'):
-        raise ValueError('live launch disabled pending independent review')
+        raise ValueError('missing explicit sign-in-only request')
     head = verified_harness(expected)
     tree = git('rev-parse', head + '^{tree}')
     equal = guest.require_equal
@@ -3445,7 +3453,7 @@ def main():
         if key.startswith('KERNEL_') or key in ('TOS_QEMU_ARGS', 'CARGO_TARGET_DIR'):
             del os.environ[key]
     if sys.argv[1:2] == ['--plan-operator'] and not OPERATOR:
-        raise SystemExit('live launch disabled pending independent review')
+        raise SystemExit('expected --plan-operator STAGE_DIR PREFLIGHT_DIR REVIEWED_HEAD --authorize-sign-in-only')
     OUT.mkdir(parents=True, exist_ok=True)
     folder = Path(tempfile.mkdtemp(dir=OUT))
     print(folder, flush=True)

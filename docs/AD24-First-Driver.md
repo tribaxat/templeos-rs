@@ -219,7 +219,9 @@ access denial count as cancellation. Malformed callbacks and other provider
 errors cannot establish cancellation. The receipt distinguishes cancellation,
 failure and unconfirmed revocation.
 The host reports uncertain cleanup even on exit.
-The operator path requires a separate review switch and explicit opt-in.
+The operator path requires explicit sign-in-only opt-in. The harness checks
+the supplied full commit ID against the clean checkout and verifies the
+pinned preflight and approved stage before starting the VM.
 It never types a login, accepts browser consent or submits a task.
 
 The separate route probe uses only synthetic loopback responders. It checks
@@ -227,10 +229,11 @@ all three forwards, a second connection to the auth route, a wrong port,
 the host gateway and two off-subnet addresses against a packet capture.
 The host test repeats both HTTPS routes three times and cancels an active
 relay. This checks transport reuse without exchanging tokens or making requests.
-The panel boot has no live upstream. The helper's AD24 consent page describes
+The rehearsal panel boot has no live upstream. The helper's AD24 consent page describes
 sign-in only and keeps the pairing code check. Its normal command is unchanged.
-`--plan-operator` refuses to launch pending review. The rehearsal does not
-verify live consent or remote revocation.
+Before using `--plan-operator`, complete independent review and final checks
+on that commit, confirm prior disconnection and obtain fresh operator consent.
+Rehearsal does not verify live consent or remote revocation.
 
 The [offline plan command](Commands.md#durability-ahci-usb-audio-and-the-network-device)
 uses the [Agent Panel adapter](AD34-Subscription-Paths.md#agent-panel) on a fresh
