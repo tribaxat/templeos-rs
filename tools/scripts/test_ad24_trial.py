@@ -25,7 +25,7 @@ import sys
 import tempfile
 from threading import Lock, Thread
 import uuid
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import zlib
 
 HERE = Path(__file__).resolve().parent
@@ -344,6 +344,13 @@ def trial(folder, name, *, author=None):
 
 def host(folder):
     """Synthetic record. Never run the sample, even for the positive admission check."""
+    frame = folder / 'missing.ppm'
+    guest.refused(panel_frame, frame, LockedPlan.lock + '\nproc 1: panel draw failed')
+    guest.refused(panel_frame, frame, LockedPlan.lock + '\nproc 1: offline frame 0000000000000000')
+    # A killed process can return the same code as the guest's debug exit.
+    guest.refused(close_panel, Mock(**{'poll.return_value': 1}), folder / 'serial.log', frame)
+    with patch.object(time, 'monotonic', side_effect=[0, 91]):
+        guest.refused(close_panel, Mock(**{'poll.return_value': None}), folder / 'serial.log', frame)
     notice = 'proc 1: agent tool 1 patch main.rs new body 425f01d89607bc53 location guest deadline 10s'
     launch = ['proc 1: agent exchange 1', 'proc 3 start: an installed app', START_EVENT + '3',
               'proc 3 exit 0', 'proc 1: agent result 1 success']
@@ -2215,10 +2222,55 @@ def exercise_provider(folder, source, approved_sha, *, sender=None):
         return session, binding
 
 
+def panel_frame(path, log):
+    from test_display import BORDER, TITLE, fnv, placed, ppm
+
+    frames = re.findall(r'^proc 1: offline frame ([0-9a-f]{16})\r?$', log.partition(LockedPlan.lock)[2], re.M)
+    if not frames or not path.is_file():
+        raise ValueError('missing locked panel frame')
+    w, h, pixels = ppm(path)
+    guest.require_equal((w, h, len(pixels)), (1280, 800, 1280 * 800 * 3), 'complete screen')
+    x, y = placed((w, h), 1, 560, 360)
+    start = ((y + TITLE) * w + x + BORDER) * 3
+    rows = b''.join(pixels[i:i + 560 * 3] for i in range(start, start + 136 * w * 3, w * 3))
+    guest.require_equal(f'{fnv(rows):016x}', frames[-1], 'displayed Local status')
+
+
+def close_panel(vm, serial, frame):
+    def wait_for(marker, seconds=10):
+        end = time.monotonic() + seconds
+        while vm.poll() is None and time.monotonic() < end:
+            if serial.exists() and marker in serial.read_bytes():
+                return
+            time.sleep(.1)
+        raise ValueError(f'panel ended or timed out before {marker!r}')
+
+    def monitor(command):
+        vm.stdin.write(command + b'\n')
+        vm.stdin.flush()
+
+    wait_for(b'proc 1: offline frame ', 90)
+    for key, action in [(b'ctrl-k', b'account'), (b'x', b'text'), (b'ret', b'submit')]:
+        monitor(b'sendkey ' + key + b' 40')
+        wait_for(b'proc 1: offline ' + action + b' ignored')
+    monitor(b'screendump panel.ppm')
+    end = time.monotonic() + 10
+    while not frame.exists() or frame.stat().st_size < 1280 * 800 * 3:
+        if vm.poll() is not None or time.monotonic() >= end:
+            raise ValueError('panel capture failed')
+        time.sleep(.1)
+    panel_frame(frame, serial.read_text(encoding='ascii'))
+    if vm.poll() is not None:
+        raise ValueError('panel exited before close')
+    monitor(b'sendkey ctrl-q')
+    vm.wait(timeout=20)
+
+
 def offline_panel(folder, source, preflight):
     """Reopen only the approved production inputs, never a used workspace or monitor command."""
     import test_ad6_memory as ad6
 
+    head = verified_harness(git('rev-parse', 'HEAD'))
     equal = guest.require_equal
     pin = 'f1e6050f6eda0c201f5292cebf8829b7528eac65d9d1b6b2c35d87b6c4e9f70e'
     raw = (preflight / 'plan-preflight.json').read_bytes()
@@ -2227,9 +2279,8 @@ def offline_panel(folder, source, preflight):
     receipt = proof['receipt']
     target = preflight.parents[1]
     prior = target / 'runs' / proof['run']
-    sdk = target / 'sdk/sdk.img'
-    if ',' in str(sdk):
-        raise ValueError('comma in QEMU drive path')
+    sdk = folder / 'sdk.img'
+    shutil.copyfile(target / 'sdk/sdk.img', sdk)
     session = Session(folder, source, receipt['approved_stage'], sdk)
     apps = {n: (source / n).read_bytes() for n in ('Agent.ELF', 'Wasi.ELF', 'Build.ELF')}
     with patch.object(guest.shell, 'DISK', session.disk):
@@ -2245,11 +2296,17 @@ def offline_panel(folder, source, preflight):
     marker = f"proc 1: session {receipt['session']} attempt 1"
     LockedPlan().verify_sample(receipt['session'], (prior / 'serial.log').read_text(encoding='ascii'), marker, files)
 
-    env = dict(os.environ, CARGO_TARGET_DIR=agent.GUEST_TARGET, CARGO_PROFILE_RELEASE_OPT_LEVEL='z')
-    subprocess.run([run_kernel.cargo(), 'build', '-p', 'tls', '--release', '--target', 'x86_64-unknown-none'],
+    env = dict(os.environ, CARGO_TARGET_DIR=folder / 'tls', CARGO_PROFILE_RELEASE_OPT_LEVEL='z')
+    subprocess.run([run_kernel.cargo(), 'build', '--locked', '-p', 'tls', '--release', '--target', 'x86_64-unknown-none'],
                    check=True, env=env)
-    panel = compile_image(HERE.parent / 'apps/agentpanel.rs', folder / 'Panel.ELF',
-                          '--cfg', 'ad24_panel', '-C', 'opt-level=1', *ad6.look_args(), *agent.tls_args())
+    src = HERE.parent / 'apps/agentpanel.rs'
+    with patch.object(agent, 'GUEST_TARGET', env['CARGO_TARGET_DIR']):
+        panel = compile_image(src, folder / 'Panel.ELF', '--cfg', 'ad24_panel', '-C', 'opt-level=1',
+                              *ad6.look_args(), *agent.tls_args())
+    inputs = dict(tree=git('rev-parse', head + '^{tree}'), panel=run_kernel.sha256(src),
+                  tls_tree=git('rev-parse', head + ':tls'), lock=run_kernel.sha256(ROOT / 'Cargo.lock'),
+                  tls=run_kernel.sha256(folder / 'tls/x86_64-unknown-none/release/libtls.rlib'))
+    verified_harness(head)
     launch = f'/Modern/Panel.ELF {len(author)} {zlib.crc32(author):08x}\n/Modern/Author.ELF\n'
     contents = {'Panel.ELF': panel, 'Author.ELF': author, 'Run.TXT': launch.encode()}
     esp = folder / 'esp'
@@ -2272,26 +2329,21 @@ def offline_panel(folder, source, preflight):
     cmd = [os.path.join(run_kernel.QEMU_DIR, 'qemu-system-x86_64'), '-m', '2048', '-accel', 'whpx',
            '-cpu', 'host', '-nic', 'none', '-display', 'sdl', '-monitor', 'stdio', '-no-reboot',
            '-drive', 'file=session.img,format=raw,if=none,id=nv0',
-           '-drive', f'file={sdk.as_posix()},format=raw,if=none,id=sdk,readonly=on',
+           '-drive', 'file=sdk.img,format=raw,if=none,id=sdk,readonly=on',
            '-device', 'nvme,serial=ad24plan,id=nvme0,drive=nv0', '-device', 'nvme-ns,drive=sdk,bus=nvme0,nsid=2',
            '-drive', f'if=pflash,format=raw,readonly=on,file={run_kernel.CODE}',
            '-drive', 'if=pflash,format=raw,file=vars.fd', '-drive', 'format=raw,file=fat:rw:esp',
            '-serial', 'file:serial.log', '-device', 'isa-debug-exit,iobase=0xf4,iosize=0x04']
+    frame = folder / 'panel.ppm'
     with closing(run_kernel.Slot()), subprocess.Popen(cmd, cwd=folder, stdin=subprocess.PIPE,
                                                       stdout=subprocess.DEVNULL) as vm:
         try:
-            end = time.monotonic() + 90
-            while vm.poll() is None and time.monotonic() < end:
-                if serial.exists() and LockedPlan.lock.encode() in serial.read_bytes().splitlines():
-                    vm.stdin.write(b'sendkey ctrl-q\n')
-                    vm.stdin.flush()
-                    vm.wait(timeout=20)
-                    break
-                time.sleep(.2)
+            close_panel(vm, serial, frame)
         finally:
             if vm.poll() is None:
                 vm.kill()
                 vm.wait()
+                raise ValueError('forced offline panel teardown')
     log = serial.read_text(encoding='ascii')
     check_boot_end(dict(timed_out=False, qemu_exit=vm.returncode), log.splitlines())
     equal([line for line in log.splitlines() if line.startswith(('win 1 open:', 'win focus ', 'win 1 closed'))],
@@ -2305,7 +2357,9 @@ def offline_panel(folder, source, preflight):
         inventory = installed(apps, materials(), author)
     equal(run_kernel.sha256(sdk), receipt['sdk'], 'read-only SDK')
     equal(run_kernel.sha256(source / 'disk.img'), receipt['initial'], 'preserved stage')
+    verified_harness(head)
     save(folder, 'plan-panel', dict(run=folder.name, preflight=pin, stage=receipt['approved_stage'],
+                                   inputs=inputs, frame=run_kernel.sha256(frame),
                                    sdk=receipt['sdk'], kernel=proof['kernel'], files=guest.hashes(contents),
                                    image=run_kernel.sha256(image), serial=run_kernel.sha256(serial), qemu=cmd,
                                    inventory=inventory, build=built['artifacts'], initial=receipt['initial']))

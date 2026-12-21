@@ -967,6 +967,17 @@ impl App {
 
     fn key(&mut self, code: u32, mods: u32) {
         let ctrl = mods & (MOD_CTRL | MOD_ALT) == MOD_CTRL;
+        #[cfg(ad24_panel)]
+        if !(ctrl && code | 32 == 0x71) {
+            // Acknowledge the test inputs without echoing typed text.
+            match (ctrl, code) {
+                (true, 107) => { debug(b"offline account ignored"); }
+                (false, 120) => { debug(b"offline text ignored"); }
+                (false, 10) => { debug(b"offline submit ignored"); }
+                _ => {}
+            }
+            return;
+        }
         if ctrl && code | 32 == 0x71 {
             // No exit leaves a test running in Agent.
             if let (Some(Vault { stage: Stage::Testing(_), .. }), Some(a)) = (&self.vault, &self.agent) {
@@ -1126,10 +1137,15 @@ impl App {
 
     /// One line of the agent's standard output.
     fn line(&mut self, raw: &[u8]) {
-        #[cfg(ad24_panel)]
-        if matches!(raw, b"agent AD24 build-only Local" | b"agent work new Local" |
-                         b"agent native locked none build local") {
-            debug(raw);
+        if cfg!(ad24_panel) {
+            if matches!(raw, b"agent AD24 build-only Local" | b"agent work new Local" |
+                             b"agent native locked none build local") {
+                debug(raw);
+                if raw == b"agent native locked none build local" {
+                    self.set(0, b"Locked");
+                }
+            }
+            return;
         }
         // Keep a failed revocation visible even when it belongs to a login
         // that Esc just superseded. Only this fixed warning crosses a lock.
@@ -1495,6 +1511,29 @@ impl App {
         let mut px = alloc::vec![ui::pal().bg; w * h];
         let Some(c) = Canvas::new(&mut px, w) else { return };
         let mut c = c.styled(&mut self.look, 1);
+        if cfg!(ad24_panel) {
+            let ready = self.view[0] == b"Locked" && self.project == b"Local" && self.agent.is_some();
+            c.text(20, 20, b"AD24   /   Offline check", 48, ui::pal().focus);
+            if ready {
+                c.text(20, 52, b"Local   /   Build only", 48, ui::pal().fg);
+                c.text(20, 80, b"Account locked   /   Local SDK", 48, ui::pal().fg);
+            } else {
+                c.text(20, 52, b"Waiting for Author", 48, ui::pal().fg);
+            }
+            c.text(20, 108, b"Ctrl+Q to close", 48, ui::pal().dim);
+            if window_draw(self.h, 0, 0, w as u32, &px) < 0 { exit(1); }
+            if ready {
+                // Compare the status area above the pointer with the QEMU capture.
+                let mut hash = 0xcbf29ce484222325u64;
+                for pixel in px.iter().take(w * 136) {
+                    for &b in &pixel.to_be_bytes()[1..] {
+                        hash = (hash ^ u64::from(b)).wrapping_mul(0x100000001b3);
+                    }
+                }
+                debug(format!("offline frame {hash:016x}").as_bytes());
+            }
+            return;
+        }
         if let Some(v) = &self.vault {
             v.draw(&mut c, w);
             if let Some(notice) = self.settlements.first() {
@@ -1598,6 +1637,7 @@ fn main() -> u32 {
                 Ok(Some(ev)) => {
                     match ev[0] {
                         EV_KEY => app.key(ev[1], ev[2]),
+                        EV_POINTER | EV_WHEEL if cfg!(ad24_panel) => continue,
                         EV_POINTER if app.vault.is_some() => {
                             let press = ev[3] & 1 != 0 && app.buttons & 1 == 0;
                             app.buttons = ev[3];

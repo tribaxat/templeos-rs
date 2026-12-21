@@ -152,9 +152,13 @@ against its disk, serial trace, compiler arguments and linked bytes. It
 boots a fresh stage copy with that kernel and read-only SDK. Only the
 standalone Agent Panel and the pinned production Author are in the launch
 image. The panel installs Author and opens `Author :ad24-build-only Local`.
-The host waits for the locked local status, sends Ctrl+Q and checks the
-window, process sequence and complete application and file inventory.
-`plan-panel.json` records the hashes and QEMU arguments. Recreate the
+The offline panel ignores account, task and pointer actions. The host
+checks that Ctrl+K, text and Enter are ignored, then compares the visible
+status pixels in `panel.ppm` to the successful guest draw before sending
+Ctrl+Q. A missing frame, early exit, timeout or forced stop fails the run.
+The host checks the process sequence and complete file inventory.
+`plan-panel.json` records the clean source tree, Panel and TLS inputs,
+frame digest, read-only SDK copy digest and QEMU arguments. Recreate the
 launch with the command in [Commands](Commands.md), never the used disk.
 
 These controls do not verify a live consent screen. The Demo sign-in image
