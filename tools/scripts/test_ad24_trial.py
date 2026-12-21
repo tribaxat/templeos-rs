@@ -2488,13 +2488,21 @@ class RelayAttempt:
         tail = tagged[len(self.events):]
         cancel = f'proc 1: ad24 {self.identity} cancel'
         failed = f'proc 2: ad24 {self.identity} failed'
-        # Verification failure retires the grant before login returns Err.
-        if not self.ready and self.phase in ('revoked', 'unconfirmed') and tail[:1] == [failed]:
-            tail = tail[1:]
-        if tail and not (tail == [cancel] and cancel not in self.events):
-            raise ValueError('unexpected trailing lifecycle event')
-        if self.lock_requested and lines.count(f'proc 1: operator lock sent {self.identity}') != 1:
+        ack = f'proc 1: operator lock sent {self.identity}'
+        locks = [line for line in lines if line == cancel or line.startswith('proc 1: operator lock sent ')]
+        if locks not in ([], [cancel], [cancel, ack]):
+            raise ValueError('unexpected lock sequence')
+        success = self.ready and self.phase == 'revoked'
+        if (self.lock_requested or success) and locks != [cancel, ack]:
             raise ValueError('Author lock request not acknowledged; revocation unconfirmed')
+        if success and tagged[-3:] != [cancel, f'proc 2: ad24 {self.identity} cleanup',
+                                      f'proc 2: ad24 {self.identity} revoked']:
+            raise ValueError('expected cancellation before cleanup')
+        # Panel can stop while Author is returning from rollback.
+        tail = [line for line in tail if line != cancel]
+        # Verification failure retires the grant before login returns Err.
+        if tail and not (not self.ready and self.phase in ('revoked', 'unconfirmed') and tail == [failed]):
+            raise ValueError('unexpected trailing lifecycle event')
 
     def outcome(self):
         if self.unresolved:
@@ -2732,6 +2740,8 @@ def lifecycle_controls(owner, identity):
                 return trial
 
     with patch.object(sys.modules[__name__], 'qemu_peer', return_value=True):
+        cancel = panel + 'cancel'
+        ack = f'proc 1: operator lock sent {identity}'
         for early in (True, False):
             trial = through('keys' if early else 'ready')
             trial.signal(owner, panel + 'cancel')
@@ -2742,16 +2752,31 @@ def lifecycle_controls(owner, identity):
             equal(trial.admit(None, PLAN_ROUTES[1]), True, 'cleanup after cancel')
             trial.signal(owner, author + 'revoked')
             equal(trial.outcome(), 'cancelled' if early else 'ready-revoked', 'ready ordering')
-            transcript = '\n'.join(trial.events)
+            records = trial.events.copy()
+            records.insert(records.index(cancel) + 1, ack)
+            transcript = '\n'.join(records)
             trial.check_eof(transcript)
-            for extra in (author + 'ready', author + 'revoked', author + 'unconfirmed',
+            for extra in (cancel, ack, author + 'ready', author + 'revoked', author + 'unconfirmed',
                           f'proc 2: ad24 {uuid.uuid4().hex} ready'):
                 guest.refused(trial.check_eof, transcript + '\n' + extra)
+            if not early:
+                guest.refused(trial.check_eof, '\n'.join(trial.events))
+                guest.refused(trial.check_eof, '\n'.join([ack, *trial.events]))
+        missing = through('ready')
+        missing.signal(owner, author + 'cleanup')
+        missing.signal(owner, author + 'revoked')
+        guest.refused(missing.check_eof, '\n'.join(missing.events))
+        guest.refused(missing.check_eof, '\n'.join([*missing.events, cancel, ack]))
+        duplicate = through('ready')
+        for record in (cancel, cancel, author + 'cleanup', author + 'revoked'):
+            duplicate.signal(owner, record)
+        guest.refused(duplicate.check_eof, '\n'.join([*duplicate.events, ack]))
         retired = through('keys')
         retired.signal(owner, author + 'cleanup')
         retired.signal(owner, author + 'revoked')
         trace = '\n'.join([*retired.events, author + 'failed'])
         retired.check_eof(trace)
+        retired.check_eof('\n'.join([*retired.events, cancel, ack, author + 'failed']))
         guest.refused(retired.check_eof, trace + '\n' + author + 'failed')
         equal(retired.outcome(), 'sign-in-failed', 'verification failed after grant')
         trial = through('keys')
@@ -2798,7 +2823,9 @@ def lifecycle_controls(owner, identity):
                 trial.expire(owner)
                 owner.stdin.write.assert_called_once_with(b'sendkey ctrl-l 40\n')
                 guest.refused(trial.check_eof, '\n'.join(trial.events))
-                trial.check_eof('\n'.join([*trial.events, f'proc 1: operator lock sent {identity}']))
+                guest.refused(trial.check_eof, '\n'.join([*trial.events, ack]))
+                trial.signal(owner, cancel)
+                trial.check_eof('\n'.join([*trial.events, ack]))
                 if phase == 'grant':
                     trial.signal(owner, author + 'keys')
                 equal((trial.ticket, trial.stop.is_set()), (None, False), 'reserved cleanup')

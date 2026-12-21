@@ -987,14 +987,15 @@ impl App {
         self.ended = true;
         self.armed = false;
         self.presented = false;
+        // Author can report ready as soon as we enqueue the lock.
+        if self.agent.is_some() {
+            debug(concat!("ad24 ", env!("AD24_ATTEMPT"), " cancel").as_bytes());
+        }
         if let (Some(v), Some(a)) = (&mut self.vault, &self.agent) {
             v.lock_plan(a.to);
             if v.stage == Stage::Locking {
                 debug(concat!("operator lock sent ", env!("AD24_ATTEMPT")).as_bytes());
             }
-        }
-        if self.agent.is_some() {
-            debug(concat!("ad24 ", env!("AD24_ATTEMPT"), " cancel").as_bytes());
         }
         self.vault = None;
     }
