@@ -2276,6 +2276,13 @@ def panel_source_control(folder):
     import test_ad6_memory as ad6
 
     tree = git('rev-parse', 'HEAD^{tree}')
+    # TEMP/TMP can point into this checkout even though the default usually does not.
+    with patch.object(tempfile, 'tempdir', str(folder)), patch.object(subprocess, 'run') as blocked:
+        guest.refused(panel_build, folder, tree)
+        blocked.assert_not_called()
+    if (folder / 'plan-panel.json').exists() or (folder / 'Panel.ELF').exists():
+        raise AssertionError('in-checkout snapshot produced panel evidence')
+    print('In-checkout temporary directory refused before export PASS')
     run = subprocess.run
     roots = []
 
@@ -2312,7 +2319,10 @@ def panel_build(folder, tree):
     import test_ad6_memory as ad6
 
     with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
+        root = Path(tmp).resolve(strict=True)
+        checkout = ROOT.resolve(strict=True)
+        if any(p.samefile(checkout) for p in (root, *root.parents)):
+            raise ValueError('panel snapshot must be outside the checkout')
         archive = root / 'panel.zip'
         subprocess.run(['git', 'archive', '--format=zip', '-o', archive, tree, '--',
                         '.cargo', 'Cargo.toml', 'Cargo.lock', 'desktop', 'hcbindgen', 'holyc', 'kernel',
