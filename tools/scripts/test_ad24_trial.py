@@ -2817,22 +2817,45 @@ def lifecycle_controls(owner, identity):
     author = f'proc 2: ad24 {identity} '
     equal = guest.require_equal
 
-    armed = b'proc 1: operator armed\n'
+    armed = b'proc 1: operator armed\r\n'
     opened = (panel + 'open\n').encode()
-    drawn = b'proc 1: operator account drawn\n'
-    for prior in (b'', armed + opened, armed + drawn, armed * 2):
+    drawn = b'proc 1: operator account drawn\r\n'
+    for prior in (b'', armed + opened, armed + drawn, armed * 2, armed + b'proc 2 exit 0\n'):
         monitor = Mock()
-        guest.refused(open_account, Mock(**{'read_bytes.return_value': prior}), identity, monitor, Mock())
+        guest.refused(open_account, Mock(**{'read_bytes.return_value': prior}), monitor)
         monitor.assert_not_called()
-    for events in (opened + drawn, drawn + opened, opened * 2 + drawn,
-                   opened.replace(identity.encode(), b'0' * 32) + drawn, opened):
+
+    import chatgpt_signin as signin
+    clean = armed + opened + drawn
+    cancelled = clean + (panel + 'cancel\n').encode()
+    for batches in ([clean], [clean[:-1], clean], [clean, cancelled],
+                    [armed + drawn + opened], [armed + opened * 2 + drawn],
+                    [clean.replace(identity.encode(), b'0' * 32)], [clean + drawn],
+                    [cancelled], [cancelled[:-1], cancelled], [clean + b'proc 2 exit 0\n'],
+                    [clean + b'proc 1: operator author closed\n'], [clean + b'proc 1 fault\n'],
+                    [clean[:-1], clean[:-2] + b'x\n'], [clean[:-1]]):
         serial, monitor = Mock(), Mock()
-        serial.read_bytes.side_effect = [armed, armed + events]
-        if events == opened + drawn:
-            open_account(serial, identity, monitor, Mock())
-        else:
-            guest.refused(open_account, serial, identity, monitor, Mock())
+        trial = RelayAttempt(identity)
+        trial.helper = None
+        serial.read_bytes.side_effect = [armed, *batches, b'']
+        prefix = open_account(serial, monitor)
         monitor.assert_called_once_with(b'sendkey ctrl-k 40')
+        with (patch.object(signin, 'serve') as serve, patch.object(time, 'sleep'),
+              patch('builtins.print'), patch.object(time, 'monotonic', return_value=0) as clock):
+            if batches[-1] == clean or batches == [clean, cancelled]:
+                live = batches == [clean, cancelled]
+                if live:
+                    serve.return_value.__enter__.return_value.pin = '0000'
+                follow_attempt(owner, serial, trial, live, prefix)
+                equal(trial.owner is owner, True, 'complete account screen')
+                equal(serve.call_count, int(live), 'one helper before later cancellation')
+            else:
+                if batches == [clean[:-1]]:
+                    clock.side_effect = [0, 0, 10]
+                    serial.read_bytes.side_effect = [clean[:-1], clean]
+                guest.refused(follow_attempt, owner, serial, trial, True, prefix)
+                equal(trial.owner, None, 'invalid startup cannot arm')
+                serve.assert_not_called()
 
     def through(last):
         trial = RelayAttempt(identity)
@@ -3315,26 +3338,43 @@ def check_terminal(log):
         raise ValueError('missing or duplicate Author exit notice; revocation unconfirmed')
 
 
-def open_account(serial, identity, monitor, wait_for):
+def startup_records(data):
+    """Only complete LF or CRLF records. Allow the final locked frame after arming."""
     armed = b'proc 1: operator armed'
-    drawn = b'proc 1: operator account drawn'
-
-    def events():
-        return [line for line in serial.read_bytes().splitlines()
-                if line in (armed, drawn) or b': ad24 ' in line]
-
-    if events() != [armed]:
+    lines = [line.removesuffix(b'\r') for line in data.split(b'\n')[:-1]]
+    index = lines.index(armed)
+    if any(b': ad24 ' in line or b'operator account drawn' in line
+           or re.match(rb'proc [12](?: exit | fault|: operator (?:author closed|revocation unconfirmed))', line)
+           for line in lines[:index]):
         raise ValueError('unexpected activity before account open')
+    index += 1
+    while index < len(lines) and re.fullmatch(rb'proc 1: offline frame [0-9a-f]{16}', lines[index]):
+        index += 1
+    return lines[index:]
+
+
+def open_account(serial, monitor):
+    data = serial.read_bytes()
+    if startup_records(data):
+        raise ValueError('unexpected activity before account open')
+    # A frame may still be arriving. Never send the key over a partial event.
+    until = time.monotonic() + 10
+    while not data.endswith(b'\n'):
+        time.sleep(.02)
+        updated = serial.read_bytes()
+        if time.monotonic() >= until or not updated.startswith(data) or startup_records(updated):
+            raise ValueError('invalid arming record')
+        data = updated
     monitor(b'sendkey ctrl-k 40')
-    wait_for(drawn)
-    if events() != [armed, f'proc 1: ad24 {identity} open'.encode(), drawn]:
-        raise ValueError('account screen does not match this attempt')
+    return data
 
 
-def follow_attempt(vm, serial, relay, operator):
+def follow_attempt(vm, serial, relay, operator, prefix):
     import chatgpt_signin as signin
-    seen = 0
-    until = time.monotonic() + 30
+    seen = len(prefix)
+    previous = prefix
+    expected = [f'proc 1: ad24 {relay.identity} open'.encode(), b'proc 1: operator account drawn']
+    until = time.monotonic() + 10
     with ExitStack() as helper:
         try:
             while True:
@@ -3345,17 +3385,27 @@ def follow_attempt(vm, serial, relay, operator):
                 if len(data) > 2 << 20 or len(data) < seen:
                     raise ValueError('invalid lifecycle log')
                 complete = data.rfind(b'\n') + 1
-                if running and relay.owner is None and not relay.stop.is_set() and time.monotonic() >= until:
-                    raise ValueError('Ctrl+K handoff expired before sign-in. No helper started.')
+                if relay.owner is None:
+                    if not running or relay.stop.is_set() or time.monotonic() >= until:
+                        raise ValueError('account screen unavailable before sign-in')
+                    if not data.startswith(previous):
+                        raise ValueError('changed account transcript')
+                    # Inspect this entire read before dispatching even the first open.
+                    records = startup_records(data)
+                    if records != expected[:len(records)]:
+                        raise ValueError('account screen does not match this attempt')
+                    if records != expected or complete != len(data):
+                        previous = data
+                        time.sleep(.02)
+                        continue
+                    if operator:
+                        print('QEMU (AD24 Eve-0) account screen confirmed. One sign-in only. No tasks.', flush=True)
                 for line in data[seen:complete].decode('ascii').splitlines():
                     if line in ('proc 1: operator author closed', 'proc 1: operator revocation unconfirmed') or (
                             line.startswith(('proc 2 exit ', 'proc 1 exit '))):
                         relay.close()
                     elif not relay.stop.is_set():
                         before = relay.phase
-                        if not running and relay.owner is None:
-                            relay.close()
-                            break
                         relay.signal(vm, line)
                         if before == 'locked' and relay.phase == 'open':
                             print('Eve received Ctrl+K.', flush=True)
@@ -3384,11 +3434,15 @@ def follow_attempt(vm, serial, relay, operator):
 
 
 def close_panel(vm, serial, frame, relay=None, sequence='', operator=False):
-    def wait_for(marker, seconds=10):
+    def wait_for(marker, seconds=10, *, record=False):
         end = time.monotonic() + seconds
         while vm.poll() is None and time.monotonic() < end:
-            if serial.exists() and marker in serial.read_bytes():
-                return
+            if serial.exists():
+                data = serial.read_bytes()
+                if record:
+                    data = data.replace(b'\r\n', b'\n').split(b'\n')[:-1]
+                if marker in data:
+                    return
             time.sleep(.1)
         raise ValueError(f'panel ended or timed out before {marker!r}')
 
@@ -3416,11 +3470,9 @@ def close_panel(vm, serial, frame, relay=None, sequence='', operator=False):
         for key in sequence:
             monitor(b'sendkey ' + key.encode() + b' 40')
             time.sleep(.12)
-        wait_for(b'proc 1: operator armed')
-        open_account(serial, relay.identity, monitor, wait_for)
-        if operator:
-            print('QEMU (AD24 Eve-0) account screen confirmed. One sign-in only. No tasks.', flush=True)
-        follow_attempt(vm, serial, relay, operator)
+        wait_for(b'proc 1: operator armed', record=True)
+        prefix = open_account(serial, monitor)
+        follow_attempt(vm, serial, relay, operator, prefix)
         if operator:
             if vm.poll() is None:
                 monitor(b'sendkey ctrl-q')

@@ -190,8 +190,11 @@ The receipt's kernel hash is checked against the archived EFI image.
 After the locked screen check and arming sequence, both rehearsal and
 explicit sign-in-only mode send Ctrl+K once through the QEMU monitor.
 The launcher requires the current attempt's open event followed by the
-account draw notice before helper startup or relay admission. Early,
-duplicate or mismatched events stop the launch. The operator still owns
+account draw notice before helper startup or relay admission. Both records
+must end in a newline. The launcher waits for any partial record to finish
+within the same ten seconds. A cancellation, fault or exit already buffered
+with the draw stops startup. Later cancellation follows normal cleanup.
+Early, duplicate or mismatched events stop the launch. The operator still owns
 pairing, browser sign-in and consent. Use the link printed at Browser ready.
 
 The host binds one loopback listener per route. Rehearsal refuses
