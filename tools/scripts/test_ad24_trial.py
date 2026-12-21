@@ -191,6 +191,7 @@ def build_binding(files, stage, active_run, attempt):
 
 SDK_MOUNT = 'nvme: sdk: 1 of 1 partitions mounted read-only'
 START_EVENT = '@TOS-EVENT\t1\tdiagnostic\tinfo\tproc.start\t'
+END_EVENT = '@TOS-EVENT\t1\tdiagnostic\tinfo\tproc.end\t'
 
 
 def check_session_log(log, marker, size):
@@ -2453,14 +2454,32 @@ def serial_text(serial, relay):
 AUTHOR_CLOSED = 'proc 1: operator author closed'
 REVOCATION_UNKNOWN = 'proc 1: operator revocation unconfirmed'
 PROCESS_END = re.compile(r'^proc\s+(\d+)\s+(?:exit|fault|cancelled|device\s+fault)')
+PROCESS_EVENT = re.compile(r'^@TOS-EVENT.*\bproc\.(?:start|end)')
+CONTROL = re.compile(r'^proc\s+\d+\s*:\s*(?:ad24|operator)')
+PANEL_NOTICES = {'proc 1: operator terminal ordering checked', 'proc 1: operator armed',
+                 'proc 1: operator account drawn', 'proc 1: operator back'}
+
+
+def process_end(line):
+    # kernel/src/proc/sched.rs Cause: exit status is u32, device reason u8,
+    # and vector, page, error code and addresses are u64.
+    end = re.fullmatch(r'proc ([1-5]) (?:exit (0|[1-9]\d{0,9})|cancelled|'
+                       r'fault (0|[1-9]\d{0,19}) err 0x[\da-f]{1,16} rip 0x[\da-f]{1,16} cr2 0x[\da-f]{1,16}|'
+                       r'device fault reason (0|[1-9]\d{0,2}) page 0x[\da-f]{1,16})', line)
+    if not end or int(end[2] or 0) >= 2**32 or int(end[3] or 0) >= 2**64 or int(end[4] or 0) >= 256:
+        raise ValueError('invalid process termination')
+    return end[1], end[2] == '0'
 
 
 def check_panel_processes(lines, final):
     # proc/sched.rs started() emits a start note and a diagnostic event.
     # terminate() ends launched children first and records exactly one Cause.
     live = set()
+    succeeded = set()
     next_pid = 1
     pending = None
+    ending = None
+    tools_open = False
     terminals = []
     for line in lines:
         if not line:
@@ -2471,39 +2490,60 @@ def check_panel_processes(lines, final):
             live.add(pending)
             pending = None
             continue
-        if line.startswith(START_EVENT):
-            raise ValueError('unpaired process start event')
+        if ending is not None and line == END_EVENT + ending:
+            ending = None
+            continue
+        if PROCESS_EVENT.match(line):
+            raise ValueError('unpaired kernel process event')
+        if ending is not None:
+            # Handle release can report cleanup (e.g. win 1 closed) before
+            # proc.end. No other process transition may overtake the event.
+            if re.match(r'^proc\s+\d+\s+start', line) or PROCESS_END.match(line) or CONTROL.match(line):
+                raise ValueError('missing process end event')
+            continue
         if re.match(r'^proc\s+\d+\s+start', line):
             pid = str(next_pid)
             label = 'image 0' if pid == '1' else 'an installed app'
-            if terminals or not re.fullmatch(rf'proc {pid} start: {label}, \d+ frames of \d+', line):
+            start = re.fullmatch(rf'proc {pid} start: {label}, (\d{{1,20}}) frames of (\d{{1,20}})', line)
+            if terminals or not start or not 0 < int(start[1]) <= int(start[2]) < 2**64:
                 raise ValueError('invalid process start')
+            # Author runs Patch, then Build, which alone launches WASI.
+            if (next_pid > 5 or (next_pid >= 3 and not tools_open)
+                    or (pid == '4' and '3' not in succeeded) or (pid == '5' and '4' not in live)):
+                raise ValueError('unexpected tool launch')
             pending = pid
             next_pid += 1
         elif PROCESS_END.match(line):
-            end = re.fullmatch(r'proc ([1-9]\d*) (?:exit (0|[1-9]\d{0,9})|cancelled|'
-                               r'fault \d+ err 0x[\da-f]+ rip 0x[\da-f]+ cr2 0x[\da-f]+|'
-                               r'device fault reason (\d{1,3}) page 0x[\da-f]+)', line)
-            if (not end or end[1] not in live or int(end[2] or 0) >= 2**32 or int(end[3] or 0) >= 256):
-                raise ValueError('invalid or unpaired process termination')
-            live.remove(end[1])
-            if end[1] in ('1', '2'):
-                if live != ({'1'} if end[1] == '2' else set()):
+            pid, success = process_end(line)
+            if pid not in live or (pid == '4' and '5' in live):
+                raise ValueError('unpaired or premature process termination')
+            live.remove(pid)
+            ending = pid
+            if success:
+                succeeded.add(pid)
+            if pid in ('1', '2'):
+                if live != ({'1'} if pid == '2' else set()):
                     raise ValueError('process ended before its children')
                 terminals.append(line)
-        elif attempt_terminal(line):
+        elif line in (AUTHOR_CLOSED, REVOCATION_UNKNOWN):
             terminals.append(line)
-        elif re.match(r'^proc \d+: ad24 ', line):
-            if terminals or '2' not in live:
-                raise ValueError('lifecycle event outside Author lifetime')
-        elif re.match(r'^proc\s+\d+:\s*operator\s+lock sent', line):
-            # Panel sends the lock before detaching Author and reporting EOF.
-            if ('1' not in live or len(terminals) >= 2
-                    or not re.fullmatch(r'proc 1: operator lock sent [0-9a-f]{32}', line)):
-                raise ValueError('invalid or late lock acknowledgement')
+        elif CONTROL.match(line):
+            if '1' not in live or len(terminals) >= 2:
+                raise ValueError('late Panel control')
+            if line in PANEL_NOTICES or re.fullmatch(r'proc 1: operator lock sent [0-9a-f]{32}', line):
+                continue
+            control = re.fullmatch(r'proc ([12]): ad24 [0-9a-f]{32} ([a-z]+)', line)
+            if (not control or '2' not in live or (control[1] == '1') != (control[2] in ('open', 'cancel'))):
+                raise ValueError('invalid lifecycle source or record')
+            if control[1] == '2':
+                if live != {'1', '2'}:
+                    raise ValueError('Author advanced with a running tool')
+                if control[2] == 'built' and succeeded != {'3', '4', '5'}:
+                    raise ValueError('build without successful tools')
+                tools_open = control[2] == 'completed'
     expected = ['proc 2 exit 0', REVOCATION_UNKNOWN if REVOCATION_UNKNOWN in terminals else AUTHOR_CLOSED,
                 'proc 1 exit 0']
-    if terminals != (expected if final else expected[:len(terminals)]) or (final and (live or pending)):
+    if terminals != (expected if final else expected[:len(terminals)]) or (final and (live or pending or ending)):
         raise ValueError('invalid panel or Author termination')
 
 
@@ -3123,12 +3163,24 @@ def lifecycle_controls(owner, identity):
 
     starts = ['proc 1 start: image 0, 340 frames of 4096', START_EVENT + '1',
               'proc 2 start: an installed app, 325 frames of 4096', START_EVENT + '2']
-    child = 'proc 3 start: an installed app, 307 frames of 4096'
-    endings = ['exit 7', 'cancelled', 'device fault reason 1 page 0x1000', 'fault 14 err 0x2 rip 0x100 cr2 0x0']
+
+    def launch(pid):
+        return [f'proc {pid} start: an installed app, 307 frames of 4096', START_EVENT + str(pid)]
+
+    def end(pid, reason='exit 0'):
+        return [f'proc {pid} {reason}', END_EVENT + str(pid)]
+
+    patch_ok = launch(3) + end(3)
+    built = patch_ok + launch(4) + launch(5) + end(5) + end(4)
+    endings = ['exit 4294967295', 'cancelled', 'device fault reason 255 page 0xffffffffffffffff',
+               'fault 18446744073709551615 err 0xffffffffffffffff rip 0xffffffffffffffff cr2 0xffffffffffffffff']
 
     def panel_log(records):
+        if author + 'built' in records:
+            index = records.index(author + 'completed') + 1
+            records = records[:index] + built + records[index:]
         return '\r\n'.join([*starts, 'win 1 open: proc 1 560x360', 'win focus 1', *records,
-                            'proc 2 exit 0', AUTHOR_CLOSED, 'proc 1 exit 0', 'win 1 closed',
+                            *end(2), AUTHOR_CLOSED, 'proc 1 exit 0', 'win 1 closed', END_EVENT + '1',
                             'modern: every process has ended', HALT, '']).encode()
 
     def finish(folder, trial, serial, code=1):
@@ -3154,16 +3206,46 @@ def lifecycle_controls(owner, identity):
                 late_ack = data.replace((ack + '\r\n').encode(), b'').replace(
                     marker, (ack + '\r\n').encode() + marker)
                 guest.refused(finish, folder, copy(fresh), snapshots(late_ack))
-            tool = [child, START_EVENT + '3']
+            for pid in ('1', '2', '3', '4', '5'):
+                event = (END_EVENT + pid).encode()
+                if event in data:
+                    for bad in (b'', event + b'\r\n' + event, (END_EVENT + '6').encode()):
+                        guest.refused(finish, folder, copy(fresh), snapshots(data.replace(event, bad)))
+            for reserved in ('proc 2: ad24', 'proc 3: operator author closed', 'proc 1: operator lock',
+                             END_EVENT + '3', END_EVENT.rstrip(), 'proc 2: ad24 malformed'):
+                guest.refused(finish, folder, copy(fresh), snapshots(panel_log(records + [reserved])))
+            tool = launch(3)
+            guest.refused(finish, folder, copy(fresh), snapshots(panel_log(records + patch_ok)))
             for extra in (['proc 3 exit 0'] * 2, tool, [*tool, 'proc 3 exit 0', 'proc 3 cancelled'],
                           [*tool, *tool, 'proc 3 exit 0'], ['proc 3 cancelled', *tool],
                           *[[f'proc 2 {end}'] for end in endings], ['proc 1 cancelled']):
                 guest.refused(finish, folder, copy(fresh), snapshots(panel_log(records + extra)))
-            if trial.build and not trial.built and author + 'completed' in records:
+            if (author + 'stopped' in records and author + 'completed' in records
+                    and records.index(author + 'completed') < records.index(cancel)):
                 index = records.index(author + 'completed') + 1
-                for end in endings:
-                    failed = panel_log([*records[:index], *tool, 'proc 3 ' + end, *records[index:]])
+
+                def with_tools(children):
+                    return panel_log(records[:index] + children + records[index:])
+
+                for children in (patch_ok, [*tool, 'proc 3 cancelled', 'win 2 closed', END_EVENT + '3'],
+                                 patch_ok + launch(4) + end(4, 'cancelled'),
+                                 patch_ok + launch(4) + launch(5) + end(5, 'cancelled') + end(4, 'exit 1'),
+                                 *(tool + end(3, reason) for reason in endings)):
+                    failed = with_tools(children)
                     equal(finish(folder, copy(fresh), snapshots(failed)), guest.digest(failed), 'failed tool paired')
+                    saved = json.loads(path.read_bytes())
+                    equal((saved['outcome'], saved['revocation']), ('cancelled-revoked', 'confirmed'),
+                          'valid child prefix retains revocation')
+                for children in (patch_ok + launch(4) + launch(5) + end(4) + end(5),
+                                 tool + launch(4) + end(4) + end(3),
+                                 tool + end(3, 'exit 1') + launch(4) + end(4),
+                                 built + launch(6) + end(6),
+                                 *(tool + end(3, reason) for reason in (
+                                     'fault 18446744073709551616 err 0x0 rip 0x0 cr2 0x0',
+                                     'fault 1 err 0x10000000000000000 rip 0x0 cr2 0x0',
+                                     'device fault reason 1 page 0x10000000000000000',
+                                     'device fault reason 256 page 0x0', 'exit 4294967296'))):
+                    guest.refused(finish, folder, copy(fresh), snapshots(with_tools(children)))
                 record_attempt(folder, BASE, trial, snapshots(prefix), False)
             for replacement in (b'proc 2 exit 0\r\nproc 2 exit 0', b'proc 2 exit invalid',
                                 b'proc 2 exit 0\v', b'proc 2 exit 1'):
@@ -3438,16 +3520,16 @@ def lifecycle_controls(owner, identity):
             trial.check_eof('\n'.join(records))
             equal((trial.built, trial.outcome()), (False, 'cancelled-revoked'), 'cancelled build revoked')
             guest.refused(trial.check_eof, '\n'.join(records + [author + 'stopped']))
-        for late in ('source', 'completed', 'built'):
+        for late in ('source', 'completed', 'built', 'stopped'):
             trial = through('ready', build=True)
             if late != 'source':
                 trial.signal(owner, author + 'source')
                 equal(trial.admit(None, PLAN_ROUTES[2]), True, 'in-flight response')
-            if late == 'built':
+            if late in ('built', 'stopped'):
                 trial.signal(owner, author + 'completed')
             trial.signal(owner, cancel)
             trial.signal(owner, author + late)
-            if late != 'built':
+            if late in ('source', 'completed'):
                 trial.signal(owner, author + 'stopped')
             equal((trial.ticket, trial.permit.is_set()), (None, False), 'late notice cannot rearm')
             trial.signal(owner, author + 'cleanup')
