@@ -5,7 +5,7 @@ One approval only. The verifier, account tokens, prompts and responses
 never go through the live companion. No OpenAI session or API key is read.
 """
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import hashlib
 import hmac
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -117,6 +117,8 @@ class Browser(BaseHTTPRequestHandler):
         pass
 
     def setup(self):
+        if getattr(self.server, 'ad24', False):
+            self.server.active = self.request
         self.request.settimeout(5)
         super().setup()
 
@@ -150,6 +152,11 @@ class Browser(BaseHTTPRequestHandler):
             if s.started:
                 return self.respond(409, page('Already started', 'Finish in the tab where you began.'))
             if getattr(s, 'panel', False):
+                if getattr(s, 'ad24', False):
+                    return self.respond(200, page('AD24 · ChatGPT sign-in only',
+                        f'Check that Eve shows the code <strong>{s.tag}</strong>. Continue only if it matches.'
+                        '<br><br>No prompts or tool results will be sent. Ctrl+K locks the account in Eve. '
+                        'Closing this tab does not confirm revocation.', s.csrf))
                 use = ('This test will send up to two short requests using a disposable project. '
                        'Only a file listing is permitted. Eve will sign out after the test.'
                        if s.smoke else 'Eve sends prompts and tool results, including file contents, to OpenAI. '
@@ -173,6 +180,11 @@ class Browser(BaseHTTPRequestHandler):
             except (ValueError, UnicodeError):
                 return self.respond(400, page('Sign-in could not be matched', 'Return to the original sign-in window.'))
             s.result = result
+            if getattr(s, 'ad24', False):
+                # callback() deliberately normalizes provider errors for Eve.
+                # Classify only a validated denial as operator cancellation.
+                query = fields(urlsplit(self.path).query)
+                s.cancelled = query.get('error') == 'access_denied' and 'code' not in query
             # Clear the callback from the address bar. Only the guest can
             # verify identity or report completion of the actual request.
             return self.respond(303, location='/auth/complete')
@@ -197,6 +209,8 @@ class Browser(BaseHTTPRequestHandler):
             return self.respond(400)
         s.started = True
         if self.path == '/cancel':
+            if getattr(s, 'ad24', False):
+                s.cancelled = True
             s.result = dict(state=s.fields['state'], error='access_denied')
             return self.respond(303, location='/auth/complete')
         self.respond(303, location=s.authorize)
@@ -267,12 +281,13 @@ class Companion:
         self.ca = folder / 'local.der'
         self.stop = threading.Event()
         self.listener = listener
-        self.port = listener.getsockname()[1]
+        self.port = None if getattr(browser, 'ad24', False) is True else listener.getsockname()[1]
         self.browser = browser
         self.redirect = browser.server_port
         browser.authority = f'{LOOP}:{self.redirect}'
         browser.panel, browser.smoke = panel, smoke
-        if panel and self.live:
+        self.ad24 = getattr(browser, 'ad24', False) is True
+        if panel and self.live and not self.ad24:
             # Route hints only. Guest TLS authenticates the exact public origins.
             self.hints = {label: socket.getaddrinfo(name,443,socket.AF_INET,socket.SOCK_STREAM)[0][4][0]
                           for label,name in (('auth_ip','auth.openai.com'),('api_ip','api.openai.com'))}
@@ -327,7 +342,7 @@ class Companion:
         if not s.result or s.expired():
             return response({}, 408)
         result, s.result = s.result, None
-        if s.panel and self.live:
+        if s.panel and self.live and not self.ad24:
             result.update(self.hints)
         return response(result)
 
@@ -343,7 +358,13 @@ class Companion:
     def serve(self):
         while not self.stop.is_set():
             try:
-                conn, _ = self.listener.accept()
+                if self.ad24:
+                    # Already connected to the launcher's private relay endpoint.
+                    if not select.select([self.listener], [], [], .25)[0]:
+                        continue
+                    conn = self.listener
+                else:
+                    conn, _ = self.listener.accept()
             except TimeoutError:
                 continue
             except OSError:
@@ -351,7 +372,9 @@ class Companion:
             negotiated = False
             try:
                 with conn:
-                    conn.settimeout(120)
+                    if self.ad24:
+                        self.active = conn
+                    conn.settimeout(5 if self.ad24 else 120)
                     if self.browser.panel and not self.used:
                         hello = bytearray()
                         while len(hello) < 6:
@@ -360,10 +383,14 @@ class Companion:
                                 break
                             hello.extend(part)
                         if hello != b'Eve/1\n':
+                            if self.ad24:
+                                raise ValueError('unexpected AD24 greeting')
                             continue
                         cert = self.ca.read_bytes()
                         conn.sendall(len(cert).to_bytes(2, 'big') + cert)
                     with self.ctx.wrap_socket(conn, server_side=True) as secured:
+                        if self.ad24:
+                            self.active = secured
                         negotiated = True
                         payload = self.handle(secured)
                         secured.sendall(payload)
@@ -380,6 +407,12 @@ class Companion:
                 if not self.stop.is_set():
                     self.failed = True
                     print('Local channel stopped:', type(exc).__name__, flush=True)
+            finally:
+                if self.ad24:
+                    self.browser.server_close()
+                    self.listener.close()
+            if self.ad24:
+                return
             if self.live and self.used:
                 # The listener has no role in login completion, inference or revocation.
                 self.browser.server_close()
@@ -409,21 +442,44 @@ def verify_success(steps, live):
 
 
 @contextmanager
-def serve(mode, record, root, *, panel=False, folder=None, smoke=False):
-    with tempfile.TemporaryDirectory(prefix='eve-siwc-') as tmp, socket.socket() as listener, \
+def serve(mode, record, root, *, panel=False, folder=None, smoke=False, ad24=False):
+    if ad24 and (not panel or smoke or folder is not None or mode != 'live'):
+        raise ValueError('AD24 requires the sign-in-only panel')
+    with tempfile.TemporaryDirectory(prefix='eve-siwc-') as tmp, ExitStack() as sockets, \
             Loopback((LOOP, BROWSER_PORT if panel else 0), Browser) as browser:
-        listener.bind((LOOP, PANEL_PORT if mode=='live' and panel else 0))
-        listener.listen(2)
-        listener.settimeout(0.25)
+        if ad24:
+            listener, relay = socket.socketpair(socket.AF_INET)
+            sockets.enter_context(listener)
+            sockets.enter_context(relay)
+        else:
+            listener = sockets.enter_context(socket.socket())
+            listener.bind((LOOP, PANEL_PORT if mode=='live' and panel else 0))
+            listener.listen(2)
+            listener.settimeout(0.25)
+        browser.ad24 = ad24
+        browser.cancelled = False
         channel = Companion(mode, folder or Path(tmp), record, root, browser, listener,
                             panel=panel, persistent=folder is not None, smoke=smoke)
+        if ad24:
+            channel.relay = relay
         thread = threading.Thread(target=channel.serve, daemon=True)
         thread.start()
         try:
             yield channel
         finally:
             channel.stop.set()
-            thread.join(timeout=3)
+            if ad24:
+                listener.close()
+                for peer in (getattr(browser, 'active', None), getattr(channel, 'active', None)):
+                    if peer is not None:
+                        try:
+                            peer.shutdown(socket.SHUT_RDWR)
+                        except OSError:
+                            pass
+                        peer.close()
+            thread.join(timeout=6 if ad24 else 3)
+            if ad24 and thread.is_alive():
+                raise ValueError('AD24 helper teardown incomplete; revocation unconfirmed')
 
 
 def main():

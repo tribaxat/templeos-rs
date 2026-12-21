@@ -27,6 +27,12 @@ use wire::{Bytes, Check, Endpoint, Reply};
 
 type Result<T> = core::result::Result<T, &'static str>;
 pub const LIVE: bool = !cfg!(any(agent_test_root, session_test_ca, siwc_fixture));
+#[cfg(ad24_routes)]
+const _: () = assert!(LIVE);
+#[cfg(ad24_routes)]
+fn lifecycle(event: &str) {
+    tos::debug(format!("ad24 {} {event}", env!("AD24_ATTEMPT")).as_bytes());
+}
 const TOKEN: &str = "/api/accounts/oauth/token";
 const REVOKE: &str = "/api/accounts/oauth/revoke";
 const CANCEL: &str = "Sign-in cancelled";
@@ -114,6 +120,15 @@ fn good(r: Reply) -> Result<oauth::Json> {
 }
 
 fn address(data: &model::json::Value, name: &str) -> Result<[u8; 4]> {
+    // Only the dedicated Author build uses the isolated host's fixed TCP
+    // forwards. Callback address hints cannot select its network peer.
+    if cfg!(ad24_routes) {
+        return match name {
+            "auth_ip" => Ok([10, 0, 2, 5]),
+            "api_ip" => Ok([10, 0, 2, 6]),
+            _ => Err("Unknown plan endpoint"),
+        };
+    }
     if !LIVE {
         return Ok(FIXTURE_IP);
     }
@@ -216,6 +231,15 @@ pub struct Revocation {
 }
 impl Revocation {
     pub fn finish(self, handle: u64) -> Result<()> {
+        #[cfg(ad24_routes)]
+        lifecycle("cleanup");
+        let result = self.revoke(handle);
+        #[cfg(ad24_routes)]
+        lifecycle(if result.is_ok() { "revoked" } else { "unconfirmed" });
+        result
+    }
+
+    fn revoke(self, handle: u64) -> Result<()> {
         let revoke = form(&[
             ("client_id", &self.client),
             ("token_type_hint", "refresh_token"),
@@ -256,6 +280,22 @@ pub struct Session {
 }
 
 pub fn sign_in(req: Login, input: &mut Input) -> Result<Session> {
+    #[cfg(ad24_routes)]
+    {
+        use core::sync::atomic::{AtomicBool, Ordering};
+        static USED: AtomicBool = AtomicBool::new(false);
+        if USED.swap(true, Ordering::Relaxed) {
+            return Err("Attempt ended");
+        }
+        lifecycle("start");
+    }
+    let result = login(req, input);
+    #[cfg(ad24_routes)]
+    lifecycle(if result.is_ok() { "ready" } else { "failed" });
+    result
+}
+
+fn login(req: Login, input: &mut Input) -> Result<Session> {
     if cfg!(any(agent_test_root, session_test_ca)) {
         return Err("No sign-in in provider fixtures");
     }
@@ -279,7 +319,9 @@ pub fn sign_in(req: Login, input: &mut Input) -> Result<Session> {
         req.generation,
         &tag[..8]
     ));
-    let (ip, port) = if LIVE {
+    let (ip, port) = if cfg!(ad24_routes) {
+        ([10, 0, 2, 4], account::PORT)
+    } else if LIVE {
         ([10, 0, 2, 2], account::PORT)
     } else {
         (FIXTURE_IP, FIXTURE_PORT)
@@ -294,9 +336,13 @@ pub fn sign_in(req: Login, input: &mut Input) -> Result<Session> {
     say(&format!("native chatgpt {} checking", req.generation));
     let check = Deadline::new(check.input.into_inner().ok_or(CANCEL)?, 180);
     check.ok()?;
+    #[cfg(ad24_routes)]
+    lifecycle("discovery");
     services.discovery(&check)?;
     check.ok()?;
     let issued = now();
+    #[cfg(ad24_routes)]
+    lifecycle("grant");
     let (token, refresh) = services.grant(exchange)?;
     let renew = Revocation {
         auth: services.auth,
@@ -306,6 +352,8 @@ pub fn sign_in(req: Login, input: &mut Input) -> Result<Session> {
     };
     let verified = (|| {
         check.ok()?;
+        #[cfg(ad24_routes)]
+        lifecycle("keys");
         let keys = good(
             renew
                 .auth
@@ -390,6 +438,9 @@ impl Session {
         system: &str,
         check: &Deadline<'_>,
     ) -> Result<(String, Option<String>)> {
+        if cfg!(ad24_routes) {
+            return Err("AD24 sign-in only");
+        }
         check.ok()?;
         #[cfg(siwc_smoke)]
         if self.sent >= 2 {

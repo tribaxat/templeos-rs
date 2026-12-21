@@ -165,9 +165,76 @@ cannot select another build source or relabel the receipt.
 frame digest, read-only SDK copy digest and QEMU arguments. Recreate the
 launch with the command in [Commands](Commands.md), never the used disk.
 
-These controls do not verify a live consent screen. The Demo sign-in image
-lacks this workspace and toolchain. Do not request consent for the trial
-until a reviewed live entry point selects the same restricted launch.
+`--plan-rehearse` uses the same inputs with the pinned network kernel from
+run `20261221-010420-38364-0`. It copies only the kernel from that run.
+The preflight Author remains pinned for the earlier build evidence. The
+rehearsal builds a separate production-root Author with `ad24_routes` from
+the reviewed tree. Its receipt records both hashes. Its fixed TCP routes
+ignore callback address hints. QEMU user networking stays restricted with
+three guest forwards and no default router. The rehearsal opens an SDL
+display. Its private monitor tries the old Ctrl+L shortcut and checks that
+Ctrl+K, text and submission are ignored. It verifies the locked Local pixels
+and network lease before typing a fresh sequence compiled into this panel.
+The panel drains queued keys before accepting one Ctrl+K. The sequence
+guards against early keystrokes. It cannot authenticate the keyboard source
+against a host that can inspect the panel binary. The monitor opens the
+ChatGPT page, simulates expiry and closes with Ctrl+Q. It never starts
+the helper or pairs. Back, a second lock or a terminal notice disables
+account actions. A revocation warning survives later status messages and
+is reported to the host before panel exit even without another draw.
+The receipt's kernel hash is checked against the archived EFI image.
+
+The host binds one loopback listener per route. Rehearsal refuses
+non-loopback destinations. With explicit sign-in-only opt-in and a verified
+commit, the operator path selects an owned,
+one-shot helper over a private connected socket pair for `10.0.2.4:47823`, and
+`auth.openai.com` and `api.openai.com` over HTTPS for `10.0.2.5:443` and
+`10.0.2.6:443` respectively. The host checks public IPv4 answers before
+connecting by number. A separate resolver process has five seconds to
+resolve both names and accepts at most 16 answers each. Before opening a
+public socket the relay requires one complete ClientHello in a single TLS
+record within five seconds. OpenSSL inspects a copy and aborts at the
+server name callback. Only the original bytes go upstream, and only for the
+matching route. TLS, HTTP path selection and hostname verification stay in Author.
+
+Each relay belongs to one VM and can be armed once. A failed upstream
+connection does not cancel later cleanup. Cleanup permits at most two new
+auth connections in 91 seconds. Invalid admission, timeout, VM exit or
+explicit disarm closes the listeners and active sockets. The host tests
+exercise this budget synthetically. The launcher builds Panel and Author
+with one fresh attempt ID, separate from the monitor sequence. After the
+screen check only the panel's Ctrl+K event opens the account page. Author
+signals each allowed connection and the transition to cleanup. Only fixed
+events tagged by process number and attempt ID can advance the relay.
+No task, credential, pairing code or token belongs in those events.
+Focus loss or cancellation ends new work. After ten minutes the monitor
+requests account lock with Ctrl+L even for an idle signed-in panel. The
+panel handles this lock-only command during key draining and acknowledges
+it only after sending the lock to Author. Cancellation and
+expiry reserve up to 45 seconds for a pending grant and 91 seconds for
+cleanup. A late ready notice cannot restore access. Only ready before
+cancellation followed by confirmed revocation yields an operator PASS.
+The host checks the complete lifecycle transcript after VM exit, including
+records following the first terminal notice. Browser Cancel and validated
+access denial count as cancellation. Malformed callbacks and other provider
+errors cannot establish cancellation. The receipt distinguishes cancellation,
+failure and unconfirmed revocation.
+The host reports uncertain cleanup even on exit.
+The operator path requires explicit sign-in-only opt-in. The harness checks
+the supplied full commit ID against the clean checkout and verifies the
+pinned preflight and approved stage before starting the VM.
+It never types a login, accepts browser consent or submits a task.
+
+The separate route probe uses only synthetic loopback responders. It checks
+all three forwards, a second connection to the auth route, a wrong port,
+the host gateway and two off-subnet addresses against a packet capture.
+The host test repeats both HTTPS routes three times and cancels an active
+relay. This checks transport reuse without exchanging tokens or making requests.
+The rehearsal panel boot has no live upstream. The helper's AD24 consent page describes
+sign-in only and keeps the pairing code check. Its normal command is unchanged.
+Before using `--plan-operator`, complete independent review and final checks
+on that commit, confirm prior disconnection and obtain fresh operator consent.
+Rehearsal does not verify live consent or remote revocation.
 
 The [offline plan command](Commands.md#durability-ahci-usb-audio-and-the-network-device)
 uses the [Agent Panel adapter](AD34-Subscription-Paths.md#agent-panel) on a fresh

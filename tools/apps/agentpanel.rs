@@ -692,6 +692,14 @@ struct App {
     confirm: bool,
     /// The question has been drawn and the keys queued before it dropped: keys may answer.
     armed: bool,
+    #[cfg(ad24_operator)]
+    presented: bool,
+    #[cfg(ad24_operator)]
+    arm_index: usize,
+    #[cfg(ad24_operator)]
+    ended: bool,
+    #[cfg(ad24_operator)]
+    unresolved: bool,
     /// The user confirmed; the supervisor's answer is awaited.
     asked: bool,
     // Sequence numbers never repeat on this panel's Session channel. Detached
@@ -757,6 +765,14 @@ impl App {
             building: false,
             confirm: false,
             armed: false,
+            #[cfg(ad24_operator)]
+            presented: false,
+            #[cfg(ad24_operator)]
+            arm_index: 0,
+            #[cfg(ad24_operator)]
+            ended: false,
+            #[cfg(ad24_operator)]
+            unresolved: false,
             asked: false,
             detached: Vec::new(),
             settlements: Vec::new(),
@@ -965,10 +981,92 @@ impl App {
         }
     }
 
+    #[cfg(ad24_operator)]
+    fn stop_attempt(&mut self) {
+        if self.ended { return; }
+        self.ended = true;
+        self.armed = false;
+        self.presented = false;
+        // Author can report ready as soon as we enqueue the lock.
+        if self.agent.is_some() {
+            debug(concat!("ad24 ", env!("AD24_ATTEMPT"), " cancel").as_bytes());
+        }
+        if let (Some(v), Some(a)) = (&mut self.vault, &self.agent) {
+            v.lock_plan(a.to);
+            if v.stage == Stage::Locking {
+                debug(concat!("operator lock sent ", env!("AD24_ATTEMPT")).as_bytes());
+            }
+        }
+        self.vault = None;
+    }
+
+    // Lock only. This cannot open an account or submit any input, even
+    // while the normal key consumer is disarmed or draining stale events.
+    #[cfg(ad24_operator)]
+    fn lock_control(&mut self, code: u32, mods: u32) -> bool {
+        if mods != MOD_CTRL || code | 32 != 0x6c || self.vault.is_none() { return false; }
+        self.stop_attempt();
+        true
+    }
+
     fn key(&mut self, code: u32, mods: u32) {
+        #[cfg(ad24_operator)]
+        if self.lock_control(code, mods) { return; }
         let ctrl = mods & (MOD_CTRL | MOD_ALT) == MOD_CTRL;
+        #[cfg(ad24_operator)]
+        if ctrl && code | 32 == 0x71 { self.stop_attempt(); }
         #[cfg(ad24_panel)]
         if !(ctrl && code | 32 == 0x71) {
+            #[cfg(ad24_operator)]
+            {
+                if !self.active || !self.armed || self.quitting || self.ended { return; }
+                let Some(a) = &self.agent else { return };
+                if let Some(v) = &mut self.vault {
+                    let Some(page) = &mut v.plan else { return };
+                    if ctrl && code | 32 == 0x6b {
+                        return self.stop_attempt();
+                    } else if mods & !MOD_SHIFT == 0 {
+                        match page.key(a.to, code) {
+                            plan::Action::Back => {
+                                self.stop_attempt();
+                                debug(b"operator back");
+                                return;
+                            }
+                            plan::Action::Lock => return self.stop_attempt(),
+                            plan::Action::Done => return, // Stay on the signed-in page. No task input.
+                            plan::Action::Stay => {}
+                        }
+                    }
+                    self.armed = false;
+                    return;
+                }
+                if !self.presented && self.view[0] == b"Locked" {
+                    // A fresh monitor sequence separates early SDL input from the
+                    // verified scanout. Drain pending events before accepting Ctrl+K.
+                    let sequence = env!("AD24_ARM").as_bytes();
+                    if mods == 0 && sequence.get(self.arm_index).copied().map(u32::from) == Some(code) {
+                        self.arm_index += 1;
+                        if self.arm_index == sequence.len() {
+                            self.presented = true;
+                            self.armed = false;
+                            self.arm_index = 0;
+                        }
+                        return;
+                    }
+                    self.arm_index = 0;
+                }
+                if self.presented && mods == MOD_CTRL && code | 32 == 0x6b && self.view[0] == b"Locked" {
+                    let Ok(page) = plan::Page::open() else { exit(1) };
+                    let mut v = Vault::new(Stage::Plan, None);
+                    v.build = b"local";
+                    v.plan = Some(page);
+                    self.vault = Some(v);
+                    debug(concat!("ad24 ", env!("AD24_ATTEMPT"), " open").as_bytes());
+                    self.presented = false;
+                    self.armed = false;
+                    return;
+                }
+            }
             // Acknowledge the test inputs without echoing typed text.
             match (ctrl, code) {
                 (true, 107) => { debug(b"offline account ignored"); }
@@ -1113,9 +1211,13 @@ impl App {
         let mut repaint = false;
         while let Ok(Some(ev)) = window_event(self.h) {
             match ev[0] {
+                #[cfg(ad24_operator)]
+                EV_KEY => { self.lock_control(ev[1], ev[2]); }
                 EV_POINTER => self.buttons = ev[3],
                 EV_FOCUS => {
                     self.active = ev[1] == 1;
+                    #[cfg(ad24_operator)]
+                    if !self.active { self.stop_attempt(); }
                     if !self.active && let Some(v) = &mut self.vault {
                         v.blur(self.agent.as_ref().map_or(0, |a| a.to));
                         repaint = true;
@@ -1129,6 +1231,8 @@ impl App {
                 _ => {}
             }
         }
+        #[cfg(ad24_operator)]
+        if self.ended { return; }
         self.armed = true;
         if repaint {
             self.draw();
@@ -1138,6 +1242,33 @@ impl App {
     /// One line of the agent's standard output.
     fn line(&mut self, raw: &[u8]) {
         if cfg!(ad24_panel) {
+            #[cfg(ad24_operator)]
+            {
+                // Lock acknowledges local state only. Never reopen after a second
+                // lock or a terminal notice, even if a late reply belongs to an older page.
+                self.unresolved |= raw == b"agent native revocation unconfirmed";
+                if self.ended || (raw == b"agent native locked none build local"
+                    && (self.vault.is_some() || self.view[0] == b"Locked"))
+                    || matches!(raw, b"agent native revocation unconfirmed" | b"agent native expired" |
+                    b"agent native refused: session expired" | b"agent native chatgpt ended" |
+                    b"agent native chatgpt signed out") {
+                    if !self.ended && self.project == b"Local" {
+                        debug(concat!("ad24 ", env!("AD24_ATTEMPT"), " cancel").as_bytes());
+                    }
+                    self.vault = None;
+                    self.ended = true;
+                    self.presented = false;
+                    self.armed = false;
+                    return;
+                }
+                if let Some(v) = &mut self.vault {
+                    if let Some(status) = raw.strip_prefix(b"agent native chatgpt ")
+                        && let Some(page) = &mut v.plan {
+                        let _ = page.reply(status);
+                    }
+                    return;
+                }
+            }
             if matches!(raw, b"agent AD24 build-only Local" | b"agent work new Local" |
                              b"agent native locked none build local") {
                 debug(raw);
@@ -1398,6 +1529,11 @@ impl App {
     }
 
     /// Reads what the agent and the supervisor wrote, without blocking; whether anything did.
+    #[cfg(ad24_operator)]
+    fn terminal_notice(&self) -> &'static [u8] {
+        if self.unresolved { b"operator revocation unconfirmed" } else { b"operator author closed" }
+    }
+
     fn pump(&mut self) -> bool {
         let mut changed = false;
         let mut buf = [0u8; CHUNK];
@@ -1455,6 +1591,10 @@ impl App {
         }
         let Some(a) = &self.agent else { return changed };
         if a.from.is_none() && wait_poll(&[a.proc]) == 0 {
+            // The same batch can contain the warning and EOF. Report it before
+            // detaching or exiting, even if there will be no further draw.
+            #[cfg(ad24_operator)]
+            debug(self.terminal_notice());
             let code = wait(a.proc);
             close(a.proc);
             close(a.to);
@@ -1511,16 +1651,29 @@ impl App {
         let mut px = alloc::vec![ui::pal().bg; w * h];
         let Some(c) = Canvas::new(&mut px, w) else { return };
         let mut c = c.styled(&mut self.look, 1);
-        if cfg!(ad24_panel) {
+        if cfg!(ad24_panel) && self.vault.is_none() {
+            #[cfg(ad24_operator)]
+            if self.ended {
+                if self.unresolved {
+                    c.text(20, 52, b"Session ended. Revocation unconfirmed.", 48, ui::pal().fg);
+                    c.text(20, 80, b"Disconnect in ChatGPT settings. Ctrl+Q close", 48, ui::pal().focus);
+                } else {
+                    c.text(20, 52, b"Session ended locally. Ctrl+Q close", 48, ui::pal().fg);
+                }
+                if window_draw(self.h, 0, 0, w as u32, &px) < 0 { exit(1); }
+                return;
+            }
             let ready = self.view[0] == b"Locked" && self.project == b"Local" && self.agent.is_some();
-            c.text(20, 20, b"AD24   /   Offline check", 48, ui::pal().focus);
+            let title: &[u8] = if cfg!(ad24_operator) { b"AD24   /   ChatGPT sign-in only" } else { b"AD24   /   Offline check" };
+            c.text(20, 20, title, 48, ui::pal().focus);
             if ready {
                 c.text(20, 52, b"Local   /   Build only", 48, ui::pal().fg);
                 c.text(20, 80, b"Account locked   /   Local SDK", 48, ui::pal().fg);
             } else {
                 c.text(20, 52, b"Waiting for Author", 48, ui::pal().fg);
             }
-            c.text(20, 108, b"Ctrl+Q to close", 48, ui::pal().dim);
+            let hint: &[u8] = if ready && cfg!(ad24_operator) { b"Ctrl+K ChatGPT   Ctrl+Q close" } else { b"Ctrl+Q to close" };
+            c.text(20, 108, hint, 48, ui::pal().dim);
             if window_draw(self.h, 0, 0, w as u32, &px) < 0 { exit(1); }
             if ready {
                 // Compare the status area above the pointer with the QEMU capture.
@@ -1529,6 +1682,11 @@ impl App {
                     for &b in &pixel.to_be_bytes()[1..] {
                         hash = (hash ^ u64::from(b)).wrapping_mul(0x100000001b3);
                     }
+                }
+                if cfg!(ad24_operator) && !self.armed {
+                    self.arm();
+                    #[cfg(ad24_operator)]
+                    if self.presented { debug(b"operator armed"); }
                 }
                 debug(format!("offline frame {hash:016x}").as_bytes());
             }
@@ -1543,6 +1701,10 @@ impl App {
             px.fill(0);
             core::hint::black_box(&px);
             if r < 0 { exit(1); }
+            if cfg!(ad24_operator) && !self.armed {
+                self.arm();
+                debug(b"operator account drawn");
+            }
             return;
         }
         for (i, (label, v)) in LABELS.iter().zip(&self.view).enumerate() {
@@ -1607,6 +1769,40 @@ fn main() -> u32 {
         return 1;
     }
     ui::load_theme(settings_get);
+    #[cfg(ad24_operator)]
+    {
+        // Exercise both notice orders on disposable state, without sending to Author.
+        for armed in [false, true] {
+            let mut probe = App::new(h);
+            probe.vault = Some(Vault::new(Stage::Plan, None));
+            probe.armed = armed;
+            if probe.lock_control(107, MOD_CTRL) || probe.lock_control(10, 0) { return 6; }
+            if armed { probe.key(108, MOD_CTRL); }
+            else if !probe.lock_control(108, MOD_CTRL) { return 6; }
+            if !probe.ended || probe.armed || probe.vault.is_some() { return 6; }
+        }
+        let lock = b"agent native locked none build local".as_slice();
+        let warning = b"agent native revocation unconfirmed".as_slice();
+        for order in [[lock, warning], [warning, lock]] {
+            let mut probe = App::new(h);
+            probe.set(0, b"Locked");
+            probe.vault = Some(Vault::new(Stage::Locking, None));
+            probe.armed = true;
+            for line in order {
+                probe.line(line);
+                if !probe.ended || probe.armed || probe.vault.is_some() { return 6; }
+            }
+            probe.line(b"agent native chatgpt 1 ready stale");
+            probe.quitting = true;
+            if probe.terminal_notice() != b"operator revocation unconfirmed" { return 6; }
+            if !probe.ended || probe.armed || probe.vault.is_some() { return 6; }
+        }
+        let mut probe = App::new(h);
+        probe.line(warning);
+        probe.line(lock);
+        if !probe.ended || !plan::Page::rejects_stale() { return 6; }
+        debug(b"operator terminal ordering checked");
+    }
     let mut app = App::new(h);
     app.set(0, b"no project: type its name and Enter");
     #[cfg(ad24_panel)]
@@ -1670,6 +1866,8 @@ fn main() -> u32 {
                         EV_WHEEL => app.visible().wheel(ev[3] as i32),
                         EV_FOCUS => {
                             app.active = ev[1] == 1;
+                            #[cfg(ad24_operator)]
+                            if !app.active { app.stop_attempt(); }
                             if !app.active && let Some(v) = &mut app.vault {
                                 v.blur(app.agent.as_ref().map_or(0, |a| a.to));
                             }
