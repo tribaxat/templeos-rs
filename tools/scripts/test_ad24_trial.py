@@ -2435,6 +2435,14 @@ def qemu_peer(peer, pid):
 AUTHOR_FAILURES = ('transport', 'deadline', 'cancelled', 'response', 'patch')
 
 
+def attempt_lines(batch):
+    """Validate the whole completed batch before dispatching even its first record."""
+    try:
+        return batch.decode('ascii').splitlines()
+    except UnicodeDecodeError:
+        return None
+
+
 def attempt_terminal(line):
     return (line in ('proc 1: operator author closed', 'proc 1: operator revocation unconfirmed')
             or line.startswith(('proc 2 exit ', 'proc 1 exit ')))
@@ -2634,7 +2642,9 @@ class RelayAttempt:
             data = stream.read((2 << 20) + 1)
         if len(data) > 2 << 20:
             return None
-        lines = data[:data.rfind(b'\n') + 1].decode('ascii', errors='replace').splitlines()
+        lines = attempt_lines(data[:data.rfind(b'\n') + 1])
+        if lines is None:
+            return None
         tagged = []
         for line in lines:
             if attempt_terminal(line):
@@ -3125,6 +3135,21 @@ def lifecycle_controls(owner, identity):
                         author + 'cleanup\n' + failure, 'x' * (2 << 20) + '\n' + failure):
                 serial.write_bytes((prefix + bad).encode())
                 equal(buffered.buffered_failure(serial), None, 'untrusted late diagnostic')
+            malformed = b'proc \xff: ad24 ' + identity.encode() + b' source\n'
+            watched = through('ready', build=True)
+            watched.signal(owner, author + 'source')
+            serial.write_bytes(prefix.encode() + malformed + failure.encode())
+            with patch('builtins.print'):
+                guest.refused(follow_attempt, owner, serial, watched, False, prefix.encode())
+            serial.write_bytes((prefix + failure).encode())
+            equal((watched.stop.is_set(), watched.buffered_failure(serial)), (True, None),
+                  'rewritten log cannot revive a rejected batch')
+            for batch in (malformed + failure.encode(), failure.encode() + malformed):
+                serial.write_bytes(prefix.encode() + batch)
+                record_attempt(folder, BASE, buffered, serial, True)
+                saved = json.loads((folder / 'attempt.json').read_bytes())
+                equal((saved['author_failure'], saved['reported_built'], saved['revocation'], buffered.stop.is_set()),
+                      (None, False, 'unconfirmed', True), 'non-ASCII batch cannot establish a failure')
             serial.write_bytes((prefix + cancel + '\n' + failure + author + 'cancelled\n').encode())
             record_attempt(folder, BASE, buffered, serial, True)
             saved = json.loads((folder / 'attempt.json').read_bytes())
@@ -3844,7 +3869,11 @@ def follow_attempt(vm, serial, relay, operator, prefix):
                     if operator:
                         purpose = 'One QEMU driver prompt and local build.' if relay.build else 'One sign-in only. No tasks.'
                         print('QEMU (AD24 Eve-0) account screen confirmed.', purpose, flush=True)
-                for line in data[seen:complete].decode('ascii').splitlines():
+                lines = attempt_lines(data[seen:complete])
+                if lines is None:
+                    relay.lifecycle_rejected = True
+                    raise ValueError('invalid lifecycle encoding')
+                for line in lines:
                     if attempt_terminal(line):
                         relay.close()
                     elif not relay.stop.is_set():
