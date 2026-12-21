@@ -19,7 +19,7 @@ Both sets live in one place and replace the single Claude table of [Fast path it
 | `codex` | Implementer and repairs | `codex` | `gpt-6.3-astra` | `reasoningEffort: medium`, `serviceTier: default` |
 | `codex` | Independent reviewer and rechecks | `codex` | `gpt-6.2-sol` | `reasoningEffort: high`, `serviceTier: default` |
 | `claude` | Coordinator and discovery | `claudeAgent` | `claude-sonnet-5-6` | `effort: medium` |
-| `claude` | Implementer and repairs | `claudeAgent` | `claude-opus-5-6` | `effort: medium`, `fastMode: false` |
+| `claude` | Implementer and repairs | `claudeAgent` | `claude-opus-5-6` | `effort: medium` |
 | `claude` | Independent reviewer and rechecks | `claudeAgent` | `claude-sonnet-5-6` | `effort: high` |
 
 T3 uses `serviceTier: default` for Standard speed. The three extra Codex assignments are read-only and follow Fast path item 19.

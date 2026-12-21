@@ -55,7 +55,7 @@ The user found that per-step slicing, per-command admissions, read receipts and 
     | Role | Codex (`codex`, `serviceTier: default`) | Claude (`claudeAgent`) |
     | --- | --- | --- |
     | Coordinator | `gpt-6.2-sol`, `reasoningEffort: medium` | `claude-sonnet-5-6`, `effort: medium` |
-    | Implementer and repairs | `gpt-6.3-astra`, `reasoningEffort: medium` | `claude-opus-5-6`, `effort: medium`, `fastMode: false` |
+    | Implementer and repairs | `gpt-6.3-astra`, `reasoningEffort: medium` | `claude-opus-5-6`, `effort: medium` |
     | Independent reviewer and rechecks | `gpt-6.2-sol`, `reasoningEffort: high` | `claude-sonnet-5-6`, `effort: high` |
 
     For Codex only, use Standard speed (`serviceTier: default`) and resolve these short, read-only assignments when needed. Use `discovery` (Terra Medium) for bounded lookups and `monitoring` (Terra Low) for routine status checks. Use `py -I tools/scripts/fleet_watch.py --dry-run` for read-only event checks. Reserve recording and acknowledgement for the scheduled watchdog. Avoid extra polling threads. Use `investigation` (Sol High) for ambiguous evidence, complex failures or safety questions. Return unresolved findings to the owner. These assignments cannot approve work, edit code, waive gates or replace the independent reviewer. Keep the cross-provider watchdog rule below. Claude discovery stays with its coordinator.

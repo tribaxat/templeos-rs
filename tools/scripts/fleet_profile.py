@@ -25,9 +25,9 @@ SETS = {
         'reviewer': ('codex', 'gpt-6.2-sol', {'reasoningEffort': 'high', **_STANDARD}),
     },
     'claude': {
-        # Sonnet 5.6 has no fastMode option; Opus keeps it off.
+        # Claude 5.6 has no fastMode option.
         'coordinator': ('claudeAgent', 'claude-sonnet-5-6', {'effort': 'medium'}),
-        'implementer': ('claudeAgent', 'claude-opus-5-6', {'effort': 'medium', 'fastMode': False}),
+        'implementer': ('claudeAgent', 'claude-opus-5-6', {'effort': 'medium'}),
         'reviewer': ('claudeAgent', 'claude-sonnet-5-6', {'effort': 'high'}),
     },
 }
