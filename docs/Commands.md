@@ -707,7 +707,7 @@ powershell -NoProfile -STA -File tools/scripts/gui34_icons.ps1
 # Launch with valid, missing and invalid icons and change the icon while a window is open.
 # Check package limits and source membership without QEMU.
 py -I tools/scripts/test_gui34_icons.py --host
-# WHPX boots cover both scales, 128-block history growth, short journals for install
+# WHPX boots cover both scales, full 128-block Apps and history directories, guarded installs, short journals for install
 # and rollback, checkpoint replay, install and rollback cuts,
 # revision restore and matching guest and host exports. Evidence goes to target/gui34/.
 py -I tools/scripts/test_gui34_icons.py

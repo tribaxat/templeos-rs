@@ -160,6 +160,30 @@ fn sources() -> bool {
         && same_export(b"Edit/source.XFILE", b"Edit/again.XFILE")
 }
 
+// Only the fixed Session.ELF fixture has a Guard file and an AgentPanel
+// image. Submit the exact staged record through the product approval path.
+fn guarded(mode: &[u8]) -> bool {
+    let Ok(record) = read_file(b"Import/Build.REC", 8192) else {
+        return false;
+    };
+    let request = [&b"Import\0"[..], &record].concat();
+    let result = sc(
+        19,
+        request.as_ptr() as u64,
+        request.len() as u64,
+        0,
+        u64::MAX,
+    );
+    debug(alloc::format!("gui34 guarded result {result}").as_bytes());
+    if mode == b"guardshort" {
+        result == E_LIMIT && restore(b"Import", 1022) == E_NOENT
+    } else {
+        result == 0
+            && export(b"Edit/guard.XFILE")
+            && same_export(b"Edit/guard.XFILE", b"Edit/reference.XFILE")
+    }
+}
+
 fn main() -> u32 {
     let mut argv = args();
     let params = (argv.next(), argv.next(), argv.next());
@@ -191,11 +215,15 @@ fn main() -> u32 {
         } else if params.0 == Some(b"growshort") {
             app_install(b"Import/source.XFILE", 1 << 62) == E_LIMIT
                 && restore(b"Import", 1022) == E_NOENT
-        } else if params.0 == Some(b"grow") {
+        } else if params.0 == Some(b"appshort") {
+            app_install(b"Import/source.XFILE", 1 << 62) == E_LIMIT
+                && restore(b"Import", 1) == E_NOENT
+                && app_install(b"Edit/missing.XFILE", 1 << 62) == E_LIMIT
+        } else if matches!(params.0, Some(b"grow" | b"appgrow")) {
             app_install(b"Import/source.XFILE", 1 << 62) == 0
                 && export(b"Edit/grown.XFILE")
                 && same_export(b"Edit/grown.XFILE", b"Import/source.XFILE")
-        } else if params.0 == Some(b"growcut") {
+        } else if matches!(params.0, Some(b"growcut" | b"growdata")) {
             debug(b"gui34 cutting checkpoint");
             app_install(b"Import/source.XFILE", 1 << 62);
             false
@@ -229,7 +257,14 @@ fn main() -> u32 {
         debug(b"gui34 done");
         debug(b"screen");
     } else {
-        debug(b"gui34 running");
+        if let Ok(mode) = read_file(b"Edit/Guard", 32) {
+            let ok = guarded(&mode);
+            debug(if ok { b"gui34 pass" } else { b"gui34 fail" });
+            debug(b"gui34 done");
+            debug(b"screen");
+        } else {
+            debug(b"gui34 running");
+        }
     }
     loop {
         yield_now();

@@ -1,6 +1,7 @@
 """GUI34 icons, legacy and malformed hints, refresh while Edit is open, at both scales."""
 import hashlib
 import os
+import shutil
 import subprocess
 from pathlib import Path
 import sys
@@ -97,7 +98,7 @@ def source_cases(image):
     return good, wrong, missing
 
 
-def seed(folder=OUT, growing=False):
+def seed(folder=OUT, mode=''):
     image = (OUT / 'Edit.ELF').read_bytes()
     good, wrong, missing = source_cases(image)
     edit = [('missing.XFILE', missing)]
@@ -105,7 +106,15 @@ def seed(folder=OUT, growing=False):
     modern = [('Files', [('Import', inputs), ('Edit', edit)])]
     tree = [('Modern', modern)]
     rs = gui55.redsea_mkiso
-    if growing:
+    if mode.startswith(('app', 'guard')):
+        # Fill the Apps directory without adding launcher entries.
+        entries = [(f'Pad{i}', b'') for i in range(1021)]
+        assert rs.dir_blks(entries) == 128
+        modern.append(('Apps', entries))
+    if mode.startswith('guard'):
+        inputs[:] = [(name.removeprefix('src/'), data) for name, data in xfile.unpack(good)]
+        edit.extend([('Guard', mode.encode()), ('reference.XFILE', good)])
+    if mode.startswith(('grow', 'guard')):
         # Two header entries, 1021 numbered revisions and the terminator
         # fill 128 blocks. Creating 1022 relocates the entire directory.
         revisions = [(str(i), []) for i in range(1, 1022)]
@@ -137,6 +146,18 @@ def verify_disk():
     assert actual == source_cases((OUT / 'Edit.ELF').read_bytes())[0]
 
 
+def guard_image():
+    # Omit Run.TXT so the kernel starts the fixed product supervisor.
+    over = OUT / 'fixed'
+    modern = over / 'Modern'
+    modern.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(OUT / 'Pins.ELF', modern / 'Session.ELF')
+    shutil.copyfile(OUT / 'Edit.ELF', modern / 'AgentPanel.ELF')
+    path = OUT / 'fixed.IMG'
+    path.write_bytes(pins.mkimage.build_image([os.path.join(ROOT, 'patches'), str(over)]))
+    return str(path)
+
+
 def boundary(args, mode, blocks, fault=None):
     folder = OUT / ('growcut' if mode == 'growreplay' else mode)
     folder.mkdir(exist_ok=True)
@@ -153,7 +174,7 @@ def boundary(args, mode, blocks, fault=None):
                 dst.seek(start)
                 dst.write(src.read(length))
         else:
-            seed(folder, growing=True)
+            seed(folder, mode)
 
     def volume():
         with disk.open('rb') as f:
@@ -174,7 +195,8 @@ def boundary(args, mode, blocks, fault=None):
                 assert (app / icon).read_bytes() == members['Icon.RAW']
     before = volume()
     drive = args.replace('gui34/c.img', f'gui34/{folder.name}/c.img')
-    log = run_kernel.run(timeout=180, keys=None, image=pins.image(mode), boot_profile=b'modern\n',
+    image = guard_image() if mode.startswith('guard') else pins.image(mode)
+    log = run_kernel.run(timeout=180, keys=None, image=image, boot_profile=b'modern\n',
                          ready=('modern', 1), qemu_args=drive,
                          build_env={'KERNEL_NVME': 'qemu', 'KERNEL_JOURNAL_FAULT': fault},
                          finish_after=None if fault else 'proc 1: gui34 done',
@@ -182,11 +204,15 @@ def boundary(args, mode, blocks, fault=None):
     (OUT / f'{mode}.log').write_text(log, encoding='utf-8', newline='\n')
     assert f'size {blocks} Journal' in log and 'gui34 fail' not in log
     if fault:
-        assert 'gui34 cutting checkpoint' in log and 'journal: fault commit stops the machine' in log
+        assert 'gui34 cutting checkpoint' in log and f'journal: fault {fault} stops the machine' in log
     else:
         assert 'proc 1: gui34 pass' in log and 'win screen hash' in log
-    if mode.endswith('short'):
+    if mode.endswith('short') or fault == 'data':
         assert volume() == before, f'{mode}: changed home blocks'
+    if mode.startswith('guard'):
+        assert 'modern: session supervisor /Modern/Session.ELF' in log
+    if mode == 'appgrow':
+        assert 'checkpoint 1 of project Import' in log
     if mode == 'grow':
         assert 'checkpoint 1022 of project Import' in log
     if mode == 'growreplay':
@@ -270,6 +296,11 @@ def main():
     pins.build()
     base = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx -cpu host')
     args = base + ' -smp 1 -nic none' + gui55.disk().replace('serial=gui55', 'serial=gui34')
+    boundary(args, 'appshort', 152)
+    boundary(args, 'appgrow', 288)
+    boundary(args, 'guardshort', 400)
+    boundary(args, 'guard', 640)
+    boundary(args, 'growdata', 256, 'data')
     boundary(args, 'growshort', 128)
     boundary(args, 'grow', 256)
     boundary(args, 'growcut', 256, 'commit')

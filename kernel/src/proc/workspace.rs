@@ -46,9 +46,8 @@ const DIR_ENTRIES: usize = 4096;
 const APP_MAX: usize = FILE_MAX;
 /// Blocks a workspace call may give directories besides its files: three new one-block
 /// directories (`History/<project>/<n>/`), the new checkpoint's directory growing to hold 32
-/// files (runs of 2, 3, 4 and 5 blocks, `dir_grow`), and room for a parent's growth.
-/// shortcut: an estimate, not a count; a much larger directory that grows still fails the
-/// write after staging and makes drive C read-only for the boot. Count it if that is reached.
+/// files (runs of 2, 3, 4 and 5 blocks, `dir_grow`), and parent entry updates.
+/// Checkpoint and install also budget relocation of the existing ancestor.
 const DIR_SLACK: i64 = 24;
 
 type Files = Vec<(Vec<u8>, Vec<u8>)>;
@@ -316,7 +315,7 @@ unsafe fn next(cx: &dsk::Ctx, hist: &[u8]) -> Result<u32, dsk::Throw> {
 pub(super) fn checkpoint(ptr: u64, len: u64) -> Result<i64, i64> {
     unconfined()?;
     let p = name_in(ptr, len)?;
-    Ok(keep(&p, &view(&project_files(&p)?), 0)? as i64)
+    Ok(keep(&p, &view(&project_files(&p)?), None)? as i64)
 }
 
 /// Every file of the project `p`, as a checkpoint copies them (`read_all`).
@@ -329,9 +328,8 @@ fn project_files(p: &[u8]) -> Result<Files, i64> {
 /// Only the deepest existing ancestor receives a new entry. Allow for
 /// dir_grow relocating its complete run even when there are deleted slots.
 /// DIR_SLACK separately covers new directories and the parent entry.
-fn history_growth(cx: &dsk::Ctx, project: &[u8]) -> Result<i64, dsk::Throw> {
-    let history = &HISTORY[..HISTORY.len() - 1];
-    for path in [project, history, b"C:/Modern", b"C:/"] {
+fn directory_growth(cx: &dsk::Ctx, target: &[u8]) -> Result<i64, dsk::Throw> {
+    for path in [target, parent(target), b"C:/Modern", b"C:/"] {
         // SAFETY: disk owns C throughout the scan and subsequent writes.
         if unsafe { dsk::is_dir(cx, path) }? {
             // SAFETY: the existing directory remains locked during enumeration.
@@ -341,16 +339,29 @@ fn history_growth(cx: &dsk::Ctx, project: &[u8]) -> Result<i64, dsk::Throw> {
     Err(dsk::Throw::Drv)
 }
 
+/// The same bound applies before a separate checkpoint and when staging
+/// the installation itself. The application directory ends in a slash.
+fn install_budget(cx: &dsk::Ctx, dir: &[u8], payload: i64) -> Result<i64, dsk::Throw> {
+    Ok(payload + DIR_SLACK + directory_growth(cx, &dir[..dir.len() - 1])?)
+}
+
 /// Reserve through checkpoint publication. An ordinary install follows in
 /// its own transaction, so check both budgets before creating the revision.
-fn keep(p: &[u8], files: &View<'_>, install: i64) -> Result<u32, i64> {
+fn keep(p: &[u8], files: &View<'_>, install: Option<(&[u8], i64)>) -> Result<u32, i64> {
     let hist = [HISTORY, p, b"/"].concat();
     let n = disk(|cx| {
         let copy = files.iter().map(|(_, d)| blocks(d.len())).sum::<i64>()
             + DIR_SLACK
-            + history_growth(cx, &hist[..hist.len() - 1])?;
-        // SAFETY: disk holds C and no blocks have been staged.
-        unsafe { room(cx, copy + install) }?;
+            + directory_growth(cx, &hist[..hist.len() - 1])?;
+        let install = if let Some((dir, bytes)) = install {
+            // SAFETY: disk holds C for the installed file checks.
+            if let Err(e) = unsafe { kept_files(cx, dir) }? {
+                return Ok(Err(e));
+            }
+            install_budget(cx, dir, bytes)?
+        } else {
+            0
+        };
         // SAFETY: the same disk lock protects the revision number.
         let n = unsafe { next(cx, &hist) }?;
         if n == u32::MAX {
@@ -360,6 +371,8 @@ fn keep(p: &[u8], files: &View<'_>, install: i64) -> Result<u32, i64> {
         if !reserve_install(cx, copy.max(install), false)? {
             return Ok(Err(E_LIMIT));
         }
+        // SAFETY: disk holds C and no blocks have been staged.
+        unsafe { room(cx, copy + install) }?;
         // SAFETY: disk still owns the same drive and reservation.
         Ok(unsafe { write_all(cx, &to, files, false) }?.map(|()| n))
     })??;
@@ -704,9 +717,7 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64, deadline: u64) -> Resu
                 ));
                 Some(n)
             } else {
-                // SAFETY: disk holds C for the installed file checks.
-                disk(|cx| unsafe { kept_files(cx, &dir) })??;
-                Some(keep(&p, &view, need + DIR_SLACK)?)
+                Some(keep(&p, &view, Some((&dir, need)))?)
             }
         }
     };
@@ -732,15 +743,15 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64, deadline: u64) -> Resu
         // Reserve the payload, directory growth, existing entries and bitmap
         // before any write. The ordinary disk commit releases this reservation.
         let extra = if let Some((_, _, copy)) = &checkpoint {
-            copy + DIR_SLACK + history_growth(cx, &[HISTORY, &p].concat())?
+            copy + DIR_SLACK + directory_growth(cx, &[HISTORY, &p].concat())?
         } else {
             0
         };
-        let total = need + DIR_SLACK + extra;
-        room(cx, total)?;
+        let total = install_budget(cx, &dir, need)? + extra;
         if !reserve_install(cx, total, checkpoint.is_some())? {
             return Ok(Err(E_LIMIT));
         }
+        room(cx, total)?;
         let device = if let Some((to, contents, _)) = &checkpoint {
             if let Err(e) = write_all(cx, to, &view(contents), false)? {
                 return Ok(Err(e));
