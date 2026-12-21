@@ -2433,6 +2433,21 @@ def qemu_peer(peer, pid):
 
 
 AUTHOR_FAILURES = ('transport', 'deadline', 'cancelled', 'response', 'patch')
+SERIAL_LIMIT = 2 << 20
+
+
+def serial_snapshot(serial, relay=None):
+    with serial.open('rb') as stream:
+        data = stream.read(SERIAL_LIMIT + 1)
+    if relay is not None:
+        relay.observe_serial(data)
+    elif len(data) > SERIAL_LIMIT:
+        raise ValueError('invalid lifecycle log')
+    return data
+
+
+def serial_text(serial, relay):
+    return serial_snapshot(serial, relay).decode('ascii').replace('\r\n', '\n')
 
 
 def attempt_lines(batch):
@@ -2458,6 +2473,8 @@ class RelayAttempt:
         self.built = False
         self.author_failure = None
         self.lifecycle_rejected = False
+        self.serial_size = 0
+        self.serial_digest = guest.digest(b'')
         self.relay_failure = None
         self.identity = identity
         self.phase = 'locked'
@@ -2633,17 +2650,34 @@ class RelayAttempt:
             vm.stdin.write(b'sendkey ctrl-l 40\n')
             vm.stdin.flush()
 
+    def observe_serial(self, data):
+        # Include ordinary output and partial records, not just tagged events.
+        if (self.lifecycle_rejected or not self.serial_size <= len(data) <= SERIAL_LIMIT
+                or guest.digest(data[:self.serial_size]) != self.serial_digest):
+            self.lifecycle_rejected = True
+            raise ValueError('invalid lifecycle log')
+        if len(data) != self.serial_size:
+            self.serial_size = len(data)
+            self.serial_digest = guest.digest(data)
+
     def buffered_failure(self, serial):
         """Recover a late diagnostic only. Never replay signals into a closed relay."""
-        if (self.author_failure is not None or self.lifecycle_rejected or not self.stop.is_set() or not self.ready
-                or self.phase not in ('ready', 'source', 'completed') or not serial.exists()):
+        if self.lifecycle_rejected:
             return self.author_failure
-        with serial.open('rb') as stream:
-            data = stream.read((2 << 20) + 1)
-        if len(data) > 2 << 20:
-            return None
+        if not serial.exists():
+            self.lifecycle_rejected = self.serial_size != 0
+            return self.author_failure
+        try:
+            data = serial_snapshot(serial, self)
+        except (OSError, ValueError):
+            self.lifecycle_rejected = True
+            return self.author_failure
+        if (self.author_failure is not None or not self.stop.is_set() or not self.ready
+                or self.phase not in ('ready', 'source', 'completed')):
+            return self.author_failure
         lines = attempt_lines(data[:data.rfind(b'\n') + 1])
         if lines is None:
+            self.lifecycle_rejected = True
             return None
         tagged = []
         for line in lines:
@@ -2665,7 +2699,8 @@ class RelayAttempt:
             elif line == author + 'completed' and phase == 'source' and self.requests == 1:
                 phase = 'completed'
             elif line.startswith(author) and line[len(author):] in AUTHOR_FAILURES:
-                return line[len(author):]
+                self.author_failure = line[len(author):]
+                return self.author_failure
             else:
                 break
         return None
@@ -2995,6 +3030,13 @@ def foreign_helper_client(port):
 
 
 def lifecycle_controls(owner, identity):
+    from io import BytesIO
+
+    def snapshots(*batches):
+        stream = Mock()
+        stream.open.side_effect = [BytesIO(data) for data in batches]
+        return stream
+
     panel = f'proc 1: ad24 {identity} '
     author = f'proc 2: ad24 {identity} '
     equal = guest.require_equal
@@ -3004,7 +3046,7 @@ def lifecycle_controls(owner, identity):
     drawn = b'proc 1: operator account drawn\r\n'
     for prior in (b'', armed + opened, armed + drawn, armed * 2, armed + b'proc 2 exit 0\n'):
         monitor = Mock()
-        guest.refused(open_account, Mock(**{'read_bytes.return_value': prior}), monitor)
+        guest.refused(open_account, snapshots(prior), monitor)
         monitor.assert_not_called()
 
     import chatgpt_signin as signin
@@ -3016,10 +3058,9 @@ def lifecycle_controls(owner, identity):
                     [cancelled], [cancelled[:-1], cancelled], [clean + b'proc 2 exit 0\n'],
                     [clean + b'proc 1: operator author closed\n'], [clean + b'proc 1 fault\n'],
                     [clean[:-1], clean[:-2] + b'x\n'], [clean[:-1]]):
-        serial, monitor = Mock(), Mock()
+        serial, monitor = snapshots(armed, *batches, b''), Mock()
         trial = RelayAttempt(identity)
         trial.helper = None
-        serial.read_bytes.side_effect = [armed, *batches, b'']
         prefix = open_account(serial, monitor)
         monitor.assert_called_once_with(b'sendkey ctrl-k 40')
         with (patch.object(signin, 'serve') as serve, patch.object(time, 'sleep'),
@@ -3034,7 +3075,7 @@ def lifecycle_controls(owner, identity):
             else:
                 if batches == [clean[:-1]]:
                     clock.side_effect = [0, 0, 10]
-                    serial.read_bytes.side_effect = [clean[:-1], clean]
+                    serial = snapshots(clean[:-1], clean)
                 guest.refused(follow_attempt, owner, serial, trial, True, prefix)
                 equal(trial.owner, None, 'invalid startup cannot arm')
                 serve.assert_not_called()
@@ -3119,10 +3160,30 @@ def lifecycle_controls(owner, identity):
             serial = folder / 'serial.log'
             prefix = '\n'.join(buffered.events) + '\n'
             failure = author + 'deadline\n'
+            consumed = prefix.encode() + b'ordinary output\n'
+            restored = consumed + failure.encode()
+            for invalid in (consumed[:-1], consumed + b'x' * (2 << 20),
+                            consumed.replace(b'ordinary', b'modified')):
+                for prior in (b'', (author + 'transport\n').encode()):
+                    watched = through('ready', build=True)
+                    watched.signal(owner, author + 'source')
+                    stream = snapshots(consumed + prior, invalid + prior)
+                    with patch('builtins.print'), patch.object(time, 'sleep'):
+                        guest.refused(follow_attempt, owner, stream, watched, False, prefix.encode())
+                    serial.write_bytes(consumed + prior + failure.encode())
+                    record_attempt(folder, BASE, watched, serial, True)
+                    saved = json.loads((folder / 'attempt.json').read_bytes())
+                    equal((saved['author_failure'], saved['revocation'], watched.stop.is_set()),
+                          ('transport' if prior else None, 'unconfirmed', True), 'rejected snapshot stays rejected')
+            watched = copy(buffered)
+            watched.observe_serial(consumed)
+            equal(watched.buffered_failure(snapshots(restored.replace(b'ordinary', b'modified'))),
+                  None, 'recovery checks untagged prefix too')
+            equal(watched.buffered_failure(snapshots(restored)), None, 'recovery rejection is permanent')
             for terminal in ('proc 2 exit 0', 'proc 1 exit 1', 'proc 1: operator author closed',
                              'proc 1: operator revocation unconfirmed'):
                 serial.write_bytes((prefix + terminal + '\n' + failure).encode())
-                equal(buffered.buffered_failure(serial), None, 'no evidence after terminal record')
+                equal(copy(buffered).buffered_failure(serial), None, 'no evidence after terminal record')
             rejected = through('ready', build=True)
             rejected.signal(owner, author + 'source')
             guest.refused(rejected.signal, owner, author + 'source')
@@ -3134,7 +3195,7 @@ def lifecycle_controls(owner, identity):
                         author + 'source\n' + failure, author + 'stopped\n' + failure,
                         author + 'cleanup\n' + failure, 'x' * (2 << 20) + '\n' + failure):
                 serial.write_bytes((prefix + bad).encode())
-                equal(buffered.buffered_failure(serial), None, 'untrusted late diagnostic')
+                equal(copy(buffered).buffered_failure(serial), None, 'untrusted late diagnostic')
             malformed = b'proc \xff: ad24 ' + identity.encode() + b' source\n'
             watched = through('ready', build=True)
             watched.signal(owner, author + 'source')
@@ -3146,11 +3207,12 @@ def lifecycle_controls(owner, identity):
                   'rewritten log cannot revive a rejected batch')
             for batch in (malformed + failure.encode(), failure.encode() + malformed):
                 serial.write_bytes(prefix.encode() + batch)
-                record_attempt(folder, BASE, buffered, serial, True)
+                record_attempt(folder, BASE, copy(buffered), serial, True)
                 saved = json.loads((folder / 'attempt.json').read_bytes())
                 equal((saved['author_failure'], saved['reported_built'], saved['revocation'], buffered.stop.is_set()),
                       (None, False, 'unconfirmed', True), 'non-ASCII batch cannot establish a failure')
-            serial.write_bytes((prefix + cancel + '\n' + failure + author + 'cancelled\n').encode())
+            buffered.observe_serial(consumed)
+            serial.write_bytes(consumed + (cancel + '\n' + failure + author + 'cancelled\n').encode())
             record_attempt(folder, BASE, buffered, serial, True)
             saved = json.loads((folder / 'attempt.json').read_bytes())
             equal((saved['author_failure'], saved['reported_built'], saved['revocation']),
@@ -3729,7 +3791,7 @@ def panel_frame(path, log):
     guest.require_equal(f'{fnv(rows):016x}', frames[-1], 'displayed Local status')
 
 
-def capture_panel(vm, monitor, serial, frame):
+def capture_panel(vm, monitor, serial, frame, relay=None):
     # window_draw can return before scanout. Never reuse a previous dump.
     end = time.monotonic() + 10
     attempt = 0
@@ -3743,7 +3805,7 @@ def capture_panel(vm, monitor, serial, frame):
                 raise ValueError('panel capture failed')
             time.sleep(.1)
         try:
-            panel_frame(dump, serial.read_text(encoding='ascii'))
+            panel_frame(dump, serial_text(serial, relay))
         except BlankPanel:
             attempt += 1
             time.sleep(.1)
@@ -3821,15 +3883,15 @@ def startup_records(data):
     return lines[index:]
 
 
-def open_account(serial, monitor):
-    data = serial.read_bytes()
+def open_account(serial, monitor, relay=None):
+    data = serial_snapshot(serial, relay)
     if startup_records(data):
         raise ValueError('unexpected activity before account open')
     # A frame may still be arriving. Never send the key over a partial event.
     until = time.monotonic() + 10
     while not data.endswith(b'\n'):
         time.sleep(.02)
-        updated = serial.read_bytes()
+        updated = serial_snapshot(serial, relay)
         if time.monotonic() >= until or not updated.startswith(data) or startup_records(updated):
             raise ValueError('invalid arming record')
         data = updated
@@ -3840,30 +3902,25 @@ def open_account(serial, monitor):
 def follow_attempt(vm, serial, relay, operator, prefix):
     import chatgpt_signin as signin
     seen = len(prefix)
-    previous = prefix
     expected = [f'proc 1: ad24 {relay.identity} open'.encode(), b'proc 1: operator account drawn']
     until = time.monotonic() + 10
     with ExitStack() as helper:
         try:
+            relay.observe_serial(prefix)
             while True:
                 running = vm.poll() is None
                 if running:
                     relay.expire(vm)
-                data = serial.read_bytes()
-                if len(data) > 2 << 20 or len(data) < seen:
-                    raise ValueError('invalid lifecycle log')
+                data = serial_snapshot(serial, relay)
                 complete = data.rfind(b'\n') + 1
                 if relay.owner is None:
                     if not running or relay.stop.is_set() or time.monotonic() >= until:
                         raise ValueError('account screen unavailable before sign-in')
-                    if not data.startswith(previous):
-                        raise ValueError('changed account transcript')
                     # Inspect this entire read before dispatching even the first open.
                     records = startup_records(data)
                     if records != expected[:len(records)]:
                         raise ValueError('account screen does not match this attempt')
                     if records != expected or complete != len(data):
-                        previous = data
                         time.sleep(.02)
                         continue
                     if operator:
@@ -3871,7 +3928,6 @@ def follow_attempt(vm, serial, relay, operator, prefix):
                         print('QEMU (AD24 Eve-0) account screen confirmed.', purpose, flush=True)
                 lines = attempt_lines(data[seen:complete])
                 if lines is None:
-                    relay.lifecycle_rejected = True
                     raise ValueError('invalid lifecycle encoding')
                 for line in lines:
                     if attempt_terminal(line):
@@ -3904,6 +3960,9 @@ def follow_attempt(vm, serial, relay, operator, prefix):
                 if relay.stop.is_set() or not running:
                     break
                 time.sleep(.02)
+        except (ValueError, OSError):
+            relay.lifecycle_rejected = True
+            raise
         finally:
             relay.close()
             if operator and relay.helper is not None:
@@ -3917,7 +3976,7 @@ def close_panel(vm, serial, frame, relay=None, sequence='', operator=False):
         end = time.monotonic() + seconds
         while vm.poll() is None and time.monotonic() < end:
             if serial.exists():
-                data = serial.read_bytes()
+                data = serial_snapshot(serial, relay)
                 if record:
                     data = data.replace(b'\r\n', b'\n').split(b'\n')[:-1]
                 if marker in data:
@@ -3932,30 +3991,31 @@ def close_panel(vm, serial, frame, relay=None, sequence='', operator=False):
     wait_for(b'proc 1: offline frame ', 90)
     if relay is not None and not operator:
         # Exercise operator timing before the rehearsal keys give scanout time.
-        capture_panel(vm, monitor, serial, frame.with_name('initial.ppm'))
+        capture_panel(vm, monitor, serial, frame.with_name('initial.ppm'), relay)
         monitor(b'sendkey ctrl-l 40')
         time.sleep(.15)
     for key, action in ([] if operator else [(b'ctrl-k', b'account'), (b'x', b'text'), (b'ret', b'submit')]):
         monitor(b'sendkey ' + key + b' 40')
         wait_for(b'proc 1: offline ' + action + b' ignored')
-    capture_panel(vm, monitor, serial, frame)
+    capture_panel(vm, monitor, serial, frame, relay)
     if relay is not None:
         if relay.build:
-            check_processes(serial.read_text(encoding='ascii'), [SDK_MOUNT, 'proc 1 start: image 0',
+            check_processes(serial_text(serial, relay), [SDK_MOUNT, 'proc 1 start: image 0',
                 START_EVENT + '1', 'app install: Author version 1', 'proc 2 start: an installed app',
                 START_EVENT + '2', 'proc 1: agent AD24 build-only Local', LockedPlan.project, LockedPlan.lock],
                 all_agent=True)
         wait_for(b'proc 1: operator terminal ordering checked')
         wait_for(b'net: lease addr=[10, 0, 2, 15] router=[0, 0, 0, 0] mask=[255, 255, 255, 0]')
-        if b'operator account drawn' in serial.read_bytes():
+        data = serial_snapshot(serial, relay)
+        if b'operator account drawn' in data:
             raise ValueError('account opened before verified presentation')
-        if b'operator armed' in serial.read_bytes() or b': ad24 ' in serial.read_bytes():
+        if b'operator armed' in data or b': ad24 ' in data:
             raise ValueError('early monitor activation')
         for key in sequence:
             monitor(b'sendkey ' + key.encode() + b' 40')
             time.sleep(.12)
         wait_for(b'proc 1: operator armed', record=True)
-        prefix = open_account(serial, monitor)
+        prefix = open_account(serial, monitor, relay)
         follow_attempt(vm, serial, relay, operator, prefix)
         if operator:
             if vm.poll() is None:
@@ -4094,21 +4154,29 @@ def synthetic_provider(stack, identity):
 
 
 def record_attempt(folder, head, relay, serial, forced, *, terminal=None):
+    author_failure = relay.buffered_failure(serial) if relay.build else None
     confirmed = False
     if terminal is not None and not forced:
+        if relay.lifecycle_rejected:
+            raise ValueError('rejected lifecycle log cannot confirm revocation')
         relay.check_eof(terminal)
         check_terminal(terminal)
         confirmed = relay.phase == 'revoked' and not relay.unresolved
     synthetic = getattr(relay, 'fixture', None) is not None
+    digest = None
+    if serial.exists():
+        # Bind accepted evidence to the checked snapshot. Keep the existing
+        # streaming artifact hash for rejected logs without parsing them again.
+        digest = relay.serial_digest if relay.build and not relay.lifecycle_rejected else run_kernel.sha256(serial)
     observed = dict(head=head, attempt=relay.identity, synthetic=synthetic, approved=relay.ready and not synthetic,
                     source_requests=relay.requests, reported_built=relay.built,
                     terminal=relay.phase if confirmed else 'unconfirmed', forced=forced,
                     outcome=relay.outcome() if confirmed else 'revocation-unconfirmed',
                     revocation='confirmed' if confirmed else 'unconfirmed',
-                    serial=run_kernel.sha256(serial) if serial.exists() else None)
+                    serial=digest)
     if relay.build:
         # Independent observations. Admission alone says nothing about delivery.
-        observed.update(author_failure=relay.buffered_failure(serial), relay_failure=relay.relay_failure)
+        observed.update(author_failure=author_failure, relay_failure=relay.relay_failure)
     temporary = folder / 'attempt.tmp'
     temporary.write_text(json.dumps(observed) + '\n', encoding='ascii', newline='\n')
     temporary.replace(folder / 'attempt.json')
@@ -4217,13 +4285,13 @@ def launch_panel(folder, source, preflight, expected, mode):
                     raise
                 raise ValueError('forced panel teardown; revocation unconfirmed')
             if network and not build:
-                terminal = serial.read_text(encoding='ascii')
+                terminal = serial_text(serial, relay)
                 relay.check_eof(terminal)
                 if operator and 'proc 1: operator revocation unconfirmed' in terminal.splitlines():
                     relay.unresolved = True
                 else:
                     check_terminal(terminal)
-    log = serial.read_text(encoding='ascii')
+    log = serial_text(serial, relay)
     check_boot_end(dict(timed_out=False, qemu_exit=vm.returncode), log.splitlines())
     equal([line for line in log.splitlines() if line.startswith(('win 1 open:', 'win focus ', 'win 1 closed'))],
           ['win 1 open: proc 1 560x360', 'win focus 1', 'win 1 closed'], 'visible panel lifecycle')
