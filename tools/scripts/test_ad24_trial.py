@@ -2627,12 +2627,12 @@ class RelayAttempt:
         if success:
             after = tagged[tagged.index(cancel) + 1:]
             end = [f'proc 2: ad24 {self.identity} {event}' for event in ('cleanup', 'revoked')]
-            # signal() already enforces order and admission. Only notices
-            # in flight at cancellation can precede stopped and sign-out.
+            # signal() accepts built only after an admitted, completed response.
+            # A lone late built therefore requires completion before cancellation.
             pending = [line.split()[-1] for line in after[:-2]]
             if after[-2:] != end or (pending and not (
                     self.build and not self.built and pending in (
-                        ['stopped'], ['source', 'stopped'], ['completed', 'stopped']))):
+                        ['built'], ['stopped'], ['source', 'stopped'], ['completed', 'stopped']))):
                 raise ValueError('expected cancellation before cleanup')
         # Panel can stop while Author is returning from rollback.
         tail = [line for line in tail if line != cancel]
@@ -3045,17 +3045,22 @@ def lifecycle_controls(owner, identity):
             trial.check_eof('\n'.join(records))
             equal((trial.built, trial.outcome()), (False, 'cancelled-revoked'), 'cancelled build revoked')
             guest.refused(trial.check_eof, '\n'.join(records + [author + 'stopped']))
-        for late in ('source', 'completed'):
+        for late in ('source', 'completed', 'built'):
             trial = through('ready', build=True)
-            if late == 'completed':
+            if late != 'source':
                 trial.signal(owner, author + 'source')
                 equal(trial.admit(None, PLAN_ROUTES[2]), True, 'in-flight response')
+            if late == 'built':
+                trial.signal(owner, author + 'completed')
             trial.signal(owner, cancel)
-            for event in (late, 'stopped', 'cleanup'):
-                trial.signal(owner, author + event)
+            trial.signal(owner, author + late)
+            if late != 'built':
+                trial.signal(owner, author + 'stopped')
+            equal((trial.ticket, trial.permit.is_set()), (None, False), 'late notice cannot rearm')
+            trial.signal(owner, author + 'cleanup')
             equal(trial.admit(None, PLAN_ROUTES[1]), True, 'late cleanup')
             trial.signal(owner, author + 'revoked')
-            equal((trial.requests, trial.built, trial.outcome()), (int(late == 'completed'), False, 'cancelled-revoked'),
+            equal((trial.requests, trial.built, trial.outcome()), (int(late != 'source'), False, 'cancelled-revoked'),
                   'late notice preserves actual admission')
             records = trial.events.copy()
             records.insert(records.index(cancel) + 1, ack)
@@ -3072,6 +3077,28 @@ def lifecycle_controls(owner, identity):
                     equal(json.loads(path.read_bytes())['revocation'], 'unconfirmed', 'tainted EOF cannot confirm')
                 record_attempt(folder, BASE, trial, serial, False, terminal=closed)
                 equal(json.loads(path.read_bytes())['outcome'], 'cancelled-revoked', 'validated cancellation')
+        for case in ('missing', 'duplicate', 'late completion'):
+            trial = through('ready', build=True)
+            trial.signal(owner, author + 'source')
+            equal(trial.admit(None, PLAN_ROUTES[2]), True, 'admitted source')
+            if case == 'duplicate':
+                trial.signal(owner, author + 'completed')
+            trial.signal(owner, cancel)
+            if case == 'missing':
+                guest.refused(trial.signal, owner, author + 'built')
+                continue
+            if case == 'late completion':
+                trial.signal(owner, author + 'completed')
+            trial.signal(owner, author + 'built')
+            if case == 'duplicate':
+                guest.refused(trial.signal, owner, author + 'built')
+                continue
+            trial.signal(owner, author + 'cleanup')
+            trial.admit(None, PLAN_ROUTES[1])
+            trial.signal(owner, author + 'revoked')
+            records = trial.events.copy()
+            records.insert(records.index(cancel) + 1, ack)
+            guest.refused(trial.check_eof, '\n'.join(records))
         invalid = through('ready', build=True)
         invalid.signal(owner, cancel)
         invalid.signal(owner, author + 'source')
