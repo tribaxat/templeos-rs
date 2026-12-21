@@ -147,7 +147,7 @@ impl Page {
                     result.map_or_else(|e| e.as_bytes(), |_| b"Forgot this registration in Eve."),
                 );
             }
-            (Choose, 109) => {
+            (Choose, 109) if !cfg!(ad24_plan_build) => {
                 self.mode = Model;
                 self.field.clear();
             }
@@ -256,7 +256,9 @@ impl Page {
         text(
             c,
             58,
-            if cfg!(ad24_operator) {
+            if cfg!(ad24_plan_build) {
+                b"One QEMU driver prompt to OpenAI. Local build only."
+            } else if cfg!(ad24_operator) {
                 b"Sign-in only. No prompts or tool results will be sent."
             } else {
                 b"Prompts and tool results go to OpenAI. Tools run in Eve."
@@ -287,7 +289,8 @@ impl Page {
                 text(
                     c,
                     286,
-                    b"1-4 Account     M Model     P Pair this PC     F Forget",
+                    if cfg!(ad24_plan_build) { b"1-4 Account     P Pair this PC     F Forget" }
+                    else { b"1-4 Account     M Model     P Pair this PC     F Forget" },
                     p.fg,
                 );
             }
@@ -373,7 +376,8 @@ impl Page {
                     p.fg,
                 );
                 if cfg!(ad24_operator) {
-                    text(c, 174, b"Sign-in only. No task will be sent.", p.fg);
+                    text(c, 174, if cfg!(ad24_plan_build) { b"One local build. No install or execution." }
+                        else { b"Sign-in only. No task will be sent." }, p.fg);
                     text(c, 198, b"Ctrl+K locks the account. Ctrl+Q closes the panel.", p.dim);
                     return;
                 }

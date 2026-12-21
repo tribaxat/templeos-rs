@@ -1260,6 +1260,55 @@ fn request(args: &[&[u8]], cwd: &[u8]) -> Vec<u8> {
 }
 
 impl Rt {
+    // The trusted controller selects both operations. Never enter turns(),
+    // retain model text in history, or offer a second exchange.
+    #[cfg(ad24_plan_build)]
+    fn plan_build(&mut self) -> Option<()> {
+        if !self.ad24 || !self.local || self.project != "Local" || self.input.cancel() {
+            return None;
+        }
+        let Ok((_, Access::Plan(session))) = &mut self.model else { return None };
+        if session.model != "gpt-6.2-sol" { return None; }
+        let mut work = Work::new("Local");
+        work.msgs.push(Msg::User(concat!(
+            "One response only. Return a single native patch main.rs new. The controller builds it. ",
+            "No follow-up requests. The pinned SDK supplies mod tos.\n",
+            include_str!("../fixtures/ad24/Task.txt"), "\n",
+            include_str!("../fixtures/ad24/Device.txt")
+        ).into()));
+        let system = "Tools: patch main.rs new only. Body starts with @with on its own line followed by complete Rust source.";
+        let (text, native) = session.exchange(&work, system, &mut self.input, self.exchange_secs).ok()?;
+        self.build_response(&text, native.as_deref())
+    }
+
+    #[cfg(ad24_plan_build)]
+    fn build_response(&mut self, text: &str, native: Option<&str>) -> Option<()> {
+        native?;
+        let patch = agent::parse_reply(text).ok()?.call?;
+        if patch.tool != Tool::Patch || patch.args != ["main.rs", "new"] || !self.permits(&patch) {
+            return None;
+        }
+        let source = agent::patch(None, Some("new"), &patch.body).ok()?;
+        if source.is_empty() { return None; }
+        #[cfg(not(ad24_build_fixture))]
+        tos::debug(concat!("ad24 ", env!("AD24_ATTEMPT"), " completed").as_bytes());
+        tos::debug(format!("source sha256 {}", chatgpt::digest(&[&source])).as_bytes());
+        let build = Call {
+            tool: Tool::Build,
+            args: alloc::vec!["App".into(), "1".into()],
+            body: String::new(),
+        };
+        for call in [patch, build] {
+            if self.input.cancel() || !self.permits(&call) { return None; }
+            self.deadline = now().saturating_add(call.tool.deadline()).min(self.input.session_end);
+            let (status, _, ran) = self.run(&call);
+            if status != Status::Success || ran.exit != Some(0) || ran.stopped.is_some() {
+                return None;
+            }
+        }
+        Some(())
+    }
+
     fn state_name(&self) -> Vec<u8> {
         // Outside the entire ordinary <project>.WRK namespace, even on resume.
         if self.ad24 { return b"Local.AD24".to_vec(); }
@@ -2514,6 +2563,18 @@ fn runtime(project: &[u8], ad24: bool) -> u32 {
     }
     rt.progress();
     rt.publish();
+    #[cfg(ad24_build_fixture)]
+    {
+        let sample = concat!("@tool patch main.rs new\n@with\n#![no_std]\n#![no_main]\nmod tos;\n",
+            "fn main() -> u32 { tos::debug(b\"", env!("AD24_ATTEMPT"), "\"); 0 }\n@end");
+        if !ad24 || project != "Local" || rt.build_response(sample, None).is_some()
+            || rt.build_response("@tool build App 1\n@end", Some("fixture")).is_some()
+            || rt.build_response("@tool install App\n@end", Some("fixture")).is_some()
+            || rt.build_response(sample, Some("fixture")).is_none() {
+            return 4;
+        }
+        tos::debug(b"synthetic build verified");
+    }
     if let Err(e) = &rt.model {
         say(&format!("model unavailable: {e}; manual use is unaffected"));
     }
@@ -2545,6 +2606,11 @@ fn runtime(project: &[u8], ad24: bool) -> u32 {
                             let ready=format!("native chatgpt {generation} ready {} {}",session.label,session.model);
                             rt.model=Ok((next,Access::Plan(session)));
                             say(&ready);
+                            #[cfg(ad24_plan_build)]
+                            {
+                                let result = if rt.plan_build().is_some() { "built" } else { "stopped" };
+                                tos::debug(format!("ad24 {} {result}", env!("AD24_ATTEMPT")).as_bytes());
+                            }
                         }
                         Err(reason) => {
                             if reason==chatgpt::UNKNOWN {say("native revocation unconfirmed");}
@@ -2587,6 +2653,7 @@ fn runtime(project: &[u8], ad24: bool) -> u32 {
             }
             continue;
         }
+        if cfg!(ad24_plan_build) && l != "quit" { continue; }
         if let Some((generation, slot)) = rt.input.test.take() {
             let r = test_connection(&mut rt.input, slot);
             say(&match r {

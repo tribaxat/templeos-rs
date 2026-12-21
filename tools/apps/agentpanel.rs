@@ -1664,7 +1664,8 @@ impl App {
                 return;
             }
             let ready = self.view[0] == b"Locked" && self.project == b"Local" && self.agent.is_some();
-            let title: &[u8] = if cfg!(ad24_operator) { b"AD24   /   ChatGPT sign-in only" } else { b"AD24   /   Offline check" };
+            let title: &[u8] = if cfg!(ad24_plan_build) { b"AD24   /   One ChatGPT local build" }
+                else if cfg!(ad24_operator) { b"AD24   /   ChatGPT sign-in only" } else { b"AD24   /   Offline check" };
             c.text(20, 20, title, 48, ui::pal().focus);
             if ready {
                 c.text(20, 52, b"Local   /   Build only", 48, ui::pal().fg);

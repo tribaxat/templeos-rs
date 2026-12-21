@@ -252,6 +252,26 @@ Before using `--plan-operator`, complete independent review and final checks
 on that commit, confirm prior disconnection and obtain fresh operator consent.
 Rehearsal does not verify live consent or remote revocation.
 
+### One-response local build
+
+The separate `--plan-build` command requires `--authorize-one-local-build`,
+the reviewed commit, the pinned stage and preflight, and fresh browser consent.
+Only this live mode admits one Responses connection after verified sign-in.
+Author sends the fixed Task.txt and Device.txt prompt to GPT-6.2 Sol.
+It accepts one native patch creating main.rs and chooses the local App 1
+build itself. No second response, refresh, installation or execution is allowed.
+Completion or refusal requests a lock. Ctrl+K cancels in Eve.
+The receipt counts admitted source requests, not billable tokens. It checks
+the accepted source digest against Local, the compiler and linker arguments,
+the process sequence, the ELF and the build record. A ready account adds
+only the public ChatGPT.ID registration to the allowed inventory.
+
+`--plan-build-rehearse` exercises refusal and a synthetic native patch
+with the local compiler and linker, then rehearses the account lock without
+an upstream service. Its receipt cannot establish live authorization.
+Use the same independent review, final checks and disconnection requirements
+as for sign-in. A failed attempt grants no retry.
+
 The [offline plan command](Commands.md#durability-ahci-usb-audio-and-the-network-device)
 uses the [Agent Panel adapter](AD34-Subscription-Paths.md#agent-panel) on a fresh
 copy of the baseline stage. The pinned baseline predates that adapter. The

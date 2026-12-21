@@ -15,7 +15,8 @@ use crate::{
     agent::{Msg, Work},
     model, tos,
 };
-use account::{Accounts, digest};
+use account::Accounts;
+pub(super) use account::digest;
 use alloc::{format, string::String};
 use core::{
     cell::{Cell, RefCell},
@@ -438,8 +439,16 @@ impl Session {
         system: &str,
         check: &Deadline<'_>,
     ) -> Result<(String, Option<String>)> {
-        if cfg!(ad24_routes) {
+        if cfg!(ad24_routes) && (!cfg!(ad24_plan_build) || cfg!(ad24_build_fixture)) {
             return Err("AD24 sign-in only");
+        }
+        #[cfg(ad24_plan_build)]
+        {
+            use core::sync::atomic::{AtomicBool, Ordering};
+            static SENT: AtomicBool = AtomicBool::new(false);
+            if SENT.swap(true, Ordering::Relaxed) || self.expires <= check.at {
+                return Err("AD24 request unavailable");
+            }
         }
         check.ok()?;
         #[cfg(siwc_smoke)]
@@ -458,6 +467,8 @@ impl Session {
         {
             self.sent += 1;
         }
+        #[cfg(ad24_plan_build)]
+        lifecycle("source");
         let reply =
             self.api
                 .request("/v1/responses", body.as_bytes(), Some(&self.access), check)?;
