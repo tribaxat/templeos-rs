@@ -178,6 +178,14 @@ The receipt's kernel hash is checked against the archived EFI image.
 `--plan-operator` refuses to launch. Live use requires a network backend
 that limits destinations to the local helper, required DNS and official
 OpenAI TLS endpoints while denying other host, LAN and Internet access.
+The pinned Author uses `10.0.2.2:47823` for the helper and public IPv4
+addresses supplied by that helper for `auth.openai.com` and `api.openai.com`
+on port 443. With the rehearsal subnet, QEMU 11.1.0 accepted a null-sink
+`guestfwd` rule for `10.0.2.4:443` but rejected `10.0.2.2:47823` and
+the off-subnet test address `192.0.2.10:443` during configuration. The
+restricted lease has no default router. The [AD13 network peer](AD13-IP-Stack.md)
+does not relay TCP. A host-owned TCP transport enforcing those destinations
+is still needed before interactive arming can be tested.
 The rehearsal does not verify live consent or remote revocation.
 
 The [offline plan command](Commands.md#durability-ahci-usb-audio-and-the-network-device)

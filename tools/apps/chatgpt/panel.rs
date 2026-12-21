@@ -256,7 +256,11 @@ impl Page {
         text(
             c,
             58,
-            b"Prompts and tool results go to OpenAI. Tools run in Eve.",
+            if cfg!(ad24_operator) {
+                b"Sign-in only. No prompts or tool results will be sent."
+            } else {
+                b"Prompts and tool results go to OpenAI. Tools run in Eve."
+            },
             p.dim,
         );
         match self.mode {
