@@ -19,9 +19,13 @@ Without `--apply` this is a dry run: it prints the title, the labels and the pro
 
 For existing tickets, use the whole issue as the specification. Keep the existing outcome, scope and exclusions in place and add only missing details. A compact update can combine acceptance and edge cases with dependencies, overlap and review checkpoints. For active work spell out the invariant and a concrete Given/when/then transition. Distinguish a proposed overlap check from a confirmed dependency. Supersede stale routing or readiness instructions inside the block and preserve the original body.
 
+A new issue starts from the headings of [the task template](../../../.github/ISSUE_TEMPLATE/task.md) or, for a fault or a failing gate, [the bug template](../../../.github/ISSUE_TEMPLATE/bug.md). Drop a heading that has nothing to say.
+
 Write the block to a file with Write or Edit. Use numbered lists, not task-list checkboxes, so nobody edits the block by ticking it. Cite original sources as `Kernel/KMain.HC:216` and say "unchecked" for behaviour nobody verified. Leave out personal details, credentials, absolute paths of this machine and private conversation.
 
 - **Outcome.** One sentence a user or a test can observe.
+- **Current state.** What exists and what is missing, with `path:line` evidence.
+- **Steps.** Ordered, each with the check that proves it. Name the files, not only the goal. A step that can merge alone and takes more than a day becomes its own issue.
 - **Scope.** What changes, and the interface or image affected. For application, SDK or packaging work name the host SDK, the AD17 guest volume or both ([Distribution](../../../docs/Distribution.md)).
 - **Out of scope.** What a reader might expect and will not get, with the issue that covers it when one exists.
 - **Edge cases and state transitions.** State the invariant. Then one line per case as "Given state, when event, then observable result". Consider the reverse operation, an interruption between two steps, stale or cached input, each boundary value and a competing event. Write "not applicable" with the reason for a class that does not arise. A case without an observable result is not finished.

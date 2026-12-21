@@ -15,7 +15,7 @@ The plans and reference notes are versioned here with the code they describe. Se
 - [docs/reverse-engineering/](docs/reverse-engineering/README.md): findings from taking the ISO apart: file formats, source tree, kernel, compiler, Adam, hardware dependencies.
 - [docs/RustPort-Plan.md](docs/RustPort-Plan.md): plan to run TempleOS on UEFI-era x86-64 hardware with the kernel and compiler rewritten in Rust.
 - [docs/Implementation-Plan.md](docs/Implementation-Plan.md): the same plan broken into tasks with checkboxes.
-- [docs/Agent-Desktop-Plan.md](docs/Agent-Desktop-Plan.md): planned modern desktop and UNIX-style tools, expanded host-assisted workflow, native agent integration, local application builds and recovery, and agent-written drivers. Includes phases 9 to 14 and detailed tasks AD1 to AD24; phases 9 and 10 are implemented, phases 11 to 14 are not.
+- [docs/Agent-Desktop-Plan.md](docs/Agent-Desktop-Plan.md): planned modern desktop and UNIX-style tools, expanded host-assisted workflow, native agent integration, local application builds and recovery, and agent-written drivers. Includes phases 9 to 14 and detailed tasks AD1 to AD24; phases 9 to 12 are implemented, 13 and 14 are in progress.
 - [docs/AD2-Guest-Events.md](docs/AD2-Guest-Events.md): bounded development serial events, structured readiness and host run-record schema, with linked VM validation evidence. AD2 is complete.
 - [docs/AD3-Development-Recipe.md](docs/AD3-Development-Recipe.md): the development loop (branch, diff, build, host tests, disposable boot, acceptance, evidence, keep or revert of owned changes only), with its recorded end-to-end run in `docs/evidence/AD3-2026-12-09.md`.
 - [docs/AD4-Recovery.md](docs/AD4-Recovery.md): repeatable host and real-WHPX recovery checks, with saved successful, failed and recovered runs. `tools/scripts/test_dev_recovery_vm.py` exercises the existing runner and archives the inputs and diagnostics.
@@ -100,6 +100,7 @@ The plans and reference notes are versioned here with the code they describe. Se
 - `tools/scripts/checkpoint.py` writes and reads the per-thread coordination checkpoints a rollover hands to a fresh session, and checks a checkpoint's head and branch against its worktree; see `docs/Commands.md`.
 - `tools/scripts/rollover.py` prints the calls of a fresh-context rollover or fleet switch of one thread and verifies in T3's database that a fresh session started. `tools/scripts/fleet_watch.py` reports quota stops, stalled threads and orphaned children of the coordinator once each; see `docs/Commands.md`.
 - `tools/scripts/preview_status.py` reads the coordinator milestone, recorded AD20 runs, open issues and PRs for the Eve QEMU preview.
+- `.github/ISSUE_TEMPLATE/`: the task and bug templates for GitHub issues; the `issues` skill fills in the same headings.
 - `.github/workflows/ci.yml`: the host-only checks (format, clippy, `cargo test`, three Python tests) on GitHub, started only by hand; every gate runs locally. `.github/workflows/docs.yml` runs `tools/scripts/check_docs.py` the same way.
 - `tools/scripts/diff_ref.py`: runs the programs of `holyc/tests/diff/` on the reference machine and saves their output.
 - `hcbindgen/`: turns HolyC class definitions into Rust structs and constants. Its layouts are checked against the reference machine.
