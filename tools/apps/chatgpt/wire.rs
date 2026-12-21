@@ -53,6 +53,10 @@ pub struct Reply {
 #[cfg(not(test))]
 pub trait Check {
     fn ok(&self) -> Result<()>;
+    #[cfg(ad24_plan_build)]
+    fn after_wait(&self) -> Result<()> {
+        Ok(())
+    }
 }
 
 // TLS Transport can return only Io. Keep the original deadline observation
@@ -65,6 +69,10 @@ struct SourceCheck<'a> {
 
 #[cfg(ad24_plan_build)]
 impl Check for SourceCheck<'_> {
+    fn after_wait(&self) -> Result<()> {
+        self.ok()
+    }
+
     fn ok(&self) -> Result<()> {
         let result = self.inner.ok();
         if result == Err("ChatGPT deadline passed") {
@@ -129,6 +137,82 @@ impl Drop for Tcp<'_> {
 }
 
 #[cfg(not(test))]
+fn wait_readable(
+    check: &dyn Check,
+    mut wait: impl FnMut() -> i64,
+) -> core::result::Result<(), Error> {
+    loop {
+        check.ok().map_err(|_| Error::Io)?;
+        let wake = wait();
+        // Panel may have queued a lock while the relay closed the socket.
+        // Sample it before interpreting either readiness or a wait error.
+        #[cfg(ad24_plan_build)]
+        if wake != 1 {
+            check.after_wait().map_err(|_| Error::Io)?;
+        }
+        match wake {
+            0 => return Ok(()),
+            1 => continue,
+            _ => return Err(Error::Io),
+        }
+    }
+}
+
+#[cfg(ad24_build_fixture)]
+fn handshake_controls(endpoint: &Endpoint) -> bool {
+    struct Blocked<'a, 'b> {
+        check: &'a dyn Check,
+        deadline: &'a super::Deadline<'b>,
+        lock: &'a [u8],
+    }
+    impl Transport for Blocked<'_, '_> {
+        fn send(&mut self, _: &[u8]) -> core::result::Result<(), Error> {
+            Ok(()) // Discard the synthetic ClientHello.
+        }
+        fn recv(&mut self, _: &mut [u8]) -> core::result::Result<usize, Error> {
+            let mut blocked = true;
+            wait_readable(self.check, || {
+                if core::mem::take(&mut blocked) {
+                    return 1;
+                }
+                if let Some(input) = self.deadline.input.borrow_mut().as_mut() {
+                    input.change = Some(input.account_change(self.lock));
+                }
+                0
+            })?;
+            Ok(0) // The relay EOF must not win over a queued lock.
+        }
+    }
+    for (lock, expected) in [(&[0xff, 0][..], "cancelled"), (&[0xff][..], "stopped")] {
+        // Never poll the actual Panel channel from this isolated input.
+        let mut input = crate::Input {
+            open: true,
+            h: u64::MAX,
+            session_end: u64::MAX,
+            ..Default::default()
+        };
+        let deadline = super::Deadline::new(&mut input, 30);
+        let result = source_exchange(&deadline, |check| {
+            let io = Blocked {
+                check,
+                deadline: &deadline,
+                lock,
+            };
+            Client::connect(endpoint.config.clone(), endpoint.host, io)
+                .map(|_| ())
+                .map_err(|_| "TLS connection failed")
+        });
+        if result.is_ok()
+            || !deadline.stopped.get()
+            || input.plan_failure(model::Error::Cancelled) != expected
+        {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(not(test))]
 impl Transport for Tcp<'_> {
     fn send(&mut self, data: &[u8]) -> core::result::Result<(), Error> {
         for part in data.chunks(tos::CHUNK) {
@@ -142,14 +226,7 @@ impl Transport for Tcp<'_> {
 
     fn recv(&mut self, buf: &mut [u8]) -> core::result::Result<usize, Error> {
         let h = self.handles[1];
-        loop {
-            self.check.ok().map_err(|_| Error::Io)?;
-            match tos::wait_timeout(&[h], 100) {
-                0 => break,
-                1 => continue,
-                _ => return Err(Error::Io),
-            }
-        }
+        wait_readable(self.check, || tos::wait_timeout(&[h], 100))?;
         let cap = tos::CHUNK.min(buf.len());
         match tos::recv(h, &mut buf[..cap]) {
             tos::E_CLOSED => Ok(0),
@@ -171,7 +248,7 @@ impl Endpoint {
         #[cfg(ad24_plan_build)]
         if path == "/v1/responses" {
             #[cfg(ad24_build_fixture)]
-            if !expiry_controls() {
+            if !expiry_controls() || !handshake_controls(self) {
                 return Err("fixture failed");
             }
             return source_exchange(check, |observed| {

@@ -2435,6 +2435,11 @@ def qemu_peer(peer, pid):
 AUTHOR_FAILURES = ('transport', 'deadline', 'cancelled', 'response', 'patch')
 
 
+def attempt_terminal(line):
+    return (line in ('proc 1: operator author closed', 'proc 1: operator revocation unconfirmed')
+            or line.startswith(('proc 2 exit ', 'proc 1 exit ')))
+
+
 class RelayAttempt:
     """One VM, one Author account page. No transition out of closed."""
     def __init__(self, identity=None, *, build=False):
@@ -2444,6 +2449,7 @@ class RelayAttempt:
         self.source_pair = ()
         self.built = False
         self.author_failure = None
+        self.lifecycle_rejected = False
         self.relay_failure = None
         self.identity = identity
         self.phase = 'locked'
@@ -2468,6 +2474,7 @@ class RelayAttempt:
         """Only exact process-tagged control records from the disposable boot."""
         if not re.match(r'^proc \d+: ad24 ', line):
             return
+        validated = len(self.events)
         try:
             match = re.fullmatch(r'proc ([12]): ad24 ([0-9a-f]{32}) ([a-z]+)', line)
             if not match or match[2] != self.identity or self.stop.is_set():
@@ -2537,6 +2544,8 @@ class RelayAttempt:
                 raise ValueError('invalid lifecycle order')
             self.phase = event
         except ValueError:
+            del self.events[validated:]
+            self.lifecycle_rejected = True
             self.close()
             raise
 
@@ -2618,7 +2627,7 @@ class RelayAttempt:
 
     def buffered_failure(self, serial):
         """Recover a late diagnostic only. Never replay signals into a closed relay."""
-        if (self.author_failure is not None or not self.stop.is_set() or not self.ready
+        if (self.author_failure is not None or self.lifecycle_rejected or not self.stop.is_set() or not self.ready
                 or self.phase not in ('ready', 'source', 'completed') or not serial.exists()):
             return self.author_failure
         with serial.open('rb') as stream:
@@ -2626,7 +2635,12 @@ class RelayAttempt:
         if len(data) > 2 << 20:
             return None
         lines = data[:data.rfind(b'\n') + 1].decode('ascii', errors='replace').splitlines()
-        tagged = [line for line in lines if re.match(r'^proc \d+: ad24 ', line)]
+        tagged = []
+        for line in lines:
+            if attempt_terminal(line):
+                break
+            if re.match(r'^proc \d+: ad24 ', line):
+                tagged.append(line)
         if tagged[:len(self.events)] != self.events:
             return None
         author = f'proc 2: ad24 {self.identity} '
@@ -3095,6 +3109,17 @@ def lifecycle_controls(owner, identity):
             serial = folder / 'serial.log'
             prefix = '\n'.join(buffered.events) + '\n'
             failure = author + 'deadline\n'
+            for terminal in ('proc 2 exit 0', 'proc 1 exit 1', 'proc 1: operator author closed',
+                             'proc 1: operator revocation unconfirmed'):
+                serial.write_bytes((prefix + terminal + '\n' + failure).encode())
+                equal(buffered.buffered_failure(serial), None, 'no evidence after terminal record')
+            rejected = through('ready', build=True)
+            rejected.signal(owner, author + 'source')
+            guest.refused(rejected.signal, owner, author + 'source')
+            equal(rejected.events, buffered.events, 'rejected source outside validated prefix')
+            for tail in (failure, author + 'source\n' + failure):
+                serial.write_bytes((prefix + tail).encode())
+                equal(rejected.buffered_failure(serial), None, 'no recovery after rejected lifecycle')
             for bad in (failure.rstrip(), panel + 'deadline\n', author.replace(identity, 'z' * 32) + 'deadline\n',
                         author + 'source\n' + failure, author + 'stopped\n' + failure,
                         author + 'cleanup\n' + failure, 'x' * (2 << 20) + '\n' + failure):
@@ -3820,8 +3845,7 @@ def follow_attempt(vm, serial, relay, operator, prefix):
                         purpose = 'One QEMU driver prompt and local build.' if relay.build else 'One sign-in only. No tasks.'
                         print('QEMU (AD24 Eve-0) account screen confirmed.', purpose, flush=True)
                 for line in data[seen:complete].decode('ascii').splitlines():
-                    if line in ('proc 1: operator author closed', 'proc 1: operator revocation unconfirmed') or (
-                            line.startswith(('proc 2 exit ', 'proc 1 exit '))):
+                    if attempt_terminal(line):
                         relay.close()
                     elif not relay.stop.is_set():
                         before = relay.phase
