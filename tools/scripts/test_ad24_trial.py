@@ -2616,6 +2616,36 @@ class RelayAttempt:
             vm.stdin.write(b'sendkey ctrl-l 40\n')
             vm.stdin.flush()
 
+    def buffered_failure(self, serial):
+        """Recover a late diagnostic only. Never replay signals into a closed relay."""
+        if (self.author_failure is not None or not self.stop.is_set() or not self.ready
+                or self.phase not in ('ready', 'source', 'completed') or not serial.exists()):
+            return self.author_failure
+        with serial.open('rb') as stream:
+            data = stream.read((2 << 20) + 1)
+        if len(data) > 2 << 20:
+            return None
+        lines = data[:data.rfind(b'\n') + 1].decode('ascii', errors='replace').splitlines()
+        tagged = [line for line in lines if re.match(r'^proc \d+: ad24 ', line)]
+        if tagged[:len(self.events)] != self.events:
+            return None
+        author = f'proc 2: ad24 {self.identity} '
+        cancel = f'proc 1: ad24 {self.identity} cancel'
+        phase = self.phase
+        cancelled = cancel in self.events
+        for line in tagged[len(self.events):]:
+            if line == cancel and not cancelled:
+                cancelled = True
+            elif line == author + 'source' and phase == 'ready':
+                phase = 'source'
+            elif line == author + 'completed' and phase == 'source' and self.requests == 1:
+                phase = 'completed'
+            elif line.startswith(author) and line[len(author):] in AUTHOR_FAILURES:
+                return line[len(author):]
+            else:
+                break
+        return None
+
     def check_eof(self, log):
         # Forwarding stops at the first terminal event. Reconcile everything
         # through VM exit, including records already buffered in that batch.
@@ -3056,6 +3086,27 @@ def lifecycle_controls(owner, identity):
         guest.refused(duplicate.signal, owner, author + 'cancelled')
         equal(duplicate.author_failure, 'transport', 'second failure cannot overwrite first')
         guest.refused(through('ready', build=True).signal, owner, author + 'arbitrary')
+        buffered = through('ready', build=True)
+        buffered.signal(owner, author + 'source')
+        equal(buffered.admit(None, PLAN_ROUTES[2]), True, 'watcher source')
+        buffered.close()
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            serial = folder / 'serial.log'
+            prefix = '\n'.join(buffered.events) + '\n'
+            failure = author + 'deadline\n'
+            for bad in (failure.rstrip(), panel + 'deadline\n', author.replace(identity, 'z' * 32) + 'deadline\n',
+                        author + 'source\n' + failure, author + 'stopped\n' + failure,
+                        author + 'cleanup\n' + failure, 'x' * (2 << 20) + '\n' + failure):
+                serial.write_bytes((prefix + bad).encode())
+                equal(buffered.buffered_failure(serial), None, 'untrusted late diagnostic')
+            serial.write_bytes((prefix + cancel + '\n' + failure + author + 'cancelled\n').encode())
+            record_attempt(folder, BASE, buffered, serial, True)
+            saved = json.loads((folder / 'attempt.json').read_bytes())
+            equal((saved['author_failure'], saved['reported_built'], saved['revocation']),
+                  ('deadline', False, 'unconfirmed'), 'watcher first retains only diagnostic')
+            equal((buffered.stop.is_set(), buffered.phase, buffered.requests, buffered.ticket),
+                  (True, 'source', 1, None), 'diagnostics never rearm relay')
         for active in (False, True):
             trial = through('ready', build=True)
             trial.signal(owner, author + 'source')
@@ -4004,7 +4055,7 @@ def record_attempt(folder, head, relay, serial, forced, *, terminal=None):
                     serial=run_kernel.sha256(serial) if serial.exists() else None)
     if relay.build:
         # Independent observations. Admission alone says nothing about delivery.
-        observed.update(author_failure=relay.author_failure, relay_failure=relay.relay_failure)
+        observed.update(author_failure=relay.buffered_failure(serial), relay_failure=relay.relay_failure)
     temporary = folder / 'attempt.tmp'
     temporary.write_text(json.dumps(observed) + '\n', encoding='ascii', newline='\n')
     temporary.replace(folder / 'attempt.json')

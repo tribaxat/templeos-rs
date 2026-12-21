@@ -549,13 +549,27 @@ impl Input {
             Protocol("TCP unavailable" | "Certificate rejected" | "TLS connection failed"
                 | "TLS send failed" | "TLS receive failed") => "transport",
             Protocol("Invalid HTTP framing" | "Reply too large" | "Incomplete ChatGPT response"
-                | "ChatGPT session expired. Sign in again." | "ChatGPT plan permission or model unavailable"
-                | "ChatGPT limit reached. See chatgpt.com/settings/usage" | "ChatGPT plan temporarily unavailable"
-                | "ChatGPT refused the request" | "Unexpected response media type" | "Merged event records"
-                | "Out-of-order ChatGPT event" | "ChatGPT stopped the reply" | "Late response event"
-                | "Response ID mismatch" | "Text outside an announced message" | "Output text mismatch"
-                | "Missing completed assistant message" | "Assistant text mismatch" | "Unexpected non-text output"
                 | "Repeated workspace call" | "Credential in response" | "Invalid ChatGPT workspace call") => "response",
+            _ => "stopped",
+        }
+    }
+
+    fn account_change(&mut self, message: &[u8]) -> Change {
+        // Dedicated one-build Panel only. Both messages lock immediately.
+        #[cfg(ad24_plan_build)]
+        if message == [0xff, 0] {
+            self.explicit_cancel = true;
+            return Change::Lock;
+        }
+        Change::decode(message)
+    }
+
+    #[cfg(ad24_plan_build)]
+    fn tool_failure(&self, tool: Tool, status: Status) -> &'static str {
+        match status {
+            Status::Deadline => "deadline",
+            Status::Cancelled => self.plan_stop(),
+            Status::Refused | Status::Conflict if tool == Tool::Patch => "patch",
             _ => "stopped",
         }
     }
@@ -592,7 +606,7 @@ impl Input {
             if n > 0 && matches!(m[0], 0xff | 0xfc) {
                 let change = if m[0] == 0xfc {
                     chatgpt::Login::decode(&m[..n as usize]).map_or(Change::Refused, Change::Plan)
-                } else { Change::decode(&m[..n as usize]) };
+                } else { self.account_change(&m[..n as usize]) };
                 self.change = Some(match change {
                     Change::Activate(..) | Change::Plan(_) if self.expired() => Change::Expired,
                     change => change,
@@ -1299,14 +1313,21 @@ impl Rt {
         {
             use model::Error::{Cancelled, Protocol};
             let mut probe = Input::default();
-            probe.lines.push_back("cancel".into());
+            let Err(agent::PatchError::Conflict(_)) =
+                agent::patch(Some(b"existing main.rs"), Some("new"), "@with\nreplacement")
+                else { return Err("stopped") };
+            if probe.tool_failure(Tool::Patch, Status::Conflict) != "patch"
+                || probe.tool_failure(Tool::Build, Status::Conflict) != "stopped" {
+                return Err("stopped");
+            }
             if probe.plan_failure(Protocol("TCP unavailable")) != "transport"
                 || probe.plan_failure(Protocol("ChatGPT deadline passed")) != "deadline"
-                || probe.plan_failure(Protocol("ChatGPT refused the request")) != "response"
                 || probe.plan_failure(Protocol("Incomplete ChatGPT response")) != "response"
                 || probe.plan_failure(Protocol("unknown fixture")) != "stopped"
+                || !matches!(probe.account_change(&[0xff]), Change::Lock)
                 || probe.plan_failure(Cancelled) != "stopped"
-                || !probe.take_cancel() || probe.plan_failure(Cancelled) != "cancelled"
+                || !matches!(probe.account_change(&[0xff, 0]), Change::Lock)
+                || probe.plan_failure(Cancelled) != "cancelled"
                 || probe.plan_failure(Protocol("TLS receive failed")) != "transport" {
                 return Err("stopped");
             }
@@ -1357,12 +1378,7 @@ impl Rt {
             self.deadline = now().saturating_add(call.tool.deadline()).min(self.input.session_end);
             let (status, _, ran) = self.run(&call);
             if status != Status::Success || ran.exit != Some(0) || ran.stopped.is_some() {
-                return Err(match ran.stopped.unwrap_or(status) {
-                    Status::Deadline => "deadline",
-                    Status::Cancelled => self.input.plan_stop(),
-                    Status::Refused if call.tool == Tool::Patch => "patch",
-                    _ => "stopped",
-                });
+                return Err(self.input.tool_failure(call.tool, ran.stopped.unwrap_or(status)));
             }
         }
         Ok(())

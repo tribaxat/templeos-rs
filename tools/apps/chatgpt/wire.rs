@@ -55,6 +55,64 @@ pub trait Check {
     fn ok(&self) -> Result<()>;
 }
 
+// TLS Transport can return only Io. Keep the original deadline observation
+// outside the connection, without polling again after a transport failure.
+#[cfg(ad24_plan_build)]
+struct SourceCheck<'a> {
+    inner: &'a dyn Check,
+    expired: core::cell::Cell<bool>,
+}
+
+#[cfg(ad24_plan_build)]
+impl Check for SourceCheck<'_> {
+    fn ok(&self) -> Result<()> {
+        let result = self.inner.ok();
+        if result == Err("ChatGPT deadline passed") {
+            self.expired.set(true);
+        }
+        result
+    }
+}
+
+#[cfg(ad24_plan_build)]
+fn source_exchange<T>(check: &dyn Check, run: impl FnOnce(&dyn Check) -> Result<T>) -> Result<T> {
+    let observed = SourceCheck {
+        inner: check,
+        expired: core::cell::Cell::new(false),
+    };
+    let result = run(&observed);
+    if observed.expired.get() {
+        Err("ChatGPT deadline passed")
+    } else {
+        result
+    }
+}
+
+#[cfg(ad24_build_fixture)]
+fn expiry_controls() -> bool {
+    struct Expired;
+    impl Check for Expired {
+        fn ok(&self) -> Result<()> {
+            Err("ChatGPT deadline passed")
+        }
+    }
+    [true, false].into_iter().all(|write| {
+        source_exchange(&Expired, |check| {
+            // No real handles. The check must fail before any syscall.
+            let mut tcp = core::mem::ManuallyDrop::new(Tcp {
+                handles: [0; 2],
+                check,
+            });
+            let result = if write {
+                tcp.send(b"x")
+            } else {
+                tcp.recv(&mut [0]).map(|_| ())
+            };
+            result.map_err(|_| "TLS transport failed")
+        }) == Err("ChatGPT deadline passed")
+    })
+}
+
 #[cfg(not(test))]
 struct Tcp<'a> {
     handles: [u64; 2],
@@ -110,6 +168,17 @@ impl Endpoint {
         bearer: Option<&Bytes>,
         check: &dyn Check,
     ) -> Result<Reply> {
+        #[cfg(ad24_plan_build)]
+        if path == "/v1/responses" {
+            #[cfg(ad24_build_fixture)]
+            if !expiry_controls() {
+                return Err("fixture failed");
+            }
+            return source_exchange(check, |observed| {
+                let tcp = connect(self.ip, self.port, observed)?;
+                self.send(path, form, bearer, tcp)
+            });
+        }
         let tcp = connect(self.ip, self.port, check)?;
         self.send(path, form, bearer, tcp)
     }

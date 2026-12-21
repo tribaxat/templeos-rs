@@ -231,6 +231,32 @@ fn snapshot(item: &Value, answer: &str) -> Result<bool> {
 /// Match the public plan client's event selection. Metadata cannot supply
 /// text, trigger actions or complete a request. A late error still fails.
 pub fn completed(reply: &Reply, tools: bool) -> Result<(String, Option<String>)> {
+    #[cfg(ad24_build_fixture)]
+    for raw in [
+        b"\xff".as_slice(),
+        b"data: {\n\n",
+        b"data: {\"type\":1,\"type\":2}\n\n",
+    ] {
+        let malformed = Reply {
+            status: 200,
+            body: super::wire::Bytes(raw.to_vec()),
+            media: Media::Events,
+        };
+        if validated(&malformed, tools) != Err(BAD) {
+            return Err("fixture failed");
+        }
+    }
+    validated(reply, tools)
+}
+
+fn validated(reply: &Reply, tools: bool) -> Result<(String, Option<String>)> {
+    let result = parse_response(reply, tools);
+    #[cfg(ad24_plan_build)]
+    let result = result.map_err(|_| BAD);
+    result
+}
+
+fn parse_response(reply: &Reply, tools: bool) -> Result<(String, Option<String>)> {
     if reply.status != 200 {
         return Err(match reply.status {
             401 => "ChatGPT session expired. Sign in again.",
