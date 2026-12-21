@@ -157,6 +157,8 @@ fn show_code(parent: u64, code: &[u8; 32]) -> Result<bool, i64> {
 }
 
 fn report(parts: &[&[u8]]) {
+    // Standalone AD24 has no transcript consumer. Keep tasks out of serial.
+    if cfg!(ad24_panel) { return; }
     let mut l = parts.concat();
     if cfg!(session_trace) && !product() { debug(&l); }
     if product() {
@@ -814,6 +816,9 @@ impl App {
     }
 
     fn start(&mut self, project: &[u8]) {
+        if cfg!(ad24_panel) && project != b"Local" {
+            return self.note(b"AD24 requires Local");
+        }
         self.reset_view();
         self.set(0, b"enter a project name");
         if product() {
@@ -860,7 +865,11 @@ impl App {
 
     fn run_agent(&mut self, project: &[u8]) {
         self.plan_account = None;
-        let req = [&2u32.to_le_bytes()[..], b"Agent\0", project, b"\0/\0"].concat();
+        let req = if cfg!(ad24_panel) {
+            [&3u32.to_le_bytes()[..], b"Author\0:ad24-build-only\0Local\0/\0"].concat()
+        } else {
+            [&2u32.to_le_bytes()[..], b"Agent\0", project, b"\0/\0"].concat()
+        };
         let mut h = [0u64; 4];
         let r = launch(&req, 0, &mut h);
         if r < 0 {
@@ -958,6 +967,17 @@ impl App {
 
     fn key(&mut self, code: u32, mods: u32) {
         let ctrl = mods & (MOD_CTRL | MOD_ALT) == MOD_CTRL;
+        #[cfg(ad24_panel)]
+        if !(ctrl && code | 32 == 0x71) {
+            // Acknowledge the test inputs without echoing typed text.
+            match (ctrl, code) {
+                (true, 107) => { debug(b"offline account ignored"); }
+                (false, 120) => { debug(b"offline text ignored"); }
+                (false, 10) => { debug(b"offline submit ignored"); }
+                _ => {}
+            }
+            return;
+        }
         if ctrl && code | 32 == 0x71 {
             // No exit leaves a test running in Agent.
             if let (Some(Vault { stage: Stage::Testing(_), .. }), Some(a)) = (&self.vault, &self.agent) {
@@ -1117,6 +1137,16 @@ impl App {
 
     /// One line of the agent's standard output.
     fn line(&mut self, raw: &[u8]) {
+        if cfg!(ad24_panel) {
+            if matches!(raw, b"agent AD24 build-only Local" | b"agent work new Local" |
+                             b"agent native locked none build local") {
+                debug(raw);
+                if raw == b"agent native locked none build local" {
+                    self.set(0, b"Locked");
+                }
+            }
+            return;
+        }
         // Keep a failed revocation visible even when it belongs to a login
         // that Esc just superseded. Only this fixed warning crosses a lock.
         if raw == b"agent native revocation unconfirmed" {
@@ -1481,6 +1511,29 @@ impl App {
         let mut px = alloc::vec![ui::pal().bg; w * h];
         let Some(c) = Canvas::new(&mut px, w) else { return };
         let mut c = c.styled(&mut self.look, 1);
+        if cfg!(ad24_panel) {
+            let ready = self.view[0] == b"Locked" && self.project == b"Local" && self.agent.is_some();
+            c.text(20, 20, b"AD24   /   Offline check", 48, ui::pal().focus);
+            if ready {
+                c.text(20, 52, b"Local   /   Build only", 48, ui::pal().fg);
+                c.text(20, 80, b"Account locked   /   Local SDK", 48, ui::pal().fg);
+            } else {
+                c.text(20, 52, b"Waiting for Author", 48, ui::pal().fg);
+            }
+            c.text(20, 108, b"Ctrl+Q to close", 48, ui::pal().dim);
+            if window_draw(self.h, 0, 0, w as u32, &px) < 0 { exit(1); }
+            if ready {
+                // Compare the status area above the pointer with the QEMU capture.
+                let mut hash = 0xcbf29ce484222325u64;
+                for pixel in px.iter().take(w * 136) {
+                    for &b in &pixel.to_be_bytes()[1..] {
+                        hash = (hash ^ u64::from(b)).wrapping_mul(0x100000001b3);
+                    }
+                }
+                debug(format!("offline frame {hash:016x}").as_bytes());
+            }
+            return;
+        }
         if let Some(v) = &self.vault {
             v.draw(&mut c, w);
             if let Some(notice) = self.settlements.first() {
@@ -1556,6 +1609,19 @@ fn main() -> u32 {
     ui::load_theme(settings_get);
     let mut app = App::new(h);
     app.set(0, b"no project: type its name and Enter");
+    #[cfg(ad24_panel)]
+    {
+        let mut a = args();
+        let (Some(size), Some(crc), None) = (a.next(), a.next(), a.next()) else { return 2; };
+        let package = [b"name=Author\nabi=1\nversion=1\nsize=" as &[u8], size, b"\ncrc=", crc, b"\n"].concat();
+        if files_write(&[(b"Pkg/App.TXT", &package)]) != 1 || app_install(b"Pkg", 1) != 0 {
+            return 3;
+        }
+        app.run_agent(b"Local");
+        // Ask for locked status once, before accepting any keyboard input.
+        let Some(agent) = &app.agent else { return 4; };
+        if send(agent.to, &[0xff]) != 0 { return 5; }
+    }
     #[cfg(vault_fixture)]
     if !fixture::ordering(&mut app) { return 4; }
     if product() {
@@ -1571,6 +1637,7 @@ fn main() -> u32 {
                 Ok(Some(ev)) => {
                     match ev[0] {
                         EV_KEY => app.key(ev[1], ev[2]),
+                        EV_POINTER | EV_WHEEL if cfg!(ad24_panel) => continue,
                         EV_POINTER if app.vault.is_some() => {
                             let press = ev[3] & 1 != 0 && app.buttons & 1 == 0;
                             app.buttons = ev[3];

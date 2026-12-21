@@ -25,7 +25,8 @@ import sys
 import tempfile
 from threading import Lock, Thread
 import uuid
-from unittest.mock import patch
+import zipfile
+from unittest.mock import Mock, patch
 import zlib
 
 HERE = Path(__file__).resolve().parent
@@ -40,7 +41,8 @@ def git(*args):
 
 SESSION = len(sys.argv) == 4 and sys.argv[1] == '--session'
 PREFLIGHT = len(sys.argv) == 4 and sys.argv[1] == '--plan-preflight'
-if PREFLIGHT:
+PANEL = len(sys.argv) == 5 and sys.argv[1] == '--plan-panel'
+if PREFLIGHT or PANEL:
     # Set before importing either checkout's helpers. Their Cargo calls inherit
     # the process environment or copy it for SDK, Author, kernel and selector.
     os.environ['CARGO_NET_OFFLINE'] = 'true'
@@ -111,8 +113,8 @@ def materials():
     return result
 
 
-def compile_image(src, dest, *flags):
-    subprocess.run([nic.RUSTC, *wasi.FLAGS, *flags, '-o', dest, src], check=True)
+def compile_image(src, dest, *flags, cwd=None):
+    subprocess.run([nic.RUSTC, *wasi.FLAGS, *flags, '-o', dest, src], check=True, cwd=cwd)
     return dest.read_bytes()
 
 
@@ -145,9 +147,12 @@ def boot(folder, name, files, args, build, params=''):
                      image=meta['image']['sha256'], serial=meta['result']['serial_sha256'], qemu=meta['qemu']['args'])
 
 
-def save(folder, name, proof):
-    proof['harness'] = run_kernel.sha256(__file__)
-    proof['harness_head'] = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=HERE, text=True).strip()
+def save(folder, name, proof, *, snapshot=None):
+    if snapshot is None:
+        proof['harness'] = run_kernel.sha256(__file__)
+        proof['harness_head'] = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=HERE, text=True).strip()
+    else:
+        proof['harness_head'], proof['harness'] = snapshot
     if REVIEWED is not None:
         guest.require_equal(proof['harness_head'], verified_harness(REVIEWED), 'reviewed harness')
     (folder / (name + '.json')).write_text(json.dumps(proof, indent=2) + '\n', encoding='ascii', newline='\n')
@@ -343,6 +348,14 @@ def trial(folder, name, *, author=None):
 
 def host(folder):
     """Synthetic record. Never run the sample, even for the positive admission check."""
+    panel_source_control(folder)
+    frame = folder / 'missing.ppm'
+    guest.refused(panel_frame, frame, LockedPlan.lock + '\nproc 1: panel draw failed')
+    guest.refused(panel_frame, frame, LockedPlan.lock + '\nproc 1: offline frame 0000000000000000')
+    # A killed process can return the same code as the guest's debug exit.
+    guest.refused(close_panel, Mock(**{'poll.return_value': 1}), folder / 'serial.log', frame)
+    with patch.object(time, 'monotonic', side_effect=[0, 91]):
+        guest.refused(close_panel, Mock(**{'poll.return_value': None}), folder / 'serial.log', frame)
     notice = 'proc 1: agent tool 1 patch main.rs new body 425f01d89607bc53 location guest deadline 10s'
     launch = ['proc 1: agent exchange 1', 'proc 3 start: an installed app', START_EVENT + '3',
               'proc 3 exit 0', 'proc 1: agent result 1 success']
@@ -485,10 +498,14 @@ def host(folder):
     print('synthetic receipt and pre-launch refusals PASS', flush=True)
 
 
-def installed(apps, inputs):
-    """Only the three platform tools, their install records and the clean project."""
+def installed(apps, inputs, author=None):
+    """Only the platform tools, optional Author, install records and the clean project."""
     expected = {n: None for n in ('Modern', 'Modern/Apps', 'Modern/Files', 'Modern/Files/Pkg', 'Modern/Files/Local')}
-    for i, (app, filename) in enumerate([('Agent', 'Agent.ELF'), ('wasi', 'Wasi.ELF'), ('build', 'Build.ELF')], 1):
+    images = [(1, 'Agent', 'Agent.ELF'), (2, 'wasi', 'Wasi.ELF'), (3, 'build', 'Build.ELF')]
+    if author is not None:
+        images.append((1, 'Author', 'Author.ELF'))
+        apps = apps | {'Author.ELF': author}
+    for i, app, filename in images:
         prefix = 'Modern/Apps/' + app
         data = apps[filename]
         expected[prefix] = None
@@ -498,7 +515,7 @@ def installed(apps, inputs):
             info += 'memory=1024\n'
         expected[prefix + '/App.TXT'] = guest.digest(info.encode())
         expected[prefix + '/Source.TXT'] = guest.digest(f'source 1\nproject Pkg\nimage boot {i}\n'.encode())
-    expected['Modern/Files/Pkg/App.TXT'] = expected['Modern/Apps/build/App.TXT']
+    expected['Modern/Files/Pkg/App.TXT'] = expected[prefix + '/App.TXT']
     expected.update({'Modern/Files/Local/' + n: guest.digest(d) for n, d in inputs.items()})
     actual = {n.decode('ascii'): h.hex() if h else None for n, (_, h) in guest.shell.live_volume().items()}
     guest.require_equal(actual, expected, 'installed platform inventory')
@@ -2093,7 +2110,10 @@ class LockedPlan:
     submission = None
 
     def verify(self, session, log, marker, files):
-        tag = session.id.encode()
+        self.verify_sample(session.id, log, marker, files)
+
+    def verify_sample(self, session_id, log, marker, files):
+        tag = session_id.encode()
         source = b'#![no_std]\n#![no_main]\nmod tos;\nfn main() -> u32 { tos::debug(b"' + tag + b'"); 0 }\n'
         guest.require_equal(files['main.rs'], source, 'exact plan sample')
         guest.require_equal(files['Build.REC'].splitlines()[4:5], [self.flags], 'pinned compiler and linker argv')
@@ -2207,6 +2227,211 @@ def exercise_provider(folder, source, approved_sha, *, sender=None):
         return session, binding
 
 
+def panel_frame(path, log):
+    from test_display import BORDER, TITLE, fnv, placed, ppm
+
+    frames = re.findall(r'^proc 1: offline frame ([0-9a-f]{16})\r?$', log.partition(LockedPlan.lock)[2], re.M)
+    if not frames or not path.is_file():
+        raise ValueError('missing locked panel frame')
+    w, h, pixels = ppm(path)
+    guest.require_equal((w, h, len(pixels)), (1280, 800, 1280 * 800 * 3), 'complete screen')
+    x, y = placed((w, h), 1, 560, 360)
+    start = ((y + TITLE) * w + x + BORDER) * 3
+    rows = b''.join(pixels[i:i + 560 * 3] for i in range(start, start + 136 * w * 3, w * 3))
+    guest.require_equal(f'{fnv(rows):016x}', frames[-1], 'displayed Local status')
+
+
+def close_panel(vm, serial, frame):
+    def wait_for(marker, seconds=10):
+        end = time.monotonic() + seconds
+        while vm.poll() is None and time.monotonic() < end:
+            if serial.exists() and marker in serial.read_bytes():
+                return
+            time.sleep(.1)
+        raise ValueError(f'panel ended or timed out before {marker!r}')
+
+    def monitor(command):
+        vm.stdin.write(command + b'\n')
+        vm.stdin.flush()
+
+    wait_for(b'proc 1: offline frame ', 90)
+    for key, action in [(b'ctrl-k', b'account'), (b'x', b'text'), (b'ret', b'submit')]:
+        monitor(b'sendkey ' + key + b' 40')
+        wait_for(b'proc 1: offline ' + action + b' ignored')
+    monitor(b'screendump panel.ppm')
+    end = time.monotonic() + 10
+    while not frame.exists() or frame.stat().st_size < 1280 * 800 * 3:
+        if vm.poll() is not None or time.monotonic() >= end:
+            raise ValueError('panel capture failed')
+        time.sleep(.1)
+    panel_frame(frame, serial.read_text(encoding='ascii'))
+    if vm.poll() is not None:
+        raise ValueError('panel exited before close')
+    monitor(b'sendkey ctrl-q')
+    vm.wait(timeout=20)
+
+
+def panel_source_control(folder):
+    """Observe the actual compiler paths without writing to the checkout or running a compiler."""
+    import test_ad6_memory as ad6
+
+    tree = git('rev-parse', 'HEAD^{tree}')
+    # TEMP/TMP can point into this checkout even though the default usually does not.
+    with patch.object(tempfile, 'tempdir', str(folder)), patch.object(subprocess, 'run') as blocked:
+        guest.refused(panel_build, folder, tree)
+        blocked.assert_not_called()
+    if (folder / 'plan-panel.json').exists() or (folder / 'Panel.ELF').exists():
+        raise AssertionError('in-checkout snapshot produced panel evidence')
+    print('In-checkout temporary directory refused before export PASS')
+    run = subprocess.run
+    roots = []
+
+    def observe(cmd, **kwargs):
+        if cmd[0] == 'git':
+            return run(cmd, **kwargs)
+        root = Path(kwargs['cwd'])
+        if root == ROOT or ROOT in root.parents:
+            raise AssertionError('compiler used the mutable checkout')
+        roots.append(root)
+        if cmd[0] == nic.RUSTC:
+            guest.require_equal(cmd[-1], root / 'tools/apps/agentpanel.rs', 'Panel source')
+            (folder / 'Panel.ELF').write_bytes(b'panel')
+        else:
+            lib = Path(kwargs['env']['CARGO_TARGET_DIR']) / 'x86_64-unknown-none/release/libtls.rlib'
+            lib.parent.mkdir(parents=True)
+            lib.write_bytes(b'tls')
+        for name in ('tools/apps/agentpanel.rs', 'tls/Cargo.toml', '.cargo/config.toml'):
+            guest.require_equal((root / name).read_bytes(), subprocess.check_output(
+                ['git', 'show', tree + ':' + name]), 'committed compiler input')
+
+    def look():
+        guest.require_equal(ad6.ROOT, roots[0], 'desktop build root')
+        return []
+
+    with patch.object(subprocess, 'run', observe), patch.object(ad6, 'look_args', look):
+        panel_build(folder, tree)
+    guest.require_equal(roots, [roots[0]] * 2, 'shared Panel and TLS snapshot')
+    print('Panel, TLS and desktop use the same isolated committed tree PASS')
+
+
+def panel_build(folder, tree):
+    """Build outside the checkout so Cargo cannot inherit its mutable .cargo/config.toml."""
+    import test_ad6_memory as ad6
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp).resolve(strict=True)
+        checkout = ROOT.resolve(strict=True)
+        if any(p.samefile(checkout) for p in (root, *root.parents)):
+            raise ValueError('panel snapshot must be outside the checkout')
+        archive = root / 'panel.zip'
+        subprocess.run(['git', 'archive', '--format=zip', '-o', archive, tree, '--',
+                        '.cargo', 'Cargo.toml', 'Cargo.lock', 'desktop', 'hcbindgen', 'holyc', 'kernel',
+                        'klib', 'select', 'tls', 'wasirt', 'tools/apps', 'tools/fonts', 'tools/sdk',
+                        'tools/scripts/test_ad24_trial.py'], cwd=ROOT, check=True)
+        with zipfile.ZipFile(archive) as source:
+            source.extractall(root)
+        src = root / 'tools/apps/agentpanel.rs'
+        harness = run_kernel.sha256(root / 'tools/scripts/test_ad24_trial.py')
+        env = dict(os.environ, CARGO_TARGET_DIR=str(folder / 'tls'), CARGO_PROFILE_RELEASE_OPT_LEVEL='z')
+        subprocess.run([run_kernel.cargo(), 'build', '--locked', '-p', 'tls', '--release', '--target',
+                        'x86_64-unknown-none'], cwd=root, check=True, env=env)
+        with patch.object(agent, 'GUEST_TARGET', env['CARGO_TARGET_DIR']), patch.object(ad6, 'ROOT', root):
+            panel = compile_image(src, folder / 'Panel.ELF', '--cfg', 'ad24_panel', '-C', 'opt-level=1',
+                                  *ad6.look_args(), *agent.tls_args(), cwd=root)
+        inputs = dict(tree=tree, panel=run_kernel.sha256(src), tls_tree=git('rev-parse', tree + ':tls'),
+                      lock=run_kernel.sha256(root / 'Cargo.lock'),
+                      tls=run_kernel.sha256(folder / 'tls/x86_64-unknown-none/release/libtls.rlib'))
+        return panel, inputs, harness
+
+
+def offline_panel(folder, source, preflight, expected):
+    """Reopen only the approved production inputs, never a used workspace or monitor command."""
+    head = verified_harness(expected)
+    tree = git('rev-parse', head + '^{tree}')
+    equal = guest.require_equal
+    pin = 'f1e6050f6eda0c201f5292cebf8829b7528eac65d9d1b6b2c35d87b6c4e9f70e'
+    raw = (preflight / 'plan-preflight.json').read_bytes()
+    equal(guest.digest(raw), pin, 'approved production preflight')
+    proof = json.loads(raw)
+    receipt = proof['receipt']
+    target = preflight.parents[1]
+    prior = target / 'runs' / proof['run']
+    sdk = folder / 'sdk.img'
+    shutil.copyfile(target / 'sdk/sdk.img', sdk)
+    session = Session(folder, source, receipt['approved_stage'], sdk)
+    apps = {n: (source / n).read_bytes() for n in ('Agent.ELF', 'Wasi.ELF', 'Build.ELF')}
+    with patch.object(guest.shell, 'DISK', session.disk):
+        equal(installed(apps, materials()), session.stage['drive'], 'clean platform inventory')
+    author = (preflight / 'Agent.ELF').read_bytes()
+    equal(guest.digest(author), proof['files']['Author.ELF'], 'production Author')
+    # Recheck the separate real compiler run without importing its disk into this boot.
+    equal(run_kernel.sha256(prior / 'serial.log'), proof['serial'], 'build trace')
+    equal(run_kernel.sha256(preflight / 'session.img'), receipt['final'], 'build disk')
+    files = guest.workspace(preflight / 'session.img', documents=tuple(n.encode() for n in DOCS))
+    built = build_binding(files, session.stage, proof['run'], 1)
+    equal(built, {k: receipt[k] for k in built}, 'local build')
+    marker = f"proc 1: session {receipt['session']} attempt 1"
+    LockedPlan().verify_sample(receipt['session'], (prior / 'serial.log').read_text(encoding='ascii'), marker, files)
+
+    panel, inputs, harness = panel_build(folder, tree)
+    launch = f'/Modern/Panel.ELF {len(author)} {zlib.crc32(author):08x}\n/Modern/Author.ELF\n'
+    contents = {'Panel.ELF': panel, 'Author.ELF': author, 'Run.TXT': launch.encode()}
+    esp = folder / 'esp'
+    (esp / 'EFI/BOOT').mkdir(parents=True)
+    kernel = esp / 'EFI/BOOT/BOOTX64.EFI'
+    shutil.copyfile(prior / 'esp/EFI/BOOT/BOOTX64.EFI', kernel)
+    equal(run_kernel.sha256(kernel), proof['kernel'], 'pinned kernel')
+    (esp / 'Fonts').mkdir()
+    for name, digest in [('Mono.TTF', '0b56dd3bc08c73f6969ba8414be2efb26ed205161f3f5f064022d2ef03d9dd7d'),
+                         ('Sans.TTF', '07d66536d3dde64ad0825837c6745a733db9e729f8afa0b78a2b099503854825')]:
+        path = esp / 'Fonts' / name
+        shutil.copyfile(prior / 'esp/Fonts' / name, path)
+        equal(run_kernel.sha256(path), digest, name)
+    (esp / 'Profile.TXT').write_bytes(b'modern\n')
+    image = esp / 'TempleOS.IMG'
+    image.write_bytes(guest.scripted_volume(contents))
+    guest.validate_image(image, contents)
+    shutil.copyfile(run_kernel.VARS_TEMPLATE, folder / 'vars.fd')
+    serial = folder / 'serial.log'
+    cmd = [os.path.join(run_kernel.QEMU_DIR, 'qemu-system-x86_64'), '-m', '2048', '-accel', 'whpx',
+           '-cpu', 'host', '-nic', 'none', '-display', 'sdl', '-monitor', 'stdio', '-no-reboot',
+           '-drive', 'file=session.img,format=raw,if=none,id=nv0',
+           '-drive', 'file=sdk.img,format=raw,if=none,id=sdk,readonly=on',
+           '-device', 'nvme,serial=ad24plan,id=nvme0,drive=nv0', '-device', 'nvme-ns,drive=sdk,bus=nvme0,nsid=2',
+           '-drive', f'if=pflash,format=raw,readonly=on,file={run_kernel.CODE}',
+           '-drive', 'if=pflash,format=raw,file=vars.fd', '-drive', 'format=raw,file=fat:rw:esp',
+           '-serial', 'file:serial.log', '-device', 'isa-debug-exit,iobase=0xf4,iosize=0x04']
+    frame = folder / 'panel.ppm'
+    with closing(run_kernel.Slot()), subprocess.Popen(cmd, cwd=folder, stdin=subprocess.PIPE,
+                                                      stdout=subprocess.DEVNULL) as vm:
+        try:
+            close_panel(vm, serial, frame)
+        finally:
+            if vm.poll() is None:
+                vm.kill()
+                vm.wait()
+                raise ValueError('forced offline panel teardown')
+    log = serial.read_text(encoding='ascii')
+    check_boot_end(dict(timed_out=False, qemu_exit=vm.returncode), log.splitlines())
+    equal([line for line in log.splitlines() if line.startswith(('win 1 open:', 'win focus ', 'win 1 closed'))],
+          ['win 1 open: proc 1 560x360', 'win focus 1', 'win 1 closed'], 'visible panel lifecycle')
+    check_processes(log, [SDK_MOUNT, 'proc 1 start: image 0', START_EVENT + '1',
+                          'app install: Author version 1', 'proc 2 start: an installed app', START_EVENT + '2',
+                          'proc 1: agent AD24 build-only Local', LockedPlan.project, LockedPlan.lock,
+                          'proc 2 exit 0', 'proc 1 exit 0'], all_agent=True)
+    guest.validate_image(image, contents)
+    with patch.object(guest.shell, 'DISK', session.disk):
+        inventory = installed(apps, materials(), author)
+    equal(run_kernel.sha256(sdk), receipt['sdk'], 'read-only SDK')
+    equal(run_kernel.sha256(source / 'disk.img'), receipt['initial'], 'preserved stage')
+    save(folder, 'plan-panel', dict(run=folder.name, preflight=pin, stage=receipt['approved_stage'],
+                                   inputs=inputs, frame=run_kernel.sha256(frame),
+                                   sdk=receipt['sdk'], kernel=proof['kernel'], files=guest.hashes(contents),
+                                   image=run_kernel.sha256(image), serial=run_kernel.sha256(serial), qemu=cmd,
+                                   inventory=inventory, build=built['artifacts'], initial=receipt['initial']),
+         snapshot=(head, harness))
+
+
 def main():
     for key in list(os.environ):
         if key.startswith('KERNEL_') or key in ('TOS_QEMU_ARGS', 'CARGO_TARGET_DIR'):
@@ -2214,7 +2439,9 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     folder = Path(tempfile.mkdtemp(dir=OUT))
     print(folder, flush=True)
-    if ONCE:
+    if PANEL:
+        offline_panel(folder, Path(sys.argv[2]).resolve(), Path(sys.argv[3]).resolve(), sys.argv[4])
+    elif ONCE:
         sender = operator_sender(Path(sys.argv[4]).resolve())
         exercise_provider(folder, Path(sys.argv[2]), sys.argv[3], sender=sender)
     elif PROVIDER or PLAN:
@@ -2230,7 +2457,8 @@ def main():
                 trial(folder, name)
     else:
         raise SystemExit('usage: test_ad24_trial.py [--baseline | --host | --session STAGE_DIR APPROVED_SHA256 | '
-                         '--plan-preflight STAGE_DIR APPROVED_SHA256 | --plan-mock STAGE_DIR APPROVED_SHA256 | '
+                         '--plan-panel STAGE_DIR PREFLIGHT_DIR REVIEWED_HEAD | --plan-preflight STAGE_DIR APPROVED_SHA256 | '
+                         '--plan-mock STAGE_DIR APPROVED_SHA256 | '
                          '--provider-mock STAGE_DIR APPROVED_SHA256 [REVIEWED_HEAD] | '
                          '--provider-once STAGE_DIR APPROVED_SHA256 NEW_REVIEW_DIR REVIEWED_HEAD]')
 
