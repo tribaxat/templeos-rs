@@ -1278,6 +1278,12 @@ impl Rt {
         ).into()));
         let system = "Tools: patch main.rs new only. Body starts with @with on its own line followed by complete Rust source.";
         let (text, native) = session.exchange(&work, system, &mut self.input, self.exchange_secs).ok()?;
+        #[cfg(ad24_build_fixture)]
+        if self.build_response(&text, None).is_some()
+            || self.build_response("@tool build App 1\n@end", Some("fixture")).is_some()
+            || self.build_response("@tool install App\n@end", Some("fixture")).is_some() {
+            return None;
+        }
         self.build_response(&text, native.as_deref())
     }
 
@@ -1290,7 +1296,6 @@ impl Rt {
         }
         let source = agent::patch(None, Some("new"), &patch.body).ok()?;
         if source.is_empty() { return None; }
-        #[cfg(not(ad24_build_fixture))]
         tos::debug(concat!("ad24 ", env!("AD24_ATTEMPT"), " completed").as_bytes());
         tos::debug(format!("source sha256 {}", chatgpt::digest(&[&source])).as_bytes());
         let build = Call {
@@ -2640,18 +2645,6 @@ fn runtime(project: &[u8], ad24: bool) -> u32 {
                 }
             }
             continue;
-        }
-        #[cfg(ad24_build_fixture)]
-        if l == "fixture" {
-            let sample = concat!("@tool patch main.rs new\n@with\n#![no_std]\n#![no_main]\nmod tos;\n",
-                "fn main() -> u32 { tos::debug(b\"", env!("AD24_ATTEMPT"), "\"); 0 }\n@end");
-            if !ad24 || project != "Local" || rt.build_response(sample, None).is_some()
-                || rt.build_response("@tool build App 1\n@end", Some("fixture")).is_some()
-                || rt.build_response("@tool install App\n@end", Some("fixture")).is_some()
-                || rt.build_response(sample, Some("fixture")).is_none() {
-                return 4;
-            }
-            tos::debug(b"synthetic build verified");
         }
         if cfg!(ad24_plan_build) && l != "quit" { continue; }
         if let Some((generation, slot)) = rt.input.test.take() {

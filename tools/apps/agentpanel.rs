@@ -1274,8 +1274,6 @@ impl App {
                 debug(raw);
                 if raw == b"agent native locked none build local" {
                     self.set(0, b"Locked");
-                    #[cfg(ad24_build_fixture)]
-                    self.send(b"fixture");
                 }
             }
             return;

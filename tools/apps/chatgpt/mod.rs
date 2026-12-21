@@ -29,7 +29,7 @@ use wire::{Bytes, Check, Endpoint, Reply};
 type Result<T> = core::result::Result<T, &'static str>;
 pub const LIVE: bool = !cfg!(any(agent_test_root, session_test_ca, siwc_fixture));
 #[cfg(ad24_routes)]
-const _: () = assert!(LIVE);
+const _: () = assert!(LIVE != cfg!(ad24_build_fixture));
 #[cfg(ad24_routes)]
 fn lifecycle(event: &str) {
     tos::debug(format!("ad24 {} {event}", env!("AD24_ATTEMPT")).as_bytes());
@@ -166,7 +166,7 @@ impl Services {
         } else {
             local
         };
-        let port = if LIVE { 443 } else { FIXTURE_PORT };
+        let port = if LIVE || cfg!(ad24_routes) { 443 } else { FIXTURE_PORT };
         Ok(Self {
             auth: Endpoint {
                 host: if LIVE {
@@ -439,7 +439,7 @@ impl Session {
         system: &str,
         check: &Deadline<'_>,
     ) -> Result<(String, Option<String>)> {
-        if cfg!(ad24_routes) && (!cfg!(ad24_plan_build) || cfg!(ad24_build_fixture)) {
+        if cfg!(ad24_routes) && !cfg!(ad24_plan_build) {
             return Err("AD24 sign-in only");
         }
         #[cfg(ad24_plan_build)]

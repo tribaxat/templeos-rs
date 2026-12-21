@@ -260,15 +260,22 @@ Only this live mode admits one Responses connection after verified sign-in.
 Author sends the fixed Task.txt and Device.txt prompt to GPT-6.2 Sol.
 It accepts one native patch creating main.rs and chooses the local App 1
 build itself. No second response, refresh, installation or execution is allowed.
-Completion or refusal requests a lock. Ctrl+K cancels in Eve.
-The receipt counts admitted source requests, not billable tokens. It checks
+Completion or refusal requests a lock. Ctrl+K cancels in Eve. Cancellation
+closes both ends of the source connection and leaves the auth route available
+for revocation. Author can report that it stopped after the lock request.
+Confirmed revocation in that case does not certify a build. Forced teardown
+records the admitted request count and unconfirmed revocation in attempt.json.
+The receipt counts admitted source connections. It checks
 the accepted source digest against Local, the compiler and linker arguments,
 the process sequence, the ELF and the build record. A ready account adds
-only the public ChatGPT.ID registration to the allowed inventory.
+only a canonical single-slot ChatGPT.ID registration to the allowed inventory.
+Before consent the guest may have created only a host record. The reader
+checks at most 2048 bytes and reports only the classification.
 
-`--plan-build-rehearse` exercises refusal and a synthetic native patch
-with the local compiler and linker, then rehearses the account lock without
-an upstream service. Its receipt cannot establish live authorization.
+`--plan-build-rehearse` uses the loopback sign-in fixture and test certificates.
+It checks the fixed authenticated request, a single synthetic streamed patch,
+refusal of other commands, local compilation and linking, and one revocation
+without refresh. Its receipt cannot establish live authorization.
 Use the same independent review, final checks and disconnection requirements
 as for sign-in. A failed attempt grants no retry.
 

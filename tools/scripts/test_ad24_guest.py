@@ -422,6 +422,27 @@ def author_controls():
 
 def workspace(disk, *, documents=()):
     """Read only Local, using the extent bounds of test_ad20_release.x3_staged."""
+    return _read_files(disk, documents)
+
+
+def registration(disk):
+    """Report only the shape of the fresh AD24 account record."""
+    return _read_files(disk, (), registration_only=True)
+
+
+def _registration_kind(data):
+    # account.rs emits a canonical v4 host, then either a dash or one
+    # pairing value and exactly one newly bound slot on a clean stage.
+    host = rb'eve-chatgpt 1\nurn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\n'
+    if re.fullmatch(host + rb'-\n', data):
+        return 'host'
+    slot = rb'[0-9a-f]{32}\n[0-3] (?!dynamic_agent_client )[A-Za-z0-9_.-]{1,256} [0-9a-f]{64}\n'
+    if re.fullmatch(host + slot, data):
+        return 'registered'
+    raise ValueError('invalid account record')
+
+
+def _read_files(disk, documents, *, registration_only=False):
     with disk.open('rb') as f:
         _, first, last = ci.parts_ok(f, disk.stat().st_size // rs.BLK)[4]
 
@@ -454,6 +475,13 @@ def workspace(disk, *, documents=()):
         if b'Apps' in modern and b'App' in children(*modern[b'Apps']):
             raise ValueError('sample installed')
         files = children(*modern[b'Files'])
+        if registration_only:
+            if b'ChatGPT.ID' not in files:
+                return None
+            flags, start, size = files[b'ChatGPT.ID']
+            if flags & rs.ATTR_DIR or not 0 < size <= 2048:
+                raise ValueError('invalid account extent')
+            return _registration_kind(read(start, size))
         if b'Local' not in files:
             return None
         entries = children(*files[b'Local'])
