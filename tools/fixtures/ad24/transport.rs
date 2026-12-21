@@ -76,6 +76,10 @@ fn main() -> u32 {
             ([10, 0, 2, 4], 47823, 4),
             ([10, 0, 2, 5], 443, 5),
             ([10, 0, 2, 6], 443, 6),
+            ([10, 0, 2, 5], 443, 5),
+            ([10, 0, 2, 6], 443, 6),
+            ([10, 0, 2, 5], 443, 5),
+            ([10, 0, 2, 6], 443, 6),
             ([10, 0, 2, 4], 443, 0),
             ([10, 0, 2, 2], 47823, 0),
             ([192, 168, 42, 7], 443, 0),
@@ -83,7 +87,19 @@ fn main() -> u32 {
         ] {
             let Ok(tcp) = dial(ip, port) else { return 2 };
             let mut buf = [0; tos::CHUNK];
-            let n = tos::send(tcp.0[0], b"?");
+            #[cfg(ad24_route_probe)]
+            let data: &[u8] = match expected {
+                5 => include_bytes!("hello5.bin"),
+                6 => include_bytes!("hello6.bin"),
+                _ => b"?",
+            };
+            #[cfg(not(ad24_route_probe))]
+            let data = b"?";
+            let mut n = 0;
+            for part in data.chunks(tos::CHUNK) {
+                n = tos::send(tcp.0[0], part);
+                if n < 0 { break; }
+            }
             let n = if n < 0 { n } else { tos::recv(tcp.0[1], &mut buf) };
             tos::debug(alloc::format!("route {ip:?} {port} {n} {}", buf[0]).as_bytes());
             if n != (if expected == 0 { tos::E_CLOSED } else { 1 }) || buf[0] != expected {

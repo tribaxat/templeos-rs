@@ -695,6 +695,8 @@ struct App {
     #[cfg(ad24_operator)]
     presented: bool,
     #[cfg(ad24_operator)]
+    arm_index: usize,
+    #[cfg(ad24_operator)]
     ended: bool,
     /// The user confirmed; the supervisor's answer is awaited.
     asked: bool,
@@ -763,6 +765,8 @@ impl App {
             armed: false,
             #[cfg(ad24_operator)]
             presented: false,
+            #[cfg(ad24_operator)]
+            arm_index: 0,
             #[cfg(ad24_operator)]
             ended: false,
             asked: false,
@@ -999,12 +1003,20 @@ impl App {
                     self.armed = false;
                     return;
                 }
-                if mods == MOD_CTRL && code | 32 == 0x6c && self.view[0] == b"Locked" {
-                    // Rehearsal has no interactive keyboard. Its monitor acknowledges
-                    // the captured scanout, then we drain any queued account action.
-                    self.presented = true;
-                    self.armed = false;
-                    return;
+                if !self.presented && self.view[0] == b"Locked" {
+                    // A fresh monitor sequence separates early SDL input from the
+                    // verified scanout. Drain pending events before accepting Ctrl+K.
+                    let sequence = env!("AD24_ARM").as_bytes();
+                    if mods == 0 && sequence.get(self.arm_index).copied().map(u32::from) == Some(code) {
+                        self.arm_index += 1;
+                        if self.arm_index == sequence.len() {
+                            self.presented = true;
+                            self.armed = false;
+                            self.arm_index = 0;
+                        }
+                        return;
+                    }
+                    self.arm_index = 0;
                 }
                 if self.presented && mods == MOD_CTRL && code | 32 == 0x6b && self.view[0] == b"Locked" {
                     let Ok(page) = plan::Page::open() else { exit(1) };

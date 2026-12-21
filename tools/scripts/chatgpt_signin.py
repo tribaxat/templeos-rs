@@ -150,6 +150,11 @@ class Browser(BaseHTTPRequestHandler):
             if s.started:
                 return self.respond(409, page('Already started', 'Finish in the tab where you began.'))
             if getattr(s, 'panel', False):
+                if getattr(s, 'ad24', False):
+                    return self.respond(200, page('AD24 · ChatGPT sign-in only',
+                        f'Check that Eve shows the code <strong>{s.tag}</strong>. Continue only if it matches.'
+                        '<br><br>No prompts or tool results will be sent. Ctrl+K locks the account in Eve. '
+                        'Closing this tab does not confirm revocation.', s.csrf))
                 use = ('This test will send up to two short requests using a disposable project. '
                        'Only a file listing is permitted. Eve will sign out after the test.'
                        if s.smoke else 'Eve sends prompts and tool results, including file contents, to OpenAI. '
@@ -409,12 +414,15 @@ def verify_success(steps, live):
 
 
 @contextmanager
-def serve(mode, record, root, *, panel=False, folder=None, smoke=False):
+def serve(mode, record, root, *, panel=False, folder=None, smoke=False, ad24=False):
+    if ad24 and (not panel or smoke):
+        raise ValueError('AD24 requires the sign-in-only panel')
     with tempfile.TemporaryDirectory(prefix='eve-siwc-') as tmp, socket.socket() as listener, \
             Loopback((LOOP, BROWSER_PORT if panel else 0), Browser) as browser:
         listener.bind((LOOP, PANEL_PORT if mode=='live' and panel else 0))
         listener.listen(2)
         listener.settimeout(0.25)
+        browser.ad24 = ad24
         channel = Companion(mode, folder or Path(tmp), record, root, browser, listener,
                             panel=panel, persistent=folder is not None, smoke=smoke)
         thread = threading.Thread(target=channel.serve, daemon=True)

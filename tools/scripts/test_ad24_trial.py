@@ -2234,6 +2234,29 @@ def exercise_provider(folder, source, approved_sha, *, sender=None):
 PLAN_ROUTES = ((4, '127.0.0.1', 47823), (5, 'auth.openai.com', 443), (6, 'api.openai.com', 443))
 
 
+def resolve_routes(sender):
+    with sender:
+        sender.send({route: route_target(route) for route in PLAN_ROUTES})
+
+
+def bounded_routes(worker=resolve_routes, timeout=5):
+    # getaddrinfo has no socket timeout. Reap a stalled resolver before binding.
+    ctx = multiprocessing.get_context('spawn')
+    reader, writer = ctx.Pipe(duplex=False)
+    with reader, writer, ctx.Process(target=worker, args=(writer,)) as child:
+        child.start()
+        writer.close()
+        try:
+            child.join(timeout)
+            if child.exitcode != 0 or not reader.poll():
+                raise ValueError('plan resolution failed or timed out')
+            return reader.recv()
+        finally:
+            if child.is_alive():
+                child.kill()
+                child.join()
+
+
 def route_target(route):
     """Resolve only the two fixed names. Connect by numeric IPv4 without a second lookup."""
     if route not in PLAN_ROUTES:
@@ -2242,14 +2265,61 @@ def route_target(route):
     if last == 4:
         return name, port
     answers = socket.getaddrinfo(name + '.', port, socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP)
-    if not answers:
-        raise ValueError('missing provider address')
+    if not 1 <= len(answers) <= 16:
+        raise ValueError('missing or excessive provider addresses')
     for family, kind, proto, _, (address, service) in answers:
         ip = ipaddress.IPv4Address(address)
         if ((family, kind, proto, service) != (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, 443)
                 or not ip.is_global or ip.is_multicast or ip.is_reserved):
             raise ValueError('non-public provider address')
     return answers[0][4]
+
+
+def approved_hello(peer, route):
+    """Read one complete ClientHello. No server response or keys cross this boundary."""
+    if route not in PLAN_ROUTES[1:]:
+        raise ValueError('unknown HTTPS origin')
+    deadline = time.monotonic() + 5
+
+    def read(n):
+        data = bytearray()
+        while len(data) < n:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ValueError('ClientHello deadline')
+            peer.settimeout(remaining)
+            part = peer.recv(n - len(data))
+            if not part:
+                raise ValueError('short ClientHello')
+            data.extend(part)
+        return data
+
+    header = read(5)
+    size = int.from_bytes(header[3:], 'big')
+    if header[:3] not in (b'\x16\x03\x01', b'\x16\x03\x03') or not 4 <= size <= 16384:
+        raise ValueError('expected TLS handshake')
+    record = header + read(size)
+    if record[5] != 1 or int.from_bytes(record[6:9], 'big') != size - 4:
+        raise ValueError('expected one complete ClientHello')
+    # Let OpenSSL parse the extensions on a copy. Abort in the SNI callback,
+    # before certificate selection. The output BIO is never read or transmitted.
+    names = []
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+
+    def inspect(_stream, name, _context):
+        names.append(name)
+        return ssl.ALERT_DESCRIPTION_ACCESS_DENIED
+
+    context.sni_callback = inspect
+    incoming = ssl.MemoryBIO()
+    incoming.write(record)
+    parser = context.wrap_bio(incoming, ssl.MemoryBIO(), server_side=True)
+    try:
+        parser.do_handshake()
+    except ssl.SSLError as exc:
+        if exc.reason == 'CALLBACK_FAILED' and names == [route[1]] and not incoming.pending:
+            return bytes(record)
+    raise ValueError('unapproved TLS origin')
 
 
 def relay_bytes(peer, upstream, stop):
@@ -2305,7 +2375,7 @@ def plan_forwarding():
         owner = vm
         armed.set()
     errors, workers, rules, devices = [], [], [], []
-    targets = {route: route_target(route) for route in PLAN_ROUTES}
+    targets = bounded_routes()
 
     def serve(listener, route):
         try:
@@ -2332,9 +2402,14 @@ def plan_forwarding():
                         raise ValueError('unowned relay peer')
                     if targets[route] is None:
                         raise ValueError('unexpected traffic during panel rehearsal')
+                    hello = approved_hello(peer, route) if route[0] != 4 else b''
+                    if stop.is_set() or owner.poll() is not None:
+                        return
                     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as upstream:
                         upstream.settimeout(4)
                         upstream.connect(targets[route])
+                        if hello:
+                            upstream.sendall(hello)
                         relay_bytes(peer, upstream, stop)
         except (OSError, ValueError) as exc:
             if not stop.is_set():
@@ -2367,9 +2442,54 @@ def plan_forwarding():
                 raise ValueError(f'plan relay failed or did not stop: {errors}')
 
 
+def synthetic_hello(name):
+    outgoing = ssl.MemoryBIO()
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    client = context.wrap_bio(ssl.MemoryBIO(), outgoing, server_hostname=name)
+    try:
+        client.do_handshake()
+    except ssl.SSLWantReadError:
+        return outgoing.read()
+    raise AssertionError('missing synthetic ClientHello')
+
+
+def hello_controls():
+    import chatgpt_signin as signin
+    browser = Mock(path='/')
+    browser.server = Mock(started=False, panel=True, smoke=False, tag='0123abcd', csrf='fixture')
+    for ad24 in (True, False):
+        browser.server.ad24 = ad24
+        signin.Browser.do_GET(browser)
+        body = browser.respond.call_args.args[1]
+        guest.require_equal((b'0123abcd' in body, b'No prompts or tool results' in body,
+                             b'plan allowance' in body), (True, ad24, not ad24), 'panel consent text')
+
+    def check(data, route):
+        reader, writer = socket.socketpair()
+        with reader, writer:
+            writer.sendall(data)
+            writer.shutdown(socket.SHUT_WR)
+            return approved_hello(reader, route)
+
+    for route in PLAN_ROUTES[1:]:
+        hello = synthetic_hello(route[1])
+        guest.require_equal(check(hello, route), hello, 'unchanged ClientHello')
+        other = PLAN_ROUTES[2] if route == PLAN_ROUTES[1] else PLAN_ROUTES[1]
+        for name in (None, 'unrelated.invalid', route[1] + '.invalid', other[1]):
+            guest.refused(check, synthetic_hello(name), route)
+        for bad in (b'GET /', hello[:-1], b'\x16\x03\x01\xff\xff', hello[:5] + b'\x02' + hello[6:]):
+            guest.refused(check, bad, route)
+
+
+def stalled_lookup(sender):
+    time.sleep(30)
+
+
 def route_controls(folder, cmd):
-    """A separate disposable VM with only a one-byte probe and loopback responders."""
+    """A separate disposable VM with synthetic handshakes and loopback responders."""
     import struct
+    hello_controls()
+    guest.refused(bounded_routes, stalled_lookup, .1)
     equal = guest.require_equal
     with socket.socket() as server, socket.socket() as client:
         server.bind(('127.0.0.1', 0))
@@ -2401,13 +2521,25 @@ def route_controls(folder, cmd):
     guest.validate_image(image, files)
     # Omit both NVMe namespaces. The probe cannot see Author or the workspace.
     args = cmd[:cmd.index('-drive')] + cmd[cmd.index('-drive', cmd.index('-device') + 1):]
+    args[args.index('-display') + 1] = 'none'
     args += ['-object', 'filter-dump,id=traffic,netdev=ad13net,file=routes.pcap']
     served = []
 
     def respond(listener, last):
+        for _ in range(1 if last == 4 else 3):
+            respond_once(listener, last)
+
+    def respond_once(listener, last):
         with listener.accept()[0] as conn:
             conn.settimeout(5)
-            if conn.recv(1) == b'?':
+            expected = b'?' if last == 4 else (folder / f'hello{last}.bin').read_bytes()
+            received = bytearray()
+            while len(received) < len(expected):
+                part = conn.recv(len(expected) - len(received))
+                if not part:
+                    return
+                received.extend(part)
+            if received == expected:
                 conn.sendall(bytes([last]))
                 served.append(last)
 
@@ -2423,7 +2555,7 @@ def route_controls(folder, cmd):
             responder = Thread(target=respond, args=(listener, route[0]), daemon=True)
             responder.start()
             responders.append(responder)
-        with patch.object(sys.modules[__name__], 'route_target', side_effect=targets.__getitem__):
+        with patch.object(sys.modules[__name__], 'bounded_routes', return_value=targets):
             devices, arm = stack.enter_context(plan_forwarding())
         with subprocess.Popen(args + devices, cwd=probe, stdin=subprocess.DEVNULL,
                               stdout=subprocess.DEVNULL) as result:
@@ -2439,10 +2571,12 @@ def route_controls(folder, cmd):
                 raise ValueError('unfinished synthetic responder')
     log = (probe / 'serial.log').read_text(encoding='ascii')
     check_boot_end(dict(timed_out=False, qemu_exit=result.returncode), log.splitlines())
-    equal(served, [4, 5, 6], 'fixed relay responses')
+    equal(served, [4, 5, 6, 5, 6, 5, 6], 'fixed relay responses')
     equal([line for line in log.splitlines() if line.startswith('proc 1: route ')], [
         'proc 1: route [10, 0, 2, 4] 47823 1 4', 'proc 1: route [10, 0, 2, 5] 443 1 5',
-        'proc 1: route [10, 0, 2, 6] 443 1 6', 'proc 1: route [10, 0, 2, 4] 443 -6 0',
+        'proc 1: route [10, 0, 2, 6] 443 1 6',
+        *[f'proc 1: route [10, 0, 2, {last}] 443 1 {last}' for last in (5, 6, 5, 6)],
+        'proc 1: route [10, 0, 2, 4] 443 -6 0',
         'proc 1: route [10, 0, 2, 2] 47823 -6 0', 'proc 1: route [192, 168, 42, 7] 443 -6 0',
         'proc 1: route [203, 0, 113, 10] 443 -6 0'], 'route controls')
     syn, replies, resets = set(), set(), set()
@@ -2483,7 +2617,7 @@ def panel_frame(path, log):
     guest.require_equal(f'{fnv(rows):016x}', frames[-1], 'displayed Local status')
 
 
-def close_panel(vm, serial, frame, arm=None):
+def close_panel(vm, serial, frame, arm=None, sequence=''):
     def wait_for(marker, seconds=10):
         end = time.monotonic() + seconds
         while vm.poll() is None and time.monotonic() < end:
@@ -2512,7 +2646,11 @@ def close_panel(vm, serial, frame, arm=None):
         wait_for(b'net: lease addr=[10, 0, 2, 15] router=[0, 0, 0, 0] mask=[255, 255, 255, 0]')
         if b'operator account drawn' in serial.read_bytes():
             raise ValueError('account opened before verified presentation')
-        monitor(b'sendkey ctrl-l 40')
+        if b'operator armed' in serial.read_bytes():
+            raise ValueError('early monitor activation')
+        for key in sequence:
+            monitor(b'sendkey ' + key.encode() + b' 40')
+            time.sleep(.12)
         wait_for(b'proc 1: operator armed')
         arm(vm)
         monitor(b'sendkey ctrl-k 40')
@@ -2568,7 +2706,7 @@ def panel_source_control(folder):
     print('Panel, TLS and desktop use the same isolated committed tree PASS')
 
 
-def panel_build(folder, tree, network=False):
+def panel_build(folder, tree, sequence=''):
     """Build outside the checkout so Cargo cannot inherit its mutable .cargo/config.toml."""
     import test_ad6_memory as ad6
 
@@ -2590,12 +2728,17 @@ def panel_build(folder, tree, network=False):
         subprocess.run([run_kernel.cargo(), 'build', '--locked', '-p', 'tls', '--release', '--target',
                         'x86_64-unknown-none'], cwd=root, check=True, env=env)
         with patch.object(agent, 'GUEST_TARGET', env['CARGO_TARGET_DIR']), patch.object(ad6, 'ROOT', root):
-            extra = ('--cfg', 'ad24_operator') if network else ()
-            panel = compile_image(src, folder / 'Panel.ELF', '--cfg', 'ad24_panel', *extra, '-C', 'opt-level=1',
-                                  *ad6.look_args(), *agent.tls_args(), cwd=root)
-            if network:
+            extra = ('--cfg', 'ad24_operator') if sequence else ()
+            with patch.dict(os.environ, AD24_ARM=sequence):
+                panel = compile_image(src, folder / 'Panel.ELF', '--cfg', 'ad24_panel', *extra, '-C', 'opt-level=1',
+                                      *ad6.look_args(), *agent.tls_args(), cwd=root)
+            if sequence:
                 compile_image(root / 'tools/apps/agent.rs', folder / 'Author.ELF', '--cfg', 'ad24_routes',
                               '-C', 'opt-level=z', '-C', 'strip=symbols', *agent.tls_args(), cwd=root)
+                for last, name, _ in PLAN_ROUTES[1:]:
+                    data = synthetic_hello(name)
+                    (folder / f'hello{last}.bin').write_bytes(data)
+                    (root / f'tools/fixtures/ad24/hello{last}.bin').write_bytes(data)
                 compile_image(root / 'tools/fixtures/ad24/transport.rs', folder / 'Routes.ELF',
                               '--cfg', 'ad24_route_probe', '-C', 'opt-level=z', *agent.tls_args(), cwd=root)
         inputs = dict(tree=tree, panel=run_kernel.sha256(src), tls_tree=git('rev-parse', tree + ':tls'),
@@ -2636,7 +2779,8 @@ def launch_panel(folder, source, preflight, expected, mode):
     LockedPlan().verify_sample(receipt['session'], (prior / 'serial.log').read_text(encoding='ascii'), marker, files)
 
     network = mode == '--plan-rehearse'
-    panel, inputs, harness = panel_build(folder, tree, network)
+    sequence = uuid.uuid4().hex if network else ''
+    panel, inputs, harness = panel_build(folder, tree, sequence)
     if network:
         inputs['prior_author'] = guest.digest(author)
         author = (folder / 'Author.ELF').read_bytes()
@@ -2666,8 +2810,7 @@ def launch_panel(folder, source, preflight, expected, mode):
     shutil.copyfile(run_kernel.VARS_TEMPLATE, folder / 'vars.fd')
     serial = folder / 'serial.log'
     cmd = [os.path.join(run_kernel.QEMU_DIR, 'qemu-system-x86_64'), '-m', '2048', '-accel', 'whpx',
-           # Only the host monitor may inject rehearsal keys, after checking the scanout.
-           '-cpu', 'host', '-nic', 'none', '-display', 'none' if network else 'sdl',
+           '-cpu', 'host', '-nic', 'none', '-display', 'sdl',
            '-monitor', 'stdio', '-no-reboot',
            '-drive', 'file=session.img,format=raw,if=none,id=nv0',
            '-drive', 'file=sdk.img,format=raw,if=none,id=sdk,readonly=on',
@@ -2681,12 +2824,12 @@ def launch_panel(folder, source, preflight, expected, mode):
         if network:
             inputs['route_controls'] = route_controls(folder, cmd)
             # Even a broken panel cannot contact a real service in rehearsal.
-            with patch.object(sys.modules[__name__], 'route_target', return_value=None):
+            with patch.object(sys.modules[__name__], 'bounded_routes', return_value=dict.fromkeys(PLAN_ROUTES)):
                 devices, arm = stack.enter_context(plan_forwarding())
             cmd.extend(devices)
         vm = stack.enter_context(subprocess.Popen(cmd, cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL))
         try:
-            close_panel(vm, serial, frame, arm)
+            close_panel(vm, serial, frame, arm, sequence)
         finally:
             if vm.poll() is None:
                 vm.kill()
