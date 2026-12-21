@@ -171,10 +171,14 @@ The preflight Author remains pinned for the earlier build evidence. The
 rehearsal builds a separate production-root Author with `ad24_routes` from
 the reviewed tree. Its receipt records both hashes. Its fixed TCP routes
 ignore callback address hints. QEMU user networking stays restricted with
-three guest forwards and no default router. The rehearsal runs
-without an interactive display. Its private monitor checks that Ctrl+K is
-ignored, verifies the locked Local pixels and network lease, then sends
-Ctrl+L to arm one Ctrl+K. It opens the ChatGPT page, backs out with Esc and
+three guest forwards and no default router. The rehearsal opens an SDL
+display. Its private monitor tries the old Ctrl+L shortcut and checks that
+Ctrl+K, text and submission are ignored. It verifies the locked Local pixels
+and network lease before typing a fresh sequence compiled into this panel.
+The panel drains queued keys before accepting one Ctrl+K. The sequence
+guards against early keystrokes. It cannot authenticate the keyboard source
+against a host that can inspect the panel binary. The monitor opens the
+ChatGPT page, backs out with Esc and
 closes with Ctrl+Q. It never starts the helper or pairs. A second lock or
 terminal notice disables account actions and leaves a revocation warning.
 The receipt's kernel hash is checked against the archived EFI image.
@@ -183,11 +187,20 @@ The host binds one loopback listener per route. The only production targets
 are the local helper at `127.0.0.1:47823` for `10.0.2.4:47823`, and
 `auth.openai.com` and `api.openai.com` over HTTPS for `10.0.2.5:443` and
 `10.0.2.6:443` respectively. The host checks public IPv4 answers before
-connecting by number. TLS and hostname verification stay in Author.
+connecting by number. A separate resolver process has five seconds to
+resolve both names and accepts at most 16 answers each. Before opening a
+public socket the relay requires one complete ClientHello in a single TLS
+record within five seconds. OpenSSL inspects a copy and aborts at the
+server name callback. Only the original bytes go upstream, and only for the
+matching route. TLS and hostname verification stay in Author.
 
 The separate route probe uses only synthetic loopback responders. It checks
-all three forwards, a wrong port, the host gateway and two off-subnet
-addresses against a packet capture. The panel boot has no live upstream.
+all three forwards, a second connection to the auth route, a wrong port,
+the host gateway and two off-subnet addresses against a packet capture.
+The host test repeats both HTTPS routes three times and cancels an active
+relay. This checks transport reuse without exchanging tokens or making requests.
+The panel boot has no live upstream. The helper's AD24 consent page describes
+sign-in only and keeps the pairing code check. Its normal command is unchanged.
 `--plan-operator` refuses to launch pending review. The rehearsal does not
 verify live consent or remote revocation.
 

@@ -352,6 +352,8 @@ def trial(folder, name, *, author=None):
 def host(folder):
     """Synthetic record. Never run the sample, even for the positive admission check."""
     panel_source_control(folder)
+    if os.name == 'nt':
+        relay_controls()
     guest.refused(launch_panel, folder, None, None, None, '--plan-operator')
     frame = folder / 'missing.ppm'
     guest.refused(panel_frame, frame, LockedPlan.lock + '\nproc 1: panel draw failed')
@@ -2485,6 +2487,64 @@ def stalled_lookup(sender):
     time.sleep(30)
 
 
+def relay_controls():
+    """Exercise actual listener admission and cancellation with no VM or DNS."""
+    hello_controls()
+    route = PLAN_ROUTES[1]
+    hello = synthetic_hello(route[1])
+    owner = Mock(pid=os.getpid(), **{'poll.return_value': None})
+    with socket.socket() as sink:
+        sink.bind(('127.0.0.1', 0))
+        sink.listen(1)
+        sink.settimeout(3)
+        targets = dict.fromkeys(PLAN_ROUTES, sink.getsockname())
+
+        def endpoint(devices, last):
+            port = re.search(fr'id=route{last},host=127[.]0[.]0[.]1,port=(\d+)', ' '.join(devices))
+            return '127.0.0.1', int(port[1])
+
+        # Reuse both listeners for the discovery, token and revocation rounds.
+        with patch.object(sys.modules[__name__], 'bounded_routes', return_value=targets), plan_forwarding() as relay:
+            devices, arm = relay
+            arm(owner)
+            for _ in range(3):
+                for last, name, _port in PLAN_ROUTES[1:]:
+                    data = synthetic_hello(name)
+                    with socket.create_connection(endpoint(devices, last), 3) as client:
+                        client.sendall(data)
+                        with sink.accept()[0] as conn, conn.makefile('rb') as stream:
+                            conn.settimeout(3)
+                            guest.require_equal(stream.read(len(data)), data, 'repeated handshake')
+                            conn.sendall(bytes([last]))
+                            guest.require_equal(client.recv(1), bytes([last]), 'repeated reply')
+
+        def attempt(data, armed):
+            with ExitStack() as stack:
+                with patch.object(sys.modules[__name__], 'bounded_routes', return_value=targets):
+                    devices, arm = stack.enter_context(plan_forwarding())
+                if armed:
+                    arm(owner)
+                    guest.refused(arm, owner)
+                client = stack.enter_context(socket.create_connection(endpoint(devices, 5), 3))
+                client.sendall(data)
+                if armed and data == hello:
+                    conn = sink.accept()[0]
+                    conn.settimeout(3)
+                    return conn
+                try:
+                    guest.require_equal(client.recv(1), b'', 'rejected relay closed')
+                except ConnectionResetError:
+                    pass
+
+        for data, armed in [(hello, False), (b'GET /', True), (synthetic_hello(PLAN_ROUTES[2][1]), True)]:
+            guest.refused(attempt, data, armed)
+            if select.select([sink], [], [], 0)[0]:
+                raise AssertionError('upstream connected before admission')
+        with attempt(hello, True) as conn, conn.makefile('rb') as stream:
+            guest.require_equal(stream.read(), hello, 'cancel closes upstream after unchanged hello')
+    print('Relay admission, wrong origin and active teardown PASS')
+
+
 def route_controls(folder, cmd):
     """A separate disposable VM with synthetic handshakes and loopback responders."""
     import struct
@@ -2526,7 +2586,7 @@ def route_controls(folder, cmd):
     served = []
 
     def respond(listener, last):
-        for _ in range(1 if last == 4 else 3):
+        for _ in range(2 if last == 5 else 1):
             respond_once(listener, last)
 
     def respond_once(listener, last):
@@ -2571,11 +2631,11 @@ def route_controls(folder, cmd):
                 raise ValueError('unfinished synthetic responder')
     log = (probe / 'serial.log').read_text(encoding='ascii')
     check_boot_end(dict(timed_out=False, qemu_exit=result.returncode), log.splitlines())
-    equal(served, [4, 5, 6, 5, 6, 5, 6], 'fixed relay responses')
+    equal(served, [4, 5, 6, 5], 'fixed relay responses')
     equal([line for line in log.splitlines() if line.startswith('proc 1: route ')], [
         'proc 1: route [10, 0, 2, 4] 47823 1 4', 'proc 1: route [10, 0, 2, 5] 443 1 5',
         'proc 1: route [10, 0, 2, 6] 443 1 6',
-        *[f'proc 1: route [10, 0, 2, {last}] 443 1 {last}' for last in (5, 6, 5, 6)],
+        'proc 1: route [10, 0, 2, 5] 443 1 5',
         'proc 1: route [10, 0, 2, 4] 443 -6 0',
         'proc 1: route [10, 0, 2, 2] 47823 -6 0', 'proc 1: route [192, 168, 42, 7] 443 -6 0',
         'proc 1: route [203, 0, 113, 10] 443 -6 0'], 'route controls')
