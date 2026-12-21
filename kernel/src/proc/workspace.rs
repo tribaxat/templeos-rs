@@ -363,8 +363,8 @@ pub(super) fn restore(ptr: u64, len: u64, n: u64) -> Result<i64, i64> {
     Ok(0)
 }
 
-/// `Manifest::check` on the load stack: `elf::check_app` needs more than a process's 16 KiB
-/// kernel stack in a debug build, as in `super::load`.
+/// `Manifest::check` on the load stack: `elf::check_app` needs more than 16 KiB of
+/// stack in a debug build, as in `super::load`.
 fn check(m: &app::Manifest, image: impl klib::elf::Src) -> Result<(), i64> {
     let mut r = Err(E_INVAL);
     let top = state().load_top;

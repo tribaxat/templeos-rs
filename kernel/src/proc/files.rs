@@ -42,7 +42,7 @@ pub(super) fn handle_close(h: u64) -> Result<i64, i64> {
 /// as one transaction (I59). A failed operation commits nothing: what it wrote is discarded
 /// and the drive becomes read-only for the boot (`journal::abandon`), so the file stays as it
 /// was. `E_IO` on any failure. It runs on the load stack: making a directory, as AD8's calls
-/// do, nests `klib::dsk` deeper than a process's 16 KiB kernel stack holds in a debug build.
+/// do, nests `klib::dsk` deeper than a 16 KiB stack holds in a debug build.
 pub(super) fn disk<T>(f: impl FnOnce(&dsk::Ctx) -> Result<T, dsk::Throw>) -> Result<T, i64> {
     let mut r = Err(E_IO);
     let top = state().load_top;

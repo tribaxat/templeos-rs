@@ -41,9 +41,13 @@ const UC: u64 = 0x18;
 const BORROWED: u64 = 1 << 9;
 /// The next free page of the MMIO window.
 static MMIO_NEXT: AtomicU64 = AtomicU64::new(MMIO);
-/// Each slot: an unmapped guard page, then the 16 KiB stack.
-const KSTACK_SLOT: u64 = 0x8000;
-const KSTACK_PAGES: u64 = 4;
+/// Each slot: an unmapped guard page, then the 32 KiB stack, then unmapped pages. The slots of
+/// `MAX_PROCS` processes fill the window. 16 KiB overflowed when a timer tick arrived while a
+/// `screen` call composed (#752).
+const KSTACK_SLOT: u64 = 0x1_0000;
+const KSTACK_PAGES: u64 = 8;
+/// What every process leaves unused of its kernel stack, checked by [`kstack_unused`]'s caller.
+pub const KSTACK_SPARE: u64 = 2 * PAGE;
 
 /// The head of the free frames, each holding the address of the next; 0 ends the list.
 static FREE: AtomicU64 = AtomicU64::new(0);
@@ -264,7 +268,7 @@ pub(super) fn map_mmio(base: u64, size: u64) -> Result<*mut u8, &'static str> {
     Ok((at + (base - lo)) as *mut u8)
 }
 
-/// Maps a 16 KiB kernel stack in window slot `slot`, below which the guard page stays
+/// Maps a 32 KiB kernel stack in window slot `slot`, below which the guard page stays
 /// unmapped, and returns its top.
 pub fn kstack(slot: usize) -> Result<u64, i64> {
     let pt = KSTACK_TABLE.load(Ordering::Relaxed);
@@ -282,6 +286,19 @@ pub fn kstack(slot: usize) -> Result<u64, i64> {
         return Err(E_LIMIT);
     }
     Ok(base + PAGE + KSTACK_PAGES * PAGE)
+}
+
+/// Bytes at the bottom of the mapped stack of `slot` that nothing has written since `kstack`
+/// mapped it: the pool hands out zeroed frames.
+pub fn kstack_unused(slot: usize) -> u64 {
+    let base = KSTACKS + slot as u64 * KSTACK_SLOT + PAGE;
+    (base..base + KSTACK_PAGES * PAGE)
+        .step_by(8)
+        // SAFETY: the caller's live process has its stack mapped here, and the read is aligned and
+        // volatile, so it needs nothing of what a running frame keeps there.
+        .take_while(|&a| unsafe { (a as *const u64).read_volatile() } == 0)
+        .count() as u64
+        * 8
 }
 
 /// Unmaps the stack of `slot` and returns its frames. Never the running stack.

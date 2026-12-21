@@ -859,7 +859,13 @@ fn debug_write(ptr: u64, len: u64) -> Result<i64, i64> {
             }
             // AD11: a readiness the host waits for before it types, and the screen's hash.
             ["ready", stage] => serial::event("ready", &[stage]),
-            ["screen"] => window::screen(),
+            // The deepest path a call composes on; the check covers every call and tick this
+            // process took before it too (#752).
+            ["screen"] => {
+                window::screen();
+                let left = vm::kstack_unused(k.current);
+                debug_assert!(left >= vm::KSTACK_SPARE, "kernel stack: {left} bytes left");
+            }
             // A self-IPI at vector 0x40, which arrives during this call (I107): the
             // test that a stray vector ends no process. `ipi` runs with interrupts off; the
             // vector arrives when they are back on.
