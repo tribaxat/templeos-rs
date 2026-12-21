@@ -2817,24 +2817,22 @@ def lifecycle_controls(owner, identity):
     author = f'proc 2: ad24 {identity} '
     equal = guest.require_equal
 
-    import chatgpt_signin as signin
-    for elapsed in (31, 300, 301):
-        trial = RelayAttempt(identity)
-        trial.helper = None
-        serial = Mock()
-        serial.read_bytes.return_value = (panel + 'open\nproc 1: operator author closed\n').encode()
-        if elapsed == 301:
-            serial.read_bytes.return_value = b''
-        with (patch.object(time, 'monotonic', return_value=elapsed),
-              patch.object(signin, 'serve') as serve, patch('builtins.print')):
-            if elapsed < 300:
-                follow_attempt(owner, serial, trial, False, 300)
-                equal(trial.owner is owner, True, 'manual key after 30 seconds')
-            else:
-                guest.refused(follow_attempt, owner, serial, trial, True, 300)
-                equal(trial.owner, None, 'expired key cannot arm')
-            serve.assert_not_called()
-            equal(trial.valid(), False, 'no forwarding after handoff')
+    armed = b'proc 1: operator armed\n'
+    opened = (panel + 'open\n').encode()
+    drawn = b'proc 1: operator account drawn\n'
+    for prior in (b'', armed + opened, armed + drawn, armed * 2):
+        monitor = Mock()
+        guest.refused(open_account, Mock(**{'read_bytes.return_value': prior}), identity, monitor, Mock())
+        monitor.assert_not_called()
+    for events in (opened + drawn, drawn + opened, opened * 2 + drawn,
+                   opened.replace(identity.encode(), b'0' * 32) + drawn, opened):
+        serial, monitor = Mock(), Mock()
+        serial.read_bytes.side_effect = [armed, armed + events]
+        if events == opened + drawn:
+            open_account(serial, identity, monitor, Mock())
+        else:
+            guest.refused(open_account, serial, identity, monitor, Mock())
+        monitor.assert_called_once_with(b'sendkey ctrl-k 40')
 
     def through(last):
         trial = RelayAttempt(identity)
@@ -3317,9 +3315,26 @@ def check_terminal(log):
         raise ValueError('missing or duplicate Author exit notice; revocation unconfirmed')
 
 
-def follow_attempt(vm, serial, relay, operator, until):
+def open_account(serial, identity, monitor, wait_for):
+    armed = b'proc 1: operator armed'
+    drawn = b'proc 1: operator account drawn'
+
+    def events():
+        return [line for line in serial.read_bytes().splitlines()
+                if line in (armed, drawn) or b': ad24 ' in line]
+
+    if events() != [armed]:
+        raise ValueError('unexpected activity before account open')
+    monitor(b'sendkey ctrl-k 40')
+    wait_for(drawn)
+    if events() != [armed, f'proc 1: ad24 {identity} open'.encode(), drawn]:
+        raise ValueError('account screen does not match this attempt')
+
+
+def follow_attempt(vm, serial, relay, operator):
     import chatgpt_signin as signin
     seen = 0
+    until = time.monotonic() + 30
     with ExitStack() as helper:
         try:
             while True:
@@ -3402,21 +3417,10 @@ def close_panel(vm, serial, frame, relay=None, sequence='', operator=False):
             monitor(b'sendkey ' + key.encode() + b' 40')
             time.sleep(.12)
         wait_for(b'proc 1: operator armed')
-        until = time.monotonic() + 300
-        expiry = time.strftime('%H:%M:%S %Z', time.localtime(time.time() + 300))
-        print('Locked Local verified. Ctrl+K expires at', expiry, '(5 minutes).', flush=True)
+        open_account(serial, relay.identity, monitor, wait_for)
         if operator:
-            print('Alt+Tab to QEMU (AD24 Eve-0). Check the Panel says Account locked / Local SDK.',
-                  'Press Ctrl+K once in that window and wait here for confirmation.',
-                  'One sign-in only. No tasks. Do not enter credentials in Eve.', flush=True)
-        else:
-            print('Offline rehearsal. Leave QEMU untouched. Monitor sends Ctrl+K after 31 seconds.', flush=True)
-            time.sleep(31)
-            if b': ad24 ' in serial.read_bytes():
-                raise ValueError('unexpected activity before rehearsal key')
-            monitor(b'sendkey ctrl-k 40')
-            wait_for(b'proc 1: operator account drawn')
-        follow_attempt(vm, serial, relay, operator, until)
+            print('QEMU (AD24 Eve-0) account screen confirmed. One sign-in only. No tasks.', flush=True)
+        follow_attempt(vm, serial, relay, operator)
         if operator:
             if vm.poll() is None:
                 monitor(b'sendkey ctrl-q')

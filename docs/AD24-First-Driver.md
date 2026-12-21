@@ -187,12 +187,12 @@ account actions. A revocation warning survives later status messages and
 is reported to the host before panel exit even without another draw.
 The receipt's kernel hash is checked against the archived EFI image.
 
-After the locked screen check and arming sequence, the launcher prints a
-five-minute deadline. Rehearsal waits 31 seconds and checks for premature
-activity before sending Ctrl+K. In operator mode use Alt+Tab to focus
-QEMU (AD24 Eve-0), verify the Panel says Account locked / Local SDK and
-press Ctrl+K once. Wait for the terminal to confirm receipt. Without a
-timely guest open event the VM stops before helper startup or relay admission.
+After the locked screen check and arming sequence, both rehearsal and
+explicit sign-in-only mode send Ctrl+K once through the QEMU monitor.
+The launcher requires the current attempt's open event followed by the
+account draw notice before helper startup or relay admission. Early,
+duplicate or mismatched events stop the launch. The operator still owns
+pairing, browser sign-in and consent. Use the link printed at Browser ready.
 
 The host binds one loopback listener per route. Rehearsal refuses
 non-loopback destinations. With explicit sign-in-only opt-in and a verified
