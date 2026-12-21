@@ -49,6 +49,11 @@ def operator_requested(args):
             and args[4] == '--authorize-sign-in-only')
 
 
+def candidate_requested(args):
+    return (len(args) == 6 and args[0] == '--candidate'
+            and args[5] == '--authorize-candidate-trial')
+
+
 SESSION = len(sys.argv) == 4 and sys.argv[1] == '--session'
 PREFLIGHT = len(sys.argv) == 4 and sys.argv[1] == '--plan-preflight'
 BUILD = len(sys.argv) == 6 and sys.argv[1] == '--plan-build' and sys.argv[5] == '--authorize-one-local-build'
@@ -60,9 +65,9 @@ if PREFLIGHT or PANEL:
     os.environ['CARGO_NET_OFFLINE'] = 'true'
 PLAN = PREFLIGHT or (len(sys.argv) == 4 and sys.argv[1] == '--plan-mock')
 ONCE = len(sys.argv) == 6 and sys.argv[1] == '--provider-once'
-CANDIDATE = len(sys.argv) == 7 and sys.argv[1] == '--candidate' and sys.argv[6] == '--authorize-candidate-trial'
+CANDIDATE = candidate_requested(sys.argv[1:])
 PROVIDER = ONCE or (len(sys.argv) in (4, 5) and sys.argv[1] == '--provider-mock')
-REVIEWED = sys.argv[-1] if PROVIDER and len(sys.argv) >= 5 else None
+REVIEWED = sys.argv[5] if CANDIDATE else sys.argv[-1] if PROVIDER and len(sys.argv) >= 5 else None
 BASELINE = sys.argv[1:] == ['--baseline'] or SESSION or PROVIDER or PLAN
 if BASELINE:
     if git('rev-parse', 'HEAD') != BASE or git('branch', '--show-current') or git('status', '--porcelain'):
@@ -368,18 +373,15 @@ def candidate_trial(folder, stage_dir, build_dir, approved_sha):
     # The same boot without the candidate must do nothing on the network. It runs
     # first, so a failed candidate still leaves its control behind.
     trial(folder, 'absent')
-    trial(folder, 'candidate', author=(candidate, deepcopy(candidate.binding)))
-    control, proof = (json.loads((folder / n).read_bytes()) for n in ('absent.json', 'candidate.json'))
-    guest.require_equal(proof['kernel'], control['kernel'], 'control kernel')
-    guest.require_equal({n: proof['files'][n] for n in ('Trial.ELF', 'Peer.ELF')},
-                        {n: control['files'][n] for n in ('Trial.ELF', 'Peer.ELF')}, 'control supervisor and peer')
+    control = json.loads((folder / 'absent.json').read_bytes())
+    trial(folder, 'candidate', author=(candidate, deepcopy(candidate.binding)), control=control)
 
 
 def check_refusal(lines):
     guest.require_equal([line for line in lines if line in REFUSAL], REFUSAL, 'holder DMAR refusal')
 
 
-def trial(folder, name, *, author=None):
+def trial(folder, name, *, author=None, control=None):
     binding = None
     if name == 'unsupported' and BASELINE:
         holder = compile_image(FIX / 'request.rs', folder / 'Request.ELF')
@@ -433,6 +435,10 @@ def trial(folder, name, *, author=None):
             raise ValueError(f'{name}: expected refusal and no frames')
         if name == 'noiommu':
             check_refusal(lines)
+    if control is not None:
+        guest.require_equal(proof['kernel'], control['kernel'], 'control kernel')
+        guest.require_equal({n: proof['files'][n] for n in ('Trial.ELF', 'Peer.ELF')},
+                            {n: control['files'][n] for n in ('Trial.ELF', 'Peer.ELF')}, 'control supervisor and peer')
     proof.update(capture=run_kernel.sha256(pcap), arp=nic.arps(frames))
     save(folder, name, proof)
 
@@ -513,7 +519,7 @@ def candidate_controls(folder, stage, approved, sample):
             candidate = Candidate(folder, build, sha)
             approval = deepcopy(candidate.binding)
             change(candidate, approval)
-            guest.refused(partial(trial, folder, 'candidate', author=(candidate, approval)), reason=reason)
+            guest.refused(lambda: trial(folder, 'candidate', author=(candidate, approval)), reason=reason)
             guest.require_equal(candidate.state, 'closed', 'refusal closes the candidate')
 
         for key in good.binding:
@@ -524,7 +530,7 @@ def candidate_controls(folder, stage, approved, sample):
         compiled.side_effect = lambda *a: elf
         refuse(lambda c, a: None, 'stock reference cannot be a candidate')
         compiled.side_effect = lambda src, dest, *f: src.name.encode()
-        guest.refused(partial(trial, folder, 'candidate'), reason='missing authoring context')
+        guest.refused(lambda: trial(folder, 'candidate'), reason='missing authoring context')
         boots.assert_not_called()
 
         pcap = struct.pack('<IHHiIII', 0xa1b2c3d4, 2, 4, 0, 0, 65536, 1)
@@ -537,7 +543,7 @@ def candidate_controls(folder, stage, approved, sample):
         reply = grant + ['proc 1: trial reply ' + nic.GATEWAY, *peer, *count, 'modern: every process has ended']
         absent = ['proc 1: trial absent', *peer, *count]
 
-        def run(control=(absent, pcap), result=(reply, exchange), kernel='kernel'):
+        def run(control=(absent, pcap), result=(reply, exchange), kernel='kernel', peer=None):
             out = Path(tempfile.mkdtemp(dir=folder))
             seen = []
 
@@ -545,6 +551,8 @@ def candidate_controls(folder, stage, approved, sample):
                 seen.append((name, contents))
                 lines, capture = control if name == 'absent' else result
                 (path / (name + '.pcap')).write_bytes(capture)
+                if name == 'candidate' and peer:
+                    contents = contents | {'Peer.ELF': peer}
                 return '\n'.join(lines), dict(run=name, files=guest.hashes(contents),
                                               kernel='kernel' if name == 'absent' else kernel)
 
@@ -564,7 +572,7 @@ def candidate_controls(folder, stage, approved, sample):
         guest.require_equal((saved['receipt']['receipt'], saved['receipt']['mode']), (sha, 'independent'), 'trial receipt')
         # A control with frames, a reply or no absence report stops before the candidate.
         for control in ((absent, exchange), (reply, exchange), (absent[1:], pcap)):
-            guest.refused(partial(run, control=control))
+            guest.refused(lambda: run(control=control))
             guest.require_equal((len(run.seen), run.saved), (1, []), 'failed control stops the trial')
         # A failed candidate keeps its control and never gets a receipt.
         silent = ['proc 1: trial no reply', *peer, *count, 'modern: every process has ended']
@@ -575,22 +583,34 @@ def candidate_controls(folder, stage, approved, sample):
                                ([l for l in reply if 'grant released' not in l], exchange),
                                (reply[:-2] + ['modern counts end: leak', reply[-1]], exchange),
                                (['iommu: fault sid=0038', *reply], exchange)):
-            guest.refused(partial(run, result=(lines, capture)))
+            guest.refused(lambda: run(result=(lines, capture)))
             guest.require_equal(run.saved, ['absent.json'], 'failed candidate has no receipt')
-        guest.refused(partial(run, kernel='other'), reason='unexpected control kernel')
+        for change, reason in ((dict(kernel='other'), 'control kernel'),
+                               (dict(peer=b'other'), 'control supervisor and peer')):
+            guest.refused(lambda: run(**change), reason='unexpected ' + reason)
+            guest.require_equal(run.saved, ['absent.json'], 'mismatched control has no receipt')
+        with patch.object(module, 'REVIEWED', '0' * 40):
+            guest.refused(run, reason='unverified host harness')
+        guest.require_equal(run.saved, [], 'changed harness has no receipt')
 
     args = ['--candidate', 'stage', 'build', '0' * 64, '0' * 40, '--authorize-candidate-trial']
-    with (patch.object(module, 'OUT', Mock()) as out, patch.object(module, 'candidate_trial') as launched):
-        for argv, active, error in ((args[:-1], False, SystemExit), (args[:-1] + ['--authorize'], False, SystemExit),
-                                    (args, True, ValueError)):
-            with patch.object(sys, 'argv', [__file__, *argv]), patch.object(module, 'CANDIDATE', active):
+    guest.require_equal(candidate_requested(args), True, 'explicit candidate request')
+    for invalid in ([], args[:-1], args + [args[-1]], args[:-1] + ['--authorize'], ['--plan-build', *args[1:]]):
+        guest.require_equal(candidate_requested(invalid), False, 'no implicit candidate trial')
+    with patch.object(module, 'OUT', Mock()) as out, patch.object(module, 'candidate_trial') as launched:
+        for argv in (args[:-1], args[:-1] + ['--authorize']):
+            with patch.object(sys, 'argv', [__file__, *argv]):
                 try:
                     main()
-                except error:
+                except SystemExit:
                     continue
-                raise AssertionError('candidate trial without authorization or reviewed harness')
+                raise AssertionError('candidate trial without authorization')
         out.mkdir.assert_not_called()
         launched.assert_not_called()
+    # The reviewed commit is read at import, so check it in a new process.
+    child = subprocess.run([sys.executable, '-I', __file__, *args], capture_output=True, text=True, timeout=60)
+    guest.require_equal((child.returncode, child.stdout, child.stderr.splitlines()[-1]),
+                        (1, '', 'ValueError: unverified host harness'), 'unreviewed harness')
     print('synthetic candidate receipt, control order and teardown refusals PASS', flush=True)
 
 
@@ -4909,8 +4929,6 @@ def main():
                          '--authorize-candidate-trial')
     if OPERATOR:
         verified_harness(sys.argv[4])
-    if CANDIDATE:
-        verified_harness(sys.argv[5])
     OUT.mkdir(parents=True, exist_ok=True)
     folder = Path(tempfile.mkdtemp(dir=OUT))
     print(folder, flush=True)

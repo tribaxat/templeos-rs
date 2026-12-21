@@ -269,9 +269,10 @@ sign-out records `cancelled-revoked` and produces no build receipt.
 count on forced teardown. Confirmation requires a complete, consistent
 lifecycle transcript, the panel closure notice and a clean VM exit.
 The transcript pairs every kernel `proc N start` note with the next
-`proc.start` event and every termination with its `proc.end` event; only
-handle cleanup such as `win N closed` may come between a termination and
-its event. Panel is process 1 and Author process 2. After Author reports
+`proc.start` event and every termination with its `proc.end` event; other
+output such as `win N closed` may come between a termination and its event,
+but no process start, termination, process event or `ad24`/`operator` record.
+Panel is process 1 and Author process 2. After Author reports
 `completed`, it may launch Patch (3), then Build (4) only after Patch
 succeeded, and WASI (5) only while Build runs. Build cannot end before
 WASI. Author reports `built` only after all three tools succeeded and
@@ -336,7 +337,7 @@ These invariants hold before any boot:
   It records one live source request, the expected model, a local build and
   confirmed revocation. `attempt.json` and the serial log agree with it.
   A rehearsal, cancelled, forced or unconfirmed attempt is refused.
-- The build began from the approved `cf622548` stage. The result disk and SDK
+- The build began from the approved `cf622548` stage (user decision 2026-12-21). The result disk and SDK
   match their recorded digests. `Local` holds only the neutral inputs, the
   guest's `main.rs` and the build outputs. An extra source file is refused.
 - The ELF is read again from the disk when it is consumed. It must match the
@@ -355,9 +356,14 @@ The `absent` control runs first with the same kernel, supervisor and peer but
 no holder. It must report the missing holder and capture no frame while the
 peer answers. The candidate must then complete the exact ARP exchange, release
 its grant after a proven stop and leave the peer and resource counts intact.
+Its kernel, supervisor and peer must match the control. The reviewed harness is
+checked again before each receipt is saved.
 Only that result writes `candidate.json`. A failed candidate leaves
 `absent.json` and its run directory without a passing receipt. A hung candidate
 ends at the VM deadline. Interrupting the command also stops QEMU.
+
+The fixture uses `intremap=off`, so this would be the first untrusted ELF to
+run on a VM without interrupt remapping, while the host records its packets.
 
 The state belongs to one controller process. Each later invocation repeats all
 checks and needs its own authorization. It can boot the same reviewed ELF
