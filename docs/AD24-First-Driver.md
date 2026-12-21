@@ -157,7 +157,11 @@ checks that Ctrl+K, text and Enter are ignored, then compares the visible
 status pixels in `panel.ppm` to the successful guest draw before sending
 Ctrl+Q. A missing frame, early exit, timeout or forced stop fails the run.
 The host checks the process sequence and complete file inventory.
-`plan-panel.json` records the clean source tree, Panel and TLS inputs,
+The launcher checks the full expected commit against the clean harness
+before staging. It exports that commit's tree outside the checkout and
+builds Panel, TLS and desktop dependencies there. Later checkout edits
+cannot select another build source or relabel the receipt.
+`plan-panel.json` records the captured commit and tree, Panel and TLS inputs,
 frame digest, read-only SDK copy digest and QEMU arguments. Recreate the
 launch with the command in [Commands](Commands.md), never the used disk.
 

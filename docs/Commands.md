@@ -945,7 +945,8 @@ py -I <absolute-path-to-current-test_ad24_trial.py> --plan-preflight STAGE_DIR A
 # Keep both directories in the pinned baseline's target/ad24trial, alongside
 # the original target/sdk and target/runs. The command copies the SDK,
 # captures panel.ppm and closes the read-only status window automatically.
-py -I tools/scripts/test_ad24_trial.py --plan-panel STAGE_DIR PREFLIGHT_DIR
+# Supply the full reviewed commit ID. Compilation uses its exported Git tree.
+py -I tools/scripts/test_ad24_trial.py --plan-panel STAGE_DIR PREFLIGHT_DIR REVIEWED_HEAD
 # Offline only, from the same detached baseline with an approved stage. Exercise the
 # Agent Panel ChatGPT adapter, synthetic sign-in, native patch, local build
 # and six refused calls under Author :ad24-build-only Local.
