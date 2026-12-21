@@ -2243,7 +2243,7 @@ def bounded_routes(worker=resolve_routes, timeout=5):
     # getaddrinfo has no socket timeout. Reap a stalled resolver before binding.
     ctx = multiprocessing.get_context('spawn')
     reader, writer = ctx.Pipe(duplex=False)
-    with reader, writer, ctx.Process(target=worker, args=(writer,)) as child:
+    with reader, writer, closing(ctx.Process(target=worker, args=(writer,))) as child:
         child.start()
         writer.close()
         try:
@@ -2631,6 +2631,9 @@ def close_panel(vm, serial, frame, arm=None, sequence=''):
         vm.stdin.flush()
 
     wait_for(b'proc 1: offline frame ', 90)
+    if arm is not None:
+        monitor(b'sendkey ctrl-l 40')
+        time.sleep(.15)
     for key, action in [(b'ctrl-k', b'account'), (b'x', b'text'), (b'ret', b'submit')]:
         monitor(b'sendkey ' + key + b' 40')
         wait_for(b'proc 1: offline ' + action + b' ignored')
