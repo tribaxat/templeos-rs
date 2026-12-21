@@ -5,7 +5,7 @@ One approval only. The verifier, account tokens, prompts and responses
 never go through the live companion. No OpenAI session or API key is read.
 """
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import hashlib
 import hmac
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -274,7 +274,7 @@ class Companion:
         self.ca = folder / 'local.der'
         self.stop = threading.Event()
         self.listener = listener
-        self.port = listener.getsockname()[1]
+        self.port = None if getattr(browser, 'ad24', False) is True else listener.getsockname()[1]
         self.browser = browser
         self.redirect = browser.server_port
         browser.authority = f'{LOOP}:{self.redirect}'
@@ -351,7 +351,13 @@ class Companion:
     def serve(self):
         while not self.stop.is_set():
             try:
-                conn, _ = self.listener.accept()
+                if self.ad24:
+                    # Already connected to the launcher's private relay endpoint.
+                    if not select.select([self.listener], [], [], .25)[0]:
+                        continue
+                    conn = self.listener
+                else:
+                    conn, _ = self.listener.accept()
             except TimeoutError:
                 continue
             except OSError:
@@ -432,14 +438,22 @@ def verify_success(steps, live):
 def serve(mode, record, root, *, panel=False, folder=None, smoke=False, ad24=False):
     if ad24 and (not panel or smoke or folder is not None or mode != 'live'):
         raise ValueError('AD24 requires the sign-in-only panel')
-    with tempfile.TemporaryDirectory(prefix='eve-siwc-') as tmp, socket.socket() as listener, \
+    with tempfile.TemporaryDirectory(prefix='eve-siwc-') as tmp, ExitStack() as sockets, \
             Loopback((LOOP, BROWSER_PORT if panel else 0), Browser) as browser:
-        listener.bind((LOOP, PANEL_PORT if mode=='live' and panel and not ad24 else 0))
-        listener.listen(2)
-        listener.settimeout(0.25)
+        if ad24:
+            listener, relay = socket.socketpair(socket.AF_INET)
+            sockets.enter_context(listener)
+            sockets.enter_context(relay)
+        else:
+            listener = sockets.enter_context(socket.socket())
+            listener.bind((LOOP, PANEL_PORT if mode=='live' and panel else 0))
+            listener.listen(2)
+            listener.settimeout(0.25)
         browser.ad24 = ad24
         channel = Companion(mode, folder or Path(tmp), record, root, browser, listener,
                             panel=panel, persistent=folder is not None, smoke=smoke)
+        if ad24:
+            channel.relay = relay
         thread = threading.Thread(target=channel.serve, daemon=True)
         thread.start()
         try:

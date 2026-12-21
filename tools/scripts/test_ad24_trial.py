@@ -162,7 +162,10 @@ def save(folder, name, proof, *, snapshot=None):
     if REVIEWED is not None:
         guest.require_equal(proof['harness_head'], verified_harness(REVIEWED), 'reviewed harness')
     (folder / (name + '.json')).write_text(json.dumps(proof, indent=2) + '\n', encoding='ascii', newline='\n')
-    print(name, proof['run'], 'PASS', flush=True)
+    status = 'PASS'
+    if name == 'plan-operator' and proof['operator_outcome'] != 'ready-revoked':
+        status = proof['operator_outcome']
+    print(name, proof['run'], status, flush=True)
 
 
 def build_binding(files, stage, active_run, attempt):
@@ -2375,6 +2378,8 @@ class RelayAttempt:
         self.permit = Event()
         self.unresolved = False
         self.cancelled = False
+        self.ready = False
+        self.soft_deadline = 0
         self.lock = Lock()
         self.stop = Event()
         self.sockets = set()
@@ -2396,17 +2401,19 @@ class RelayAttempt:
                 raise ValueError('wrong lifecycle source')
             if self.owner is not None and self.owner is not vm:
                 raise ValueError('changed VM')
+            if self.owner is vm and event in ('keys', 'ready'):
+                self.expire(vm)
+                if self.stop.is_set():
+                    raise ValueError('expired attempt')
             if event == 'open' and self.phase == 'locked':
                 self.arm(vm)
-            elif event == 'cancel' and not self.cancelled:
-                self.cancelled = True
-                with self.lock:
-                    self.ticket = None
-                    if self.cleanup_left is None:
-                        self.permit.clear()
-                        self.deadline = min(self.deadline, time.monotonic() + 45)
-                if not self.unresolved:
-                    self.close()
+            elif event == 'cancel':
+                self.cancel()
+                return
+            elif self.cancelled and (self.phase, event) in (('grant', 'keys'), ('keys', 'ready')):
+                # A check in Author can precede cancellation while its notice
+                # follows it. Consume the notice without granting any ticket.
+                self.phase = event
                 return
             elif event == 'cleanup' and self.phase in ('grant', 'keys', 'ready'):
                 self.cleanup()
@@ -2423,6 +2430,8 @@ class RelayAttempt:
                         raise ValueError('unconsumed or expired authorization')
                     if event == 'grant':
                         self.unresolved = True
+                    if event == 'ready':
+                        self.ready = True
                     if event != 'ready':
                         self.ticket = PLAN_ROUTES[0 if event == 'start' else 1]
                         self.permit.set()
@@ -2438,7 +2447,40 @@ class RelayAttempt:
             if self.owner is not None or self.stop.is_set() or vm.poll() is not None:
                 raise ValueError('invalid relay activation')
             self.owner = vm
-            self.deadline = time.monotonic() + 600
+            self.soft_deadline = time.monotonic() + 600
+            self.deadline = self.soft_deadline + 45 + 91
+
+    def cancel(self):
+        with self.lock:
+            if self.cancelled:
+                return
+            self.cancelled = True
+            self.ticket = None
+            if self.cleanup_left is None:
+                self.permit.clear()
+                self.deadline = min(self.deadline, time.monotonic() + 45 + 91)
+        if not self.unresolved:
+            self.close()
+
+    def expire(self, vm):
+        if self.owner is vm and not self.valid():
+            self.close()
+            return
+        if (self.owner is vm and not self.cancelled and self.cleanup_left is None
+                and time.monotonic() >= self.soft_deadline):
+            self.cancel()
+            # Ask Panel to lock even when a signed-in operator is idle.
+            vm.stdin.write(b'sendkey ctrl-k 40\n')
+            vm.stdin.flush()
+
+    def outcome(self):
+        if self.unresolved:
+            return 'revocation-unconfirmed'
+        if self.ready and self.phase == 'revoked':
+            return 'ready-revoked'
+        if self.cancelled or self.phase == 'locked':
+            return 'cancelled'
+        return 'sign-in-failed'
 
     def cleanup(self):
         with self.lock:
@@ -2447,18 +2489,21 @@ class RelayAttempt:
             # Author finishes any in-flight token rotation before revoking.
             self.cleanup_left = 2
             self.ticket = None
-            self.deadline = time.monotonic() + 2 * 45 + 1
+            self.deadline = min(self.deadline, time.monotonic() + 2 * 45 + 1)
 
     def valid(self):
         return (not self.stop.is_set() and self.owner is not None and self.owner.poll() is None
                 and time.monotonic() < self.deadline)
 
     def admit(self, peer, route):
-        if self.identity is not None and not self.permit.wait(1):
-            raise ValueError('no Author authorization')
+        permitted = self.identity is None or self.permit.wait(1)
         with self.lock:
             if not self.valid() or not qemu_peer(peer, self.owner.pid):
                 raise ValueError('unowned relay peer')
+            if self.cleanup_left is None and (self.cancelled or time.monotonic() >= self.soft_deadline):
+                return False
+            if not permitted:
+                raise ValueError('no Author authorization')
             if self.cleanup_left is not None:
                 if route != PLAN_ROUTES[1] or not self.cleanup_left:
                     raise ValueError('outside revocation budget')
@@ -2472,6 +2517,7 @@ class RelayAttempt:
                 if self.helper_used:
                     raise ValueError('duplicate helper attempt')
                 self.helper_used = True
+            return True
 
     @contextmanager
     def track(self, stream):
@@ -2545,16 +2591,18 @@ def plan_forwarding(targets, identity=None):
                     if not attempt.valid():
                         raise ValueError('traffic outside attempt')
                     hello = approved_hello(peer, route) if route[0] != 4 else b''
-                    attempt.admit(peer, route)
+                    if not attempt.admit(peer, route):
+                        continue
                     target = targets[route]
-                    if route == PLAN_ROUTES[0] and attempt.helper is not None:
-                        target = ('127.0.0.1', attempt.helper.port)
-                    if target is None:
+                    owned = route == PLAN_ROUTES[0] and attempt.helper is not None
+                    if not owned and target is None:
                         raise ValueError('unexpected traffic during panel rehearsal')
-                    with attempt.track(socket.socket(socket.AF_INET, socket.SOCK_STREAM)) as upstream:
+                    stream = attempt.helper.relay if owned else socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                    with attempt.track(stream) as upstream:
                         try:
                             upstream.settimeout(4)
-                            upstream.connect(target)
+                            if not owned:
+                                upstream.connect(target)
                             if hello:
                                 upstream.sendall(hello)
                             relay_bytes(peer, upstream, stop)
@@ -2638,6 +2686,77 @@ def stalled_lookup(sender):
     time.sleep(30)
 
 
+def foreign_helper_client(port):
+    with socket.socket() as client:
+        client.settimeout(3)
+        if client.connect_ex(('127.0.0.1', port)) == 0:
+            raise AssertionError('private helper accepted a foreign connection')
+
+
+def lifecycle_controls(owner, identity):
+    panel = f'proc 1: ad24 {identity} '
+    author = f'proc 2: ad24 {identity} '
+    equal = guest.require_equal
+
+    def through(last):
+        trial = RelayAttempt(identity)
+        trial.signal(owner, panel + 'open')
+        for event in ('start', 'discovery', 'grant', 'keys', 'ready'):
+            trial.signal(owner, author + event)
+            if event != 'ready':
+                equal(trial.admit(None, PLAN_ROUTES[int(event != 'start')]), True, 'phase admission')
+            if event == last:
+                return trial
+
+    with patch.object(sys.modules[__name__], 'qemu_peer', return_value=True):
+        for early in (True, False):
+            trial = through('keys' if early else 'ready')
+            trial.signal(owner, panel + 'cancel')
+            if early:
+                trial.signal(owner, author + 'ready')
+            equal((trial.ticket, trial.permit.is_set()), (None, False), 'no late ready admission')
+            trial.signal(owner, author + 'cleanup')
+            equal(trial.admit(None, PLAN_ROUTES[1]), True, 'cleanup after cancel')
+            trial.signal(owner, author + 'revoked')
+            equal(trial.outcome(), 'cancelled' if early else 'ready-revoked', 'ready ordering')
+        trial = through('keys')
+        trial.cancel()
+        guest.refused(trial.signal, owner, f'proc 2: ad24 {uuid.uuid4().hex} ready')
+        equal(trial.outcome(), 'revocation-unconfirmed', 'stale ready')
+        failed = through('start')
+        failed.signal(owner, author + 'failed')
+        equal(failed.outcome(), 'sign-in-failed', 'failure before grant')
+        cancelled = RelayAttempt(identity)
+        cancelled.signal(owner, panel + 'open')
+        cancelled.signal(owner, panel + 'cancel')
+        equal(cancelled.outcome(), 'cancelled', 'back before sign-in')
+        equal(through('ready').outcome(), 'revocation-unconfirmed', 'ready without revocation')
+        with tempfile.TemporaryDirectory() as tmp, patch('builtins.print') as report:
+            for outcome in ('cancelled', 'sign-in-failed', 'revocation-unconfirmed', 'ready-revoked'):
+                save(Path(tmp), 'plan-operator', dict(run='fixture', operator_outcome=outcome),
+                     snapshot=('fixture', 'fixture'))
+                proof = json.loads((Path(tmp) / 'plan-operator.json').read_bytes())
+                equal(proof['operator_outcome'], outcome, 'operator receipt')
+                equal(report.call_args.args[-1] == 'PASS', outcome == 'ready-revoked', 'operator verdict')
+        for phase in ('grant', 'ready'):
+            owner.stdin.reset_mock()
+            trial = through(phase)
+            with patch.object(time, 'monotonic', return_value=trial.soft_deadline):
+                trial.expire(owner)
+                trial.expire(owner)
+                owner.stdin.write.assert_called_once_with(b'sendkey ctrl-k 40\n')
+                if phase == 'grant':
+                    trial.signal(owner, author + 'keys')
+                equal((trial.ticket, trial.stop.is_set()), (None, False), 'reserved cleanup')
+            with patch.object(time, 'monotonic', return_value=trial.soft_deadline + 44):
+                trial.signal(owner, author + 'cleanup')
+                equal(trial.admit(None, PLAN_ROUTES[1]), True, 'late cleanup')
+            with patch.object(time, 'monotonic', return_value=trial.deadline):
+                trial.expire(owner)
+                equal(trial.stop.is_set(), True, 'hard cutoff')
+                equal(trial.outcome(), 'revocation-unconfirmed', 'no clean-exit success')
+
+
 def relay_controls():
     """Exercise actual listener admission and cancellation with no VM or DNS."""
     hello_controls()
@@ -2659,6 +2778,7 @@ def relay_controls():
     hello = synthetic_hello(route[1])
     owner = Mock(pid=os.getpid(), **{'poll.return_value': None})
     identity = uuid.uuid4().hex
+    lifecycle_controls(owner, identity)
     panel = f'proc 1: ad24 {identity} '
     author = f'proc 2: ad24 {identity} '
     for bad in (panel + 'open', panel + 'start', author + 'grant',
@@ -2680,9 +2800,25 @@ def relay_controls():
             port = re.search(fr'id=route{last},host=127[.]0[.]0[.]1,port=(\d+)', ' '.join(devices))
             return '127.0.0.1', int(port[1])
 
-        with plan_forwarding(targets, identity) as (devices, trial):
+        # Exercise the helper's actual socket ownership without any browser
+        # approval, certificate generation or provider calls.
+        with ExitStack() as stack:
+            with patch.object(signin, 'BROWSER_PORT', 0), patch.object(signin, 'Companion') as fake:
+                fake.return_value.stop = Event()
+                helper = stack.enter_context(signin.serve('live', None, None, panel=True, ad24=True))
+                local = fake.call_args.args[5]
+            devices, trial = stack.enter_context(plan_forwarding(targets, identity))
             trial.signal(owner, panel + 'open')
-            trial.helper = Mock(port=sink.getsockname()[1])
+            trial.helper = helper
+            foreign = multiprocessing.get_context('spawn').Process(
+                target=foreign_helper_client, args=(local.getsockname()[1],))
+            with closing(foreign):
+                foreign.start()
+                foreign.join(8)
+                if foreign.is_alive():
+                    foreign.kill()
+                    foreign.join()
+                guest.require_equal(foreign.exitcode, 0, 'foreign helper client denied')
             for event, last in [('start', 4), ('discovery', 5), ('grant', 5), ('keys', 5),
                                 ('ready', None), ('cancel', None), ('cleanup', 5)]:
                 trial.signal(owner, (panel if event == 'cancel' else author) + event)
@@ -2690,12 +2826,13 @@ def relay_controls():
                     data = b'Eve/1\n' if last == 4 else hello
                     with socket.create_connection(endpoint(devices, last), 3) as client:
                         client.sendall(data)
-                        with sink.accept()[0] as conn, conn.makefile('rb') as stream:
+                        with (local if last == 4 else sink.accept()[0]) as conn, conn.makefile('rb') as stream:
                             conn.settimeout(3)
                             guest.require_equal(stream.read(len(data)), data, 'attempt-bound exchange')
             trial.signal(owner, author + 'unconfirmed')
             guest.require_equal((trial.stop.is_set(), trial.unresolved), (True, True), 'warning preserved')
             guest.refused(trial.signal, owner, panel + 'open')
+        guest.require_equal((local.fileno(), helper.relay.fileno()), (-1, -1), 'helper sockets closed')
 
         # Reuse both listeners for the discovery, token and revocation rounds.
         with plan_forwarding(targets) as (devices, session):
@@ -2912,6 +3049,8 @@ def follow_attempt(vm, serial, relay, operator):
         try:
             while True:
                 running = vm.poll() is None
+                if running:
+                    relay.expire(vm)
                 data = serial.read_bytes()
                 if len(data) > 2 << 20 or len(data) < seen:
                     raise ValueError('invalid lifecycle log')
@@ -2929,7 +3068,6 @@ def follow_attempt(vm, serial, relay, operator):
                                 relay.helper = channel
                                 print('Pair only with this Eve window:', ' '.join(re.findall('.{4}', channel.pin)),
                                       flush=True)
-                                until = relay.deadline
                             else:
                                 vm.stdin.write(b'sendkey esc 40\n')
                                 vm.stdin.flush()
@@ -2938,15 +3076,13 @@ def follow_attempt(vm, serial, relay, operator):
                     helper.close()
                 if relay.stop.is_set() or not running:
                     break
-                if time.monotonic() >= until and relay.cleanup_left is None:
+                if time.monotonic() >= until and relay.owner is None:
                     raise ValueError('operator deadline')
                 time.sleep(.02)
         finally:
             relay.close()
             if relay.unresolved:
                 print('Remote revocation unconfirmed. Disconnect in ChatGPT settings.', flush=True)
-    if relay.unresolved:
-        raise ValueError('revocation unconfirmed')
 
 
 def close_panel(vm, serial, frame, relay=None, sequence='', operator=False):
@@ -3183,7 +3319,11 @@ def launch_panel(folder, source, preflight, expected, mode):
                 vm.wait()
                 raise ValueError('forced panel teardown; revocation unconfirmed')
             if network:
-                check_terminal(serial.read_text(encoding='ascii'))
+                terminal = serial.read_text(encoding='ascii')
+                if operator and 'proc 1: operator revocation unconfirmed' in terminal.splitlines():
+                    relay.unresolved = True
+                else:
+                    check_terminal(terminal)
     log = serial.read_text(encoding='ascii')
     check_boot_end(dict(timed_out=False, qemu_exit=vm.returncode), log.splitlines())
     equal([line for line in log.splitlines() if line.startswith(('win 1 open:', 'win focus ', 'win 1 closed'))],
@@ -3197,7 +3337,8 @@ def launch_panel(folder, source, preflight, expected, mode):
     equal(run_kernel.sha256(source / 'disk.img'), receipt['initial'], 'preserved stage')
     with patch.object(guest.shell, 'DISK', session.disk):
         inventory = installed(apps, materials(), author)
-    save(folder, mode[2:], dict(run=folder.name, preflight=pin, stage=receipt['approved_stage'],
+    outcome = dict(operator_outcome=relay.outcome()) if operator else {}
+    save(folder, mode[2:], dict(**outcome, run=folder.name, preflight=pin, stage=receipt['approved_stage'],
                                    inputs=inputs, frame=run_kernel.sha256(frame),
                                    sdk=receipt['sdk'], kernel=kernel_digest, files=guest.hashes(contents),
                                    image=run_kernel.sha256(image), serial=run_kernel.sha256(serial), qemu=cmd,
@@ -3205,6 +3346,8 @@ def launch_panel(folder, source, preflight, expected, mode):
          snapshot=(head, harness))
     recorded = json.loads((folder / (mode[2:] + '.json')).read_bytes())
     equal(recorded['kernel'], run_kernel.sha256(kernel), 'archived panel kernel')
+    if operator and recorded['operator_outcome'] != 'ready-revoked':
+        raise ValueError('operator outcome ' + recorded['operator_outcome'])
 
 
 def main():

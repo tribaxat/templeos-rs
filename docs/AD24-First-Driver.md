@@ -186,7 +186,7 @@ The receipt's kernel hash is checked against the archived EFI image.
 
 The host binds one loopback listener per route. Rehearsal refuses
 non-loopback destinations. The disabled operator path selects an owned,
-one-shot helper on an ephemeral loopback port for `10.0.2.4:47823`, and
+one-shot helper over a private connected socket pair for `10.0.2.4:47823`, and
 `auth.openai.com` and `api.openai.com` over HTTPS for `10.0.2.5:443` and
 `10.0.2.6:443` respectively. The host checks public IPv4 answers before
 connecting by number. A separate resolver process has five seconds to
@@ -206,8 +206,13 @@ screen check only the panel's Ctrl+K event opens the account page. Author
 signals each allowed connection and the transition to cleanup. Only fixed
 events tagged by process number and attempt ID can advance the relay.
 No task, credential, pairing code or token belongs in those events.
-Focus loss or cancellation ends new work. A grant already in flight may
-still require revocation. The host reports uncertain cleanup even on exit.
+Focus loss or cancellation ends new work. After ten minutes the monitor
+requests account lock even for an idle signed-in panel. Cancellation and
+expiry reserve up to 45 seconds for a pending grant and 91 seconds for
+cleanup. A late ready notice cannot restore access. Only ready before
+cancellation followed by confirmed revocation yields an operator PASS.
+The receipt distinguishes cancellation, failure and unconfirmed revocation.
+The host reports uncertain cleanup even on exit.
 The operator path requires a separate review switch and explicit opt-in.
 It never types a login, accepts browser consent or submits a task.
 
