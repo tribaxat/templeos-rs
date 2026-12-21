@@ -3201,13 +3201,18 @@ class BlankPanel(ValueError):
 
 
 def panel_frame(path, log):
-    from test_display import BORDER, TITLE, fnv, placed, ppm
+    from test_display import BORDER, TITLE, fnv, placed
 
     frames = re.findall(r'^proc 1: offline frame ([0-9a-f]{16})\r?$', log.partition(LockedPlan.lock)[2], re.M)
     if not frames or not path.is_file():
         raise ValueError('missing locked panel frame')
-    w, h, pixels = ppm(path, strict=True)
-    guest.require_equal((w, h, len(pixels)), (1280, 800, 1280 * 800 * 3), 'complete screen')
+    # This QEMU screendump has a fixed mode and a single P6 raster.
+    w, h = 1280, 800
+    header = b'P6\n1280 800\n255\n'
+    data = path.read_bytes()
+    if not data.startswith(header) or len(data) != len(header) + w * h * 3:
+        raise ValueError('expected one complete 1280x800 QEMU screen')
+    pixels = data[len(header):]
     x, y = placed((w, h), 1, 560, 360)
     start = ((y + TITLE) * w + x + BORDER) * 3
     rows = b''.join(pixels[i:i + 560 * 3] for i in range(start, start + 136 * w * 3, w * 3))
