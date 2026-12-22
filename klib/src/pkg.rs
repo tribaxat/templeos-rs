@@ -254,9 +254,10 @@ fn field<'a>(lines: &mut impl Iterator<Item = &'a str>, key: &str) -> Result<Vec
 
 impl Record<'_> {
     /// Whether the record names the manifest's application and version and the image's size
-    /// and CRC-32.
+    /// and CRC-32. A record describes a native build ([`TARGET`]), so it binds no module.
     pub fn binds(&self, m: &app::Manifest<'_>, image: &[u8]) -> bool {
-        self.app == m.name
+        m.runtime.is_none()
+            && self.app == m.name
             && self.version == m.version
             && self.image_size as usize == image.len()
             && self.image_crc == crate::gpt::crc32(&[image])
@@ -475,6 +476,10 @@ mod tests {
         let t3 = text.replace("version=2", "version=3");
         let v3 = app::manifest(t3.as_bytes()).unwrap();
         assert_eq!(rec.check(&v3, image, &files), Err(E_INVAL));
+        let tm = text.replace("abi=1", "abi=wasi 2");
+        let module = app::manifest(tm.as_bytes()).unwrap();
+        assert_eq!(module.runtime, Some(2));
+        assert!(rec.binds(&m, image) && !rec.binds(&module, image));
         let to = text.replace("Tally", "Other");
         let other = app::manifest(to.as_bytes()).unwrap();
         assert_eq!(rec.check(&other, image, &files), Err(E_INVAL));

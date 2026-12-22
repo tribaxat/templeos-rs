@@ -370,7 +370,7 @@ pub(super) fn process_spawn_grant(index: u64, out: u64, flags: u64, mib: u64) ->
 /// that the pool's free frames cannot cover is refused with `E_LIMIT` before anything is made
 /// (X2); it is a bound, not a reservation.
 pub(super) fn spawn(
-    app: Option<&mut Img>,
+    mut app: Option<&mut Img>,
     index: usize,
     out: u64,
     flags: u64,
@@ -399,6 +399,14 @@ pub(super) fn spawn(
     if k.next_pid >= handle::TAGS {
         return Err(E_LIMIT);
     }
+    let module = app.as_mut().and_then(|a| a.module.take());
+    let file = match module {
+        Some(_) => {
+            let free = (0u32..).zip(&k.files).find(|(_, f)| f.is_none());
+            Some(free.ok_or(E_LIMIT)?.0)
+        }
+        None => None,
+    };
     // Parent to child, child to parent, then standard error; all count against the child.
     let child_pid = k.next_pid;
     let mut chans = [0u32; 3];
@@ -428,6 +436,14 @@ pub(super) fn spawn(
         start[STDERR] = child_handles
             .insert(chan_end(err, handle::SEND))
             .unwrap_or(0);
+    }
+    if let Some(f) = file {
+        let read = Entry {
+            kind: Kind::File,
+            rights: handle::READ,
+            obj: f,
+        };
+        start[MODULE] = child_handles.insert(read).unwrap_or(0);
     }
     let installed = app.is_some();
     let mut child = match load(k, slot, app, index, start, bound) {
@@ -482,6 +498,9 @@ pub(super) fn spawn(
     } else {
         0
     };
+    if let Some(f) = file {
+        k.files[f as usize] = module; // only now: a refused start leaves no open file
+    }
     k.procs[slot] = Some(child);
     copy_out(out, &words(&[hp, hs, hr, he][..n + 1]))?;
     if let Some(p) = &k.procs[slot] {

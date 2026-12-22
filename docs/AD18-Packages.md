@@ -103,6 +103,47 @@ So an application travels as one file and installs from it, with the same checks
 
 `py -I tools/scripts/app_export.py export <disk.img> <app> <out.XFILE>` writes the package from a disk image on the host. It reads drive C with the independent RedSea reader of `redsea_extract.py`, applies the same checks, and gives the bytes `app_export` gives for the same disk. `app_export.py check <file.XFILE>` checks a package's digest and format and lists its members.
 
+## Module packages
+
+AD26.3 ([#598](https://github.com/AMisljenovic/templeos-rs/issues/598), I136) packages a WASI module as an application. The manifest's `abi` line names the kind of image:
+
+| `abi` | Package member | Image | Started as |
+|---|---|---|---|
+| `1` | `App.ELF` | The native static PIE of D15, checked by `elf::check_app` | Itself |
+| `wasi <n>` | `App.WASM` | A core WebAssembly module, version 1. The install checks its 8-byte header, size and CRC-32. Wasmi validates the rest at each start | The installed application `wasi`, version `n` or later; `n` is at least 2 |
+
+```text
+XFILE 1
+member App.TXT <size>          name=lua, abi=wasi 2, version, size, crc, memory=256
+member App.WASM <size>         the module
+sha256 <64 hex digits>
+```
+
+The invariant is that a module never reaches the native loader and a native image never reaches the runtime. The member's name must agree with the manifest, and the image with both. `E_INVAL` refuses a module under `abi=1`, an ELF under `abi=wasi`, a module in a member named `App.ELF`, a component, a module package with a build record, a module named `wasi`, a module with an `opens=` line, `abi=wasi 1`, and a loose project install (`app_install` with index 0) of a module. A kernel from before AD26.3 refuses the new `abi` line. Native packages keep their bytes and checks.
+
+Everything after the check is shared with native applications: the version rule, the one previous version, `app_previous`, `app_remove`, `app_export` and the journal transactions. The installed module takes the image's place, the file `App.ELF` of the application's directory, so an update may also change an application's kind. A tool's data lies in the project it runs in, which none of these calls touches.
+
+`app_launch` and `app_spawn` of a module start the installed runtime under the module's name, with the module's arguments, current directory, confinement and memory grant. The start block's fourth handle is a read handle on the module, opened by the same call that checked it. A replacement while the runtime reads it is `E_IO`, never a mix. Without a runtime of the needed version the launch is `E_INVAL`, and the kernel logs `module refused: <name> needs wasi <n> or later installed`. Installing the module does not need the runtime.
+
+From a shell in a project, `lua test.lua` then behaves as `wasi run lua.wasm test.lua` does ([AD17-WASI.md](AD17-WASI.md#project-programs-ad26)), and the module need not lie in the project. The host makes a package from a module with the exported kit:
+
+```text
+python -I build.py lua.wasm lua.XFILE --version 1 --memory 256 --runtime 2
+```
+
+The grant bounds the whole process: the interpreter, its copy of the module and the linear memory. The default of 16 MiB is too small for the tools measured here, which use 256.
+
+A fresh developer image contains the runtime only. No image contains a module package: the supervisor installs one from a file, as any other package.
+
+`py -I tools/scripts/test_ad26_packages.py` runs this on a blank disk, with `-nic none` and no compiler volume:
+
+| Boot | Checks |
+|---|---|
+| `first` | `ad26.runtime`: `tool` 1 installs before the runtime and its launch is `E_INVAL`, also with runtime 1; runtime 2 then installs as a native package and update. `ad26.launch`: `tool` runs and appends to a project file. `ad26.refuse`: the four mismatched images, `abi=wasi 1` and a module with `opens=` are `E_INVAL`, version 1 again is `E_EXIST`, a module that needs runtime 3 installs and does not start, and `tool` 1 still runs. `ad26.upgrade`: version 2 runs, confined to the project. `ad26.previous`: version 1 runs again. `ad26.export`: the export equals the installed package byte for byte. `ad26.tools`: Lua, QuickJS, jq and SQLite run from their packages |
+| `again` | `ad26.restart`: after a restart version 1 still runs, version 2 returns, and SQLite reads the row the first boot wrote. `ad26.remove`: after removal the launch and `app_previous` are `E_NOENT`, and the project's files are intact |
+
+Recorded result: on 2026-12-22 under QEMU with WHPX (`-cpu host`), all 9 rows passed in both boots, with equal kernel counts at the start and end of each.
+
 ## Scenario and evidence
 
 `test_ad18_packages.py` installs onto a blank 512 MiB image (`target/ad18pkg/disk.img`) with compatibility boots and copies it to `blank.img`. It then boots the modern profile with `-nic none` and the SDK image as NVMe namespace 2. The supervisor is `tools/fixtures/ad18/sup.rs`, the application is `Tally` from the project `tally`, built in the guest with `build`.
@@ -123,6 +164,9 @@ Every normal boot also needs the kernel's counts equal at its start and end, eve
 
 ## Limitations
 
+* A module package needs a project's top directory as its current directory. Opened from the launcher or from Files, which give none, or run in a subfolder of a project, it ends with status 125. A module's manifest therefore names no file endings.
+* The kernel checks only a module's header. A damaged or unsupported module installs and its launch ends with status 125.
+* Images since AD26.3 ship runtime version 2, the first that runs packages. A system installed before keeps version 1, since nothing updates it by itself, and refuses to start modules until the package `wasi.XFILE` of version 2 is installed. No shipped supervisor command installs it yet: only the first boot of the session calls `INSTALL_PACKAGE`, for applications that are absent. The same holds for module packages, which only a test supervisor installs today.
 * Sources are bound by size and CRC-32, as AD8 binds the image. A stronger digest would add no protection inside the guest: the record lies in the same project as the sources, so any process that can change a source can rewrite the record to match. The check detects a change after the build, not a forger. Transport is covered by the package's SHA-256 (D27). `build` is a plain guest application with no digest crate, which is why its record uses the CRC-32 that AD8's manifest already uses. The toolchain and dependencies are bound by the SDK manifest's SHA-256 values, copied.
 * One previous version is kept. Older versions live on as checkpoints of the project, from which they can be rebuilt; there is no call that installs from a checkpoint.
 * A package reaches another VM as a file; this system has no transfer of its own besides the file service, so the scenario's supervisor writes it there. GUI34 includes the installed artwork in that file.

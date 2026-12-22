@@ -16,6 +16,8 @@ py -I tools/scripts/distribution.py sdk sdk
 py -I target/distributions/sdk/build.py target/distributions/sdk/sdk/Hello.rs Hello.ELF
 py -I target/distributions/sdk/build.py target/distributions/sdk/sdk/Hello.rs Hello.XFILE --version 1
 py -I tools/scripts/app_export.py check Hello.XFILE
+# Package a WASI module that needs version 2 or later of the installed runtime (docs/AD18-Packages.md, "Module packages").
+py -I target/distributions/sdk/build.py lua.wasm lua.XFILE --version 1 --memory 256 --runtime 2
 
 # Host build and package checks for all profiles.
 py -I tools/scripts/test_distribution.py
@@ -131,6 +133,10 @@ py -I tools/scripts/test_ad26_wasi.py
 # unmodified sources in WSL (under a minute), --imports lists what each module needs. Without an option it runs the
 # modules in two WHPX boots after an install (about 2.5 minutes) and needs the lua.wasm of the scenario above.
 py -I tools/scripts/ad26_survey.py [--fetch | --build | --imports | --test | GROUP...]
+# AD26.3 (#598, docs/AD18-Packages.md, "Module packages"): the same tools and a two-version C program as packages,
+# installed, upgraded, returned to the previous version and removed over two boots, offline and without the SDK
+# drive. Uses the same pinned cache and WSL; logs in target/ad26pkg/.
+py -I tools/scripts/test_ad26_packages.py
 # T8 acceptance (docs/AD17-Build.md, "Acceptance"): two modern boots under WHPX with -nic none and the SDK image as
 # drive L; keys typed into the terminal and the editor build, fix, install and launch an application, cancel a build
 # while rustc runs, then the supervisor builds and runs a floating-point program, cancels a build during its link,

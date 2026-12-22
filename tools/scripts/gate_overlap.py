@@ -1013,7 +1013,7 @@ def prepare(commands, root=ROOT, others=None, run=subprocess.run):
             done.append(f'{REF_BASE}: copied from {source.parent.parent}')
         else:
             done.append(f'{REF_BASE}: present')
-    if 'test_ad26_wasi.py' in names:
+    if names & {'test_ad26_wasi.py', 'test_ad26_packages.py'}:
         cache = root / AD26_CACHE
         cache.mkdir(parents=True, exist_ok=True)
         for name, digest in ad26_sources(root).items():

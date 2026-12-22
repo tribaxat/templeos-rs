@@ -206,7 +206,7 @@ def partial():
                + close + quit_vm)
     after = snapshot()
     if (not before.items() <= after.items() or any(f'app install: {n} version' in log for n in ('Agent', 'AgentPanel'))
-            or any(log.count(f'app install: {n} version 1') != 1 for n in ('wasi', 'build'))):
+            or any(log.count(f'app install: {s}') != 1 for s in ('wasi version 2', 'build version 1'))):
         raise SystemExit('provisioning retry changed existing state or missed a package')
 
 
@@ -395,7 +395,7 @@ def judge(stage, log, *, historical_refusal=False):
         # The fixture provisions four packages, starts the panel and runs Agent
         # as its sole installed child. Check the entire boot, including teardown.
         installs = [s for s in lines if s.startswith('app install:')]
-        expected = [f'app install: {name} version 1' for name in ('Agent', 'AgentPanel', 'wasi', 'build')]
+        expected = [f'app install: {name} version {v}' for name, v in (('Agent', 1), ('AgentPanel', 1), ('wasi', 2), ('build', 1))]
         if sorted(installs) != sorted(expected) or 'sup install ' in log:
             bad.append('unexpected install')
         launches = [s for s in lines if s.startswith(('shell launch ', 'sup started ', 'sup launch ',

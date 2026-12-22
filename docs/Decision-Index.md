@@ -27,7 +27,7 @@ The full text and the reasons of every decision are in section 10 of [RustPort-P
 | Eve AI independence and provider sign-in | D34, D17, D40, I79b | [Native credentials](AD15-Agent.md#native-credentials), [ChatGPT plan](AD34-Subscription-Paths.md#agent-panel), [Phase 13.5](Agent-Desktop-Plan.md#phase-135-eve-ai-independence) |
 | Linux subsystem on hold | D39 | [Phase 14 prerequisite](Agent-Desktop-Plan.md#linux-subsystem-on-hold) |
 | First internet connection on hardware | D22, D31, D34, D35 | [AD35](Agent-Desktop-Plan.md#ad35-first-internet-connection), [driver validation](AD22-Driver-Agent.md#first-connection-on-hardware) |
-| Application packages: build record, revisions, previous version, export (AD18) | I116, D27, I64 | `docs/AD18-Packages.md`, `docs/AD8-Install.md` |
+| Application packages: build record, revisions, previous version, export (AD18), WASI module packages (AD26.3) | I116, I136, D27, I64 | `docs/AD18-Packages.md`, `docs/AD8-Install.md` |
 | Application services: streams, files, diagnostics (AD7), large files (X1), nested directories (GUI30), Files (GUI31) | I63, I84, I124, I132, I134 | `docs/AD7-Services.md` |
 | Durable drive C, projects, checkpoints and installs (AD8) | I59, I64 | `docs/AD8-Durability.md`, `docs/AD8-Install.md` |
 | Command shell, launches and stream relay (AD9) | I66, I69, I121 | `docs/AD9-Shell-Contract.md` |

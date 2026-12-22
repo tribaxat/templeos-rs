@@ -293,7 +293,7 @@ def boot(directory, feature=False):
         if any(s in log for s in ('panic', ' missing:', 'No tools.')):
             raise SystemExit(log[-4000:])
         installed = sorted(line for line in log.splitlines() if line.startswith('app install:'))
-        if installed != (sorted(f'app install: {name} version 1' for name in expected) if first else []):
+        if installed != (sorted(f'app install: {name} version {2 if name == "wasi" else 1}' for name in expected) if first else []):
             raise SystemExit(f'unexpected installs: {installed}')
         print('ok: fresh installation' if first else 'ok: reboot without reinstalling')
     if sample:
@@ -449,6 +449,7 @@ def check():
                     assert b'version=1\n' in members['App.TXT']
                     assert manifest == members['App.TXT'].replace(b'version=1\n', b'version=2\n')
                 assert (b'memory=1024\n' in members['App.TXT']) == (path.stem == 'wasi')
+                assert (b'\nversion=2\n' in members['App.TXT']) == (path.stem == 'wasi')
             live = (dest / 'overlay/Modern/Live.ELF').read_bytes()
             installer = (dest / 'Install.XFILE').read_bytes()
             assert installer in live and installer not in session

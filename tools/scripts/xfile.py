@@ -17,6 +17,11 @@ def name_ok(n):
     return bool(NAME.fullmatch(n)) and not n.lower().endswith('.z')
 
 
+def image_member(manifest):
+    """klib::app::image_member: App.WASM for a module (AD26.3), by the manifest's second line."""
+    return 'App.WASM' if manifest.split(b'\n')[1:2] and manifest.split(b'\n')[1].startswith(b'abi=wasi ') else 'App.ELF'
+
+
 def pack(manifest, image, record, sources, *, icon=None):
     """The package bytes (klib::xfile::pack): sources [(name, bytes)] in name order."""
     limit = 29 if icon is None else 28
@@ -25,7 +30,7 @@ def pack(manifest, image, record, sources, *, icon=None):
     if icon is not None and any(n == 'Icon.RAW' for n, _ in sources):
         raise SystemExit('duplicate Icon.RAW in checkpoint')
     out = b'XFILE 1\n'
-    members = [('App.TXT', manifest), ('App.ELF', image)]
+    members = [('App.TXT', manifest), (image_member(manifest), image)]
     if icon is not None:
         if len(icon) != (16**2 + 32**2)*4:
             raise SystemExit('expected 16 and 32 pixel RGBA rasters')
@@ -65,19 +70,24 @@ def unpack(data):
     sizes = dict(out)
     # The bounds of klib::xfile::unpack: 29 sources (with the three other members, the 32 files of a
     # checkpoint), a 256-byte manifest and an 8 KiB record.
-    if names[:2] != ['App.TXT', 'App.ELF'] or names[2:3] not in ([], ['Build.REC']) or srcs != sorted(set(srcs)) \
+    if names[:2] != ['App.TXT', image_member(sizes.get('App.TXT', b''))] or names[2:3] not in ([], ['Build.REC']) or srcs != sorted(set(srcs)) \
             or len(srcs) > 29 or len(sizes['App.TXT']) > 256 or len(sizes.get('Build.REC', b'')) > 8192 \
             or any(not n.startswith('src/') or not name_ok(n[4:]) or n[4:] in MADE or n.endswith('.XFILE') for n in srcs):
         raise SystemExit(f'the members are not those of the format: {names}')
     return out
 
 
-def binary(name, version, image, memory=16, *, opens=(), icon=None):
-    """Make a binary-only ABI 1 package. The guest loader checks the image at install."""
+def binary(name, version, image, memory=16, *, opens=(), icon=None, runtime=None):
+    """Make a binary-only package: a native ABI 1 image, which the guest loader checks at install,
+    or with `runtime`, the least version of the installed `wasi` it needs, a WebAssembly module."""
     if not name_ok(name) or not 1 <= version <= 0xffffffff or not 16 <= memory <= 0xffffffff:
         raise SystemExit('invalid name, version or memory grant')
+    if runtime is not None and (not 2 <= runtime <= 0xffffffff or name == 'wasi' or opens
+                                or not image.startswith(b'\0asm\1\0\0\0')):
+        raise SystemExit('not a core WebAssembly module, or an invalid name, runtime version (2 or later) or file ending')
+    abi = '1' if runtime is None else f'wasi {runtime}'
     grant = f'memory={memory}\n' if memory != 16 else ''
-    manifest = (f'name={name}\nabi=1\nversion={version}\nsize={len(image)}\n'
+    manifest = (f'name={name}\nabi={abi}\nversion={version}\nsize={len(image)}\n'
                 f'crc={zlib.crc32(image):08x}\n{grant}').encode()
     if (not isinstance(opens, (list, tuple)) or len(opens) > 8
             or not all(isinstance(s, str) and re.fullmatch('[a-z0-9]{1,8}', s) for s in opens)

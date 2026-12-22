@@ -6,7 +6,7 @@
 //! ```text
 //! XFILE 1
 //! member App.TXT <size>        then exactly <size> bytes
-//! member App.ELF <size>        ...
+//! member App.ELF <size>        ... (`App.WASM` when the manifest declares a module, AD26.3)
 //! member Icon.RAW 5120         optional 16 and 32 pixel RGBA rasters
 //! member Build.REC <size>      optional, with the sources that follow it
 //! member src/<name> <size>     the record's sources, in ascending name order
@@ -88,7 +88,7 @@ pub fn pack(p: &Package<'_>) -> Result<Vec<u8>, i64> {
         out.extend_from_slice(data);
     };
     add(b"App.TXT", p.manifest);
-    add(b"App.ELF", p.image);
+    add(app::image_member(p.manifest), p.image);
     if let Some(data) = p.icon {
         add(app::ICON_FILE, data);
     }
@@ -142,7 +142,7 @@ fn member<'a>(rest: &'a [u8], want: Option<&[u8]>) -> Result<Member<'a>, i64> {
     Ok((name.as_bytes(), body, &rest[end + 1 + size..]))
 }
 
-/// Reads a package: the magic line, `App.TXT`, `App.ELF`, optionally `Build.REC` followed by its
+/// Reads a package: the magic line, `App.TXT`, the image (`app::image_member`), optionally `Build.REC` followed by its
 /// sources in ascending name order (at most [`SOURCES_MAX`]), and the digest line over the rest,
 /// at most [`MAX`] bytes. Anything else is `E_INVAL` (`E_LIMIT` past the bound).
 pub fn unpack(bytes: &[u8]) -> Result<Package<'_>, i64> {
@@ -159,7 +159,7 @@ pub fn unpack(bytes: &[u8]) -> Result<Package<'_>, i64> {
     }
     let rest = body.strip_prefix(MAGIC).ok_or(E_INVAL)?;
     let (_, manifest, rest) = member(rest, Some(b"App.TXT"))?;
-    let (_, image, mut rest) = member(rest, Some(b"App.ELF"))?;
+    let (_, image, mut rest) = member(rest, Some(app::image_member(manifest)))?;
     // The framing and digest remain mandatory even for an unusable raster.
     let has_icon = rest.starts_with(b"member Icon.RAW ");
     let icon = if has_icon {
@@ -301,6 +301,34 @@ mod tests {
             let mut c = b.clone();
             c[n] ^= 1;
             assert!(unpack(&c).is_err(), "byte {n}");
+        }
+    }
+
+    #[test]
+    fn modules() {
+        let file = |abi: &str| {
+            pack(&Package {
+                manifest: format!("name=lua\nabi={abi}\n").as_bytes(),
+                image: b"\0asm",
+                icon: None,
+                record: None,
+                sources: Vec::new(),
+            })
+            .unwrap()
+        };
+        let b = file("wasi 2");
+        assert_eq!(unpack(&b).map(|p| p.image), Ok(&b"\0asm"[..]));
+        // The member's name and the manifest must agree, both ways.
+        for (b, from, to) in [
+            (&b, "App.WASM", "App.ELF"),
+            (&file("1"), "App.ELF", "App.WASM"),
+        ] {
+            let text = alloc::string::String::from_utf8_lossy(&b[..b.len() - DIGEST_LINE]);
+            assert!(text.contains(from));
+            assert_eq!(
+                unpack(&reseal(text.replace(from, to).as_bytes())),
+                Err(E_INVAL)
+            );
         }
     }
 

@@ -265,6 +265,8 @@ struct Img {
     /// The application's name, its windows' first title (GUI1): the installed name, else the
     /// image file's name without directory and extension.
     name: Vec<u8>,
+    /// The module `elf`, the runtime, is started for (AD26.3), as an open file to read.
+    module: Option<File>,
 }
 
 struct Kernel {
@@ -408,6 +410,7 @@ fn images(supervisor: &str) -> (Vec<Img>, bool) {
             args: Vec::new(),
             argc: 0,
             name: b"Session".to_vec(),
+            module: None,
         };
         let mut images = alloc::vec![img];
         // Fixed indices for I120. Never shift a later image into a missing one's slot.
@@ -432,6 +435,7 @@ fn images(supervisor: &str) -> (Vec<Img>, bool) {
                     Vec::new()
                 },
                 argc: if panel { 2 } else { 0 },
+                module: None,
             });
         }
         return (images, true);
@@ -472,6 +476,7 @@ fn images(supervisor: &str) -> (Vec<Img>, bool) {
             args,
             argc,
             name: file.split(|&c| c == b'.').next().unwrap_or(file).to_vec(),
+            module: None,
         });
     }
     if out.is_empty() {

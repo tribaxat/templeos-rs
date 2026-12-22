@@ -4,8 +4,8 @@
 //! transaction (I59): after a crash the drive holds the state before the call or after it.
 //! Each call reads what it needs first and writes only once every check has passed.
 use super::{
-    Elf, FILES_DIR, ImageFile, Img, allowed, copy_in, copy_out, cur, disk, listable, read_exact,
-    read_file, ring3, spawn, state, supervisor, unconfined, writable,
+    Elf, FILES_DIR, File, ImageFile, Img, allowed, copy_in, copy_out, cur, disk, listable,
+    read_exact, read_file, ring3, spawn, state, supervisor, unconfined, writable,
 };
 use crate::log;
 use alloc::vec::Vec;
@@ -419,10 +419,21 @@ fn check(m: &app::Manifest, image: impl klib::elf::Src) -> Result<(), i64> {
     r
 }
 
-/// The installed image of `name`, checked against its manifest and the name; read from the
-/// file a window at a time, never whole (X1). With it the bound its manifest grants, in frames
-/// (X2).
-fn installed(name: &[u8]) -> Result<(ImageFile, u64, bool), i64> {
+/// An installed application whose files were checked.
+struct Installed {
+    /// Its image or module, read from the file a window at a time, never whole (X1).
+    image: ImageFile,
+    /// The bound its manifest grants, in frames (X2).
+    bound: u64,
+    version: u32,
+    /// `Manifest::runtime`.
+    runtime: Option<u32>,
+    /// `Manifest::icon`.
+    icon: bool,
+}
+
+/// The installed application `name`, its image checked against its manifest and the name.
+fn installed(name: &[u8]) -> Result<Installed, i64> {
     let dir = [APPS, name, b"/"].concat();
     let text = read_file(&[&dir[..], MANIFEST].concat(), app::MANIFEST_MAX)?;
     let mut image = ImageFile::open(&[&dir[..], b"App.ELF"].concat(), APP_MAX)?;
@@ -431,7 +442,41 @@ fn installed(name: &[u8]) -> Result<(ImageFile, u64, bool), i64> {
     if m.name != name {
         return Err(E_INVAL);
     }
-    Ok((image, u64::from(m.memory) * (1 << 20) / 4096, m.icon))
+    Ok(Installed {
+        image,
+        bound: u64::from(m.memory) * (1 << 20) / 4096,
+        version: m.version,
+        runtime: m.runtime,
+        icon: m.icon,
+    })
+}
+
+/// What starts the application `name`: its own image, or for a module (AD26.3) the installed
+/// runtime's, with the module as an open file. The bound is `name`'s own in both cases.
+/// `E_INVAL` without a native runtime of the version the module needs.
+fn startable(name: &[u8]) -> Result<(ImageFile, u64, Option<File>), i64> {
+    let app = installed(name)?;
+    let Some(least) = app.runtime else {
+        return Ok((app.image, app.bound, None));
+    };
+    let rt = match installed(app::RUNTIME) {
+        Ok(rt) if rt.version >= least => rt,
+        Err(e) if e != E_NOENT => return Err(e),
+        _ => {
+            log!(
+                "module refused: {} needs wasi {least} or later installed",
+                core::str::from_utf8(name).unwrap_or("?")
+            );
+            return Err(E_INVAL);
+        }
+    };
+    let module = File {
+        path: [APPS, name, b"/App.ELF"].concat(),
+        data: Vec::new(),
+        run: Some(app.image.run),
+        pos: 0,
+    };
+    Ok((rt.image, app.bound, Some(module)))
 }
 
 fn read_icon(dir: &[u8]) -> Option<app::Icon> {
@@ -496,7 +541,7 @@ pub(super) fn refresh_apps() {
         .and_then(|dirs| {
             ok = dirs;
             app::catalogue(&mut ok, |n| {
-                let Ok((_, _, icon)) = installed(n) else {
+                let Ok(Installed { icon, .. }) = installed(n) else {
                     return false;
                 };
                 if icon && let Some(i) = read_icon(&[APPS, n, b"/"].concat()) {
@@ -544,7 +589,8 @@ fn reserve_install(cx: &dsk::Ctx, payload: i64, guarded: bool) -> Result<bool, d
 /// With `index` `INSTALL_PACKAGE` the first argument is the path `<project>/<file>` of an
 /// `.XFILE` (D27, `klib::xfile`): its digest and format are checked (`E_INVAL`), and its
 /// manifest, image, record and sources take the place of the project's, the checkpoint holding
-/// the package's members; the source record names `image package`.
+/// the package's members; the source record names `image package`. Only a package installs a
+/// module (AD26.3), which is kept under the image's name, `App.ELF`.
 pub(super) fn app_install(ptr: u64, len: u64, index: u64, deadline: u64) -> Result<i64, i64> {
     supervisor()?;
     // Only the fixed product session sends project, NUL and the exact record
@@ -603,9 +649,14 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64, deadline: u64) -> Resu
                 installed(&p)?;
                 return Err(E_EXIST);
             }
-            let memory = if p == b"wasi" { "memory=1024\n" } else { "" };
+            // The runtime's version is distribution.py's; version 1 ran no packages (AD26.3).
+            let (version, memory) = if p == app::RUNTIME {
+                (2, "memory=1024\n")
+            } else {
+                (1, "")
+            };
             own_text = alloc::format!(
-                "name={}\nabi=1\nversion=1\nsize={}\ncrc={:08x}\n{memory}",
+                "name={}\nabi=1\nversion={version}\nsize={}\ncrc={:08x}\n{memory}",
                 core::str::from_utf8(&p).map_err(|_| E_INVAL)?,
                 image.len(),
                 klib::gpt::crc32(&[image])
@@ -629,6 +680,10 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64, deadline: u64) -> Resu
         i => alloc::format!("image {i}"),
     };
     let m = m.inspect_err(|e| log!("app install refused: {from}: manifest error {e}"))?;
+    if m.runtime.is_some() && pack.is_none() {
+        log!("app install refused: {from}: a module installs only from a package");
+        return Err(E_INVAL);
+    }
     if index == 0 && product_session() && state().images[1..].iter().any(|img| img.name == m.name) {
         return Err(E_RIGHTS);
     }
@@ -1010,7 +1065,7 @@ pub(super) fn app_spawn(ptr: u64, len: u64, out: u64, flags: u64) -> Result<i64,
     let e = &mut buf[..len as usize];
     copy_in(ptr, e)?;
     let (name, file) = app::entry(e)?;
-    let (image, bound, _) = installed(name)?;
+    let (image, bound, module) = startable(name)?;
     let (args, argc) = match file {
         Some(_) => ([&e[..], b"\0"].concat(), 2),
         None => (Vec::new(), 0),
@@ -1020,6 +1075,7 @@ pub(super) fn app_spawn(ptr: u64, len: u64, out: u64, flags: u64) -> Result<i64,
         args,
         argc,
         name: name.to_vec(),
+        module,
     };
     spawn(Some(&mut img), 0, out, flags, None, None, bound)
 }
@@ -1088,16 +1144,16 @@ pub(super) fn app_launch(ptr: u64, len: u64, out: u64, flags: u64) -> Result<i64
     // No application has a name the service refuses: the shell reports it as not found.
     app::name(name).map_err(|_| E_NOENT)?;
     let from_slot = name == b"Agent" && cur(state()).image_agent;
-    let (elf, bound) = if from_slot {
+    let (elf, bound, module) = if from_slot {
         // Keep the boot image immutable across spawns. Only the authenticated panel
         // and its runtime take this path, including Agent's confined file tools.
         let Elf::Mem(bytes) = &state().images[1].elf else {
             return Err(E_INVAL);
         };
-        (Elf::Mem(bytes.clone()), super::vm::PROC_FRAMES)
+        (Elf::Mem(bytes.clone()), super::vm::PROC_FRAMES, None)
     } else {
-        let (image, bound, _) = installed(name)?;
-        (Elf::File(image), bound)
+        let (image, bound, module) = startable(name)?;
+        (Elf::File(image), bound, module)
     };
     if flags == LAUNCH_CHECK {
         return Ok(0);
@@ -1107,6 +1163,7 @@ pub(super) fn app_launch(ptr: u64, len: u64, out: u64, flags: u64) -> Result<i64
         name: name.to_vec(),
         args: req.split_off(4),
         argc,
+        module,
     };
     if from_slot {
         // The selected image runtime always receives this mode, independent

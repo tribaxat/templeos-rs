@@ -46,6 +46,8 @@ The [AD26.1 survey](AD26-WASI-Survey.md) records what unmodified builds of seven
 The [WHPX scenario](Commands.md#ad17-guest-toolchain-and-sdk) seeds a disposable
 project with these modules. A fresh developer image contains the runtime only.
 The modules are neither installed packages nor part of the compiler volume.
+The same modules also install as [module packages](AD18-Packages.md#module-packages),
+which run by name from any project.
 The [test](../tools/scripts/test_ad26_wasi.py) pins source URLs and SHA-256
 digests. The [build recipe](../tools/fixtures/ad26/build.sh) uses wasi-sdk 34.
 
