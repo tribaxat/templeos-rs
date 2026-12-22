@@ -419,6 +419,8 @@ fn save_screenshot(ppm: &[u8]) -> Option<String> {
         if !crate::journal::begin_install(bd, blocks as usize + 16) {
             return Err(dsk::Throw::Drv);
         }
+        #[cfg(debug_assertions)]
+        crate::journal::SHOT.store(true, core::sync::atomic::Ordering::Relaxed);
         if dsk::file_write(cx, &path, ppm, 0, 0)? <= 0 {
             return Err(dsk::Throw::File);
         }
