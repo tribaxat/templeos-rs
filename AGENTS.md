@@ -2,7 +2,7 @@
 ## What this project is
 Port TempleOS 5.03 platform, kernel and compiler to Rust on x86-64 UEFI. Keep compatibility separate from the agent-first desktop and UNIX tools.
 
-Status: phases 0–7, 9–11 and 13.5 complete. Phase 12 builds, packaging, recovery and app repair implemented. Phase 13 QEMU integration underway. Phase 14 accepted in QEMU. See [evidence](docs/Implementation-Plan.md) and [Eve checkpoints](docs/Agent-Desktop-Plan.md#eve-developer-preview-1).
+Status: phases 0–7, 9–11 and 13.5 complete. Phase 12 builds, packaging, recovery and app repair implemented. Phase 13 QEMU integration underway. Phases 14 and 15 accepted in QEMU. See [evidence](docs/Implementation-Plan.md) and [Eve checkpoints](docs/Agent-Desktop-Plan.md#eve-developer-preview-1).
 ## Read before working
 Use the [index](docs/README.md), [decisions](docs/Decision-Index.md), [layout](docs/Layout.md), relevant design and [commands](docs/Commands.md). Before edits, reviews and scope changes run `py -I tools/scripts/check_docs.py --guides PATH...` at root. Read the listed guides, host notes and rules and follow cross-directory routes even for graph-only work. `check_docs.py --rules` lists only path rules.
 
