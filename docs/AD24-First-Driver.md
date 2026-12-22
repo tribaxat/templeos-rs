@@ -533,7 +533,8 @@ running candidate inside the guest. The `cancel` case of the
 Eve wrote [main.rs](../tools/fixtures/ad24/eve/main.rs) in the
 [first live session](#multi-turn-work-session) and built it inside the guest. The
 file is kept byte for byte, so it has no `SAFETY` comments and is not
-formatted. The host tests compare its digest. No gate builds or boots it.
+formatted. The host tests compare its digest and run it against the
+[simulator](#simulation-of-eves-driver). No gate builds it for the guest or boots it.
 
 The user approved one trial. It ran on 2026-12-22 under WHPX from `051e6d9b` and
 passed. The first boot had no driver. It reported `trial absent` and captured no
@@ -553,8 +554,6 @@ their start values. Kernel, supervisor and peer were the same in both boots.
 
 These are not shown:
 
-- A host simulation of Eve's driver. Acceptance 1 of #644 asks for one with each
-  implementation. Only the host agent's driver has [one](#tests).
 - More than one exchange or one boot. The trial ran once, under WHPX. There was
   no TCG run.
 - A fault, a cancellation or a crash of Eve's driver. The [NIC gate](#tests)
@@ -565,6 +564,28 @@ These are not shown:
 - Any hardware. This is QEMU's model only.
 - Work without prepared notes. Eve received the task, the device notes and
   `tos.rs`. The device notes name the registers and the descriptor format.
+
+<a id="simulation-of-eves-driver"></a>
+**Host simulation.** `cargo test -p klib --test ad24_eve` compiles `main.rs`
+unchanged and runs it against the simulator of the host agent's driver. The test
+crate stands in for `core`, so each volatile access goes to the simulator by
+address. [tos.rs](../tools/fixtures/ad24/eve/tos.rs) stands in for the SDK. The
+driver's DMA region is the one page it asks for, and an access outside it is a
+recorded fault. Every run must exit with 0, write one message, close the grant
+and leave the controller off. The cases are:
+
+- The ARP exchange, with the request compared byte for byte.
+- No reply, a transmit and a reset that never complete, another hardware version,
+  another MAC address, no grant, no DMA memory and another command. Each is
+  reported as a failure.
+- Replies with one changed field, and a reply after them that wraps the ring.
+- Six malformed receive descriptors.
+
+The simulator follows the same summary of the model as the host agent's driver.
+It is not independent evidence of how the device behaves. The two drivers place
+the receive error summary differently: Eve uses bit 20 and `klib::rtl8139::RES`
+is bit 21. Linux's `8139cp.c` has the summary at bit 20 and a length error at bit
+21. QEMU 11.1's model sets neither, so no run in QEMU can tell them apart.
 
 **Earlier live attempts.** Two one-response attempts came before the session.
 Each started from a fresh copy of the same stage and SDK, and both signed out.
