@@ -64,6 +64,24 @@ fn run(args: &[&[u8]], input: &[u8], flags: u64) -> (i64, Vec<u8>) {
         debug(&[b"sup ", args[0], format!(" refused {r}").as_bytes()].concat());
         return (r, Vec::new());
     }
+    finish(args[0], h, input)
+}
+
+/// Starts `name` without arguments or a current directory, as the launcher does. The launcher
+/// passes no flags and closes the handles; standard error is added here only to read the text.
+fn click(name: &[u8]) -> (i64, Vec<u8>) {
+    let mut h = [0u64; 4];
+    match app_spawn(name, SPAWN_STDERR, &mut h) {
+        0 => finish(name, h, b""),
+        r => {
+            debug(&[b"sup ", name, format!(" refused {r}").as_bytes()].concat());
+            (r, Vec::new())
+        }
+    }
+}
+
+/// Feeds the child of handles `h` and collects its output and status.
+fn finish(name: &[u8], h: [u64; 4], input: &[u8]) -> (i64, Vec<u8>) {
     if !input.is_empty() {
         send(h[1], input);
     }
@@ -86,7 +104,7 @@ fn run(args: &[&[u8]], input: &[u8], flags: u64) -> (i64, Vec<u8>) {
     close(h[3]);
     let status = wait(h[0]);
     close(h[0]);
-    debug(&[b"sup ", args[0], format!(" exit {status}: ").as_bytes(), &out].concat());
+    debug(&[b"sup ", name, format!(" exit {status}: ").as_bytes(), &out].concat());
     (status, out)
 }
 
@@ -116,7 +134,12 @@ fn first() {
     verdict("ad26.runtime", early == (0, E_INVAL) && old == (0, E_INVAL) && native == 0);
 
     let one = is(run(&[b"tool", b"one"], b"", 0), b"tool 1 one\n");
-    verdict("ad26.launch", one && file(b"work/log", b"1 one\n"));
+    // The launcher gives no project, which the runtime names (#838).
+    let clicked = click(b"tool") == (125, b"wasirt: run from a project directory\n".to_vec());
+    verdict(
+        "ad26.launch",
+        one && clicked && file(b"work/log", b"1 one\n"),
+    );
 
     // Neither kind of image installs as the other, a project's App.ELF is never a module, and
     // none of the refusals changes what is installed.

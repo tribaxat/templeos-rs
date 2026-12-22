@@ -344,7 +344,13 @@ fn run() -> u32 {
     let single = packaged != 0 || args.next() == Some(&b"run"[..]);
     let sys = Box::new(Guest::default());
     let (runtime, env, cmds) = if single {
-        let Some(module) = (if packaged != 0 { own } else { args.next() }) else {
+        // The launcher gives a package no arguments; `Wasi::project` then refuses the start.
+        let module = if packaged != 0 {
+            Some(own.unwrap_or_default())
+        } else {
+            args.next()
+        };
+        let Some(module) = module else {
             note(b"usage: wasi run MODULE [ARG...]");
             return FAILED;
         };
