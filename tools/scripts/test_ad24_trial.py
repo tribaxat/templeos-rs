@@ -806,6 +806,12 @@ def work_controls():
                 equal((trial.ticket, trial.permit.is_set()), (None, False), 'late record buys nothing')
             trial.signal(owner, author + 'cancelled')
             equal((finish(trial, cancelled=True), trial.built), ('cancelled-revoked', False), 'cancelled session')
+        # A completion that arrives after the cancellation is not a driver.
+        trial = signed_in()
+        step(trial, 'source', 'completed')
+        trial.signal(owner, cancel)
+        trial.signal(owner, author + 'built')
+        equal((finish(trial, cancelled=True), trial.built), ('cancelled-revoked', False), 'late completion')
         # A lost refresh reply must never be reported as revoked.
         trial = signed_in()
         step(trial, 'renew', 'renewal')
