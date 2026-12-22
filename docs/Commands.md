@@ -695,7 +695,7 @@ py -I tools/scripts/test_gui26_procs.py
 # post-header home-write fault, reboot normally and verify the replayed file.
 py -I tools/scripts/test_gui28_settings.py
 # GUI29 (#380). Install on target/gui29/disk.img. Run only Display on a disposable
-# copy with --display. The full command also checks a live
+# copy with --display, or only the Updates page (fresh, trial, rollback, refusals) with --updates. The full command also checks a live
 # palette change, a draft across two external writes, clean refresh and composed frames.
 # On three release boots (scales 1, 2, 1) the launcher copy refuses +15:00 and saves +5:30, a
 # copy typed in Term is refused E_RIGHTS, each reboot reads the last value back and

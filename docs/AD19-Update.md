@@ -228,7 +228,7 @@ The signing key is the user's. `update_sign.py init` (U5) makes a P-256 key pair
 
 ## The two calls
 
-Both are supervisor only. Any other process, confined or not, gets `E_RIGHTS` before anything is read or written; this satisfies AD16's "New calls" (boot-image activation is named there). They append to version 1 of the call table as 37 and 38; 36 is offered to #301 (X1) and 40 is a reserved probe. Neither exists in the compatibility profile, whose HolyC code runs in ring 0 and is trusted as before.
+Both are supervisor only. Any other process, confined or not, gets `E_RIGHTS` before anything is read or written (the Settings image reads one line per slot through [call 56](AD12-Settings.md#updates) instead); this satisfies AD16's "New calls" (boot-image activation is named there). They append to version 1 of the call table as 37 and 38; 36 is offered to #301 (X1) and 40 is a reserved probe. Neither exists in the compatibility profile, whose HolyC code runs in ring 0 and is trusted as before.
 
 Without a hand-over table, or on a disk without exactly the layout above, both return `E_NOENT` and touch nothing.
 

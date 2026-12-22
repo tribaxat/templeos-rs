@@ -7,6 +7,10 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-22 17:24:51 | [2026-12-22-172451-gui29-updates-failed.png](2026-12-22-172451-gui29-updates-failed.png) | 489345128966 | `target/gui29/updates-failed.ppm` | #380 Settings Updates page: installed, refused without the right, update on trial, failed update |
+| 2026-12-22 17:24:23 | [2026-12-22-172423-gui29-updates-trial.png](2026-12-22-172423-gui29-updates-trial.png) | 7ebda20e6c93 | `target/gui29/updates-trial.ppm` | #380 Settings Updates page: installed, refused without the right, update on trial, failed update |
+| 2026-12-22 17:23:54 | [2026-12-22-172354-gui29-updates-fresh.png](2026-12-22-172354-gui29-updates-fresh.png) | 059ef681b971 | `target/gui29/updates-fresh.ppm` | #380 Settings Updates page: installed, refused without the right, update on trial, failed update |
+| 2026-12-22 17:23:54 | [2026-12-22-172354-gui29-updates-denied.png](2026-12-22-172354-gui29-updates-denied.png) | 12b603112c8e | `target/gui29/updates-denied.ppm` | #380 Settings Updates page: installed, refused without the right, update on trial, failed update |
 | 2026-12-22 17:12:45 | [2026-12-22-171245-ad26-eve-remove.png](2026-12-22-171245-ad26-eve-remove.png) | 99ed6ea3323d | `target/ad26eve/remove.ppm` | #839 The removed package is refused and the project data remains |
 | 2026-12-22 17:11:36 | [2026-12-22-171136-ad26-eve-panel.png](2026-12-22-171136-ad26-eve-panel.png) | 323842d36094 | `target/ad26eve/panel.ppm` | #839 previous tool in the agent panel returns the module package to version 1 |
 | 2026-12-22 17:10:13 | [2026-12-22-171013-ad26-eve-tools.png](2026-12-22-171013-ad26-eve-tools.png) | 2efde5b24c2e | `target/ad26eve/tools.ppm` | #839 Lua, QuickJS, jq and SQLite run from module packages on a disk Eve's installer wrote |
