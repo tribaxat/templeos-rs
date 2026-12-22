@@ -276,18 +276,19 @@ class T3State(unittest.TestCase):
         self.addCleanup(root.cleanup)
         self.path = os.path.join(root.name, 'state.sqlite')
 
-    def database(self, runs, turns=(), schema=True, sessions=()):
+    def database(self, runs, turns=(), schema=True, sessions=(), active=None):
         db = sqlite3.connect(self.path)
         if schema:
             db.execute('CREATE TABLE orchestration_v2_projection_threads (thread_id, payload_json, deleted_at)')
             db.execute('CREATE TABLE orchestration_v2_projection_runs (thread_id, ordinal, status)')
             db.execute('CREATE TABLE orchestration_v2_projection_provider_turns (thread_id, status)')
-            db.execute('CREATE TABLE orchestration_v2_projection_provider_threads (thread_id, payload_json)')
-            db.executemany('INSERT INTO orchestration_v2_projection_provider_threads VALUES (?,?)',
-                           [('other', '{"pendingBackgroundTasks": [{"taskId": "x", "awaited": true}]}')]
-                           + [('t', json.dumps(s)) for s in sessions])
+            db.execute('CREATE TABLE orchestration_v2_projection_provider_threads '
+                       '(provider_thread_id, thread_id, payload_json)')
+            db.executemany('INSERT INTO orchestration_v2_projection_provider_threads VALUES (?,?,?)',
+                           [('p', 'other', '{"pendingBackgroundTasks": [{"taskId": "x", "awaited": true}]}')]
+                           + [(f'p{i}', 't', json.dumps(s)) for i, s in enumerate(sessions)])
             db.execute('INSERT INTO orchestration_v2_projection_threads VALUES (?,?,NULL)',
-                       ('t', json.dumps({'worktreePath': 'W'})))
+                       ('t', json.dumps({'worktreePath': 'W', 'activeProviderThreadId': active})))
             db.executemany('INSERT INTO orchestration_v2_projection_runs VALUES (?,?,?)',
                            [('t', i, s) for i, s in enumerate(runs)])
             db.executemany('INSERT INTO orchestration_v2_projection_provider_turns VALUES (?,?)',
@@ -317,16 +318,21 @@ class T3State(unittest.TestCase):
     def test_awaited_background_task(self):
         stopped = dict(state='stopped', outcome='completed', worktree='W')
         task = dict(taskId='b1', description='gate_run.py', awaited=True)
-        unflagged = {k: value for k, value in task.items() if k != 'awaited'}
+        unmarked = {k: value for k, value in task.items() if k != 'awaited'}
         for sessions, expected in [
                 ([{}, dict(pendingBackgroundTasks=None), dict(pendingBackgroundTasks=[])], stopped),
-                ([dict(pendingBackgroundTasks=[dict(task, awaited=False)])], stopped),
-                ([dict(pendingBackgroundTasks=[]), dict(pendingBackgroundTasks=[dict(task, awaited=False), task])],
-                 dict(stopped, awaiting='b1: gate_run.py')),
-                ([dict(pendingBackgroundTasks=[unflagged])], dict(stopped, awaiting='b1: gate_run.py'))]:
+                ([dict(pendingBackgroundTasks=[unmarked, dict(task, awaited=False)])], stopped),
+                ([dict(pendingBackgroundTasks=[]), dict(pendingBackgroundTasks=[unmarked, task])],
+                 dict(stopped, awaiting='b1: gate_run.py'))]:
             self.assertEqual(self.database(['completed'], sessions=sessions), expected)
             os.remove(self.path)
-        for bad in (['b1'], 7):
+        # A task of an earlier provider thread does not count once the thread names its active one.
+        sessions = [dict(pendingBackgroundTasks=[task]), {}]
+        self.assertEqual(self.database(['completed'], sessions=sessions, active='p1'), stopped)
+        os.remove(self.path)
+        self.assertEqual(self.database(['completed'], sessions=sessions, active='p0')['awaiting'], 'b1: gate_run.py')
+        os.remove(self.path)
+        for bad in (['b1'], 7, {}, '', 0):
             self.assertEqual(self.database(['completed'], sessions=[dict(pendingBackgroundTasks=bad)])['state'],
                              'unknown')
             os.remove(self.path)

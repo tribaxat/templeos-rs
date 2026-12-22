@@ -285,13 +285,18 @@ def t3_threads(database):
                 turns = {r[0] for r in db.execute('SELECT DISTINCT status FROM '
                                                   'orchestration_v2_projection_provider_turns WHERE thread_id=?',
                                                   (thread_id,))}
-                worktree = json.loads(row[0]).get('worktreePath')
-                tasks = [task for (payload,) in db.execute(
-                    'SELECT payload_json FROM orchestration_v2_projection_provider_threads WHERE thread_id=?',
-                    (thread_id,)) for task in json.loads(payload).get('pendingBackgroundTasks') or []]
-                # Only an explicit false (a dev server, say) means that the owner does not wait for the task.
-                awaiting = [f"{task.get('taskId')}: {str(task.get('description'))[:80]}" for task in tasks
-                            if task.get('awaited') is not False]
+                thread = json.loads(row[0])
+                worktree = thread.get('worktreePath')
+                # Like T3, count only the active provider thread's tasks when the thread names one.
+                pending = [json.loads(r[0]).get('pendingBackgroundTasks') for r in db.execute(
+                    'SELECT payload_json FROM orchestration_v2_projection_provider_threads '
+                    'WHERE thread_id=? AND provider_thread_id=coalesce(?, provider_thread_id)',
+                    (thread_id, thread.get('activeProviderThreadId')))]
+                if any(tasks is not None and not isinstance(tasks, list) for tasks in pending):
+                    raise ValueError('unreadable pendingBackgroundTasks')
+                # T3 omits the key for a task the owner did not mark, such as a dev server.
+                awaiting = [f"{task.get('taskId')}: {str(task.get('description'))[:80]}"
+                            for tasks in pending for task in tasks or [] if task.get('awaited') is True]
         except (sqlite3.Error, ValueError, TypeError, AttributeError) as error:
             return {'state': 'unknown', 'reason': str(error)}
         if not runs or not (set(runs) | turns) <= RUN_STATES:
