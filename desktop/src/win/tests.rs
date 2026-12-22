@@ -23,6 +23,92 @@ fn desk() -> Desk {
 }
 
 #[test]
+fn gui34_high_scale_controls() {
+    assert_eq!(display::ui_scale(2560, 1600), 3);
+    for k in 3..=display::MAX_SCALE {
+        let mut d = Desk::new(2560, 1600, k);
+        let mut pixels = vec![0; 256 * 256];
+        let mut s = Surface::new(256, 256, 256, true, &mut pixels).unwrap();
+        let blank = s.hash();
+        for symbol in [
+            icons::Symbol::Close,
+            icons::Symbol::Agent,
+            icons::Symbol::Network,
+        ] {
+            s.fill(0, 0, 256, 256, 0);
+            d.symbol(&mut s, symbol, 0, 0, 0xffffff);
+            assert_ne!(blank, s.hash());
+        }
+        s.fill(0, 0, 256, 256, 0);
+        d.launcher(&mut s, 0, 0);
+        assert_ne!(blank, s.hash());
+        let icons = (0..crate::app::APP_DIRS)
+            .map(|i| {
+                (
+                    alloc::format!("App{i}").into_bytes(),
+                    crate::app::Icon::new(vec![255; crate::app::ICON_BYTES]).unwrap(),
+                )
+            })
+            .collect();
+        d.set_icons(icons);
+        for side in [16, 32] {
+            s.fill(0, 0, 256, 256, 0);
+            assert!(d.app_icon(&mut s, b"App63", 0, 0, side));
+            assert_eq!(s.get(side * k - 1, side * k - 1), 0xffffff);
+        }
+    }
+}
+
+#[test]
+fn gui34_action_identity() {
+    let mut d = desk();
+    d.set_apps(vec![b"Power".to_vec()], false);
+    let targets: Vec<_> = d
+        .drawer
+        .shown()
+        .enumerate()
+        .filter(|(_, label)| *label == b"Power")
+        .map(|(i, _)| d.drawer.icon_target(i))
+        .collect();
+    assert_eq!(targets, [Some(&b"Power"[..]), None]);
+}
+
+#[test]
+fn gui34_catalogue_refresh_repaints_existing_windows() {
+    use crate::app::Icon;
+    let editor_icon = || Icon::new(include_bytes!("Edit.raw").to_vec()).unwrap();
+    for k in [1, 2, 3] {
+        let (w, h) = (640 * k, 480 * k);
+        let mut px = vec![0; w * h];
+        let mut s = Surface::new(w, h, w, true, &mut px).unwrap();
+        let mut d = Desk::new(w, h, k);
+        let a = d.create(1, 220, 80).unwrap();
+        d.set_app(a, b"Edit");
+        let mut frame = |d: &mut Desk| {
+            d.compose(&mut s).unwrap();
+            s.hash()
+        };
+        let legacy = frame(&mut d);
+        d.set_icons(vec![(b"Edit".to_vec(), editor_icon())]);
+        let editor = frame(&mut d);
+        assert_ne!(editor, legacy);
+        d.set_icons(vec![(
+            b"Edit".to_vec(),
+            Icon::new(include_bytes!("Files.raw").to_vec()).unwrap(),
+        )]);
+        let files = frame(&mut d);
+        assert_ne!(files, editor);
+        assert_ne!(files, legacy);
+        d.set_icons(Vec::new());
+        assert_eq!(frame(&mut d), legacy);
+        d.set_icons(vec![(b"Edit".to_vec(), editor_icon())]);
+        assert_eq!(frame(&mut d), editor);
+        d.app_removed(b"Edit");
+        assert_eq!(frame(&mut d), legacy);
+    }
+}
+
+#[test]
 fn gui22_workspace_keys_and_panel() {
     let mut d = desk();
     d.act(Act::SendTo(2));
@@ -2593,7 +2679,9 @@ fn shell_composition() {
     let tb = TASK_X as usize + TASK_W as usize + 12;
     assert_eq!(s.get(tb, bar), ui::FOCUS, "b's task has the focus bar");
     assert_ne!(s.get(TASK_X as usize + 12, bar), ui::FOCUS);
-    assert_eq!(s.get(4, 480 - PANEL as usize + 14), ui::EDGE);
+    let middle = 480 - usize::try_from(PANEL).unwrap() / 2;
+    assert_eq!(s.get(4, middle), PANEL_BG);
+    assert!((8..56).any(|x| s.get(x, middle) != PANEL_BG));
     // The focused window's frame is lighter, the other's is not.
     let (wa, wb) = (d.window(a).unwrap(), d.window(b).unwrap());
     let frame = |w: &Window| (w.x as usize + 1, (w.y + TITLE + 2) as usize);
@@ -3413,7 +3501,7 @@ fn maximise_and_restore() {
     assert!(geo(&d, s).4);
 }
 
-/// The maximise button, a square or two, drawn by damage as a full composition draws it,
+/// The maximise chevron and restore diamond, drawn by damage as a full composition draws them,
 /// at scales 1 and 2.
 #[test]
 fn maximise_composition() {
@@ -3429,19 +3517,18 @@ fn maximise_composition() {
         d.compose(&mut s).unwrap();
         let (x, y, side, _) = d.window(b).unwrap().max_box().unwrap();
         let k = scale as i64;
-        // The square's top left corner, a quarter of the button in.
-        let mark = |s: &Surface, x: i64, y: i64| {
-            s.get(
-                (x * k + side * k / 4) as usize,
-                (y * k + side * k / 4) as usize,
-            )
+        // The up chevron has ink at its peak, none below the centre.
+        let mark = |s: &Surface, x: i64, y: i64, row: i64| {
+            s.get(((x + side / 2) * k) as usize, ((y + row) * k) as usize)
         };
-        assert_eq!(mark(&s, x, y), ui::FG);
+        assert_ne!(mark(&s, x, y, 6), BAR_ON);
+        assert_eq!(mark(&s, x, y, 13), BAR_ON);
         d.key(K_UP, SUPER);
         d.compose(&mut s).unwrap();
         let (x, y, _, _) = d.window(b).unwrap().max_box().unwrap();
-        // Maximised: the front square starts lower, so that corner is the bar's.
-        assert_eq!(mark(&s, x, y), BAR_ON);
+        // The diamond has a lower vertex and an empty centre.
+        assert_eq!(mark(&s, x, y, 6), BAR_ON);
+        assert_ne!(mark(&s, x, y, 13), BAR_ON);
         let mut fresh = vec![0; w * h];
         let mut f = Surface::new(w, h, w, true, &mut fresh).unwrap();
         d.damage((0, 0, d.w, d.h));
@@ -3973,7 +4060,7 @@ fn double_click_not_carried_to_a_new_window() {
 }
 
 /// A minimised window is not composed and its task button is dim; composition by damage
-/// equals a full one, and the minimise button's line is drawn, at scales 1 and 2.
+/// equals a full one, and the minimise chevron is drawn, at scales 1 and 2.
 #[test]
 fn minimise_composition() {
     for (w, h, scale) in [(640, 480, 1), (1280, 960, 2)] {
@@ -3990,8 +4077,9 @@ fn minimise_composition() {
         put(&mut d, b, 300, 200);
         d.compose(&mut s).unwrap();
         let (x, y, side, _) = d.window(b).unwrap().min_box().unwrap();
-        let line = (x * k + side * k / 2, y * k + side * k * 3 / 4 - 1);
-        assert_eq!(s.get(line.0 as usize, line.1 as usize), ui::FG);
+        let mid = usize::try_from((x + side / 2) * k).unwrap();
+        assert_eq!(s.get(mid, ((y + 6) * k) as usize), BAR_ON);
+        assert_ne!(s.get(mid, ((y + 11) * k) as usize), BAR_ON);
         // The 8x8 font draws whole pixels of the text colour: FG while shown, DIM hidden.
         let task = |s: &Surface| {
             let mut c = alloc::collections::BTreeSet::new();

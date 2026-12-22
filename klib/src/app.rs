@@ -249,6 +249,23 @@ pub fn source_revision(rec: &[u8]) -> Option<(&[u8], u32)> {
     Some((project, number(rev).ok().filter(|&n| n > 0)?))
 }
 
+/// Two straight RGBA rasters in row order, 16 then 32 pixels square (GUI34).
+pub const ICON_BYTES: usize = (16 * 16 + 32 * 32) * 4;
+pub const ICON_FILE: &[u8] = b"Icon.RAW";
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Icon(Vec<u8>);
+
+impl Icon {
+    pub fn new(data: Vec<u8>) -> Option<Self> {
+        (data.len() == ICON_BYTES).then_some(Self(data))
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
 /// An application manifest (AD8): what it declares of the application and its image.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Manifest<'a> {
@@ -259,6 +276,7 @@ pub struct Manifest<'a> {
     /// The file endings the application opens, comma-separated; empty when it names none
     /// (GUI32, [`opener`]).
     pub opens: &'a [u8],
+    pub icon: bool,
     size: u32,
     crc: &'a [u8],
 }
@@ -277,11 +295,11 @@ fn number(v: &[u8]) -> Result<u32, i64> {
 /// `name=<name>`, `abi=1`, `version=<n>`, `size=<bytes of the image>` and `crc=<CRC-32 of the
 /// image, 8 lowercase hex digits>`, in this order, each ending in a line feed, at most 256
 /// bytes; that is version 1. Version 2 (X2, shared with K1) may add one more line,
-/// `memory=<MiB>`, the grant the process gets at launch, at least 16. Any version may end with
+/// `memory=<MiB>`, the grant the process gets at launch, at least 16. Any version may add
 /// `opens=<ending>[,<ending>...]` (GUI32): 1 to `OPENS_MAX` distinct file endings, each
 /// `ending_ok`. The name follows `name`; the version and the grant are decimal `u32` without a
 /// leading zero, the version at least 1. `E_INVAL` otherwise. [`Manifest::check`] binds it to
-/// an image.
+/// an image. A final optional `icon=` hint never changes launch eligibility (GUI34).
 pub fn manifest(text: &[u8]) -> Result<Manifest<'_>, i64> {
     if text.len() > MANIFEST_MAX {
         return Err(E_INVAL);
@@ -306,7 +324,7 @@ pub fn manifest(text: &[u8]) -> Result<Manifest<'_>, i64> {
             number(v.strip_suffix(b"\n").ok_or(E_INVAL)?)?
         }
     };
-    let opens = match next {
+    let opens = match next.filter(|l| !l.starts_with(b"icon=")) {
         None => &[][..],
         Some(l) => {
             let v = l
@@ -318,8 +336,14 @@ pub fn manifest(text: &[u8]) -> Result<Manifest<'_>, i64> {
             if list.len() > OPENS_MAX || !distinct || !list.iter().all(|e| ending_ok(e)) {
                 return Err(E_INVAL);
             }
+            next = lines.next();
             v
         }
+    };
+    let icon = match next {
+        Some(b"icon=Icon.RAW\n") => true,
+        Some(l) if !l.starts_with(b"icon=") => return Err(E_INVAL),
+        _ => false,
     };
     let hex = |c: &u8| c.is_ascii_digit() || (b'a'..=b'f').contains(c);
     if lines.next().is_some() || abi != b"1" || version == 0 || crc.len() != 8 {
@@ -336,6 +360,7 @@ pub fn manifest(text: &[u8]) -> Result<Manifest<'_>, i64> {
         version,
         memory,
         opens,
+        icon,
         size,
         crc,
     })
@@ -832,6 +857,22 @@ mod tests {
         for n in 0..m.len() {
             assert_eq!(manifest(&m[..n]), Err(E_INVAL), "{n}");
         }
+    }
+
+    #[test]
+    fn gui34_icons() {
+        let base = b"name=Edit\nabi=1\nversion=1\nsize=3\ncrc=1234abcd\n";
+        for (hint, icon) in [
+            (&b""[..], false),
+            (b"icon=Icon.RAW\n", true),
+            (b"memory=32\nopens=txt\nicon=Icon.RAW\n", true),
+            (b"icon=Icon.RAW", false),
+            (b"icon=Editor:99\n", false),
+            (b"icon=\xff\n", false),
+        ] {
+            assert_eq!(manifest(&[base, hint].concat()).map(|m| m.icon), Ok(icon));
+        }
+        assert!(manifest(&[&base[..], b"icon=Files\nextra=1\n"].concat()).is_err());
     }
 
     #[test]

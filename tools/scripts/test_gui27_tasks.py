@@ -125,12 +125,14 @@ def check(log, shots, size, scale):
         else:
             assert px.count(HUNG) == 0, f'{name}: a row is still marked'
         if name == 'again':
-            # All three title glyphs must be visible on the focused frame.
+            # All three title glyphs must be visible on the focused frame. They are antialiased
+            # masks (GUI34), so at scale 1 no pixel needs to have the full ink colour.
             for button in range(3):
                 left = (right - BORDER - 3 - 18 * (button + 1)) * scale
                 top = (y + 3) * scale
-                assert any(b'\xe8\xea\xee' in px[i:i + 54 * scale] for i in
-                           (3 * (row * w + left) for row in range(top, top + 18 * scale))), button
+                bright = sum(min(px[i:i + 3]) >= 0xc0 for row in range(top, top + 18 * scale)
+                             for i in range(3 * (row * w + left), 3 * (row * w + left + 18 * scale), 3))
+                assert bright >= 5 * scale, (button, bright)
     print(f'ok {size[0]}x{size[1]}: culprit, spinner, two refusals, end, Logs, '
           f'reopen frame ({x},{y}) to ({right},{bottom}), End task cancelled and title close')
 

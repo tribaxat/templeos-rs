@@ -26,7 +26,8 @@ const MANIFEST: &[u8] = b"App.TXT";
 const SOURCE: &[u8] = b"Source.TXT";
 /// Each file of an installed application and the name it keeps when a newer version replaces
 /// it (AD18, I116): one previous version, which `app_previous` swaps back in.
-const KEPT: [(&[u8], &[u8]); 4] = [
+const KEPT: [(&[u8], &[u8]); 5] = [
+    (app::ICON_FILE, b"Prev.RAW"),
     (b"App.ELF", b"Prev.ELF"),
     (MANIFEST, b"Prev.TXT"),
     (SOURCE, b"Prev.SRC"),
@@ -45,9 +46,8 @@ const DIR_ENTRIES: usize = 4096;
 const APP_MAX: usize = FILE_MAX;
 /// Blocks a workspace call may give directories besides its files: three new one-block
 /// directories (`History/<project>/<n>/`), the new checkpoint's directory growing to hold 32
-/// files (runs of 2, 3, 4 and 5 blocks, `dir_grow`), and room for a parent's growth.
-/// shortcut: an estimate, not a count; a much larger directory that grows still fails the
-/// write after staging and makes drive C read-only for the boot. Count it if that is reached.
+/// files (runs of 2, 3, 4 and 5 blocks, `dir_grow`), and parent entry updates.
+/// Checkpoint and install also budget relocation of the existing ancestor.
 const DIR_SLACK: i64 = 24;
 
 type Files = Vec<(Vec<u8>, Vec<u8>)>;
@@ -315,7 +315,7 @@ unsafe fn next(cx: &dsk::Ctx, hist: &[u8]) -> Result<u32, dsk::Throw> {
 pub(super) fn checkpoint(ptr: u64, len: u64) -> Result<i64, i64> {
     unconfined()?;
     let p = name_in(ptr, len)?;
-    Ok(keep(&p, &view(&project_files(&p)?))? as i64)
+    Ok(keep(&p, &view(&project_files(&p)?), None)? as i64)
 }
 
 /// Every file of the project `p`, as a checkpoint copies them (`read_all`).
@@ -325,17 +325,62 @@ fn project_files(p: &[u8]) -> Result<Files, i64> {
     disk(|cx| unsafe { read_all(cx, &dir) })?
 }
 
-/// Writes `files` as the project `p`'s next checkpoint, in one transaction; its number.
-fn keep(p: &[u8], files: &View<'_>) -> Result<u32, i64> {
+/// Only the deepest existing ancestor receives a new entry. Allow for
+/// dir_grow relocating its complete run even when there are deleted slots.
+/// DIR_SLACK separately covers new directories and the parent entry.
+fn directory_growth<'a>(cx: &dsk::Ctx, target: &'a [u8]) -> Result<(&'a [u8], i64), dsk::Throw> {
+    for path in [target, parent(target), b"C:/Modern", b"C:/"] {
+        // SAFETY: disk owns C throughout the scan and subsequent writes.
+        if unsafe { dsk::is_dir(cx, path) }? {
+            // SAFETY: the existing directory remains locked during enumeration.
+            return Ok((path, unsafe { dir_blocks(cx, path) }? + 1));
+        }
+    }
+    Err(dsk::Throw::Drv)
+}
+
+/// The separate checkpoint can add History to the same parent that will
+/// receive Apps. Its one insertion can lengthen that directory by one block.
+/// Reserve against that later size before publishing the checkpoint.
+fn install_budget(
+    cx: &dsk::Ctx,
+    dir: &[u8],
+    payload: i64,
+    checkpoint_parent: Option<&[u8]>,
+) -> Result<i64, dsk::Throw> {
+    let (ancestor, growth) = directory_growth(cx, &dir[..dir.len() - 1])?;
+    Ok(payload + DIR_SLACK + growth + i64::from(checkpoint_parent == Some(ancestor)))
+}
+
+/// Reserve through checkpoint publication. An ordinary install follows in
+/// its own transaction, so check both budgets before creating the revision.
+fn keep(p: &[u8], files: &View<'_>, install: Option<(&[u8], i64)>) -> Result<u32, i64> {
     let hist = [HISTORY, p, b"/"].concat();
-    // SAFETY: `disk`'s context.
-    let n = disk(|cx| unsafe {
-        let n = next(cx, &hist)?;
+    let n = disk(|cx| {
+        let (ancestor, growth) = directory_growth(cx, &hist[..hist.len() - 1])?;
+        let copy = files.iter().map(|(_, d)| blocks(d.len())).sum::<i64>() + DIR_SLACK + growth;
+        let install = if let Some((dir, bytes)) = install {
+            // SAFETY: disk holds C for the installed file checks.
+            if let Err(e) = unsafe { kept_files(cx, dir) }? {
+                return Ok(Err(e));
+            }
+            install_budget(cx, dir, bytes, Some(ancestor))?
+        } else {
+            0
+        };
+        // SAFETY: the same disk lock protects the revision number.
+        let n = unsafe { next(cx, &hist) }?;
         if n == u32::MAX {
             return Ok(Err(E_LIMIT));
         }
         let to = [&hist[..], alloc::format!("{n}/").as_bytes()].concat();
-        Ok(write_all(cx, &to, files, false)?.map(|()| n))
+        if !reserve_install(cx, copy.max(install), false)? {
+            return Ok(Err(E_LIMIT));
+        }
+        // SAFETY: disk holds C and no blocks have been staged.
+        unsafe { room(cx, copy + install) }?;
+        // SAFETY: disk still owns the same drive and reservation.
+        Ok(unsafe { write_all(cx, &to, files, false) }?.map(|()| n))
     })??;
     log!(
         "checkpoint {n} of project {}",
@@ -377,7 +422,7 @@ fn check(m: &app::Manifest, image: impl klib::elf::Src) -> Result<(), i64> {
 /// The installed image of `name`, checked against its manifest and the name; read from the
 /// file a window at a time, never whole (X1). With it the bound its manifest grants, in frames
 /// (X2).
-fn installed(name: &[u8]) -> Result<(ImageFile, u64), i64> {
+fn installed(name: &[u8]) -> Result<(ImageFile, u64, bool), i64> {
     let dir = [APPS, name, b"/"].concat();
     let text = read_file(&[&dir[..], MANIFEST].concat(), app::MANIFEST_MAX)?;
     let mut image = ImageFile::open(&[&dir[..], b"App.ELF"].concat(), APP_MAX)?;
@@ -386,7 +431,11 @@ fn installed(name: &[u8]) -> Result<(ImageFile, u64), i64> {
     if m.name != name {
         return Err(E_INVAL);
     }
-    Ok((image, u64::from(m.memory) * (1 << 20) / 4096))
+    Ok((image, u64::from(m.memory) * (1 << 20) / 4096, m.icon))
+}
+
+fn read_icon(dir: &[u8]) -> Option<app::Icon> {
+    app::Icon::new(read_file(&[dir, app::ICON_FILE].concat(), app::ICON_BYTES).ok()?)
 }
 
 fn product_session() -> bool {
@@ -439,19 +488,43 @@ pub(super) fn refresh_apps() {
     // read can fail even when the application's directory is still present.
     let dirs = names.as_ref().ok().cloned();
     let mut ok = Vec::new();
+    let mut icons = Vec::new();
     let snapshot = names
         .inspect_err(|e| {
             log!("shell apps: drive C unreadable ({e}), none listed");
         })
         .and_then(|dirs| {
             ok = dirs;
-            app::catalogue(&mut ok, |n| installed(n).is_ok())
+            app::catalogue(&mut ok, |n| {
+                let Ok((_, _, icon)) = installed(n) else {
+                    return false;
+                };
+                if icon && let Some(i) = read_icon(&[APPS, n, b"/"].concat()) {
+                    icons.push((n.to_vec(), i));
+                }
+                true
+            })
         });
     // SAFETY: As for proc::state, no interrupt handler or other core accesses this
     // snapshot, and app_list never holds a reference across a process switch.
     unsafe { CATALOGUE = snapshot };
     // Only the display list is filtered. The snapshot above still includes Tasks.
-    super::window::set_apps(ok, product_session(), dirs);
+    super::window::set_apps(ok, product_session(), dirs, icons);
+}
+
+// Reserve inside the disk call that performs the writes. Live RAM has no journal.
+fn reserve_install(cx: &dsk::Ctx, payload: i64, guarded: bool) -> Result<bool, dsk::Throw> {
+    // SAFETY: called only inside disk with exclusive access to C.
+    let bd = unsafe { dsk::drv_is_writable(cx, b'C')? };
+    // SAFETY: the same disk lock keeps the drive mounted for this scan.
+    let (_, _, sectors) = unsafe { dsk::red_sea_free(cx, b'C')? };
+    let bitmap = usize::try_from(sectors)
+        .map_err(|_| dsk::Throw::Drv)?
+        .div_ceil(4096);
+    let required = usize::try_from(payload)
+        .map_err(|_| dsk::Throw::Drv)?
+        .saturating_add(bitmap);
+    Ok(crate::journal::reserve_files(bd, required).unwrap_or(!guarded))
 }
 
 /// `app_install(project, len, index)`, the supervisor only: installs image `index` of
@@ -587,7 +660,21 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64, deadline: u64) -> Resu
         return Err(E_INVAL);
     }
     // The installed files' blocks: the image, the manifest, the record and the source record.
+    // Never fill a missing package member from a stale staging project.
+    let local_icon = if m.icon && pack.is_none() {
+        read_icon(&[FILES_DIR, &p, b"/"].concat())
+    } else {
+        None
+    };
+    let icon = if m.icon {
+        pack.as_ref()
+            .and_then(|k| k.artwork())
+            .or_else(|| local_icon.as_ref().map(app::Icon::bytes))
+    } else {
+        None
+    };
     let need = blocks(image.len())
+        + icon.map_or(0, |data| blocks(data.len()))
         + blocks(text.len())
         + record.as_ref().map_or(0, |t| blocks(t.len()))
         + 1;
@@ -600,18 +687,7 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64, deadline: u64) -> Resu
                 Some(_) => Files::new(),
                 None => project_files(&p)?,
             };
-            let view = match &pack {
-                Some(k) => {
-                    let mut f = alloc::vec![
-                        (MANIFEST, text),
-                        (&b"App.ELF"[..], image),
-                        (pkg::NAME, &t[..])
-                    ];
-                    f.extend(k.sources.iter().copied());
-                    f
-                }
-                None => view(&own),
-            };
+            let local = view(&own);
             // A package carries exactly the record's sources; a project may hold more files.
             let exact = |r: &pkg::Record<'_>| {
                 pack.as_ref()
@@ -620,22 +696,19 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64, deadline: u64) -> Resu
             pkg::record(t)
                 .and_then(|r| {
                     if exact(&r) {
-                        r.check(&m, image, &view)
+                        // Only explicit src/ members can satisfy Build.REC.
+                        r.check(&m, image, pack.as_ref().map_or(&local, |k| &k.sources))
                     } else {
                         Err(E_INVAL)
                     }
                 })
                 .inspect_err(|e| log!("app install refused: build record error {e}"))?;
-            // Preflight both copies before staging any writes.
-            let copy: i64 = view.iter().map(|(_, d)| blocks(d.len())).sum();
-            // SAFETY: `disk`'s context.
-            disk(|cx| unsafe {
-                Ok(match kept_files(cx, &dir)? {
-                    Ok(()) => room(cx, need + copy + 2 * DIR_SLACK).map(Ok)?,
-                    e => e,
-                })
-            })??;
+            let view = match &pack {
+                Some(k) => k.revision_files(m.icon)?,
+                None => local,
+            };
             if guarded {
+                let copy: i64 = view.iter().map(|(_, d)| blocks(d.len())).sum();
                 let hist = [HISTORY, &p, b"/"].concat();
                 // SAFETY: disk holds the filesystem lock. No process switch occurs
                 // between selecting this revision and staging it in this call.
@@ -650,7 +723,7 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64, deadline: u64) -> Resu
                 ));
                 Some(n)
             } else {
-                Some(keep(&p, &view)?)
+                Some(keep(&p, &view, Some((&dir, need)))?)
             }
         }
     };
@@ -660,6 +733,9 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64, deadline: u64) -> Resu
         (MANIFEST, text),
         (SOURCE, &source[..]),
     ];
+    if let Some(data) = icon {
+        files.push((app::ICON_FILE, data));
+    }
     if let Some(t) = record {
         files.push((pkg::NAME, t));
     }
@@ -669,16 +745,25 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64, deadline: u64) -> Resu
         if let Err(e) = kept_files(cx, &dir)? {
             return Ok(Err(e));
         }
-        room(cx, need + DIR_SLACK)?;
-        let device = if let Some((to, contents, copy)) = &checkpoint {
-            let bd = dsk::drv_is_writable(cx, b'C')?;
-            if !crate::journal::begin_install(bd, (need + copy + 2 * DIR_SLACK) as usize) {
-                return Ok(Err(E_LIMIT));
-            }
+        // A split commit after the first rename would hide the active version.
+        // Reserve the payload, directory growth, existing entries and bitmap
+        // before any write. The ordinary disk commit releases this reservation.
+        let extra = if let Some((_, _, copy)) = &checkpoint {
+            let (_, growth) = directory_growth(cx, &[HISTORY, &p].concat())?;
+            copy + DIR_SLACK + growth
+        } else {
+            0
+        };
+        let total = install_budget(cx, &dir, need, None)? + extra;
+        if !reserve_install(cx, total, checkpoint.is_some())? {
+            return Ok(Err(E_LIMIT));
+        }
+        room(cx, total)?;
+        let device = if let Some((to, contents, _)) = &checkpoint {
             if let Err(e) = write_all(cx, to, &view(contents), false)? {
                 return Ok(Err(e));
             }
-            Some(bd)
+            Some(dsk::drv_is_writable(cx, b'C')?)
         } else {
             None
         };
@@ -771,7 +856,14 @@ pub(super) fn app_export(ptr: u64, len: u64, to: u64, tlen: u64) -> Result<i64, 
             .filter_map(|s| files.iter().find(|(n, _)| &n[..] == s.name).cloned())
             .collect();
     }
+    // Icon.RAW read by the compiler already travels as a source.
+    let icon = if m.icon && !sources.iter().any(|(n, _)| n == app::ICON_FILE) {
+        read_icon(&dir)
+    } else {
+        None
+    };
     let package = xfile::Package {
+        icon: icon.as_ref().map(app::Icon::bytes),
         manifest: &text,
         image: &image,
         record: record.as_deref(),
@@ -855,6 +947,12 @@ pub(super) fn app_previous(ptr: u64, len: u64) -> Result<i64, i64> {
         if dsk::file_find(cx, &at(SWAP), null_mut(), 0)? {
             return Ok(Err(E_EXIST));
         }
+        // RedSea renames rewrite one entry in place. Swap.TMP reuses the
+        // original entry, so at most two distinct blocks per pair can change.
+        let bd = dsk::drv_is_writable(cx, b'C')?;
+        if crate::journal::reserve_files(bd, 2 * KEPT.len()) == Some(false) {
+            return Ok(Err(E_LIMIT));
+        }
         let mv = |from: &[u8], to: &[u8]| dsk::rename(cx, &at(from), to);
         for (cur, prev) in KEPT {
             let has = (
@@ -912,7 +1010,7 @@ pub(super) fn app_spawn(ptr: u64, len: u64, out: u64, flags: u64) -> Result<i64,
     let e = &mut buf[..len as usize];
     copy_in(ptr, e)?;
     let (name, file) = app::entry(e)?;
-    let (image, bound) = installed(name)?;
+    let (image, bound, _) = installed(name)?;
     let (args, argc) = match file {
         Some(_) => ([&e[..], b"\0"].concat(), 2),
         None => (Vec::new(), 0),
@@ -998,7 +1096,7 @@ pub(super) fn app_launch(ptr: u64, len: u64, out: u64, flags: u64) -> Result<i64
         };
         (Elf::Mem(bytes.clone()), super::vm::PROC_FRAMES)
     } else {
-        let (image, bound) = installed(name)?;
+        let (image, bound, _) = installed(name)?;
         (Elf::File(image), bound)
     };
     if flags == LAUNCH_CHECK {

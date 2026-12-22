@@ -46,6 +46,7 @@ impl Desk {
         if a.x0 >= a.x1 || a.y0 >= a.y1 {
             return None;
         }
+        let mut look = self.look.take()?;
         s.set_clip(Some(a));
         // The desk: a gradient from top to bottom, one colour a line.
         let pal = ui::pal();
@@ -59,7 +60,6 @@ impl Desk {
                 look::mix(pal.desk_top, pal.desk_bottom, t),
             );
         }
-        let mut look = core::mem::take(&mut self.look);
         self.draw_windows(s, &mut look, a);
         if let Some((x, y, w, h)) = snap {
             let (x, y, w, h, t) = (x * k, y * k, w * k, h * k, 3 * k);
@@ -69,7 +69,7 @@ impl Desk {
             s.fill(x + w - t, y, t, h, pal.focus);
         }
         self.draw_shell(s, &mut look);
-        self.look = look;
+        self.look = Some(look);
         // The pointer: white, black edged, its hot spot on the pointer.
         let (px, py) = self.ptr;
         let (art, hot, transpose, mirror) = cursor.art();
@@ -120,12 +120,16 @@ impl Desk {
                 s.fill(p.0, p.1 + (TITLE - 1) * k, p.2, k, ui::pal().focus);
             }
             let mut buf = [0u8; 32];
-            let at = (x + 12, y + (TITLE - LINE) / 2);
+            let mut at = (x + 12, y + (TITLE - LINE) / 2);
             let close = win.close_box();
             let max = win.max_box();
             let min = win.min_box();
             let buttons = [max, min].iter().flatten().count() as i64 * CLOSE;
-            let room = w - 24 - close.map_or(0, |_| CLOSE + CLOSE_GAP) - buttons;
+            let mut room = w - 24 - close.map_or(0, |_| CLOSE + CLOSE_GAP) - buttons;
+            if room >= 24 && self.app_icon(s, &win.app, x + 8, y + 4, 16) {
+                at.0 += 18;
+                room -= 18;
+            }
             // A not-responding mark keeps its room; the title is cut before it (GUI4).
             let mark = if win.hung {
                 look.width(Face::Sans, HUNG).min(room)
@@ -150,43 +154,23 @@ impl Desk {
             for (bx, by, bw, _) in [max, min].into_iter().flatten().filter(|&b| lit(Some(b))) {
                 s.fill(bx * k, by * k, bw * k, bw * k, ui::pal().button_hot);
             }
-            // The close button: a cross.
-            if let Some((bx, by, bw, _)) = close {
-                let (bx, by, bw) = (bx * k, by * k, bw * k);
-                let fg = if lit(close) {
-                    s.fill(bx, by, bw, bw, ui::pal().close_hot);
-                    0xFF_FFFF
-                } else {
-                    fg
-                };
-                let arm = bw / 2;
-                let pad = (bw - arm - k) / 2;
-                for i in 0..arm {
-                    s.fill(bx + pad + i, by + pad + i, k + 1, k, fg);
-                    s.fill(bx + bw - pad - k - 1 - i, by + pad + i, k + 1, k, fg);
+            use icons::Symbol;
+            let zoom = if win.maximised() {
+                Symbol::Restore
+            } else {
+                Symbol::Max
+            };
+            for (button, glyph) in [(close, Symbol::Close), (max, zoom), (min, Symbol::Min)] {
+                if let Some((bx, by, bw, _)) = button {
+                    let ink = if button == close && lit(close) {
+                        s.fill(bx * k, by * k, bw * k, bw * k, ui::pal().close_hot);
+                        0xFF_FFFF
+                    } else {
+                        fg
+                    };
+                    let pad = (bw - 16) / 2;
+                    self.symbol(s, glyph, bx + pad, by + pad, ink);
                 }
-            }
-            // The maximise button: a square, or two overlapping ones while maximised.
-            if let Some((bx, by, bw, _)) = max {
-                let (bx, by, bw) = (bx * k, by * k, bw * k);
-                let square = |s: &mut Surface, x: i64, y: i64, d: i64| {
-                    s.fill(x, y, d, k, fg);
-                    s.fill(x, y + d - k, d, k, fg);
-                    s.fill(x, y, k, d, fg);
-                    s.fill(x + d - k, y, k, d, fg);
-                };
-                if win.maximised() {
-                    let (d, o) = (bw * 3 / 8, bw / 8);
-                    square(s, bx + bw / 4 + o, by + bw / 4, d);
-                    square(s, bx + bw / 4, by + bw / 4 + o, d);
-                } else {
-                    square(s, bx + bw / 4, by + bw / 4, bw / 2);
-                }
-            }
-            // The minimise button: a line along the bottom of where the square would be.
-            if let Some((bx, by, bw, _)) = min {
-                let (bx, by, bw) = (bx * k, by * k, bw * k);
-                s.fill(bx + bw / 4, by + bw * 3 / 4 - k, bw / 2, k, fg);
             }
             s.blit(
                 (x + BORDER) * k,

@@ -97,7 +97,12 @@ def export(disk, app, out):
                 if data is None or (len(data), zlib.crc32(data)) != (size, crc):
                     raise SystemExit(f'checkpoint {rev} of {project}: {n} is missing or differs from the record')
                 sources.append((n, data))
-    data = pack(manifest, elf, rec, sources)
+        icon = None
+        if (manifest.endswith(b'\nicon=Icon.RAW\n') and not any(n == 'Icon.RAW' for n, _ in sources)
+                and os.path.isfile(os.path.join(inst, 'Icon.RAW'))):
+            if os.path.getsize(os.path.join(inst, 'Icon.RAW')) == 5120:
+                icon = read(inst, 'Icon.RAW')
+    data = pack(manifest, elf, rec, sources, icon=icon)
     with open(out, 'wb') as f:
         f.write(data)
     print(f'{app} of project {project}, revision {rev}: {len(sources)} sources, {len(data)} bytes in {out}')
@@ -108,7 +113,9 @@ if __name__ == '__main__':
     if len(sys.argv) == 5 and sys.argv[1] == 'export':
         export(*sys.argv[2:])
     elif len(sys.argv) == 3 and sys.argv[1] == 'check':
-        for n, d in unpack(open(sys.argv[2], 'rb').read()):
+        with open(sys.argv[2], 'rb') as package:
+            members = unpack(package.read((4 << 20) + 1))
+        for n, d in members:
             print(f'{n} {len(d)} bytes, CRC-32 {zlib.crc32(d):08x}')
     else:
         raise SystemExit(__doc__)

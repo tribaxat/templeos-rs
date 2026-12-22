@@ -42,6 +42,11 @@ const FAULTS: [&str; 9] = [
     "files-ram",
 ];
 
+/// Set by the first screenshot save once it holds its reservation: `shot-read` must not hit
+/// an install, which reserves the journal too.
+#[cfg(debug_assertions)]
+pub(crate) static SHOT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
 // An unknown `KERNEL_JOURNAL_FAULT` fails a debug build instead of injecting nothing.
 const _: () = if let Some(f) = FAULT {
     let mut i = 0;
@@ -253,7 +258,11 @@ pub unsafe fn io(
         Op::Flush => Ok(()),
         Op::Read => {
             #[cfg(debug_assertions)]
-            if FAULT == Some("shot-read") && j.reserved() && j.is_empty() {
+            if FAULT == Some("shot-read")
+                && SHOT.load(core::sync::atomic::Ordering::Relaxed)
+                && j.reserved()
+                && j.is_empty()
+            {
                 static ARMED: core::sync::atomic::AtomicBool =
                     core::sync::atomic::AtomicBool::new(true);
                 if ARMED.swap(false, core::sync::atomic::Ordering::Relaxed) {

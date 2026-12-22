@@ -419,6 +419,8 @@ fn save_screenshot(ppm: &[u8]) -> Option<String> {
         if !crate::journal::begin_install(bd, blocks as usize + 16) {
             return Err(dsk::Throw::Drv);
         }
+        #[cfg(debug_assertions)]
+        crate::journal::SHOT.store(true, core::sync::atomic::Ordering::Relaxed);
         if dsk::file_write(cx, &path, ppm, 0, 0)? <= 0 {
             return Err(dsk::Throw::File);
         }
@@ -769,9 +771,15 @@ pub fn app_removed(name: &[u8]) {
 }
 
 /// Launchable applications and, when enumeration completed, all directory names.
-pub fn set_apps(apps: Vec<Vec<u8>>, product: bool, dirs: Option<Vec<Vec<u8>>>) {
+pub fn set_apps(
+    apps: Vec<Vec<u8>>,
+    product: bool,
+    dirs: Option<Vec<Vec<u8>>>,
+    icons: Vec<(Vec<u8>, klib::app::Icon)>,
+) {
     if let Some(s) = svc() {
         s.desk.set_installed(&apps, dirs);
+        s.desk.set_icons(icons);
         s.desk.set_apps(apps, product);
         log!("shell apps: {}", names(s.desk.apps()));
     }

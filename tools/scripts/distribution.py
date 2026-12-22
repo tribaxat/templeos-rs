@@ -99,7 +99,10 @@ def overlay(kit, apps, dest, *, live=False):
         for name in bundled + OPTIONAL.get(source, '').split():
             path = packages / (name + '.XFILE')
             endings = ('rs', 'txt', 'md') if name == 'Edit' else ()
-            path.write_bytes(xfile.binary(name, 1, image, 1024 if name == 'wasi' else 16, opens=endings))
+            icon = None
+            if name in ('Edit', 'Files', 'Term', 'AgentPanel'):
+                icon = (ROOT / 'desktop/src/win' / f'{name}.raw').read_bytes()
+            path.write_bytes(xfile.binary(name, 1, image, 1024 if name == 'wasi' else 16, opens=endings, icon=icon))
             if name in bundled:
                 entries.append(f'(b"{name}", include_bytes!("{path.name}"))')
                 if source in DESKTOP:
