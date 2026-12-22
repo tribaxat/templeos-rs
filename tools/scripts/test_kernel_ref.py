@@ -6,6 +6,9 @@ probes/CpuState.HC prints the original's control registers, selectors, GDT and I
 table entries, clock, CPU count, per-core CCPU/TSS fields and the APIC-ID set as "ref key=value"
 lines. The Rust kernel logs the same lines. Use identical TOS_QEMU_ARGS (including -smp) for both. Every key
 must be equal, except for the differences listed in EXPECTED. Needs vm/ref-base.img.
+
+Nothing is typed into the Rust kernel: it runs to the time limit of run_kernel.run, and only the facts
+logged by then decide the result (#832).
 """
 import datetime
 import os
@@ -35,7 +38,7 @@ def norm(key, value):
 
 def main():
     old = facts(tos_ref.run(os.path.join(HERE, 'probes', 'CpuState.HC')))
-    new = facts(run_kernel.run())
+    new = facts(run_kernel.run(keys=None))   # typed keys would fail a boot whose limit falls between two of them
     if not old or old.keys() != new.keys():
         raise SystemExit(f'FAILED: key sets differ: {sorted(old.keys() ^ new.keys())}; original printed {len(old)} keys')
     bad = 0

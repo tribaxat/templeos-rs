@@ -30,9 +30,23 @@ def compare(old, new):
     def text(rows):
         return chr(10).join(f'ref {key}={value}' for key, value in rows.items())
     with patch.object(gate.tos_ref, 'run', return_value=text(old)), \
-            patch.object(gate.run_kernel, 'run', return_value=text(new)), \
+            patch.object(gate.run_kernel, 'run', return_value=text(new)) as boot, \
             contextlib.redirect_stdout(io.StringIO()):
         gate.main()
+    return boot
+
+
+class TimeLimit(unittest.TestCase):
+    def test_no_key_is_typed(self):
+        # Typing makes the verdict depend on where the time limit falls between two keys (#832).
+        boot = compare(fixture(1, 1), fixture(1, 1))
+        self.assertIsNone(boot.call_args.kwargs['keys'])
+
+    def test_a_fact_missing_at_the_limit_is_rejected(self):
+        new = fixture(1, 1)
+        new.popitem()
+        with self.assertRaises(SystemExit):
+            compare(fixture(1, 1), new)
 
 
 class ReferenceBoundary(unittest.TestCase):
