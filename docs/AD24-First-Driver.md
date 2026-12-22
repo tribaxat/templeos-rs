@@ -1,6 +1,6 @@
 # AD24 first new driver: QEMU's RTL8139C+ behind the AD22 grant
 
-Status: the host agent's implementation for [#644](https://github.com/AMisljenovic/templeos-rs/issues/644) runs in QEMU under WHPX and TCG (D16, D31). The guest agent's repeat from the same baseline is open, so the issue stays open. It builds on the [AD22 device grant](AD22-Driver-Agent.md#implementation-642) and the [AD23 workbench](AD23-Workbench.md).
+Status: the host agent's implementation for [#644](https://github.com/AMisljenovic/templeos-rs/issues/644) runs in QEMU under WHPX and TCG (D16, D31). The guest agent's own driver, built from the staged baseline, passed one trial under WHPX ([result and limits](#guest-written-driver)). The issue stays open until its acceptance is decided. It builds on the [AD22 device grant](AD22-Driver-Agent.md#implementation-642) and the [AD23 workbench](AD23-Workbench.md).
 
 ## Device, baseline and observable operation
 
@@ -343,7 +343,8 @@ without a fault or a token refresh. It read the task, the device notes and
 Sign-out was confirmed. An offline recheck derived the build binding again from
 the disk and replayed the serial transcript. It matched the receipt. QEMU printed
 `failed to WSAEventSelect()` warnings, as it did in the rehearsal that passed.
-The driver has not been run, so nothing here shows that it works.
+The session does not run the driver. Its later trial is under
+[Guest-written driver](#guest-written-driver).
 
 | Artifact | SHA-256 |
 |---|---|
@@ -475,8 +476,8 @@ sends one malformed call and claims completion. The fixture changes records afte
 ### Candidate trial
 
 `--candidate` boots the ELF from one live `--plan-build` or `--plan-session` run
-behind VT-d. It has been checked only with synthetic receipts and boots. The
-driver of the first live session waits for its trial.
+behind VT-d. `--host` checks it with synthetic receipts and boots. The driver of
+the first live session passed [its trial](#guest-written-driver).
 The command contacts no provider and needs its own operator authorization
 after independent review of the build receipt. The operator supplies the
 SHA-256 of the receipt retained from that review and the reviewed
@@ -527,6 +528,56 @@ again but cannot request another provider turn. The trial does not cancel a
 running candidate inside the guest. The `cancel` case of the
 [NIC gate](#tests) covers that kernel path with the stock driver only.
 
+### Guest-written driver
+
+Eve wrote [main.rs](../tools/fixtures/ad24/eve/main.rs) in the
+[first live session](#multi-turn-work-session) and built it inside the guest. The
+file is kept byte for byte, so it has no `SAFETY` comments and is not
+formatted. The host tests compare its digest. No gate builds or boots it.
+
+The user approved one trial. It ran on 2026-12-22 under WHPX from `051e6d9b` and
+passed. The first boot had no driver. It reported `trial absent` and captured no
+frame. The second boot ran Eve's executable. The capture holds two frames: the
+ARP request for 10.0.2.2 and the reply of the gateway. The driver reported
+52:55:0a:00:02:02 and exited with 0. The kernel closed the grant and freed its
+one page. The peer passed in both boots, and frame and handle counts returned to
+their start values. Kernel, supervisor and peer were the same in both boots.
+
+| Artifact | SHA-256 |
+|---|---|
+| `candidate.json`, run `20261222-112722-20508-0` | `70fbe2352edf9fc980bb953349f9084345cf9bf9138849347c6fa660bb64e409` |
+| `candidate.pcap` | `7466d09ebdbe5c9a9a7de46256b3236412ce2e593815c525703f26d8ebd6936c` |
+| Serial log of that run | `cb09dbbf41d8b5da347992c95e363e6aefa648907d10d1c62ccf776d968bfd6e` |
+| `absent.json`, run `20261222-112708-20508-0` | `459361f12cc2db3ef53fdfaa6fd5d9bab72ac6748ba708d721f77cc8c8c7c563` |
+| Serial log of that run | `d0a211a47af70c05c804ad019744d3700a6728c77e3f90c587cfb09e7ee7124b` |
+
+These are not shown:
+
+- More than one exchange or one boot. The trial ran once, under WHPX. There was
+  no TCG run.
+- A fault, a cancellation or a crash of Eve's driver. The [NIC gate](#tests)
+  covers those cases with the host agent's driver only.
+- A bad DMA address from Eve's driver. It made none, so the trial does not test
+  its confinement.
+- Interrupt remapping. The VT-d unit ran with `intremap=off`.
+- Any hardware. This is QEMU's model only.
+- Work without prepared notes. Eve received the task, the device notes and
+  `tos.rs`. The device notes name the registers and the descriptor format.
+
+**Earlier live attempts.** Two one-response attempts came before the session.
+Each started from a fresh copy of the same stage and SDK, and both signed out.
+
+| Attempt | Harness | Result |
+|---|---|---|
+| `tmp_c56wlky`, 2026-12-21 | `9aaca6b3` | One source request. Author stopped before a reply was accepted. No source or build |
+| `tmp1w3fscso`, 2026-12-22 | `7aef4b52` | Eve sent a `main.rs` of 7070 bytes. `rustc` refused it with exit 1. No executable |
+
+The serial log of the second attempt has the digest
+`a3d749ad51b89185c5f56e2a2d79858cfd8f12e3950efffd9b193edbddfd13f2` and its
+`main.rs` `22939cf42ac5b3896187856e5e4a29bebe30d580e592fc56927610d13b9b8663`. That
+mode did not keep the compiler output. These boots had no AD6 peer. The trial of
+the later driver is the first with one.
+
 ### One operator-authorized turn
 
 Provider access and independent authorship remain unverified. Require independent review of the exact harness commit and explicit operator authorization before using [`--provider-once`](Commands.md#durability-ahci-usb-audio-and-the-network-device). Use a dedicated, clean harness checkout, separate from the detached guest baseline. Verify it against the independently retained full commit ID before starting Python and prevent writes or checkout changes through receipt capture. The controller and spawned worker check the host HEAD, clean status and script bytes. These checks cannot prevent code replacement between checks or before import. The mock accepts the same revision for offline verification.
@@ -539,7 +590,7 @@ Provider access and independent authorship remain unverified. Require independen
 
 ## Limits
 
-- The guest agent's repeat (acceptance 2 of #644) is not done: it must start from `cf622548` without this change's `klib::rtl8139`, kernel module and fixtures.
+- The guest agent's driver has passed one boot only. [What that does not show](#guest-written-driver) is listed with the result.
 - No interrupts, as in AD22: the driver polls. Only the normal-priority transmit queue is used.
 - The kernel checks only the base of other functions' BARs, not their sizes, when it refuses a shared page; firmware never places a BAR across another's.
 - Physical validation follows Phase 8 and AD21 (D31); the RTL8125B (#634) needs its own register table and quirks.
