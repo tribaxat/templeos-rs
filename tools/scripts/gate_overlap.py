@@ -90,7 +90,12 @@ RUNS = {AD17: AD17_TESTS, ('tools/apps/relay.rs',): ['tools/scripts/test_ad15_ui
          'tools/apps/', 'tools/fonts/', 'tools/sdk/'):
             ['tools/scripts/test_distribution.py']}
 IMPORT = re.compile(r'^\s*(?:import|from) (test_\w+)', re.M)
-USES = re.compile(r'tools/(apps/\w+\.rs|fixtures/\w+)\b')
+USES = re.compile(r'(?:tools/(?=apps/)|\b(?=fixtures/))(apps/\w+\.rs|fixtures/\w+)\b')
+
+
+def flat(text):
+    """`text` with os.path.join(ROOT, 'tools', 'apps', 'x.rs') naming tools/apps/x.rs too."""
+    return re.sub(r"""['"],\s*['"]""", '/', text)
 
 
 @functools.cache
@@ -103,9 +108,7 @@ def scripts():
         if name.startswith('test_') and name.endswith('.py'):
             with open(os.path.join(d, name), encoding='utf-8') as f:
                 text = f.read()
-            # os.path.join(ROOT, 'tools', 'apps', 'x.rs') names tools/apps/x.rs too.
-            flat = re.sub(r"""['"],\s*['"]""", '/', text)
-            named = {f'tools/{m}' if m.endswith('.rs') else f'tools/{m}/' for m in USES.findall(flat)}
+            named = {f'tools/{m}' if m.endswith('.rs') else f'tools/{m}/' for m in USES.findall(flat(text))}
             out[f'tools/scripts/{name}'] = (set(IMPORT.findall(text)), named)
     return out
 
@@ -122,15 +125,27 @@ def importers(test, seen=None):
 
 @functools.cache
 def fixture_sources(test, key):
-    """The literal image lists in the AD6 and AD12 drivers. Fall back on any unfamiliar layout."""
+    """The sources in a test's literal image list and those it names as fixtures/<dir>/x.rs, with or without
+    tools/. Empty, which widens the selection, for the bare directory without a list of its files and for any
+    unfamiliar layout."""
     try:
-        tree = ast.parse(Path(ROOT, test).read_text(encoding='utf-8'))
-        table, = [n.value for n in tree.body if isinstance(n, ast.Assign) and len(n.targets) == 1
+        text = Path(ROOT, test).read_text(encoding='utf-8')
+        tables = [n.value for n in ast.parse(text).body if isinstance(n, ast.Assign) and len(n.targets) == 1
                   and isinstance(n.targets[0], ast.Name) and n.targets[0].id in ('IMAGES', 'BUILDS')]
-        rows = ast.literal_eval(table)
-        if not all(isinstance(src, str) and src.endswith('.rs') for _, src in rows):
+        named = {f'tools/{n}' for n in re.findall(
+            r'\b' + re.escape(key[len('tools/'):-1]) + r'\b(?:/\w+\.rs\b)?', flat(text))}
+        listed = set()
+        if tables:
+            table, = tables
+            rows = ast.literal_eval(table)
+            if not all(isinstance(src, str) and src.endswith('.rs') for _, src in rows):
+                return set()
+            # A row is a path from the root, from tools/fixtures/ (ad6/peer.rs) or from the directory itself.
+            listed = {src if src.startswith('tools/') else f'tools/fixtures/{src}' if '/' in src else key + src
+                      for _, src in rows}
+        if key[:-1] in named and not any(s.startswith(key) for s in listed):
             return set()
-        return {src if '/' in src else key + src for _, src in rows}
+        return listed | named - {key[:-1]}
     except (SyntaxError, OSError, ValueError, TypeError):
         return set()
 
@@ -226,12 +241,8 @@ def users(path, direct=False):
     key = '/'.join(path.split('/')[:3]) + '/' if path.startswith('tools/fixtures/') else path
     found = [t for t, (_, named) in scripts().items() if key in named]
     # These directories have independently built Rust entry points. Narrow only when every
-    # direct consumer is accounted for. Keep the whole directory for shared and unknown files.
-    drivers = {
-        'tools/fixtures/ad6/': {'test_ad6_memory', 'test_ad6_sched'},
-        'tools/fixtures/ad12/': {'test_ad12_shell', 'test_ad12_editor', 'test_ad12_terminal', 'test_gui24_session'},
-    }
-    if path.endswith('.rs') and key in drivers and {Path(t).stem for t in found} == drivers[key]:
+    # direct consumer names its sources. Keep the whole directory for shared and unknown files.
+    if path.endswith('.rs') and key in ('tools/fixtures/ad6/', 'tools/fixtures/ad12/'):
         tables = {t: fixture_sources(t, key) for t in found}
         exact = [t for t, sources in tables.items() if path in sources]
         if exact and all(any(s.startswith(key) for s in sources) for sources in tables.values()):
@@ -256,7 +267,7 @@ def entry_only(test, base):
     """Only audited driver modules whose importers use helpers and never call main()."""
     helpers = {
         'tools/scripts/test_ad11_windows.py': {'test_gui26_procs', 'test_gui41_usb', 'test_install'},
-        'tools/scripts/test_ad12_shell.py': {'test_ad12_editor', 'test_gui32_open'},
+        'tools/scripts/test_ad12_shell.py': {'test_ad12_editor', 'test_ad24_guest', 'test_gui32_open'},
     }
     if not base or test not in helpers:
         return False
@@ -295,8 +306,10 @@ def gates(paths, base=None, focus=False):
     # table does not know is taken to boot.
     boots = any((p.startswith(BOOTED) or not p.startswith('tools/'))
                 and ('/tests/' not in p or p.startswith('holyc/tests/diff/')) for p in paths)
+    # A test script's imports and fixture paths feed the selection, so --gates checks it again.
     selector = [f'py -I tools/scripts/{s}.py --test' for s in ('gate_overlap', 'gate_run')
-                if f'tools/scripts/{s}.py' in paths]
+                if f'tools/scripts/{s}.py' in paths or s == 'gate_overlap' and not focus
+                and any(re.fullmatch(r'tools/scripts/test_\w+\.py', p) for p in paths)]
     # D37: the architecture and lint ratchet covers the workspace crates and their configuration.
     arch = []
     if 'tools/scripts/arch_check.py' in paths:
@@ -738,7 +751,37 @@ def test():
         'cargo fmt', 'py -I tools/scripts/test_ad12_editor.py', 'py -I tools/scripts/test_ad12_editor_oracle.py']
     assert len(gates(['tools/fixtures/ad6/common.rs'])) > 15
     assert gates(['tools/fixtures/ad6/unknown.rs']) == gates(['tools/fixtures/ad6/common.rs'])
-    assert 'py -I tools/scripts/test_ad6_sched.py' in gates(['tools/fixtures/ad6/peer.rs'])
+    # A test without an image list narrows by the paths it names (#752's branch: it once widened every one).
+    trial = 'tools/scripts/test_ad24_trial.py'
+    assert fixture_sources(trial, 'tools/fixtures/ad6/') == {'tools/fixtures/ad6/peer.rs'}
+    # A source named outside the image list, or without tools/, still selects its test.
+    with tempfile.TemporaryDirectory() as tmp, patch(__name__ + '.ROOT', tmp):
+        ad6, both = 'tools/fixtures/ad6/', {'tools/fixtures/ad6/peer.rs', sched}
+        full, short = "P = 'tools/fixtures/ad6/peer.rs'", "S = HERE.parent / 'fixtures/ad6/sched.rs'"
+        Path(tmp, 'tools/scripts').mkdir(parents=True)
+        for i, (text, want) in enumerate((
+                ("IMAGES = [('P.ELF', 'peer.rs')]\nS = 'tools/fixtures/ad6/sched.rs'", both),
+                (f'{full}\n{short}', both),
+                (short, {sched}),
+                (f"IMAGES = [('S.ELF', 'ad6/sched.rs')]\n{full}", both),
+                (f"{full}\nD = HERE.parent / 'fixtures/ad6'", set()),
+                (f"IMAGES = [('A.ELF', 'tools/apps/edit.rs')]\n{full}\nD = 'tools/fixtures/ad6'", set()))):
+            name = f'tools/scripts/test_case{i}.py'
+            Path(tmp, name).write_text(text, encoding='utf-8')
+            assert fixture_sources(name, ad6) == want, (text, fixture_sources(name, ad6))
+        scripts.cache_clear()
+        try:
+            assert users(sched) == [f'tools/scripts/test_case{i}.py' for i in range(6)]   # 4 and 5 widen
+            for i in (4, 5):
+                Path(tmp, f'tools/scripts/test_case{i}.py').unlink()
+            Path(tmp, 'tools/scripts/test_case6.py').write_text(full, encoding='utf-8')
+            scripts.cache_clear()
+            assert users(sched) == [f'tools/scripts/test_case{i}.py' for i in range(4)]
+        finally:
+            scripts.cache_clear()
+    peer = gates(['tools/fixtures/ad6/peer.rs'])
+    assert {f'py -I {trial}', 'py -I tools/scripts/test_ad6_sched.py'} <= set(peer)
+    own = 'py -I tools/scripts/gate_overlap.py --test'
     driver = 'def main(): return 1'
     assert shared_code(driver) == shared_code('def main(): return 2')
     assert shared_code(driver) != shared_code('def main(x): return 1')
@@ -746,7 +789,7 @@ def test():
     shell = 'tools/scripts/test_ad12_shell.py'
     original = Path(ROOT, shell).read_text(encoding='utf-8')
     with patch(__name__ + '.sh', return_value=original.replace('def main():', 'def main():\n    pass')):
-        assert gates([shell], 'base') == [f'py -I {shell}']
+        assert gates([shell], 'base') == [own, f'py -I {shell}']
     with patch(__name__ + '.sh', return_value=original + '\nCASES = []'):
         selected = gates([shell], 'base')
         assert 'py -I tools/scripts/test_ad12_editor.py' in selected
@@ -765,7 +808,8 @@ def test():
     assert gates(['docs/x.md', 'tools/prototypes/ad5/run.py']) == []
     # An import inside a function counts: test_ahci.py imports test_usb.py in main(), and
     # test_storage_iommu.py imports test_ahci.py (#760), so both follow test_usb.py.
-    assert gates(['tools/scripts/test_usb.py']) == ['py -I tools/scripts/test_usb.py', 'py -I tools/scripts/test_ahci.py',
+    assert gates(['tools/scripts/test_usb.py']) == [own, 'py -I tools/scripts/test_usb.py',
+                                                    'py -I tools/scripts/test_ahci.py',
                                                     'py -I tools/scripts/test_storage_iommu.py']
     assert gates(['kernel/src/cpu.rs']) == ['cargo fmt', 'py -I tools/scripts/arch_check.py',
                                             'cargo clippy -p kernel --target x86_64-unknown-uefi'] + kernel
@@ -798,14 +842,14 @@ def test():
     assert gates(['tools/fixtures/ad15/sup.rs'])[:2] == ['cargo fmt', 'py -I tools/scripts/test_ad15_agent.py']    # A test that other tests import lists them too, also through another test: test_ad15_ui.py
     # imports test_ad17_wasi.py as ad17w, and test_ad17_local.py imports test_ad7_services.py.
     wasi = gates(['tools/scripts/test_ad17_wasi.py'])
-    assert wasi[0] == ad17[0] and {ad17[1], 'py -I tools/scripts/test_ad15_ui.py'} <= set(wasi)
+    assert wasi[:2] == [own, ad17[0]] and {ad17[1], 'py -I tools/scripts/test_ad15_ui.py'} <= set(wasi)
     assert gates(['wasirt/src/lib.rs'])[-6:] == kernel + ad17
     host = ['cargo fmt', 'cargo clippy --all-targets', 'cargo test']
     assert gates(['wasirt/tests/relay.rs']) == host + ['py -I tools/scripts/arch_check.py'] + ad17
     assert gates(['tools/apps/relay.rs']) == host + ad17 + [
         'py -I tools/scripts/test_ad15_ui.py', 'py -I tools/scripts/test_distribution.py']
     ad7 = gates(['tools/scripts/test_ad7_services.py'])
-    assert ad7[0] == 'py -I tools/scripts/test_ad7_services.py' and len(ad7) > 15
+    assert ad7[:2] == [own, 'py -I tools/scripts/test_ad7_services.py'] and len(ad7) > 15
     assert {'py -I tools/scripts/test_ad17_local.py', 'py -I tools/scripts/test_ad9_shell.py'} <= set(ad7)
     # test_ad14_build.py imports test_ad13_https.py, which imports test_ad13_net.py.
     assert 'tools/scripts/test_ad14_build.py' in importers('tools/scripts/test_ad13_net.py')

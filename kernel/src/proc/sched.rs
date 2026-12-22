@@ -128,7 +128,7 @@ pub(super) fn started(p: &Proc, label: &str, bound: u64) {
     serial::event("diagnostic", &["info", "proc.start", &format!("{pid}")]);
 }
 
-/// `new_proc` on a stack of its own: checking an ELF image takes more than the 16 KiB process
+/// `new_proc` on a stack of its own: checking an ELF image takes more than 16 KiB of
 /// stack in a debug build. The image is `app`, an installed application (AD8), or else image
 /// `index` of `/Modern/Run.TXT`.
 pub(super) fn load(

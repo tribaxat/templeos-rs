@@ -238,7 +238,7 @@ impl Desk {
     }
 
     /// Draws the indicators. Called from `draw_shell` beside `draw_status`, never inside it:
-    /// a window call composes on a process's 16 KiB kernel stack (docs/AD12-Shell.md).
+    /// a window call composes on a process's 32 KiB kernel stack (docs/AD12-Shell.md).
     #[inline(never)]
     pub(super) fn draw_indicators(&self, c: &mut Canvas, at: Option<usize>) {
         let first = self.status_first();

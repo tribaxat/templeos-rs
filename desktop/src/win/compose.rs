@@ -94,7 +94,7 @@ impl Desk {
         Some(a)
     }
 
-    // Return the frame painting locals before drawing the shell on a 16 KiB syscall stack.
+    // Return the frame painting locals before drawing the shell on the 32 KiB syscall stack.
     pub(super) fn draw_windows(&self, s: &mut Surface, look: &mut Look, a: Area) {
         let k = self.scale as i64;
         let hot = self.drawn_hot;

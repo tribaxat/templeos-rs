@@ -47,6 +47,7 @@ pub use sched::{tick, user_fault};
 /// Processes, ended ones included until their record is freed.
 const MAX_PROCS: usize = 32;
 const _: () = assert!(MAX_PROCS == procs::LIST_MAX);
+const _: () = assert!(MAX_PROCS <= vm::KSTACK_SLOTS);
 /// Where the loader places every image: each process has its own address space (I62).
 const BASE: u64 = 0x0000_0080_0010_0000;
 /// The window `map_anon` places regions in: PML4 entry 2, apart from the image and the stack.
@@ -859,7 +860,22 @@ fn debug_write(ptr: u64, len: u64) -> Result<i64, i64> {
             }
             // AD11: a readiness the host waits for before it types, and the screen's hash.
             ["ready", stage] => serial::event("ready", &[stage]),
-            ["screen"] => window::screen(),
+            // The deepest path a call composes on; the check covers every call and tick this
+            // process took before it too (#752).
+            ["screen"] => {
+                window::screen();
+                if cfg!(debug_assertions) {
+                    use core::sync::atomic::{AtomicU64, Ordering};
+                    static LOW: AtomicU64 = AtomicU64::new(u64::MAX);
+                    // SAFETY: this call runs on the current process's stack, so its slot is mapped.
+                    let left = unsafe { vm::kstack_unused(k.current) };
+                    assert!(left >= vm::KSTACK_SPARE, "kernel stack: {left} bytes left");
+                    // Only a new low is logged, so the last line is the run's margin.
+                    if LOW.fetch_min(left, Ordering::Relaxed) > left {
+                        log!("kernel stack: {left} bytes never used");
+                    }
+                }
+            }
             // A self-IPI at vector 0x40, which arrives during this call (I107): the
             // test that a stray vector ends no process. `ipi` runs with interrupts off; the
             // vector arrives when they are back on.
