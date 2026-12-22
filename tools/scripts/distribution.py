@@ -83,7 +83,8 @@ def export(kit, apps):
     (kit / 'sdk.json').write_text(json.dumps(config, indent=2), encoding='utf-8')
 
 
-def overlay(kit, apps, dest, *, live=False):
+def overlay(kit, apps, dest, *, live=False, look=False):
+    """`look` builds the live supervisor without its Install application."""
     over = dest / 'overlay'
     (over / 'Modern').mkdir(parents=True)
     packages = dest / 'packages'
@@ -114,7 +115,7 @@ def overlay(kit, apps, dest, *, live=False):
     table = packages / 'packages.rs'
     table.write_text('&[\n' + ',\n'.join(entries) + '\n]', encoding='ascii', newline='\n')
     guest_sdk.build(kit, kit / 'apps/session.rs', over / 'Modern/Session.ELF', packages=table,
-                    cfg='session_product' if 'agentpanel' in apps else 'session_live' if 'install' in apps else None)
+                    cfg='session_product' if 'agentpanel' in apps else 'session_live' if look or 'install' in apps else None)
     if live:
         # The installed supervisor and its sidecars must never register Install.
         elf = dest / 'install.ELF'

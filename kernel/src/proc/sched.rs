@@ -395,6 +395,11 @@ pub(super) fn finish() -> ! {
     } else {
         log!("modern: every process has ended");
     }
+    // A test's processes end on purpose, and it compares the last frame. In a release the
+    // session never ends, so the reason must reach the screen.
+    if !cfg!(debug_assertions) {
+        cpu::show_halt();
+    }
     serial::qemu_exit();
     loop {
         x86_64::instructions::hlt();

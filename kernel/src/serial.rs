@@ -2,6 +2,7 @@
 //! Only this module touches ports 0x3F8-0x3FF and 0xF4.
 //! The original has no UART code; this is a QEMU aid, and real UEFI machines often lack COM1.
 use core::fmt;
+use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use x86_64::instructions::port::Port;
 
 const COM1: u16 = 0x3F8;
@@ -23,8 +24,21 @@ pub fn init() {
     out(4, 0x03); // DTR and RTS
 }
 
+/// The newest log text, which the halt screen shows: a real PC often has no COM1.
+const TAIL: usize = 2048;
+static NEWEST: [AtomicU8; TAIL] = [const { AtomicU8::new(0) }; TAIL];
+static WRITTEN: AtomicUsize = AtomicUsize::new(0);
+
+/// The newest log text, oldest byte first; zeros stand for bytes not written yet.
+pub fn tail() -> [u8; TAIL] {
+    let end = WRITTEN.load(Ordering::Relaxed);
+    core::array::from_fn(|i| NEWEST[end.wrapping_add(i) % TAIL].load(Ordering::Relaxed))
+}
+
 /// Writes one byte; a line feed gets its carriage return.
 pub fn put_char(byte: u8) {
+    let at = WRITTEN.fetch_add(1, Ordering::Relaxed);
+    NEWEST[at % TAIL].store(byte, Ordering::Relaxed);
     if byte == NL {
         put(CR);
     }

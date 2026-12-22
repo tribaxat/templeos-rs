@@ -1,6 +1,10 @@
 """Build target/TempleOS.img, a raw GPT boot medium for QEMU (AD27).
 
-Usage: py -I tools/scripts/mkrelease.py
+Usage: py -I tools/scripts/mkrelease.py [--look-only]
+
+--look-only builds target/TempleOS-look.img instead, the Phase 8 preview (D41): Try Eve without
+Install. Its kernel and selector are built without KERNEL_NVME and KERNEL_USB, so they claim no
+disk or USB controller and write no disk. tools/scripts/test_preview.py checks that in QEMU.
 """
 import os
 from pathlib import Path
@@ -96,15 +100,17 @@ def write_disk(f, tree):
         put(START + offset, boot + info)
 
 
-def build(*, bundle=None):
+def build(*, bundle=None, look=False):
     """Use the default session, or the RAM disk of a staged distribution."""
     TARGET.mkdir(exist_ok=True)
-    output = OUTPUT if bundle is None else bundle / 'Boot.img'
+    output = bundle / 'Boot.img' if bundle else OUTPUT.with_name('TempleOS-look.img') if look else OUTPUT
     if (TARGET.resolve() != TARGET or not output.resolve().is_relative_to(TARGET)
             or output.is_symlink() or (output.exists() and not output.is_file())):
         raise SystemExit('refused redirected target or non-file output')
     env = {k: v for k, v in os.environ.items() if not k.startswith('KERNEL_')}
-    env.update(KERNEL_NVME='qemu', KERNEL_USB='qemu', KERNEL_PRIVATE_MAP='1')
+    env['KERNEL_PRIVATE_MAP'] = '1'
+    if not look:
+        env.update(KERNEL_NVME='qemu', KERNEL_USB='qemu')
     env.setdefault('SOURCE_DATE_EPOCH', '1767225600')
     arch = 'x86_64-unknown-uefi'
     fonts = ROOT / 'tools/fonts'
@@ -125,7 +131,7 @@ def build(*, bundle=None):
             for key in ('RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS', 'CARGO_BUILD_RUSTFLAGS'):
                 env.pop(key, None)
             env['CARGO_NET_OFFLINE'] = 'true'
-            subprocess.run([sys.executable, '-I', HERE / 'mkimage.py', '--live', ram, tree,
+            subprocess.run([sys.executable, '-I', HERE / 'mkimage.py', '--look' if look else '--live', ram, tree,
                             ROOT / 'patches'], cwd=ROOT, env=env, check=True)
         else:
             ram = bundle / 'TempleOS.IMG'
@@ -148,7 +154,7 @@ def build(*, bundle=None):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 1:
+    if sys.argv[1:] not in ([], ['--look-only']):
         raise SystemExit(__doc__)
     notices.check(offline=True)
-    build()
+    build(look=len(sys.argv) == 2)

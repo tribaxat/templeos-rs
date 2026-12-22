@@ -307,6 +307,7 @@ extern "sysv64" fn fault(r: &mut Regs) {
     if r.vector == TIMER {
         crate::apic::eoi();
         TICKS.fetch_add(1, Ordering::Relaxed);
+        crate::timer::keep_wide();
         // A tick in ring 3 may switch to another process and return here when this one runs
         // again; one taken during a call is only acknowledged, and the call's return charges it
         // (`proc::syscall`, #466).

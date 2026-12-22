@@ -3,9 +3,9 @@
 Usage: py -I tools/scripts/test_display.py
 
 Each case boots with -accel whpx unless TOS_QEMU_ARGS says otherwise. Seven boot the modern profile
-and save the screen after the kernel halts; the kernel logs the geometry it chose and the hash of the
-surface it presented, and the screen dump must have that size and that hash (FNV-1a 64 of the PPM's
-pixel bytes, desktop::display::Surface::hash):
+and save the screen after the kernel halts, when it shows the halt screen in the mode it chose. The
+kernel logs that mode and the hash of the halt screen, and the screen dump must have that size and
+that hash (FNV-1a 64 of the PPM's pixel bytes, desktop::display::Surface::hash):
   current:    no Display.TXT; the firmware's mode is kept;
   1024x768:   Display.TXT asks for 1024x768, text scale 1;
   1920x1080:  Display.TXT asks for 1920x1080, text scale 2, with CR LF;
@@ -28,6 +28,7 @@ import run_kernel  # noqa: E402
 
 GEOMETRY = re.compile(r'modern display: (\d+)x(\d+) stride (\d+) (RGB|BGR) scale (\d+), (\d+) cells, '
                       r'(\d+) pixels presented, hash ([0-9a-f]{16})$')
+HALT = re.compile(r'halt screen: ([0-9]+)x([0-9]+) hash ([0-9a-f]{16})$')
 # name, Display.TXT, (width, height, scale) or None for the firmware's, the pick, extra lines that must appear
 CASES = [
     ('current', None, None, 'current', []),
@@ -91,10 +92,13 @@ def main():
         if not any(line.startswith('modern display: mode ') and line.endswith(', ' + pick) for line in lines):
             problems.append('pick ' + pick)
         m = next((GEOMETRY.match(line) for line in lines if GEOMETRY.match(line)), None)
-        if not m:
-            problems.append('geometry line')
+        halt = next((HALT.match(line) for line in lines if HALT.match(line)), None)
+        if not m or not halt:
+            problems.append('geometry or halt screen line')
         else:
-            w, h, scale, digest = int(m[1]), int(m[2]), int(m[5]), int(m[8], 16)
+            w, h, scale, digest = int(m[1]), int(m[2]), int(m[5]), int(halt[3], 16)
+            if (int(halt[1]), int(halt[2])) != (w, h) or halt[3] == m[8]:
+                problems.append(f'halt screen {halt[0]!r} for {w}x{h}')
             if want and (w, h, scale) != want:
                 problems.append(f'chose {w}x{h} scale {scale}, wanted {want}')
             if name == 'current':

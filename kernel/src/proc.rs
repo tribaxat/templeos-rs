@@ -661,6 +661,10 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
         ),
     }
     serial::event("ready", &["modern"]);
+    if cfg!(debug_assertions) && option_env!("KERNEL_FAULT") == Some("eve-ud") {
+        // SAFETY: faults on purpose (tools/scripts/test_preview.py); the handler halts.
+        unsafe { core::arch::asm!("ud2") };
+    }
     schedule()
 }
 

@@ -404,10 +404,28 @@ pub fn rdrand64() -> Option<u64> {
     None
 }
 
+/// What `halt` calls to show the newest log lines on the screen (`display::arm`).
+static mut HALT_SCREEN: Option<fn()> = None;
+
+/// Sets what `halt` calls, before any interrupt is enabled and while one core runs.
+pub fn on_halt(show: fn()) {
+    // SAFETY: as the function's contract says, nothing reads it at the same time.
+    unsafe { (&raw mut HALT_SCREEN).write(Some(show)) }
+}
+
+/// Shows why the machine stopped, when a screen is armed.
+pub fn show_halt() {
+    // SAFETY: written before interrupts and other cores start (`on_halt`).
+    if let Some(show) = unsafe { (&raw const HALT_SCREEN).read() } {
+        show();
+    }
+}
+
 /// Stops this core for good. Under QEMU it also ends the run.
 pub fn halt() -> ! {
     interrupts::disable();
     log!("halted");
+    show_halt();
     serial::qemu_exit();
     loop {
         hlt();

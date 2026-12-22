@@ -27,6 +27,7 @@ pub mod hid;
 #[rustfmt::skip] // generated; a test compares it with the generator's output
 pub mod hc;
 pub mod hda;
+pub mod hpet;
 pub mod install;
 pub mod journal;
 pub mod kbd;

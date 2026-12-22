@@ -386,16 +386,25 @@ fn live_menu(own: &DevicePath, kernel: &'static [u8], image: &'static [u8]) -> !
         uefi::system::with_stdout(|o| {
             let _ = o.clear();
             let adam = if ADAM { "  [A]  Try Adam\n" } else { "" };
+            let install = if qemu_build() {
+                "  [I]  Install\n"
+            } else {
+                "\n  Look-only preview: it has no disk or USB driver and changes no disk.\n"
+            };
             let _ = writeln!(
                 o,
-                "\n  TempleOS   /   Live system\n\n{adam}  [E]  Try Eve\n  [I]  Install\n"
+                "\n  TempleOS   /   Live system\n\n{adam}  [E]  Try Eve\n{install}"
             );
         });
-        log!("waiting for {}E or I", if ADAM { "A, " } else { "" });
+        log!(
+            "waiting for {}E{}",
+            if ADAM { "A, " } else { "" },
+            if qemu_build() { " or I" } else { "" }
+        );
         let (text, install): (&[u8], _) = match choice() {
             'a' if ADAM => (b"compatibility", false),
             'e' => (b"modern", false),
-            'i' => {
+            'i' if qemu_build() => {
                 log!("Install Eve on a blank QEMU NVMe disk.");
                 log!("In Eve, open Install from the launcher to write the disk.");
                 log!("Confirm with Y. Any other key cancels.");

@@ -91,6 +91,9 @@ AD17_TESTS = ['tools/scripts/test_ad17_wasi.py', 'tools/scripts/test_ad17_local.
 # local phase runs `build`, whose relay no test names.
 RUNS = {AD17: AD17_TESTS, ('tools/apps/relay.rs',): ['tools/scripts/test_ad15_ui.py'],
         ('tools/scripts/mkrelease.py',): ['tools/scripts/test_release.py'],
+        # The preview's boots alone cover the HPET wrap, a halt over the desktop and the menu without Install.
+        ('tools/scripts/mkrelease.py', 'kernel/src/timer.rs', 'kernel/src/display.rs', 'klib/src/hpet.rs',
+         'select/'): ['tools/scripts/test_preview.py'],
         # Host rustc --test builds of apps that include sys.rs by #[path], not all with klib's app (#716).
         ('klib/src/sys.rs',): ['tools/scripts/test_gui27_tasks.py', 'tools/scripts/test_gui36_log.py',
                                'tools/scripts/test_gui31_files.py'],

@@ -521,7 +521,7 @@ TOS_PROFILE=modern py -I tools/scripts/run_kernel.py [timeout-seconds]
 py -I tools/scripts/test_profile.py
 # Modern display (AD11, I57): TOS_DISPLAY is written to Display.TXT, the resolution the modern profile asks for.
 TOS_PROFILE=modern TOS_DISPLAY=1920x1080 py -I tools/scripts/run_kernel.py 25 target/modern.ppm
-# Eight boots, seven modern with geometry and pixel hash checks, one compatibility.
+# Eight boots, seven modern with geometry and halt screen hash checks, one compatibility.
 py -I tools/scripts/test_display.py
 ```
 
@@ -820,6 +820,13 @@ The test builds twice in independent directories at the fixed epoch with differe
 ```sh
 py -I tools/scripts/mkrelease.py
 py -I tools/scripts/test_release.py [--host]  # --host skips QEMU
+```
+
+The look-only preview of Phase 8 (D41, #854) is a second image, `target/TempleOS-look.img`. Its kernel and selector are built without `KERNEL_NVME` and `KERNEL_USB`, so no driver claims a disk or USB controller, and neither the menu nor the launcher offers Install. On a PC without a PS/2 controller Eve has no keyboard or mouse. The image has run only in QEMU. Its test builds it and boots three machines: one with a writable USB stick and four writable disks, whose SHA-256 must not change; one with a 32-bit HPET counter that wraps (`KERNEL_HPET=32`, debug builds only); and one with a kernel fault (`KERNEL_FAULT=eve-ud`), whose halt screen must have the logged hash. Screens are saved as `target/preview-{menu,eve,halt}.ppm`.
+
+```sh
+py -I tools/scripts/mkrelease.py --look-only
+py -I tools/scripts/test_preview.py
 ```
 
 ```sh

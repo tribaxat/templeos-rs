@@ -798,11 +798,88 @@ pub fn status_screen(s: &mut Surface, scale: usize, title: &[u8], lines: &[&[u8]
     st
 }
 
+/// The text above the log lines of `halt_screen`.
+pub const HALT_HELP: &[u8] =
+    b"The system stopped. Its newest messages are below. Hold the power button to turn the PC off.";
+
+/// The screen of a stopped machine: `HALT_HELP` and the newest lines of `log` that fit below
+/// it, oldest first. Empty lines and test event frames are left out, and so are the zeros
+/// before the first byte of `log`. A single line too long for the screen keeps its start.
+pub fn halt_screen(s: &mut Surface, scale: usize, log: &[u8]) -> TextStats {
+    let scale = scale.clamp(1, MAX_SCALE);
+    // As `status_screen` lays lines out: each takes one and a half cells a row, below three.
+    let cols = (s.width / (8 * scale)).saturating_sub(2).max(1);
+    let rows = |l: &[u8]| l.len().div_ceil(cols);
+    let mut room =
+        (s.height.saturating_sub(24 * scale) / (12 * scale)).saturating_sub(rows(HALT_HELP));
+    let log = &log[log.iter().take_while(|&&b| b == 0).count()..];
+    let mut lines: [&[u8]; 64] = [b""; 64];
+    let mut first = lines.len();
+    for l in log.rsplit(|&b| b == 10) {
+        if l.is_empty() || l.starts_with(b"@TOS-EVENT") {
+            continue;
+        }
+        // Only the newest line may be cut.
+        let l = if first == lines.len() {
+            &l[..l.len().min(room * cols)]
+        } else {
+            l
+        };
+        if first == 1 || rows(l) > room {
+            break;
+        }
+        room -= rows(l);
+        first -= 1;
+        lines[first] = l;
+    }
+    first -= 1;
+    lines[first] = HALT_HELP;
+    status_screen(s, scale, b"TempleOS stopped", &lines[first..])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     extern crate std;
     use std::vec;
+
+    /// `halt_screen` of `log` equals a status screen of `HALT_HELP` and `want`.
+    fn halt_shows(w: usize, h: usize, log: &[u8], want: &[&[u8]]) {
+        let (mut a, mut b) = (buf(w, h), buf(w, h));
+        let mut s = Surface::new(w, h, w, true, &mut a).unwrap();
+        halt_screen(&mut s, 1, log);
+        let got = s.hash();
+        let mut lines = vec![HALT_HELP];
+        lines.extend_from_slice(want);
+        let mut s = Surface::new(w, h, w, true, &mut b).unwrap();
+        status_screen(&mut s, 1, b"TempleOS stopped", &lines);
+        assert_eq!(got, s.hash());
+    }
+
+    #[test]
+    fn halt_screen_shows_the_newest_lines_that_fit() {
+        // 800 wide: 98 cells a row, so the help takes one row.
+        halt_shows(800, 600, b"", &[]);
+        halt_shows(800, 600, &[0; 2048], &[]);
+        halt_shows(
+            800,
+            600,
+            b"\0\0\0one\n\n@TOS-EVENT\t1\tready\tmodern\ntwo\nhalted\n",
+            &[b"one", b"two", b"halted"],
+        );
+        // 24 + 12 * 4 pixels: the help and three rows of log.
+        halt_shows(800, 72, b"a\nb\nc\nd\n", &[b"b", b"c", b"d"]);
+        let long = [b'x'; 120]; // two rows
+        let log = [b"a\nb\n", &long[..], b"\nd\n"].concat();
+        halt_shows(800, 72, &log, &[&long, b"d"]);
+        // One line over the whole room keeps its start.
+        halt_shows(800, 72, &[b'y'; 2048], &[&[b'y'; 3 * 98]]);
+        // More short lines than there are slots, and screens without any room.
+        let many = b"z\n".repeat(200);
+        halt_shows(800, 4000, &many, &[&b"z"[..]; 63]);
+        halt_shows(800, 20, b"a\n", &[]);
+        halt_shows(8, 8, b"a\n", &[]);
+    }
 
     fn buf(stride: usize, h: usize) -> std::vec::Vec<u32> {
         vec![0xA5A5_A5A5; stride * h]

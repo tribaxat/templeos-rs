@@ -11,7 +11,7 @@ The compatibility profile is unchanged. It keeps the firmware's GOP mode, the 64
 | `desktop/src/display.rs` | Everything that touches no hardware, with host tests: the mode rule (`choose`), the `Display.TXT` parsers (`parse_request` and `parse_display`) and bounded lookup (`installed_request`), the size limits (`bytes`), `Surface` with clipped fills, a clip area, scaled copies, text and a pixel hash, `Redraw`, and the status screen. It allocates nothing; a surface draws into a buffer its caller owns. |
 | `klib/src/font.rs` | The 8x8 font converted from `Kernel/FontStd.HC`, shared by both profiles. It moved here from `kernel/src` so that the host tests draw with it. |
 | `kernel/src/boot.rs` | `modern_display`: before `ExitBootServices`, and only when `Profile.TXT` selects the modern profile, it reads `Display.TXT`, lists the GOP modes, applies `choose`, sets the mode if it differs from the current one, checks the frame buffer against the chosen mode, and allocates the back buffer. |
-| `kernel/src/display.rs` | `show`: draws the status screen into the back buffer, presents the damaged area onto the frame buffer, and logs the result. In the modern profile it is the only writer of the frame buffer. |
+| `kernel/src/display.rs` | `show`: draws the status screen into the back buffer, presents the damaged area onto the frame buffer, and logs the result. `arm` and `halted`: the halt screen. In the modern profile it is the only writer of the frame buffer. |
 | `tools/scripts/test_display.py` | Eight QEMU boots, below. |
 
 ## Choosing the mode
@@ -90,12 +90,24 @@ modern display: mode <index> of <offered> offered (<usable> usable), requested|c
 modern display: <W>x<H> stride <S> RGB|BGR scale <n>, <cells> cells, <pixels> pixels presented, hash <16 hex digits>
 ```
 
-The hash is 64-bit FNV-1a over the visible pixels as R, G, B bytes, row by row, which is exactly the pixel data of a binary PPM of the screen. A QEMU screen dump of the presented frame buffer therefore has the logged hash, and that is the oracle of `test_display.py`. The screen stays while the runtime runs; without `/Modern/Run.TXT` it emits `diagnostic error profile.modern` and halts.
+The hash is 64-bit FNV-1a over the visible pixels as R, G, B bytes, row by row, which is exactly the pixel data of a binary PPM of the screen. A QEMU screen dump of the presented frame buffer therefore has the logged hash. The screen stays while the runtime runs; without `/Modern/Run.TXT` it emits `diagnostic error profile.modern` and halts, and the halt screen replaces it.
+
+## The halt screen
+
+A PC often has no serial port, so the kernel shows on the screen why it stopped (#854). Every halt of the modern profile, a refused profile, a panic and a kernel fault included, draws a title bar with `TempleOS stopped`, one line of help, and the newest log lines that fit, oldest first (`desktop::display::halt_screen`). Test event frames and empty lines are left out.
+
+- `kernel/src/serial.rs` keeps the newest 2 KiB of log text, whether or not a serial port exists.
+- `boot` arms the screen before `ExitBootServices`, also when `modern_display` failed but the firmware's mode is usable. An earlier failure prints its reason on the firmware's console.
+- It draws straight onto the frame buffer, because the back buffer can be half drawn when the kernel fails. It draws once: a fault while drawing halts without another try.
+- A release also draws it when every process has ended. A debug build does not, because its tests end their processes on purpose and compare the last frame.
+- The compatibility profile does not use it: its console already shows the reason.
+
+A debug build then logs `halt screen: <W>x<H> hash <16 hex digits>`, with the hash described above. That is the oracle of `test_display.py`.
 
 ## Tests and evidence
 
 - `cargo test -p klib --lib display`: the tests cover explicit scale and installed reads, including missing files, invalid extents and pending replay. Limits are checked before allocation (zero sizes, 8193, `usize::MAX`, a stride below the width, 256 MiB, and 4096x4096 accepted but 4096x4097 refused); the mode rule's three steps, an unusable requested mode, an unusable current mode and no usable mode; the `Display.TXT` grammar; the scale at five resolutions; byte order in both formats; exact clipped areas at the edges and at `i64` extremes with stride padding untouched; glyph bits, scales 2 and 3, a glyph half off the surface and text far outside it; the fallback policy, including invalid UTF-8 and the fallback cell equal to `?`; wrapping; the redraw period; and the status screen at 640x480, 1280x800, 1920x1080 with a 1984-pixel stride and 2560x1600 (scales 1, 1, 2 and 3, RGB and BGR) pinned by hash with padding intact.
-- `py -I tools/scripts/test_display.py`: seven modern boots, each saving the screen after the halt and comparing its size and hash with the logged ones: the firmware's mode, `1024x768` (scale 1), `1920x1080` with CR LF (scale 2), `1920x1080@1` (explicit scale), `1280x800@2` (too small), `4000x3000` (not offered) and `big` (ignored). The last case boots the compatibility profile with `Display.TXT` asking for 1920x1080 and checks that it reaches Adam with the same frame buffer line as the first case and no modern display line.
+- `py -I tools/scripts/test_display.py`: seven modern boots, each saving the halt screen and comparing its size and hash with the logged ones: the firmware's mode, `1024x768` (scale 1), `1920x1080` with CR LF (scale 2), `1920x1080@1` (explicit scale), `1280x800@2` (too small), `4000x3000` (not offered) and `big` (ignored). The last case boots the compatibility profile with `Display.TXT` asking for 1920x1080 and checks that it reaches Adam with the same frame buffer line as the first case and no modern display line.
 - `py -I tools/scripts/test_profile.py`: the five profile cases, unchanged.
 - The compatibility gates `test_kernel.py`, `test_kernel_ref.py` and `test_kernel_diff.py`.
 

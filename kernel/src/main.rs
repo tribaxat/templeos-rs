@@ -95,7 +95,7 @@ fn main() -> Status {
     serial::init();
     log!("serial log ready");
 
-    let mut boot = match boot::collect_and_exit() {
+    let mut boot = match boot::collect_and_exit(display::arm) {
         Ok(boot) => boot,
         Err(e) => {
             log!("boot error: {e}");
