@@ -1,4 +1,23 @@
 {
+  "permissions": {
+    "deny": [
+      "Read(.env*)",
+      "Read(!.env.example)",
+      "Edit(.env*)",
+      "Edit(!.env.example)",
+      "Edit(/extracted/**)",
+      "Edit(/tools/ree/**)",
+      "Edit(/TempleOS_v5-03.ISO)",
+      "Edit(/klib/src/hc.rs)",
+      "Edit(/kernel/src/exports.rs)",
+      "Bash(git push --force *)",
+      "PowerShell(git push --force *)",
+      "Bash(git push -f *)",
+      "PowerShell(git push -f *)",
+      "Bash(git reset --hard *)",
+      "PowerShell(git reset --hard *)"
+    ]
+  },
   "hooks": {
     "PreToolUse": [
       {
@@ -6,7 +25,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "py -I -c \"import runpy,subprocess,sys; root=subprocess.check_output(['git','rev-parse','--show-toplevel'],text=True).strip(); runpy.run_path(root+'/'+sys.argv.pop(1),run_name='__main__')\" .claude/hooks/guard.py bash",
+            "command": "py -I -c \"import os,pathlib,runpy,sys; f=sys.argv.pop(1); d=pathlib.Path.cwd(); g=[p/f for p in (d,*d.parents,pathlib.Path(os.environ.get('CLAUDE_PROJECT_DIR') or d)) if (p/f).is_file()] or sys.exit('guard did not run, this action was not checked: no '+f); runpy.run_path(str(g[0]),run_name='__main__')\" .claude/hooks/guard.py bash",
             "timeout": 60
           }
         ]
@@ -16,7 +35,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "py -I -c \"import runpy,subprocess,sys; root=subprocess.check_output(['git','rev-parse','--show-toplevel'],text=True).strip(); runpy.run_path(root+'/'+sys.argv.pop(1),run_name='__main__')\" .claude/hooks/guard.py merge",
+            "command": "py -I -c \"import os,pathlib,runpy,sys; f=sys.argv.pop(1); d=pathlib.Path.cwd(); g=[p/f for p in (d,*d.parents,pathlib.Path(os.environ.get('CLAUDE_PROJECT_DIR') or d)) if (p/f).is_file()] or sys.exit('guard did not run, this action was not checked: no '+f); runpy.run_path(str(g[0]),run_name='__main__')\" .claude/hooks/guard.py merge",
             "timeout": 60
           }
         ]
@@ -28,7 +47,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "py -I -c \"import runpy,subprocess,sys; root=subprocess.check_output(['git','rev-parse','--show-toplevel'],text=True).strip(); runpy.run_path(root+'/'+sys.argv.pop(1),run_name='__main__')\" .claude/hooks/guard.py scan",
+            "command": "py -I -c \"import os,pathlib,runpy,sys; f=sys.argv.pop(1); d=pathlib.Path.cwd(); g=[p/f for p in (d,*d.parents,pathlib.Path(os.environ.get('CLAUDE_PROJECT_DIR') or d)) if (p/f).is_file()] or sys.exit('guard did not run, this action was not checked: no '+f); runpy.run_path(str(g[0]),run_name='__main__')\" .claude/hooks/guard.py scan",
             "timeout": 10
           }
         ]
@@ -39,7 +58,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "py -I -c \"import runpy,subprocess,sys; root=subprocess.check_output(['git','rev-parse','--show-toplevel'],text=True).strip(); runpy.run_path(root+'/'+sys.argv.pop(1),run_name='__main__')\" .claude/hooks/guard.py env",
+            "command": "py -I -c \"import os,pathlib,runpy,sys; f=sys.argv.pop(1); d=pathlib.Path.cwd(); g=[p/f for p in (d,*d.parents,pathlib.Path(os.environ.get('CLAUDE_PROJECT_DIR') or d)) if (p/f).is_file()] or sys.exit('guard did not run, this action was not checked: no '+f); runpy.run_path(str(g[0]),run_name='__main__')\" .claude/hooks/guard.py env",
             "timeout": 30
           }
         ]

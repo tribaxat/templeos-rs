@@ -1,9 +1,10 @@
 """Claude Code hooks for this project.
 
   py -I .claude/hooks/guard.py bash   PreToolUse on shell, Read, Grep and edit tools: refuse
-                                      private .env files, edits of protected paths, destructive Git
-                                      (force push, push to main, reset --hard, clean -f, --no-verify),
-                                      shell-written text with backslashes, and check a `gh pr merge`.
+                                      private .env files, writes to protected paths and physical disks,
+                                      destructive Git (force push, push to main, reset --hard, clean -f,
+                                      --no-verify, checkout or restore of "."), shell-written text with
+                                      backslashes, and check a `gh pr merge`.
   py -I .claude/hooks/guard.py merge  PreToolUse on T3's pull request merge: check the documentation.
   py -I .claude/hooks/guard.py scan   PostToolUse: warn when tool output looks like a credential,
                                       naming only its kind. Never blocks and never echoes the value.
@@ -15,6 +16,9 @@ The Bash tool on this host loses or doubles backslashes in heredocs, `sed -i` sc
 `-c` one-liners (NUL bytes, BEL, split string literals in kernel/holyc sources), so such
 text must go through the Write or Edit tool instead.
 
+A guard that cannot run warns with exit status 1 and the action continues. The deny list in
+.claude/settings.json covers the worst cases without this script.
+
 A merge is refused when the checker from origin/main finds problems in the pull request's head.
 The local checkout may be stale. Never run code from a proposed merge in a hook.
 Only a finding of the check blocks.
@@ -22,12 +26,13 @@ Only a finding of the check blocks.
 
 import json
 import os
+import posixpath
 import re
 import shlex
 import subprocess
 import sys
 
-WRITES_TEXT = re.compile(r"<<|\bsed\s+(-\w*\s+)*-i|\b(py|python3?)\s+(-\w+\s+)*-c\b")
+WRITES_TEXT = re.compile(r"\bsed\s+(-\w*\s+)*-i|\b(py|python3?)\s+(-\w+\s+)*-c\b")
 GH_MERGE = re.compile(r"(?:^|[;&|(\n])\s*gh\s+pr\s+merge\b([^;&|\n]*)")   # as a command, not inside a message
 TAKES_VALUE = {"-R", "--repo", "-b", "--body", "-F", "--body-file", "-t", "--subject", "-A", "--author-email"}
 
@@ -77,31 +82,176 @@ def merge(data):
 
 
 PRIVATE = re.compile(r"(?<![\w.-])\.env(?:\.[\w.*?-]+)?(?![\w.-])", re.I)
-PROTECTED = re.compile(r"(?:^|/)(?:extracted/TempleOS(?:/|$)|TempleOS_v5-03\.ISO$|klib/src/hc\.rs$|kernel/src/exports\.rs$)", re.I)
-GIT = re.compile(r"(?:^|[;&|(\n])\s*git(?:\.exe)?\s+(?:(?:-C|-c)\s+\S+\s+)*(push|reset|clean|commit)\b([^;&|\n]*)", re.I)
+PROTECTED = re.compile(r"(?:^|/)(?:extracted(?:$|/(?:TempleOS|\*)(?:/|$))|tools/ree(?:/|$)|TempleOS_v5-03\.ISO$"
+                       r"|klib/src/hc\.rs$|kernel/src/exports\.rs$)", re.I)
+ORIGINAL = re.compile(r"(?:^|/)extracted(?:/TempleOS)?/?$", re.I)   # the tree itself, not a file in it
+DEVICE = re.compile(r"PhysicalDrive[\d$]|(?:^|=)/dev/(?:[sh]d[a-z]|nvme\d|disk\d|mmcblk\d)", re.I)
+DISK_TOOLS = {"diskpart", "clear-disk", "initialize-disk", "format-volume", "new-partition", "set-partition",
+              "remove-partition", "mountvol", "bcdedit"}
+
+# A small shell reader, enough to tell what a command does from what its text mentions. It is best effort:
+# a script, a variable or an unusual quoting can still hide an operation.
+HEREDOC = re.compile(r"<<-?[ \t]*(?P<q>['\"]?)(?P<tag>\w+)(?P=q)(?P<head>[^\n]*)\n"
+                     r"(?P<body>(?:.*?\n)??)[ \t]*(?P=tag)[ \t]*(?=\n|\)|\Z)", re.S)
+OWNER = re.compile(r"(?:^|[;&|(\n])[ \t]*([\w./-]+)[^;&|(\n]*\Z")
+TOKEN = re.compile(r"""(?P<redirect>&>>?|\d?[<>]+[|&]?)|(?P<end>[;&|()\n]+|[{}](?=\s|[;|)]|\Z))"""
+                   r"""|(?P<word>@'.*?\n'@|@".*?\n"@|(?:"[^"]*"|'[^']*'|[^\s;&|<>()"'])+)""", re.S)
+QUOTED = re.compile(r'"([^"]*)"|\'([^\']*)\'')
+WRAPPERS = {"sudo", "env", "command", "exec", "time", "nohup", "xargs", "wsl", "if", "while", "then", "do", "else", "!"}
+SHELLS = {"sh", "bash", "zsh", "pwsh", "powershell", "cmd"}
+SEARCH = {"grep", "egrep", "fgrep", "rg", "findstr", "select-string", "sls"}
+CHANGES = {"rm", "mv", "tee", "truncate", "del", "erase", "move", "mi", "ri", "ni", "tee-object", "move-item",
+           "remove-item", "new-item", "set-content", "add-content", "clear-content", "out-file"}
+MESSAGE = {"git": (r"-[a-z]*m|--message", r"-m.|--message="),
+           "gh": (r"-[btn]|--body|--title|--notes|--subject", r"--(?:body|title|notes|subject)=")}
 
 
 def private(value):
     return any(m[0].lower() != ".env.example" for m in PRIVATE.finditer(value))
 
 
-def unsafe_git(command):
-    for action, tail in GIT.findall(command):
-        args = tail.lower().replace('"', '').replace("'", "").split()
-        action = action.lower()
-        options = args[:args.index("--")] if "--" in args else args
-        if action in ("push", "clean") and "--no-dry-run" not in options and any(
-                a == "--dry-run" or re.fullmatch(r"-[a-z]*n[a-z]*", a) for a in options):
+def protected(path):
+    return bool(PROTECTED.search(posixpath.normpath(path.replace("\\", "/"))))
+
+
+def commands(text):
+    """Each simple command: its words without quotes, the files it redirects to and from, where it starts and ends."""
+    words, out, source, start, stop, target = [], [], [], None, None, None
+    for m in [*TOKEN.finditer(text), None]:
+        if m is None or m.lastgroup == "end":
+            if start is not None:
+                yield words, out, source, start, stop
+            words, out, source, start, target = [], [], [], None, None
             continue
-        if action == "reset" and "--hard" in args:
-            return True
-        if action in ("push", "commit") and "--no-verify" in args:
-            return True
-        if action in ("push", "clean") and any(re.fullmatch(r"-[a-z]*f[a-z]*|--force", a) for a in args):
-            return True
-        if action == "push" and any(a.startswith("+") or a.split(":")[-1] in ("main", "refs/heads/main") for a in args):
-            return True
-    return False
+        start, stop = m.start() if start is None else start, m.end()
+        if m.lastgroup == "redirect":
+            target = out if ">" in m[0] else source
+            continue
+        raw = m[0]
+        value = raw[2:-2] if raw.startswith(("@'", '@"')) else QUOTED.sub(lambda q: q[1] or q[2] or "", raw)
+        (words if target is None else target).append(value)
+        target = None
+
+
+def lead(words):
+    """The program a command runs, without its folder, and its arguments."""
+    for i, w in enumerate(words):
+        name = w.rsplit("/", 1)[-1].lower().removesuffix(".exe")
+        if not (name in WRAPPERS or re.match(r"\w+=", w) or i and w.startswith("-")):
+            return name, words[i + 1:]
+    return "", []
+
+
+def subcommand(args):
+    """Git's verb and its arguments, past any options before it."""
+    skip = False
+    for i, a in enumerate(args):
+        if skip or a in ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"):
+            skip = not skip
+        elif not a.startswith("-"):
+            return a.lower(), args[i + 1:]
+    return "", []
+
+
+def unsafe_git(words):
+    action, args = subcommand(words)
+    args = [a.lower() for a in args]
+    options = args[:args.index("--")] if "--" in args else args
+    if action in ("push", "clean") and "--no-dry-run" not in options and any(
+            a == "--dry-run" or re.fullmatch(r"-[a-z]*n[a-z]*", a) for a in options):
+        return False
+    if action == "reset" and "--hard" in args:
+        return True
+    if action in ("push", "commit") and "--no-verify" in args:
+        return True
+    if action in ("push", "clean") and any(re.fullmatch(r"-[a-z]*f[a-z]*|--force", a) for a in args):
+        return True
+    if action == "push" and any(a.startswith("+") or a.split(":")[-1] in ("main", "refs/heads/main") for a in args):
+        return True
+    # A discard of every uncommitted change. Only unstaging keeps the files.
+    unstages = action == "restore" and {"--staged", "-s"} & set(args) and not {"--worktree", "-w"} & set(args)
+    return action in ("checkout", "restore") and not unstages and any(a in (".", "./", ":/") for a in args)
+
+
+def files(program, args):
+    """The words that can name a file the command opens: not commit or PR text, not a search pattern."""
+    if program == "git" and subcommand(args)[0] == "grep":
+        program, args = "grep", subcommand(args)[1]
+    option, attached = MESSAGE.get(program, (None, None))
+    explicit = r"-e|--regexp|-pattern"
+    pattern = program in SEARCH and not any(re.fullmatch(explicit, a, re.I) for a in args)
+    out, skip, keep = [], False, False
+    for a in args:
+        if skip:
+            skip = False
+        elif option and re.fullmatch(option, a) or program in SEARCH and re.fullmatch(explicit, a, re.I):
+            skip = True
+        elif attached and re.match(attached, a):
+            pass
+        elif pattern and not keep and not a.startswith("-"):
+            pattern = False
+        else:
+            # Only options that take a value in every search tool: the word after them is no pattern.
+            keep = bool(re.fullmatch(r"-[ABCmfgtd]|--(?:glob|type|max-count|file)|-(?:literal)?path", a, re.I if len(a) > 2 else 0))
+            out.append(a)
+    return out
+
+
+def changed(program, args):
+    """The words that name what the command writes, moves or removes."""
+    low = [a.lower() for a in args]
+    if program in ("cp", "copy", "copy-item", "cpi"):
+        paths = [a for a in args if not a.startswith("-")]
+        into = [args[i + 1] for i, a in enumerate(low[:-1]) if a in ("-t", "--target-directory", "-destination")] or paths[-1:]
+        # A worktree gets its own copy of the original tree this way.
+        return [] if any(ORIGINAL.search(p) for p in paths if p not in into) else into
+    if program == "dd":
+        return [a[3:] for a in args if a.startswith("of=")]
+    if program in ("new-item", "ni") and {"junction", "symboliclink", "hardlink", "directory"} & set(low):
+        return []   # creates a link or folder and never replaces one
+    if program in ("rm", "remove-item", "ri", "del", "erase") and not any(
+            re.fullmatch(r"-[a-z]{0,2}r[a-z]{0,2}|-recurse|--recursive|/s", a) for a in low):
+        return [p for a in args for p in a.split(",") if not ORIGINAL.search(p)]   # at most removes a link to the tree
+    if program in CHANGES or program == "sed" and any(re.match(r"-[a-z]*i|--in-place", a) for a in low) or (
+            program in ("rmdir", "rd") and {"/s", "-recurse", "-r"} & set(low)):
+        return [p for i, a in enumerate(args) if not i or low[i - 1] != "-value" for p in a.split(",")]
+    return []
+
+
+def judge(cmd, depth=0):
+    """'unsafe' or 'text' when the shell text must not run, else None."""
+    text, found = cmd.replace("\r\n", "\n"), None
+    while m := HEREDOC.search(text):
+        owner = OWNER.search(text[:m.start()])
+        owner = lead([owner[1]])[0] if owner else ""
+        found = "text" if "\\" in m["body"] else found
+        if owner in SHELLS and judge(m["body"], depth + 1) == "unsafe" or (
+                owner not in SHELLS | {"cat", "tee", "git", "gh"} and private(m["body"])):
+            return "unsafe"
+        text = text[:m.start()] + m["head"] + text[m.end():]
+    if "<<" in text and "\\" in cmd:   # not a complete heredoc: judge the whole command
+        found = "text"
+    flat = text.replace("\\", "/")   # same length, so positions hold in both
+    for words, out, source, start, stop in commands(flat):
+        program, args = lead(words)
+        raw, written = text[start:stop], changed(program, args) + out
+        if (any(private(w) for w in [*files(program, args), *words[:len(words) - len(args)], *out, *source])
+                or any(protected(w) or DEVICE.search(w) for w in written)
+                or program in DISK_TOOLS or program == "format" and any(re.fullmatch(r"[a-z]:", a, re.I) for a in args)
+                or program.startswith("qemu") and any(DEVICE.search(a) for a in args)
+                or program == "git" and unsafe_git(args)):
+            return "unsafe"
+        if "\\" in raw and program not in SEARCH | {"git", "gh"} and WRITES_TEXT.search(raw):
+            found = "text"
+        inner = [s for q in re.findall(r"'[^']*'|\"([^\"]*)\"", raw) for s in re.findall(r"\$\(([^()]*)\)", q)]
+        if program in SHELLS:
+            inner += [" ".join(args[i + 1:]) for i, a in enumerate(args) if re.fullmatch(r"-\w*c|/c|-command", a, re.I)][:1]
+        for part in inner if depth < 4 else ():
+            verdict = judge(part, depth + 1)
+            if verdict == "unsafe":
+                return verdict
+            found = verdict or found
+    return found
 
 
 def bash(data):
@@ -110,12 +260,14 @@ def bash(data):
     if isinstance(cmd, list):
         cmd = " ".join(cmd)
     args["command"] = cmd
-    path = args.get("file_path", args.get("path", "")).replace("\\", "/")
-    if private(path) or private(cmd) or private(args.get("glob", "")) or unsafe_git(cmd) or (
-            data.get("tool_name") in ("Write", "Edit", "MultiEdit", "NotebookEdit") and PROTECTED.search(path)):
-        sys.stderr.write("Blocked protected file or destructive Git operation. Report the conflict to the user.\n")
+    path = args.get("file_path", args.get("notebook_path", args.get("path", "")))
+    verdict = judge(cmd)
+    if private(path.replace("\\", "/")) or private(args.get("glob", "")) or verdict == "unsafe" or (
+            data.get("tool_name") in ("Write", "Edit", "MultiEdit", "NotebookEdit") and protected(path)):
+        sys.stderr.write("Blocked: private or protected file, physical disk or destructive Git operation. "
+                         "Report the conflict to the user.\n")
         sys.exit(2)
-    if "\\" in cmd and WRITES_TEXT.search(cmd):
+    if verdict == "text":
         sys.stderr.write(
             "Blocked: this command writes text holding a backslash through a heredoc, "
             "`sed -i` or `-c` one-liner, and the Bash tool mangles backslashes here. "
@@ -157,4 +309,7 @@ def env(_):
 
 if __name__ == "__main__":
     mode = sys.argv[1]
-    {"bash": bash, "merge": merge, "scan": scan, "env": env}[mode]({} if mode == "env" else json.load(sys.stdin))
+    try:
+        {"bash": bash, "merge": merge, "scan": scan, "env": env}[mode]({} if mode == "env" else json.load(sys.stdin))
+    except Exception as e:   # warn and continue, by the user's decision of 2026-12-22 (docs/AI-Setup.md)
+        sys.exit(f"guard did not run, this action was not checked: {type(e).__name__}: {e}")
