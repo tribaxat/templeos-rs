@@ -1877,6 +1877,22 @@ def blocked_credential(notify=None):
     raise ValueError('unexpected return')
 
 
+class AnnouncedPermission:
+    """The worker itself reports its startup wait, so the report proves that it holds the notify pipe."""
+    def __init__(self, permission, notify):
+        self.permission, self.notify = permission, notify
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.permission.close()
+
+    def recv_bytes(self, size):
+        self.notify.send('startup')
+        return self.permission.recv_bytes(size)
+
+
 def doomed_controller(path, request, stage, phase, notify):
     """Run the real admission and spawn path in a disposable controller."""
     from functools import partial
@@ -1894,9 +1910,9 @@ def doomed_controller(path, request, stage, phase, notify):
             start = process.start
 
             def pause(child):
+                *args, permission = child._args
+                child._args = (*args, AnnouncedPermission(permission, notify))
                 start(child)
-                child.join(1)
-                notify.send('startup')
                 child.join(10)
 
             with patch.object(process, 'start', pause):
@@ -1905,34 +1921,106 @@ def doomed_controller(path, request, stage, phase, notify):
             sender.send(session, request)
 
 
+def check_phase(reader, phase, seconds):
+    # wait() reports a closed pipe as ready. On Windows poll() raises BrokenPipeError
+    # when the last writer closed before the call.
+    try:
+        reached = wait([reader], seconds) and reader.recv() == phase
+    except EOFError:
+        reached = False
+    if not reached:
+        raise AssertionError('worker did not reach ' + phase)
+
+
+def check_worker_ended(reader, phase, seconds):
+    if not wait([reader], seconds):
+        raise AssertionError('worker survived controller death during ' + phase)
+    try:
+        reader.recv()
+    except EOFError:
+        return
+    raise AssertionError('unexpected worker message')
+
+
 def check_controller_death(path, request, stage, phase):
     ctx = multiprocessing.get_context('spawn')
-    # Once the controller is killed only the worker holds the writer. EOF proves
-    # the blocked operation ended, without PID polling or PID reuse races.
+    # The worker sends the phase, so it holds the writer. Once the controller is killed
+    # no other process does. EOF then proves the blocked operation ended, without PID
+    # polling or PID reuse races.
     reader, writer = ctx.Pipe(duplex=False)
     with reader, writer:
         controller = ctx.Process(target=doomed_controller, args=(path, request, stage, phase, writer))
         controller.start()
         writer.close()
         try:
-            if not reader.poll(12) or reader.recv() != phase:
-                raise AssertionError('worker did not reach ' + phase)
+            check_phase(reader, phase, 12)
             start = time.monotonic()
             controller.kill()
             controller.join(2)
-            if controller.is_alive() or not reader.poll(2):
-                raise AssertionError('worker survived controller death during ' + phase)
-            try:
-                reader.recv()
-            except EOFError:
-                print(f'{phase}: controller killed, worker pipe closed in {time.monotonic() - start:.3f}s')
-            else:
-                raise AssertionError('unexpected worker message')
+            if controller.is_alive():
+                raise AssertionError('controller survived during ' + phase)
+            check_worker_ended(reader, phase, 2)
+            print(f'{phase}: controller killed, worker pipe closed in {time.monotonic() - start:.3f}s')
         finally:
             if controller.is_alive():
                 controller.kill()
                 controller.join(2)
             controller.close()
+
+
+def refused_as(message, check, *args):
+    try:
+        check(*args)
+    except AssertionError as e:
+        guest.require_equal(str(e), message, 'refusal')
+    else:
+        raise AssertionError('accepted: ' + message)
+
+
+def controller_death_controls(path, request, stage):
+    ctx = multiprocessing.get_context('spawn')
+    ended = partial(check_worker_ended, phase='control', seconds=0.5)
+    reached = partial(check_phase, phase='control', seconds=0.5)
+    late, missed = 'unexpected worker message', 'worker did not reach control'
+    # The peer acts before the wait, or during it when delayed.
+    for delay in (0, 0.2):
+        for message, check, refusal in ((None, ended, None), (None, reached, missed),
+                                        ('control', ended, late), ('control', reached, None),
+                                        ('other', reached, missed)):
+            reader, writer = ctx.Pipe(duplex=False)
+
+            def peer():
+                time.sleep(delay)
+                with writer:
+                    if message:
+                        writer.send(message)
+
+            thread = Thread(target=peer)
+            with reader:
+                thread.start()
+                if not delay:
+                    thread.join()
+                if refusal:
+                    refused_as(refusal, check, reader)
+                else:
+                    check(reader)
+                thread.join()
+    reader, writer = ctx.Pipe(duplex=False)
+    with reader, writer:
+        refused_as('worker survived controller death during control', ended, reader)
+        refused_as(missed, reached, reader)
+    # The first kill does nothing. The cleanup kill is real.
+    kill, calls = ctx.Process.kill, []
+
+    def spare(process):
+        calls.append(process)
+        if len(calls) > 1:
+            kill(process)
+
+    with patch.object(ctx.Process, 'kill', spare):
+        refused_as('controller survived during credential', check_controller_death, path, request, stage, 'credential')
+    guest.require_equal(len(calls), 2, 'surviving controller cleanup')
+    print('pipe end before and during the wait, late message, open pipe and surviving controller PASS')
 
 
 def check_interrupted_start(path, session, request, created):
@@ -2333,6 +2421,7 @@ def provider_controls(folder, stage, sample):
         if len(progress) != 2 or progress[0] != 1 or progress[1] < 2:
             raise AssertionError(f'unexpected timeout phases {progress}')
         print('credential and progressing response workers reaped, debits retained', progress)
+        controller_death_controls(approval('survivor.db'), request, stage)
         for phase in ('before-start', 'after-start', 'startup', 'credential', 'response'):
             path = approval(f'death-{phase}.db')
             if phase in ('before-start', 'after-start'):
