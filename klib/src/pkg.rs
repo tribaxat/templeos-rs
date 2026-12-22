@@ -476,6 +476,10 @@ mod tests {
         let t3 = text.replace("version=2", "version=3");
         let v3 = app::manifest(t3.as_bytes()).unwrap();
         assert_eq!(rec.check(&v3, image, &files), Err(E_INVAL));
+        let tm = text.replace("abi=1", "abi=wasi 2");
+        let module = app::manifest(tm.as_bytes()).unwrap();
+        assert_eq!(module.runtime, Some(2));
+        assert!(rec.binds(&m, image) && !rec.binds(&module, image));
         let to = text.replace("Tally", "Other");
         let other = app::manifest(to.as_bytes()).unwrap();
         assert_eq!(rec.check(&other, image, &files), Err(E_INVAL));

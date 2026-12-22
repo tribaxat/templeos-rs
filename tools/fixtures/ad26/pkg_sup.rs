@@ -106,12 +106,14 @@ fn first() {
         && put(b"work/test.js", b"print('js ' + (7*7))");
     debug(if ok { b"sup setup ok" } else { b"sup setup failed" });
 
-    // A module installs without its runtime and starts only once that is installed. The
+    // A module installs without its runtime and starts only once one that runs packages is
+    // installed: not version 1, which an older disk keeps, and which version 2 updates. The
     // runtime is itself a native package.
     let early = (install(TOOL1), run(&[b"tool", b"zero"], b"", 0).0);
-    let native = install(package!("wasi.XFILE"));
-    debug(format!("sup early {early:?}, native {native}").as_bytes());
-    verdict("ad26.runtime", early == (0, E_INVAL) && native == 0);
+    let old = (install(package!("wasi1.XFILE")), run(&[b"tool", b"old"], b"", 0).0);
+    let native = install(package!("wasi2.XFILE"));
+    debug(format!("sup early {early:?}, old {old:?}, native {native}").as_bytes());
+    verdict("ad26.runtime", early == (0, E_INVAL) && old == (0, E_INVAL) && native == 0);
 
     let one = is(run(&[b"tool", b"one"], b"", 0), b"tool 1 one\n");
     verdict("ad26.launch", one && file(b"work/log", b"1 one\n"));
@@ -124,6 +126,8 @@ fn first() {
         install(package!("wasm-as-elf.XFILE")),
         install(package!("elf-as-wasm.XFILE")),
         install(package!("named-elf.XFILE")),
+        install(package!("wasi-1.XFILE")),
+        install(package!("opens.XFILE")),
         app_install(b"Pkg", 0),
     ];
     let same = install(TOOL1);
@@ -132,7 +136,7 @@ fn first() {
     verdict(
         "ad26.refuse",
         loose
-            && refused == [E_INVAL; 4]
+            && refused == [E_INVAL; 6]
             && same == E_EXIST
             && later == (0, E_INVAL)
             && is(run(&[b"tool", b"kept"], b"", 0), b"tool 1 kept\n"),

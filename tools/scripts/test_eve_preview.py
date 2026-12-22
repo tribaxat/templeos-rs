@@ -922,7 +922,7 @@ def refusal_controls():
     lines = [
         'select: starting slot A', 'modern: session supervisor /Modern/Session.ELF',
         'modern counts session: ' + counts, 'proc 1 start: image 0, 46 frames of 4096', 'shell launch AgentPanel',
-        *[f'app install: {name} version 1' for name in ('Agent', 'AgentPanel', 'wasi', 'build')],
+        *[f'app install: {name} version {v}' for name, v in (('Agent', 1), ('AgentPanel', 1), ('wasi', 2), ('build', 1))],
         'proc 2 start: image 2, 214 frames of 4096',
         'sup started AgentPanel', 'panel session state 1 ms 10', 'panel session state 1 ms 12',
         'panel previous failed', 'panel source restore failed', 'proc 3 start: an installed app, 20 frames of 4096',

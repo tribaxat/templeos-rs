@@ -16,8 +16,8 @@ py -I tools/scripts/distribution.py sdk sdk
 py -I target/distributions/sdk/build.py target/distributions/sdk/sdk/Hello.rs Hello.ELF
 py -I target/distributions/sdk/build.py target/distributions/sdk/sdk/Hello.rs Hello.XFILE --version 1
 py -I tools/scripts/app_export.py check Hello.XFILE
-# Package a WASI module that needs version 1 or later of the installed runtime (docs/AD18-Packages.md, "Module packages").
-py -I target/distributions/sdk/build.py lua.wasm lua.XFILE --version 1 --memory 256 --runtime 1
+# Package a WASI module that needs version 2 or later of the installed runtime (docs/AD18-Packages.md, "Module packages").
+py -I target/distributions/sdk/build.py lua.wasm lua.XFILE --version 1 --memory 256 --runtime 2
 
 # Host build and package checks for all profiles.
 py -I tools/scripts/test_distribution.py

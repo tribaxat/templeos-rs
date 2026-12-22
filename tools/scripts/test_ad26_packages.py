@@ -62,16 +62,20 @@ def packages():
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir()
     tool = {v: (OUT / f'tool{v}.wasm').read_bytes() for v in (1, 2, 3)}
-    made = {'wasi': xfile.binary('wasi', 1, wasi, 1024), 'later': xfile.binary('later', 1, tool[1], MEMORY, runtime=2)}
+    # wasi1 stands for the runtime of an older disk, which only its version tells apart.
+    made = {'wasi1': xfile.binary('wasi', 1, wasi, 1024), 'wasi2': xfile.binary('wasi', 2, wasi, 1024),
+            'later': xfile.binary('later', 1, tool[1], MEMORY, runtime=3)}
     for v in (1, 2):
-        made[f'tool{v}'] = xfile.binary('tool', v, tool[v], MEMORY, runtime=1)
+        made[f'tool{v}'] = xfile.binary('tool', v, tool[v], MEMORY, runtime=2)
     for name, file in (('lua', 'lua'), ('js', 'quickjs'), ('jq', 'jq'), ('sql', 'sql')):
-        made[name] = xfile.binary(name, 1, (ad26.OUT / f'{file}.wasm').read_bytes(), MEMORY, runtime=1)
+        made[name] = xfile.binary(name, 1, (ad26.OUT / f'{file}.wasm').read_bytes(), MEMORY, runtime=2)
     # Refused: each kind of image declared as the other, and a module under the ELF member's name.
     small = b'\x7fELF' + wasi[4:4096]
     made['wasm-as-elf'] = xfile.pack(manifest('tool', '1', 3, tool[3]), tool[3], None, [])
-    made['elf-as-wasm'] = xfile.pack(manifest('tool', 'wasi 1', 3, small), small, None, [])
-    text = manifest('tool', 'wasi 1', 3, tool[3])
+    made['elf-as-wasm'] = xfile.pack(manifest('tool', 'wasi 2', 3, small), small, None, [])
+    text = manifest('tool', 'wasi 2', 3, tool[3])
+    made['wasi-1'] = xfile.pack(manifest('tool', 'wasi 1', 3, tool[3]), tool[3], None, [])
+    made['opens'] = xfile.pack(text + b'opens=lua\n', tool[3], None, [])
     named = xfile.pack(text, tool[3], None, [])[:-72].replace(b'member App.WASM ', b'member App.ELF ')
     made['named-elf'] = named + f'sha256 {xfile.hashlib.sha256(named).hexdigest()}\n'.encode()
     for name, data in made.items():
@@ -80,12 +84,14 @@ def packages():
     (out / 'tool3.TXT').write_bytes(text)
     members = dict(xfile.unpack(made['tool1']))
     assert list(members) == ['App.TXT', 'App.WASM'] and members['App.WASM'] == tool[1]
-    try:
-        xfile.unpack(made['named-elf'])
-    except SystemExit:
-        pass
-    else:
-        raise SystemExit('the host codec accepted a module named App.ELF')
+    for what, call in (('a module named App.ELF', lambda: xfile.unpack(made['named-elf'])),
+                       ('runtime 1', lambda: xfile.binary('tool', 1, tool[1], runtime=1)),
+                       ('a module with endings', lambda: xfile.binary('tool', 1, tool[1], runtime=2, opens=['lua']))):
+        try:
+            call()
+        except SystemExit:
+            continue
+        raise SystemExit(f'the host codec accepted {what}')
     return out
 
 
