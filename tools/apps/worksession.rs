@@ -16,6 +16,14 @@ pub enum Step {
     Other,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum Outcome {
+    Success,
+    Failed,
+    /// Refused, unavailable, stopped or cut short: it says nothing about the source.
+    Unfinished,
+}
+
 #[derive(Default)]
 pub struct Progress {
     faults: u32,
@@ -33,14 +41,15 @@ impl Progress {
     }
 
     /// Records a finished tool. Whether it counts as a fault.
-    pub fn tool(&mut self, step: Step, success: bool) -> bool {
+    pub fn tool(&mut self, step: Step, outcome: Outcome) -> bool {
+        let success = outcome == Outcome::Success;
         match step {
             Step::Patch if success => self.built = false,
             Step::Build => self.built = success,
             _ => {}
         }
         // A build that reports errors gives Eve something to work on.
-        if success || step == Step::Build {
+        if success || step == Step::Build && outcome == Outcome::Failed {
             self.faults = 0;
             return false;
         }
@@ -77,20 +86,22 @@ mod tests {
         let mut p = Progress::default();
         assert_eq!([p.fault(), p.fault(), p.fault(), p.fault(), p.fault()],
                    [Some(10), Some(20), Some(30), Some(40), None]);
-        for (step, success, resets) in [(Step::Other, true, true), (Step::Patch, true, true),
-                                        (Step::Build, true, true), (Step::Build, false, true),
-                                        (Step::Other, false, false), (Step::Patch, false, false)] {
+        for (step, outcome, resets) in [(Step::Other, Outcome::Success, true), (Step::Patch, Outcome::Success, true),
+                                        (Step::Build, Outcome::Success, true), (Step::Build, Outcome::Failed, true),
+                                        (Step::Build, Outcome::Unfinished, false),
+                                        (Step::Other, Outcome::Failed, false), (Step::Patch, Outcome::Failed, false),
+                                        (Step::Other, Outcome::Unfinished, false)] {
             let mut p = Progress::default();
             for _ in 1..FAULTS_MAX {
                 assert!(p.fault().is_some());
             }
-            assert_eq!(p.tool(step, success), !resets);
+            assert_eq!(p.tool(step, outcome), !resets);
             assert_eq!(p.fault().is_some(), resets);
         }
         let mut p = Progress::default();
         for _ in 0..10_000 {
             assert!(p.fault().is_some());
-            assert!(!p.tool(Step::Other, true));
+            assert!(!p.tool(Step::Other, Outcome::Success));
         }
     }
 
@@ -98,16 +109,18 @@ mod tests {
     fn completion_needs_a_build_of_the_last_source() {
         let mut p = Progress::default();
         assert!(!p.built());
-        p.tool(Step::Patch, true);
+        p.tool(Step::Patch, Outcome::Success);
         assert!(!p.built());
-        p.tool(Step::Build, false);
-        assert!(!p.built());
-        p.tool(Step::Build, true);
+        for outcome in [Outcome::Failed, Outcome::Unfinished] {
+            p.tool(Step::Build, outcome);
+            assert!(!p.built());
+        }
+        p.tool(Step::Build, Outcome::Success);
         assert!(p.built());
-        p.tool(Step::Other, true);
-        p.tool(Step::Patch, false); // A refused patch leaves the source unchanged.
+        p.tool(Step::Other, Outcome::Success);
+        p.tool(Step::Patch, Outcome::Failed); // A refused patch leaves the source unchanged.
         assert!(p.built());
-        p.tool(Step::Patch, true);
+        p.tool(Step::Patch, Outcome::Success);
         assert!(!p.built());
     }
 

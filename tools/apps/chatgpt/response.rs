@@ -666,6 +666,7 @@ mod tests {
             good.replace("response.output_item.done", "response.output_item.added"),
             good.replace("response.output_item.done", "extra"),
             good.replace("list", "not_a_tool"),
+            good.replace("list", "patch main.rs new"),
             good.trim_end().into(),
             format!("{good}data: {{\"type\":\"error\"}}\n\n"),
         ] {

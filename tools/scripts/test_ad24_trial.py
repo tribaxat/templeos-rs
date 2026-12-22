@@ -854,9 +854,13 @@ def work_controls():
                 client.sendall(data)
                 return client
 
-            def exchange(last, name, *, stall=False, partial_hello=False):
+            def exchange(last, name, *, stall=False, partial_hello=False, late=()):
                 hello = synthetic_hello(name)
                 with dial(last, hello[:6] if partial_hello else hello) as client:
+                    if late:
+                        time.sleep(.2)  # The host reads the serial log after the guest has dialled.
+                        for event in late:
+                            trial.signal(owner, author + event)
                     if partial_hello:
                         time.sleep(.3)  # The relay now waits for the rest of the ClientHello.
                         trial.signal(owner, author + 'fault')
@@ -893,6 +897,36 @@ def work_controls():
             exchange(5, 'auth.eve.test')
             trial.signal(owner, author + 'renewed')
             equal((trial.requests, trial.renewals, trial.stop.is_set()), (39, 1, False), 'relayed session')
+            # The connection can arrive before the records that allow it.
+            for late in (['source'], ['completed', 'source']):
+                exchange(6, 'api.eve.test', late=late)
+            trial.signal(owner, author + 'completed')
+            trial.signal(owner, author + 'renew')
+            exchange(5, 'auth.eve.test')
+            exchange(6, 'api.eve.test', late=['renewed', 'source'])
+            trial.signal(owner, author + 'completed')
+            equal((trial.requests, trial.renewals, trial.stop.is_set()), (42, 2, False), 'late records')
+            # Author can also give up while the relay is still admitting the connection.
+            reached, release, admit = Event(), Event(), trial.admit
+
+            def slow(peer, route):
+                reached.set()
+                release.wait(5)
+                return admit(peer, route)
+
+            trial.signal(owner, author + 'source')
+            with patch.object(trial, 'admit', slow), dial(6, synthetic_hello('api.eve.test')) as client:
+                equal(reached.wait(5), True, 'connection at admission')
+                trial.signal(owner, author + 'fault')
+                release.set()
+                try:
+                    equal(client.recv(1), b'', 'abandoned admission closed')
+                except ConnectionResetError:
+                    pass
+            trial.signal(owner, author + 'source')
+            exchange(6, 'api.eve.test')
+            trial.signal(owner, author + 'completed')
+            equal((trial.requests, trial.stop.is_set()), (43, False), 'abandoned admission')
             trial.signal(owner, author + 'stopped')
             trial.signal(owner, cancel)
             trial.signal(owner, author + 'cleanup')
@@ -927,14 +961,15 @@ def work_controls():
         folder = Path(tmp)
         records, retained = export_records(folder, None)
         equal((folder / 'records/Last-Build.txt').read_text(encoding='utf-8'), error, 'exported compiler output')
-        for built_ok in (False, True):
-            trial = WorkAttempt(identity)
+        for kind, built_ok in ((WorkAttempt, False), (WorkAttempt, True), (partial(RelayAttempt, build=True), True)):
+            trial = kind(identity)
             trial.phase, trial.ready, trial.built, trial.stopped, trial.retained = 'revoked', True, built_ok, True, retained
             write_attempt(folder, BASE, trial, 'serial', False, final=True)
             saved = json.loads((folder / 'attempt.json').read_bytes())
             equal((saved['outcome'], saved.get('last_build', {}).get('output'), saved.get('files')),
-                  ('ready-revoked', None, None) if built_ok else
-                  ('stopped-revoked', error, {n: guest.digest(d) for n, d in records.items()}), 'retained diagnostics')
+                  ('ready-revoked' if built_ok else 'stopped-revoked',
+                   *((error, {n: guest.digest(d) for n, d in records.items()}) if trial.work else (None, None))),
+                  'retained diagnostics')
     # A refused source in the one-response mode is a failed build, not a cancellation.
     stopped, failure = author + 'stopped', 'proc 4: build failed: rustc: exit 1 after 85 s (runtime status 1)'
     for lines, expected in [([failure, stopped, cancel], True), ([failure, cancel, stopped], False), ([stopped, cancel], False),
@@ -967,7 +1002,8 @@ def work_provider_controls(identity):
 
     messages = [dict(role='user', content=task)]
     for change in (dict(model='gpt-6.2-sol'), dict(reasoning=dict(effort='high')), dict(store=True), dict(input=[dict(role='user', content='x')]),
-                   dict(instructions='patch main.rs install')):
+                   dict(instructions='patch main.rs install'),
+                   dict(instructions='patch main.rs Stop after the successful local build with @done')):
         guest.refused(WorkProvider(identity).reply, request(messages) | change)
     guest.refused(provider.reply, {k: v for k, v in request(messages).items() if k != 'reasoning'})
     commands, source = [], ''
@@ -979,8 +1015,12 @@ def work_provider_controls(identity):
             messages = [dict(role='user', content=task + '\n' + item['content'][0]['text'])]
             continue
         command = json.loads(item['arguments'])['command']
-        commands.append(command)
         head, _, body = command.partition('\n')
+        if head.startswith('patch') and '@with' not in body:
+            guest.refused(copy(provider).reply, request(messages))  # A retry must say what was wrong.
+            messages.append(dict(role='user', content='@error the last reply was not usable and nothing ran.'))
+            continue
+        commands.append(command)
         status, output = 'success', ''
         if head.startswith('patch'):
             before, _, after = body.partition('@with\n')
@@ -3810,7 +3850,10 @@ class WorkAttempt(RelayAttempt):
             self.ticket = None
             if self.cleanup_left is None:
                 self.permit.clear()
-            self.drop_source()
+            # The next ClientHello can arrive before its record is read. `completed` ends only
+            # the admitted connection. Author pauses after a fault, so nothing new waits then.
+            if event not in WORK_NEXT or event == 'fault' or event == 'completed' and len(self.source_pair) == 2:
+                self.drop_source()
             if event in ('source', 'renew'):
                 self.consumed = False
                 if not self.cancelled and self.valid() and time.monotonic() < self.soft_deadline:
@@ -3932,8 +3975,13 @@ def plan_forwarding(targets, identity=None, *, folder=None, fixture=None, work=F
                             return
                     else:
                         hello = approved_hello(peer, route, fixture=fixture is not None) if route[0] != 4 else b''
-                    if not attempt.admit(peer, route):
-                        continue
+                    try:
+                        if not attempt.admit(peer, route):
+                            continue
+                    except (OSError, ValueError):
+                        if source and attempt.dropped(peer):
+                            continue  # Author gave up first. Nothing was forwarded.
+                        raise
                     target = targets[route]
                     owned = route == PLAN_ROUTES[0] and attempt.helper is not None
                     if not owned and target is None:
@@ -5391,7 +5439,8 @@ def synthetic_provider(stack, identity):
     provider.lifetime = lambda: 3600
     inputs = materials()
     prompt_text = ('One response only. Return a single native patch main.rs new. The controller builds it. '
-                   'No follow-up requests. The pinned SDK supplies mod tos.\n'
+                   'No follow-up requests. The pinned SDK supplies mod tos, which already defines _start, the allocator and the panic handler. '
+                   'Define only fn main() -> u32.\n'
                    + inputs['Task.txt'].decode() + '\n' + inputs['Device.txt'].decode())
 
     def inference(headers, body):
@@ -5429,10 +5478,11 @@ class WorkProvider:
             [lambda _: 'list',
              lambda out: f'patch main.rs {self.version(out)}\n{broken.splitlines()[-1]}\n@with\n{code.splitlines()[-1]}',
              lambda _: 'build App 1', lambda _: 'read main.rs', self.NOTES],
-            ['@done built']]
+            # A patch without @with is malformed. Author reports it and asks again.
+            [lambda _: 'patch main.rs new\nfn main() {}', '@done built']]
         self.expected = [None, 'list success', 'patch success', 'build failed', 'diagnostics success',
-                         None, 'list success', 'patch success', 'build success', 'read success', None]
-        self.part = self.turns = 0
+                         None, 'list success', 'patch success', 'build success', 'read success', None, None]
+        self.part = self.turns = self.step = 0
 
     @staticmethod
     def version(output):
@@ -5442,7 +5492,8 @@ class WorkProvider:
         if (request['model'] != PLAN_MODEL or request['reasoning'] != PLAN_REASONING
                 or request['store'] is not False or request['stream'] is not True
                 or request['parallel_tool_calls'] is not False or 'patch main.rs' not in request['instructions']
-                or re.search(r'\b(install|test|launch|run|procs|log|source)\b', request['instructions'], re.I)):
+                or re.search(r'\b(install|test|launch|run|procs|log|source)\b', request['instructions'], re.I)
+                or re.search(r'\bstop\b|@done', request['instructions'], re.I)):
             raise ValueError('unexpected synthetic request')
         messages = request['input']
         inputs = materials()
@@ -5450,8 +5501,12 @@ class WorkProvider:
                 or (self.NOTES in messages[0]['content']) != (self.part > 0)):
             raise ValueError('unexpected synthetic task')
         steps = self.script[self.part]
-        step = steps[(len(messages) - 1) // 2]
+        step = steps[self.step]
+        self.step += 1
         output = ''
+        if (step == '@done built') != messages[-1].get('content', '').startswith(
+                '@error the last reply was not usable and nothing ran.'):
+            raise ValueError('unexpected synthetic retry')
         if self.expected[self.turns] is not None:
             result = messages[-2 if step is self.NOTES else -1]
             output = result['output']
@@ -5469,6 +5524,7 @@ class WorkProvider:
             if messages[-1]['role'] != 'user' or 'handoff' not in messages[-1]['content']:
                 raise ValueError('missing handoff request')
             self.part += 1
+            self.step = 0
         return plan_response(turn, None, step)
 
 
@@ -5546,8 +5602,9 @@ def write_attempt(folder, head, relay, digest, forced, *, final):
         observed.update(author_failure=relay.author_failure, relay_failure=relay.relay_failure)
     if relay.work:
         observed.update(work_session=True, renewals=relay.renewals)
-    # A completed session has these in its own receipt. --candidate checks this file exactly.
-    if relay.retained is not None and observed['outcome'] != 'ready-revoked':
+    # A later host check can still refuse a completed session, so it always keeps these.
+    # --candidate compares this file exactly for a one-response build.
+    if relay.retained is not None and (relay.work or observed['outcome'] != 'ready-revoked'):
         observed.update(relay.retained)
     temporary = folder / 'attempt.tmp'
     temporary.write_text(json.dumps(observed) + '\n', encoding='ascii', newline='\n')

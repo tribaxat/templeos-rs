@@ -356,6 +356,16 @@ These invariants hold at every step:
 "Done" means that Eve says so and that the last source builds. It does not mean
 that the driver works, because this mode runs nothing.
 
+The user confirmed these behaviours on 2026-12-22:
+
+1. At the plan's usage limit the session stops and signs out. It does not wait.
+2. Five consecutive faults end the session. A failed build is not a fault.
+3. A stopped session does not resume. The next one starts from a fresh disk.
+4. "Done" is Eve's claim plus a successful build of the last source. Eve receives
+   no trial results.
+5. A lost token refresh reply ends the session, and revocation is reported as
+   unconfirmed.
+
 | Bound | Work session |
 |---|---|
 | Exchanges and time | No total. The host prints each exchange number |
@@ -395,8 +405,11 @@ failed exchange report that exchange's reason instead of `stalled`. The first on
 A fault is a failed exchange, a reply that breaks the tool protocol, a refused
 or unsuccessful call other than a build, the same failing call repeated on
 unchanged files, a reply with neither a tool nor `@done`, or `@done` without a
-current build. A successful tool or any completed build resets the count. Eve
-receives the reason and continues. An uncertain patch stops the session.
+current build. A build that was refused, stopped or cut short is also a fault. A
+successful tool, a successful build or a build that failed with exit status
+resets the count. Eve receives the reason and continues. After an unusable reply
+or invalid call, the retry contains a fixed message about the call format, never
+the refused text. An uncertain patch stops the session.
 
 Failures are handled as follows:
 
@@ -427,17 +440,17 @@ the same text.
 
 After the VM exits, the host copies each work record, the last `main.rs` and the
 output of the last build to `records/` in the run directory, also when the
-session did not complete. The receipt lists the digests and contains the last
-build's status and output. That is `plan-session.json` for a completed session
-and `attempt.json` otherwise. The outcome is `ready-revoked` for a completed
+session did not complete. `attempt.json` always lists the digests and contains
+the last build's status and output. A completed session also has them in
+`plan-session.json`, which exists only after every host check passed. The outcome is `ready-revoked` for a completed
 session, `stopped-revoked` when Author ended it and `cancelled-revoked` when the
 operator did. `plan-session.json` also contains the exchange and refresh counts and the build binding. `--candidate` accepts only `plan-build.json`, so it refuses
 this receipt.
 
 `--plan-session-rehearse` uses the loopback sign-in fixture and test
 certificates. The synthetic provider refreshes the token once, sends a source
-with a compile error, reads the diagnostics, corrects the source, builds it and
-claims completion. The fixture changes records after four exchanges.
+with a compile error, reads the diagnostics, corrects the source, builds it,
+sends one malformed call and claims completion. The fixture changes records after four exchanges.
 
 ### Candidate trial
 
