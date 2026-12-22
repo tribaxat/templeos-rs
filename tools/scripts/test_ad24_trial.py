@@ -3320,8 +3320,9 @@ REVOCATION_UNKNOWN = 'proc 1: operator revocation unconfirmed'
 PROCESS_END = re.compile(r'^proc\s+(\d+)\s+(?:exit|fault|cancelled|device\s+fault)')
 PROCESS_EVENT = re.compile(r'^@TOS-EVENT.*\bproc\.(?:start|end)')
 CONTROL = re.compile(r'^proc\s+\d+\s*:\s*(?:ad24|operator)')
+ACCOUNT_DRAWN = 'proc 1: operator account drawn'
 PANEL_NOTICES = {'proc 1: operator terminal ordering checked', 'proc 1: operator armed',
-                 'proc 1: operator account drawn', 'proc 1: operator back'}
+                 ACCOUNT_DRAWN, 'proc 1: operator back'}
 
 
 def process_end(line, pids='[1-5]'):
@@ -4500,6 +4501,50 @@ def lifecycle_controls(owner, identity):
                 equal(trial.owner, None, 'invalid startup cannot arm')
                 serve.assert_not_called()
 
+    # Panel redraws after each key and drops any that arrive before the redraw ends (#816).
+    pin = '0123456789abcdef' * 2
+    typing = ['p', *pin, 'ret']
+    for work in (False, True):
+        for lost, stray in ((None, None), (1, None), (20, None), (34, None), (None, 20)):
+            trial = WorkAttempt(identity) if work else RelayAttempt(identity, build=True)
+            trial.fixture = Mock(pin=pin)
+            taken, dropped, now, redraw = [], [], [0], [None]
+            with tempfile.TemporaryDirectory() as tmp:
+                serial = Path(tmp) / 'serial.log'
+                serial.write_bytes(clean)
+
+                def write(command):
+                    key = command.decode().split()[1]
+                    if redraw[0] is not None or len(taken) + 1 == lost:
+                        dropped.append(key)
+                    else:
+                        taken.append(key)
+                        redraw[0] = now[0] + .3
+
+                def sleep(seconds):
+                    now[0] += seconds
+                    if redraw[0] is not None and now[0] >= redraw[0]:
+                        redraw[0] = None
+                        with serial.open('ab') as log:
+                            log.write(drawn * (2 if len(taken) == stray else 1))
+                            if len(taken) == len(typing):
+                                log.write((panel + 'cancel\n').encode())
+
+                vm = Mock()
+                vm.poll.return_value = None
+                vm.stdin.write.side_effect = write
+                with (patch.object(time, 'sleep', sleep), patch.object(time, 'monotonic', lambda: now[0]),
+                      patch('builtins.print')):
+                    if lost is None and stray is None:
+                        follow_attempt(vm, serial, trial, False, armed)
+                    else:
+                        guest.refused(follow_attempt, vm, serial, trial, False, armed,
+                                      reason=f'account screen lost key {lost} of 34' if lost else
+                                      f'unexpected key on the account screen after key {stray} of 34')
+            count = lost - 1 if lost else stray or len(typing)
+            equal((taken, dropped), (typing[:count], [typing[lost - 1]] if lost else []), 'one key for each redraw')
+            equal(trial.lock_requested, False, 'no lock request after a lost key')
+
     def through(last, *, build=False):
         trial = RelayAttempt(identity, build=build)
         trial.signal(owner, panel + 'open')
@@ -5366,9 +5411,10 @@ def open_account(serial, monitor, relay=None):
 def follow_attempt(vm, serial, relay, operator, prefix):
     import chatgpt_signin as signin
     seen = len(prefix)
-    expected = [f'proc 1: ad24 {relay.identity} open'.encode(), b'proc 1: operator account drawn']
+    expected = [f'proc 1: ad24 {relay.identity} open'.encode(), ACCOUNT_DRAWN.encode()]
     until = time.monotonic() + 10
     checked = WorkTranscript()
+    keys, typed, key_until = [], 0, 0
     with ExitStack() as helper:
         try:
             relay.observe_serial(prefix)
@@ -5376,7 +5422,7 @@ def follow_attempt(vm, serial, relay, operator, prefix):
                 running = vm.poll() is None
                 if running:
                     relay.expire(vm)
-                    if relay.work and relay.owner is not None and not relay.stop.is_set():
+                    if relay.work and relay.owner is not None and not relay.stop.is_set() and not keys:
                         # Hours of log are too much to read again without a change.
                         with serial.open('rb') as stream:
                             unchanged = stream.seek(0, 2) == relay.serial_size
@@ -5420,10 +5466,7 @@ def follow_attempt(vm, serial, relay, operator, prefix):
                                       flush=True)
                             elif relay.build:
                                 # Only the isolated synthetic helper supplies these keys.
-                                for key in ['p', *relay.fixture.pin, 'ret']:
-                                    vm.stdin.write(f'sendkey {key} 40\n'.encode())
-                                    vm.stdin.flush()
-                                    time.sleep(.2)
+                                keys = ['p', *relay.fixture.pin, 'ret']
                             else:
                                 # Exercise the same lock request and confirmation
                                 # as idle expiry without waiting ten minutes.
@@ -5432,6 +5475,22 @@ def follow_attempt(vm, serial, relay, operator, prefix):
                 if pending is not None:
                     relay.author_failure = relay.validated_failure(transcript, pending)
                 seen = complete
+                if keys and running and not relay.cancelled and not relay.stop.is_set():
+                    # Panel drops keys that arrive before it has drawn the last one, and draws
+                    # once for each key it takes. Send the next key only after that record.
+                    drawn = transcript.count(ACCOUNT_DRAWN) - 1
+                    if drawn > typed:
+                        raise ValueError(f'unexpected key on the account screen after key {typed} of {len(keys)}')
+                    if drawn < typed:
+                        if time.monotonic() >= key_until:
+                            raise ValueError(f'account screen lost key {typed} of {len(keys)}')
+                    elif typed == len(keys):
+                        keys = []
+                    else:
+                        vm.stdin.write(f'sendkey {keys[typed]} 40\n'.encode())
+                        vm.stdin.flush()
+                        typed += 1
+                        key_until = time.monotonic() + 10
                 if relay.cancelled or relay.cleanup_left is not None:
                     helper.close()
                 if relay.stop.is_set() or not running:
