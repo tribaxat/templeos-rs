@@ -47,10 +47,10 @@ Call 56 with `slot.a` or `slot.b` returns `slot.<a|b>=<state> <version>` with LF
 | `pending` | Starts at the next restart | The record names the slot as the trial, with a try left and the stamp the slot holds |
 | `confirmed` | Kept, worked before | The slot is confirmed and holds the stamp the record vouches for |
 | `failed` | Update failed, not used | The slot is a trial that will not start again, or the last rollback left it and no valid header was written to it since |
-| `staged` | Written, not in use | A valid header that the record does not know |
+| `staged` | Written, not in use | A valid header that no row above describes |
 | `empty` | Empty | No valid header |
 
-The two keys need right 4 and an unconfined process, checked before the disk is read: `E_RIGHTS` otherwise. AD19's status is the supervisor's, and the supervisor gives that right only to the fixed Settings image. A boot without the selector's hand-over, Try Eve included, returns `E_NOENT`, and the page says that the system was not started from a slot. `E_IO` means that the disk, the record or the slot cannot be read.
+The two keys need right 4 and an unconfined process, checked before the disk is read: `E_RIGHTS` otherwise. AD19's status is the supervisor's, and the supervisor gives that right only to the fixed Settings image. A boot without the selector's hand-over returns `E_NOENT`, and the page says that the system was not started from a slot. `E_IO` means that the disk, the record or the slot cannot be read.
 
 The page changes nothing. Staging, activation and confirmation, the manual return to the other slot included, stay with the supervisor (calls 37 and 38).
 
