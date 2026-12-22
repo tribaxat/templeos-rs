@@ -14,6 +14,7 @@ Status: the host agent's implementation for [#644](https://github.com/AMisljenov
 |---|---|
 | Realtek RTL8139C(L)+ datasheet | Register map: IDR0 to IDR5 (00h), CR (37h) with RST, RE, TE and the read-only BUFE bit, IMR and ISR (3Ch, 3Eh), TCR (40h) with the hardware version bits, RCR (44h), HLTCLK (5Bh), TPPOLL (D9h), CPCR (E0h), RDSAR (E4h) and TNPDS (20h); the C+ descriptor format |
 | QEMU 11.1 `hw/net/rtl8139.c`, read as documentation and summarized, never copied | The model's behaviour below |
+| Linux v6.12 `drivers/net/ethernet/realtek/8139cp.c`, read as documentation, never copied | Only the receive error bits: summary at bit 20, length error at bit 21 ([simulation](#simulation-of-eves-driver)) |
 
 Behaviour summary of the model: BAR0 is 256 bytes of I/O and BAR1 256 bytes of memory aliasing the same registers. A reset through CR.RST is synchronous and clears the C+ enables and both descriptor indices, not RCR. TCR reads the RTL8139C+ version bits 74800000h under the mask 7CC00000h and ignores writes while the transmitter is off. Writing CR with RE or TE resets the receive or transmit descriptor index. Writing TPPOLL bit 6 runs the normal-priority transmit queue at once while CR.TE and CPCR.TxEnb are set: each owned descriptor's buffer is copied, its OWN bit cleared, the index advanced (EOR wraps to 0, else at 64), and the frame sent at LS. A received frame passes the RCR filter (AcceptBroadcast, AcceptMyPhys), needs CR.RE, CPCR.RxEnb and a ring address, and lands in the next descriptor only if the device owns it and its buffer holds the frame and its 4-byte CRC; the device then writes word 0 (OWN clear, FS, LS, the broadcast or physical-match flag and the length with CRC) and word 1. An option ROM would let OVMF's iPXE drive the NIC, so the fixture passes `romfile=`.
 
@@ -533,7 +534,8 @@ running candidate inside the guest. The `cancel` case of the
 Eve wrote [main.rs](../tools/fixtures/ad24/eve/main.rs) in the
 [first live session](#multi-turn-work-session) and built it inside the guest. The
 file is kept byte for byte, so it has no `SAFETY` comments and is not
-formatted. The host tests compare its digest. No gate builds or boots it.
+formatted. The host tests compare its digest and run it against the
+[simulator](#simulation-of-eves-driver). No gate builds it for the guest or boots it.
 
 The user approved one trial. It ran on 2026-12-22 under WHPX from `051e6d9b` and
 passed. The first boot had no driver. It reported `trial absent` and captured no
@@ -553,8 +555,6 @@ their start values. Kernel, supervisor and peer were the same in both boots.
 
 These are not shown:
 
-- A host simulation of Eve's driver. Acceptance 1 of #644 asks for one with each
-  implementation. Only the host agent's driver has [one](#tests).
 - More than one exchange or one boot. The trial ran once, under WHPX. There was
   no TCG run.
 - A fault, a cancellation or a crash of Eve's driver. The [NIC gate](#tests)
@@ -565,6 +565,30 @@ These are not shown:
 - Any hardware. This is QEMU's model only.
 - Work without prepared notes. Eve received the task, the device notes and
   `tos.rs`. The device notes name the registers and the descriptor format.
+
+<a id="simulation-of-eves-driver"></a>
+**Host simulation.** `cargo test -p klib --test ad24_eve` compiles `main.rs`
+unchanged and runs it against the simulator of the host agent's driver. The test
+crate stands in for `core`, so each volatile access goes to the simulator by
+address. [tos.rs](../tools/fixtures/ad24/eve/tos.rs) stands in for the SDK. The
+driver must ask for exactly one page of DMA memory. A device DMA outside that
+page is a recorded fault. A CPU access outside the page or the registers stops
+the test. Every run must exit with 0, write one message, close the grant
+and leave the controller off. The cases are:
+
+- The ARP exchange, with the request compared byte for byte.
+- No reply, a transmit and a reset that never complete, another hardware version,
+  another MAC address, no grant, no DMA memory and another command. Each is
+  reported as a failure.
+- Replies with one changed field, and a reply after them that wraps the ring.
+- Six malformed receive descriptors.
+
+The simulator follows the same summary of the model as the host agent's driver.
+It is not independent evidence of how the device behaves. The two drivers place
+the receive error summary differently: Eve uses bit 20 and `klib::rtl8139::RES`
+is bit 21. Linux's `8139cp.c` has the summary at bit 20 and a length error at bit
+21. QEMU 11.1's model sets neither, so no run in QEMU can tell them apart.
+Issue #825 tracks this.
 
 **Earlier live attempts.** Two one-response attempts came before the session.
 Each started from a fresh copy of the same stage and SDK, and both signed out.

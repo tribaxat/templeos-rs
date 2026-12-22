@@ -905,6 +905,7 @@ py -I tools/scripts/test_ad22_domains.py [--host] [whpx] [cm] [regs] [tcg] [wait
 # deadline and a cancellation behind the grant. Cases whpx (default) and tcg; --host checks the oracle only.
 py -I tools/scripts/test_ad23_workbench.py [--host] [whpx] [tcg]
 # AD24 first new driver (#644, docs/AD24-First-Driver.md): host tests with cargo test -p klib rtl8139
+# and, for the guest agent's unchanged driver, cargo test -p klib --test ad24_eve
 # (AD24_REGEN=1 rewrites tools/fixtures/ad24/probe.evidence). Boots a debug KERNEL_NIC=qemu KERNEL_IOMMU=qemu
 # kernel on q35 with intel-iommu and an rtl8139 at 00:07.0 on a restricted user network, captured to
 # target/ad24/CASE.pcap. Cases whpx and control (a build without KERNEL_NIC: the arp case must fail) by
