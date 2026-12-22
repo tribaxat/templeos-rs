@@ -401,7 +401,10 @@ pub(super) fn spawn(
     }
     let module = app.as_mut().and_then(|a| a.module.take());
     let file = match module {
-        Some(_) => Some(k.files.iter().position(Option::is_none).ok_or(E_LIMIT)?),
+        Some(_) => {
+            let free = (0u32..).zip(&k.files).find(|(_, f)| f.is_none());
+            Some(free.ok_or(E_LIMIT)?.0)
+        }
         None => None,
     };
     // Parent to child, child to parent, then standard error; all count against the child.
@@ -438,7 +441,7 @@ pub(super) fn spawn(
         let read = Entry {
             kind: Kind::File,
             rights: handle::READ,
-            obj: f as u32,
+            obj: f,
         };
         start[MODULE] = child_handles.insert(read).unwrap_or(0);
     }
@@ -496,7 +499,7 @@ pub(super) fn spawn(
         0
     };
     if let Some(f) = file {
-        k.files[f] = module; // only now: a refused start leaves no open file
+        k.files[f as usize] = module; // only now: a refused start leaves no open file
     }
     k.procs[slot] = Some(child);
     copy_out(out, &words(&[hp, hs, hr, he][..n + 1]))?;

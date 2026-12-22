@@ -63,7 +63,7 @@ Export the kit with the [documented commands](Commands.md#distributions-and-the-
 
 ABI 1 is the binary contract. The exported Rust modules and compiled dependencies are specific to a compiler and kit revision. In-tree clients still use relative source imports. The exporter maps those imports to a curated copy of shared modules inside the kit. The module list lives in the builder. Extend it only for a real client and exercise that client outside the source tree. Avoid importing kernel implementations or exporting the complete kernel library.
 
-A host-built package carries a manifest and executable. The guest validates both at install. Use a positive version higher than the installed one for an update. Guest builds with a source record support the additional reproducibility and revision features of [AD18](AD18-Packages.md). The host kit does not replace the pinned guest compiler image.
+A host-built package carries a manifest and executable. The guest validates both at install. Use a positive version higher than the installed one for an update. Guest builds with a source record support the additional reproducibility and revision features of [AD18](AD18-Packages.md). The host kit does not replace the pinned guest compiler image. With `--runtime`, the kit packages an existing WASI module instead of building one ([module packages](AD18-Packages.md#module-packages)).
 
 ## Verification
 
