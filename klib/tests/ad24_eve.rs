@@ -200,9 +200,10 @@ pub mod kernel {
                 (b, m.grant.then(|| vec![BAR as u64, BAR_BYTES, 0]))
             }
             62 => {
-                assert!(m.held && a == GRANT && b > 0 && m.sim.mem.is_empty());
+                assert!(m.held && a == GRANT && m.sim.mem.is_empty());
+                assert_eq!(b, 1, "pages");
                 if m.dma {
-                    m.sim.mem = vec![0; usize::try_from(b).unwrap_or(0) * PAGE];
+                    m.sim.mem = vec![0; PAGE];
                 }
                 (c, m.dma.then(|| vec![CPU as u64, IOVA]))
             }
@@ -306,7 +307,7 @@ fn failures_are_reported() {
 /// frames wrap the two-entry ring.
 #[test]
 fn only_the_reply_counts() {
-    for byte in [12, 21, 22, 28, 32, 38] {
+    for byte in [6, 12, 21, 22, 28, 32, 38] {
         let mut other = reply_to(MAC).to_vec();
         other[byte] ^= 1;
         let (words, _) = run(|m| m.wire = vec![(other.clone(), None)]);
