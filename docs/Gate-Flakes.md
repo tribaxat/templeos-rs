@@ -23,6 +23,7 @@ Each row names the gate, its issue, the symptom under load, the known or suspect
 
 | Gate | Issue | Symptom under load | Cause | Evidence for a rerun pass | First seen | Last seen |
 |---|---|---|---|---|---|---|
+| `test_kernel_ref.py` | #832 | `keys: QEMU ended or the deadline passed before 'o' was typed` (any key of `Reboot;`), about 60 s after the boot, with no fact compared | The plain TCG boot reaches the 60 s limit. The limit is an error only while keys are typed, not before. That load slows the boot is assumed | Both run directories, the QEMU process list at the rerun, and the rerun alone matches every fact | 2026-12-22 | 2026-12-22 |
 | `test_gui27_tasks.py` | #810 | `keys: QEMU ended or the deadline passed before 'proc 4: spin spinning' was seen` | Not known; it passed alone | Both run directories, and the rerun alone passes | 2026-12-22 | 2026-12-22 |
 | `test_gui36_log.py` | #811 | `AssertionError` on `shell launch {name}` / `proc 1: launch {name}` in `check` | Not known; it passed alone | Both run directories, and the rerun alone passes | 2026-12-22 | 2026-12-22 |
 | `test_gui31_files.py` | #812 | `FileNotFoundError` for `Modern\Files\proof.txt` in the distribution boot | Not known; it passed alone | Both run directories, and the rerun alone passes | 2026-12-22 | 2026-12-22 |

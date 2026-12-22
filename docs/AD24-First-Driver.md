@@ -1,6 +1,6 @@
 # AD24 first new driver: QEMU's RTL8139C+ behind the AD22 grant
 
-Status: both implementations for [#644](https://github.com/AMisljenovic/templeos-rs/issues/644) pass in QEMU, and its QEMU acceptance was met on 2026-12-22 (D16, D31). The host agent's driver ([PR #778](https://github.com/AMisljenovic/templeos-rs/pull/778)) passes under WHPX and TCG. The guest agent's own driver ([PR #822](https://github.com/AMisljenovic/templeos-rs/pull/822)), built from the staged baseline, passed one trial under WHPX ([result and limits](#guest-written-driver)) and passes the host simulator ([PR #824](https://github.com/AMisljenovic/templeos-rs/pull/824)). This says nothing about physical hardware. #825 is open. It builds on the [AD22 device grant](AD22-Driver-Agent.md#implementation-642) and the [AD23 workbench](AD23-Workbench.md).
+Status: both implementations for [#644](https://github.com/AMisljenovic/templeos-rs/issues/644) pass in QEMU, and its QEMU acceptance was met on 2026-12-22 (D16, D31). The host agent's driver ([PR #778](https://github.com/AMisljenovic/templeos-rs/pull/778)) passes under WHPX and TCG. The guest agent's own driver ([PR #822](https://github.com/AMisljenovic/templeos-rs/pull/822)), built from the staged baseline, passed one trial under WHPX ([result and limits](#guest-written-driver)) and passes the host simulator ([PR #824](https://github.com/AMisljenovic/templeos-rs/pull/824)). This says nothing about physical hardware. It builds on the [AD22 device grant](AD22-Driver-Agent.md#implementation-642) and the [AD23 workbench](AD23-Workbench.md).
 
 ## Device, baseline and observable operation
 
@@ -27,7 +27,7 @@ Behaviour summary of the model: BAR0 is 256 bytes of I/O and BAR1 256 bytes of m
 
 ## Tests
 
-`cargo test -p klib rtl8139` runs the driver against a simulator of the summarized model whose only memory is the driver's region, so any DMA outside it is a recorded fault: bring-up and the ARP exchange, twenty frames through the eight receive descriptors with an overflow while the ring is full, a refused send while the device owns the descriptor and the transmit ring's wrap, six malformed receive descriptors refused and re-armed, a reset that never ends reported after a bounded number of reads, another hardware version refused before any ring is built, the kernel's stop, a receive buffer outside the region faulting without a write, and the workbench probe against its evidence, a stuck reset and a stale revision.
+`cargo test -p klib rtl8139` runs the driver against a simulator of the summarized model whose only memory is the driver's region, so any DMA outside it is a recorded fault: bring-up and the ARP exchange, twenty frames through the eight receive descriptors with an overflow while the ring is full, a refused send while the device owns the descriptor and the transmit ring's wrap, eight malformed receive descriptors refused and re-armed, a reset that never ends reported after a bounded number of reads, another hardware version refused before any ring is built, the kernel's stop, a receive buffer outside the region faulting without a write, and the workbench probe against its evidence, a stuck reset and a stale revision.
 
 `py -I tools/scripts/test_ad24_nic.py` boots the modern profile on q35 with `intel-iommu`, `-netdev user,restrict=on`, the rtl8139 at 00:07.0 and a pcap capture ([commands](Commands.md#durability-ahci-usb-audio-and-the-network-device)). The supervisor `tools/fixtures/ad24/sup.rs` runs one driver `tools/fixtures/ad24/drv.rs` per case, with the AD6 peer answering between cases:
 
@@ -588,11 +588,14 @@ and leave the controller off. The cases are:
 - Six malformed receive descriptors.
 
 The simulator follows the same summary of the model as the host agent's driver.
-It is not independent evidence of how the device behaves. The two drivers place
-the receive error summary differently: Eve uses bit 20 and `klib::rtl8139::RES`
-is bit 21. Linux's `8139cp.c` has the summary at bit 20 and a length error at bit
-21. QEMU 11.1's model sets neither, so no run in QEMU can tell them apart.
-Issue #825 tracks this.
+It is not independent evidence of how the device behaves. The datasheet (Rev. 1.5
+of 2001/12/06, Rx Status Descriptor, page 71) puts the receive error summary (RES)
+at bit 20 and the watchdog error (RWT, a frame over 4096 bytes) at bit 21. RES
+covers CRC, RUNT, RWT and FAE and is valid only with LS set. Linux's `8139cp.c`
+agrees on both bits. A FIFO overflow (FOVF) is bit 22 and is not part of RES. Eve's
+driver checks bit 20. `klib::rtl8139` refuses a frame with any of the three bits
+set. QEMU 11.1's model sets none of them, so only the host tests cover these
+checks.
 
 **Earlier live attempts.** Two one-response attempts came before the session.
 Each started from a fresh copy of the same stage and SDK, and both signed out.

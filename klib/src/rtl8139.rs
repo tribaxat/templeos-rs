@@ -63,8 +63,12 @@ pub const OWN: u32 = 1 << 31;
 pub const EOR: u32 = 1 << 30;
 pub const FS: u32 = 1 << 29;
 pub const LS: u32 = 1 << 28;
-/// Receive status: error summary.
-pub const RES: u32 = 1 << 21;
+/// Receive status: FIFO overflow before this frame; not part of the summary.
+pub const FOVF: u32 = 1 << 22;
+/// Receive status: watchdog error, a frame over 4096 bytes.
+pub const RWT: u32 = 1 << 21;
+/// Receive status: error summary (CRC, runt, watchdog, alignment), valid with LS.
+pub const RES: u32 = 1 << 20;
 /// Receive buffer size, or received length with the CRC.
 pub const RX_LEN: u32 = 0x1fff;
 pub const TX_LEN: u32 = 0xffff;
@@ -277,7 +281,7 @@ impl Nic {
             return Ok(None);
         }
         let len = (status & RX_LEN) as usize;
-        let whole = status & (FS | LS) == FS | LS && status & RES == 0;
+        let whole = status & (FS | LS) == FS | LS && status & (RES | RWT | FOVF) == 0;
         let r = if !whole || !(HEADER + CRC..=FRAME_MAX + CRC).contains(&len) {
             Err("malformed receive descriptor")
         } else {
@@ -482,11 +486,13 @@ mod tests {
     #[test]
     fn malformed_receive_refused() {
         let cases = [
-            FS | 60,            // no last segment
-            LS | 60,            // no first segment
-            FS | LS | RES | 60, // error summary
-            FS | LS | 17,       // shorter than a header and CRC
-            FS | LS | RX_LEN,   // longer than any frame
+            FS | 60,          // no last segment
+            LS | 60,          // no first segment
+            0x3010_003c,      // FS, LS, 60 bytes and the error summary, literal bit 20
+            0x3020_003c,      // the same with the watchdog error, literal bit 21
+            0x3040_003c,      // the same with a FIFO overflow, literal bit 22
+            FS | LS | 17,     // shorter than a header and CRC
+            FS | LS | RX_LEN, // longer than any frame
             FS | LS | (FRAME_MAX + 5) as u32,
         ];
         for (k, status) in cases.into_iter().enumerate() {
@@ -508,10 +514,16 @@ mod tests {
             sim.deliver(&reply_to(MAC));
             assert_eq!(nic.recv(&mut sim, &mut out), Ok(Some(ARP_LEN)));
         }
-        let (mut sim, mut nic) = started();
-        sim.store(nic.next_rx(), FS | LS | (FRAME_MAX + CRC) as u32);
-        let mut out = [0u8; FRAME_MAX];
-        assert_eq!(nic.recv(&mut sim, &mut out), Ok(Some(FRAME_MAX)));
+        // The same literal without an error bit, and the longest frame, are accepted.
+        for (status, n) in [
+            (0x3000_003c, 56),
+            (FS | LS | (FRAME_MAX + CRC) as u32, FRAME_MAX),
+        ] {
+            let (mut sim, mut nic) = started();
+            sim.store(nic.next_rx(), status);
+            let mut out = [0u8; FRAME_MAX];
+            assert_eq!(nic.recv(&mut sim, &mut out), Ok(Some(n)));
+        }
     }
 
     /// A reset that never finishes is reported after a bounded number of reads; a different
