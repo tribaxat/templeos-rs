@@ -41,6 +41,8 @@ values or exhausted hardware retries.
 
 ### Offline commands
 
+The [AD26.1 survey](AD26-WASI-Survey.md) records what unmodified builds of seven tools do in this runtime.
+
 The [WHPX scenario](Commands.md#ad17-guest-toolchain-and-sdk) seeds a disposable
 project with these modules. A fresh developer image contains the runtime only.
 The modules are neither installed packages nor part of the compiler volume.

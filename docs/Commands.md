@@ -127,6 +127,10 @@ py -I tools/scripts/test_ad26_wasi.py --fetch
 cargo test -p wasirt sqlite_snapshot -- --ignored
 # The offline WHPX scenario rebuilds from target/ad26 and boots without a NIC or SDK drive.
 py -I tools/scripts/test_ad26_wasi.py
+# AD26.1 (docs/AD26-WASI-Survey.md): --fetch downloads the pinned sources and published modules, --build tries the
+# unmodified sources in WSL (under a minute), --imports lists what each module needs. Without an option it runs the
+# modules in two WHPX boots after an install (about 2.5 minutes) and needs the lua.wasm of the scenario above.
+py -I tools/scripts/ad26_survey.py [--fetch | --build | --imports | --test | GROUP...]
 # T8 acceptance (docs/AD17-Build.md, "Acceptance"): two modern boots under WHPX with -nic none and the SDK image as
 # drive L; keys typed into the terminal and the editor build, fix, install and launch an application, cancel a build
 # while rustc runs, then the supervisor builds and runs a floating-point program, cancels a build during its link,

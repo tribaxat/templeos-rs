@@ -163,6 +163,7 @@ The kind tells how to read a document. A **plan** says what to do. A **contract*
 | [AD17-Runtime.md](AD17-Runtime.md) | Record | T3: the choice of the Wasmi interpreter (D25) |
 | [AD17-SDK.md](AD17-SDK.md) | Design | T5: the offline SDK volume, and host against guest builds |
 | [AD17-WASI.md](AD17-WASI.md) | Design | T6: the WASI runtime in the guest |
+| [AD26-WASI-Survey.md](AD26-WASI-Survey.md) | Record | AD26.1: what seven third-party tools do under the WASI runtime |
 | [AD17-Build.md](AD17-Build.md) | Design | T7 and T8: the local `build` command and its acceptance |
 | [AD18-Packages.md](AD18-Packages.md) | Design | Application packages: the build record, revisions, the previous version and the export |
 | [AD19-Update.md](AD19-Update.md) | Design | Recoverable system updates: slots, the boot selector, signing, the recovery menu |
