@@ -332,7 +332,8 @@ requires `--authorize-work-session`, the reviewed commit, the pinned stage and
 preflight, and fresh browser consent. There is no limit on turns or total
 time. `--plan-build` keeps its one-response contract above. Panel and Author
 receive `ad24_plan_session` in addition to `ad24_plan_build`, and the host uses
-a separate attempt class. No session boot has run yet. The host tests use
+a separate attempt class. The rehearsal with the synthetic provider passed in
+QEMU on 2026-12-22 at `fa48dd01`. No live session has run yet. The host tests use
 synthetic transcripts and sockets.
 
 These invariants hold at every step:
