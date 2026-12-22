@@ -967,8 +967,8 @@ py -I tools/scripts/test_ad24_trial.py --plan-session-rehearse STAGE_DIR PREFLIG
 # Every exchange can use plan allowance or credits until Eve finishes, a limit stops it or you press
 # Ctrl+K in Eve. Nothing is installed or run. Work records are copied to records/ in the run directory.
 py -I tools/scripts/test_ad24_trial.py --plan-session STAGE_DIR PREFLIGHT_DIR REVIEWED_HEAD --authorize-work-session
-# Boot the ELF of one live --plan-build run behind VT-d, after its no-holder control. Requires
-# independent review of BUILD_DIR/plan-build.json, its retained SHA-256 and separate operator
+# Boot the ELF of one live --plan-build or --plan-session run behind VT-d, after its no-holder control.
+# Requires independent review of its receipt in BUILD_DIR, the retained SHA-256 and separate operator
 # authorization. Contacts no provider. --host checks this path with synthetic receipts and boots.
 py -I tools/scripts/test_ad24_trial.py --candidate STAGE_DIR BUILD_DIR RECEIPT_SHA256 REVIEWED_HEAD --authorize-candidate-trial
 # Offline only, from the same detached baseline with an approved stage. Exercise the
