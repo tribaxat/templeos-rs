@@ -182,6 +182,16 @@ class Reap(unittest.TestCase):
         self.assertEqual(self.reap()['kept']['a'], 'owner worktree unknown')
         self.assertEqual(self.reap()['kept']['b'], 'owner unknown: None')
 
+    def test_owner_awaiting_a_background_task_is_kept(self):
+        # 2026-12-22 (#831): the gate ran in another worktree, or the owner waited for a free host.
+        self.threads['b'] = dict(STOPPED, awaiting='b1: gate_run.py')
+        report = self.reap()
+        self.assertEqual(report['kept'], {'b': 'owner waits for background task b1: gate_run.py'})
+        self.assertEqual(list(report['freed']), ['lane1'])
+        self.assertEqual((self.lanes['lane3']['state'], self.lanes['lane4']['state']), ('granted', 'granted'))
+        self.threads['b'] = STOPPED
+        self.assertCountEqual(self.reap()['freed'], ['lane3', 'lane4'])
+
     def test_unknown_processes_holds_and_stale_grants_free_nothing(self):
         before = json.dumps(self.ledger)
         self.assertEqual(v.reap(self.ledger, self.threads.get, lambda: None)['freed'], {})
@@ -266,12 +276,16 @@ class T3State(unittest.TestCase):
         self.addCleanup(root.cleanup)
         self.path = os.path.join(root.name, 'state.sqlite')
 
-    def database(self, runs, turns=(), schema=True):
+    def database(self, runs, turns=(), schema=True, sessions=()):
         db = sqlite3.connect(self.path)
         if schema:
             db.execute('CREATE TABLE orchestration_v2_projection_threads (thread_id, payload_json, deleted_at)')
             db.execute('CREATE TABLE orchestration_v2_projection_runs (thread_id, ordinal, status)')
             db.execute('CREATE TABLE orchestration_v2_projection_provider_turns (thread_id, status)')
+            db.execute('CREATE TABLE orchestration_v2_projection_provider_threads (thread_id, payload_json)')
+            db.executemany('INSERT INTO orchestration_v2_projection_provider_threads VALUES (?,?)',
+                           [('other', '{"pendingBackgroundTasks": [{"taskId": "x", "awaited": true}]}')]
+                           + [('t', json.dumps(s)) for s in sessions])
             db.execute('INSERT INTO orchestration_v2_projection_threads VALUES (?,?,NULL)',
                        ('t', json.dumps({'worktreePath': 'W'})))
             db.executemany('INSERT INTO orchestration_v2_projection_runs VALUES (?,?,?)',
@@ -299,6 +313,23 @@ class T3State(unittest.TestCase):
         os.remove(self.path)
         self.assertEqual(self.database([], schema=False)['state'], 'unknown')
         self.assertEqual(v.t3_threads(self.path + '.absent')('t')['state'], 'unknown')
+
+    def test_awaited_background_task(self):
+        stopped = dict(state='stopped', outcome='completed', worktree='W')
+        task = dict(taskId='b1', description='gate_run.py', awaited=True)
+        unflagged = {k: value for k, value in task.items() if k != 'awaited'}
+        for sessions, expected in [
+                ([{}, dict(pendingBackgroundTasks=None), dict(pendingBackgroundTasks=[])], stopped),
+                ([dict(pendingBackgroundTasks=[dict(task, awaited=False)])], stopped),
+                ([dict(pendingBackgroundTasks=[]), dict(pendingBackgroundTasks=[dict(task, awaited=False), task])],
+                 dict(stopped, awaiting='b1: gate_run.py')),
+                ([dict(pendingBackgroundTasks=[unflagged])], dict(stopped, awaiting='b1: gate_run.py'))]:
+            self.assertEqual(self.database(['completed'], sessions=sessions), expected)
+            os.remove(self.path)
+        for bad in (['b1'], 7):
+            self.assertEqual(self.database(['completed'], sessions=[dict(pendingBackgroundTasks=bad)])['state'],
+                             'unknown')
+            os.remove(self.path)
 
 
 class Command(unittest.TestCase):

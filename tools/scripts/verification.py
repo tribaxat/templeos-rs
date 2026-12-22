@@ -206,7 +206,8 @@ def reap(ledger, threads, processes, *, clock=None, expected=None):
     """Free the lanes of owners that stopped, in the locked snapshot.
 
     threads(thread_id) returns {'state': 'stopped'|..., 'outcome', 'worktree'}; only 'stopped' (the last
-    run ended completed or failed, none running) qualifies. processes() returns dicts with pid, parentPid,
+    run ended completed or failed, none running) qualifies, and only without 'awaiting', the background task
+    whose end resumes the owner. processes() returns dicts with pid, parentPid,
     name, commandLine and created (FILETIME), or None when unknown. expected maps lane names to _identity() when the probes ran before
     the lock; a lane that changed since is kept. Lanes granted less than GRACE ago, or at an unknown
     time, are kept. Returns {'freed': {lane: reason}, 'kept': {owner or lane: reason}}.
@@ -250,6 +251,9 @@ def reap(ledger, threads, processes, *, clock=None, expected=None):
         if state.get('state') != 'stopped':
             report['kept'][owner] = f"owner {state.get('state', 'unknown')}: {state.get('reason', state.get('outcome'))}"
             continue
+        if state.get('awaiting'):
+            report['kept'][owner] = f"owner waits for background task {state['awaiting']}"
+            continue
         paths = _paths(ledger, names, state.get('worktree'))
         if not paths:
             report['kept'][owner] = 'owner worktree unknown'
@@ -282,6 +286,12 @@ def t3_threads(database):
                                                   'orchestration_v2_projection_provider_turns WHERE thread_id=?',
                                                   (thread_id,))}
                 worktree = json.loads(row[0]).get('worktreePath')
+                tasks = [task for (payload,) in db.execute(
+                    'SELECT payload_json FROM orchestration_v2_projection_provider_threads WHERE thread_id=?',
+                    (thread_id,)) for task in json.loads(payload).get('pendingBackgroundTasks') or []]
+                # Only an explicit false (a dev server, say) means that the owner does not wait for the task.
+                awaiting = [f"{task.get('taskId')}: {str(task.get('description'))[:80]}" for task in tasks
+                            if task.get('awaited') is not False]
         except (sqlite3.Error, ValueError, TypeError, AttributeError) as error:
             return {'state': 'unknown', 'reason': str(error)}
         if not runs or not (set(runs) | turns) <= RUN_STATES:
@@ -290,7 +300,8 @@ def t3_threads(database):
             return {'state': 'active', 'outcome': 'running'}
         if runs[0] not in ENDED:
             return {'state': 'idle', 'outcome': runs[0]}
-        return {'state': 'stopped', 'outcome': runs[0], 'worktree': worktree}
+        state = {'state': 'stopped', 'outcome': runs[0], 'worktree': worktree}
+        return dict(state, awaiting=awaiting[0]) if awaiting else state
     return threads
 
 
