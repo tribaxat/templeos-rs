@@ -480,7 +480,7 @@ cargo build --target x86_64-unknown-uefi
 # -accel whpx, tools/scripts/test_jobs.HC, and the debugger driven on the desktop under -accel whpx); on the
 # desktop it types RawPrint lines into a terminal and finds their output in the log (allow 10 minutes).
 # test_kernel_ref.py runs probes/CpuState.HC on the reference machine and compares its "ref key=value" lines
-# with the kernel's (about 40 seconds). Needs vm/ref-base.img.
+# with the kernel's (about 75 seconds under WHPX: it types nothing and always runs to the 60 s limit). Needs vm/ref-base.img.
 # Built with KERNEL_TRACE set, the kernel logs each HolyC function's address and every throw; the linker
 # writes target/kernel.map, which names the Rust function a fault dump's rip lies in.
 # Every boot is recorded in target/runs/<id>/: its own esp/ (kernel, RAM disk image, Test.HC), ovmf-vars.fd,
