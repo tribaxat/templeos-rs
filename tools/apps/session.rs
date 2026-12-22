@@ -236,6 +236,7 @@ fn module_hook() {
             Ok(()) => app_install(b"Upgrade/tool.XFILE", INSTALL_PACKAGE),
             Err(SetupError::Service(e)) => e,
             Err(SetupError::Full) => E_LIMIT,
+            Err(SetupError::Blocked) => E_EXIST,
         },
         b"remove" => app_remove(b"tool"),
         _ => E_INVAL,
