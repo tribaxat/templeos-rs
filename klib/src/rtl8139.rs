@@ -63,8 +63,11 @@ pub const OWN: u32 = 1 << 31;
 pub const EOR: u32 = 1 << 30;
 pub const FS: u32 = 1 << 29;
 pub const LS: u32 = 1 << 28;
-/// Receive status: frame over 4096 bytes (watchdog), and the error summary, valid with LS.
+/// Receive status: FIFO overflow before this frame; not part of the summary.
+pub const FOVF: u32 = 1 << 22;
+/// Receive status: watchdog error, a frame over 4096 bytes.
 pub const RWT: u32 = 1 << 21;
+/// Receive status: error summary (CRC, runt, watchdog, alignment), valid with LS.
 pub const RES: u32 = 1 << 20;
 /// Receive buffer size, or received length with the CRC.
 pub const RX_LEN: u32 = 0x1fff;
@@ -278,7 +281,7 @@ impl Nic {
             return Ok(None);
         }
         let len = (status & RX_LEN) as usize;
-        let whole = status & (FS | LS) == FS | LS && status & (RES | RWT) == 0;
+        let whole = status & (FS | LS) == FS | LS && status & (RES | RWT | FOVF) == 0;
         let r = if !whole || !(HEADER + CRC..=FRAME_MAX + CRC).contains(&len) {
             Err("malformed receive descriptor")
         } else {
@@ -487,6 +490,7 @@ mod tests {
             LS | 60,          // no first segment
             0x3010_003c,      // FS, LS, 60 bytes and the error summary, literal bit 20
             0x3020_003c,      // the same with the watchdog error, literal bit 21
+            0x3040_003c,      // the same with a FIFO overflow, literal bit 22
             FS | LS | 17,     // shorter than a header and CRC
             FS | LS | RX_LEN, // longer than any frame
             FS | LS | (FRAME_MAX + 5) as u32,

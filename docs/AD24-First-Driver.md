@@ -27,7 +27,7 @@ Behaviour summary of the model: BAR0 is 256 bytes of I/O and BAR1 256 bytes of m
 
 ## Tests
 
-`cargo test -p klib rtl8139` runs the driver against a simulator of the summarized model whose only memory is the driver's region, so any DMA outside it is a recorded fault: bring-up and the ARP exchange, twenty frames through the eight receive descriptors with an overflow while the ring is full, a refused send while the device owns the descriptor and the transmit ring's wrap, six malformed receive descriptors refused and re-armed, a reset that never ends reported after a bounded number of reads, another hardware version refused before any ring is built, the kernel's stop, a receive buffer outside the region faulting without a write, and the workbench probe against its evidence, a stuck reset and a stale revision.
+`cargo test -p klib rtl8139` runs the driver against a simulator of the summarized model whose only memory is the driver's region, so any DMA outside it is a recorded fault: bring-up and the ARP exchange, twenty frames through the eight receive descriptors with an overflow while the ring is full, a refused send while the device owns the descriptor and the transmit ring's wrap, eight malformed receive descriptors refused and re-armed, a reset that never ends reported after a bounded number of reads, another hardware version refused before any ring is built, the kernel's stop, a receive buffer outside the region faulting without a write, and the workbench probe against its evidence, a stuck reset and a stale revision.
 
 `py -I tools/scripts/test_ad24_nic.py` boots the modern profile on q35 with `intel-iommu`, `-netdev user,restrict=on`, the rtl8139 at 00:07.0 and a pcap capture ([commands](Commands.md#durability-ahci-usb-audio-and-the-network-device)). The supervisor `tools/fixtures/ad24/sup.rs` runs one driver `tools/fixtures/ad24/drv.rs` per case, with the AD6 peer answering between cases:
 
@@ -592,9 +592,10 @@ It is not independent evidence of how the device behaves. The datasheet (Rev. 1.
 of 2001/12/06, Rx Status Descriptor, page 71) puts the receive error summary (RES)
 at bit 20 and the watchdog error (RWT, a frame over 4096 bytes) at bit 21. RES
 covers CRC, RUNT, RWT and FAE and is valid only with LS set. Linux's `8139cp.c`
-agrees on both bits. Eve's driver checks bit 20. `klib::rtl8139` refuses a frame
-with either bit set. QEMU 11.1's model sets neither, so only the host tests cover
-these checks.
+agrees on both bits. A FIFO overflow (FOVF) is bit 22 and is not part of RES. Eve's
+driver checks bit 20. `klib::rtl8139` refuses a frame with any of the three bits
+set. QEMU 11.1's model sets none of them, so only the host tests cover these
+checks.
 
 **Earlier live attempts.** Two one-response attempts came before the session.
 Each started from a fresh copy of the same stage and SDK, and both signed out.
