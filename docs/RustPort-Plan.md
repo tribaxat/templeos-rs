@@ -144,7 +144,7 @@ Each phase ends with something that can be run and checked. The task-level break
 | 12 | Native builds and recovery | AD17 to AD19 and AD25 (D26) | An application builds without the build host, a bad update rolls back with the project intact, and the agent repairs a faulting application |
 | 13 | Integrated modern release | Repeatable agent-driven development and modern-profile hardware validation | AD20 and AD21 acceptance evidence exists |
 | 13.5 | Eve AI independence | AD34.1 to AD34.6 after 13A to 13C (D34) | Installed Eve reaches both providers directly and completes a live local development and repair loop without host services |
-| 14 | Isolated and agent-written drivers | AD22 to AD24 after the feasibility probe #315 (D22) | After Phase 13.5, verify isolated HD Audio, DMA fault and crash containment, and separate host and guest agent demonstrations of a new isolated driver in QEMU (#642 to #644) |
+| 14 | Isolated and agent-written drivers | AD22 to AD24 after the feasibility probe #315 (D22) | After Phase 13.5, verify isolated HD Audio, DMA fault and crash containment, and separate host and guest agent demonstrations of a new isolated driver in QEMU (#642 to #644). Met in QEMU on 2026-12-22 ([evidence and limits](AD24-First-Driver.md#guest-written-driver)) |
 | 15 | Third-party WASI applications | AD26 and AD26.1 to AD26.3 after AD20 (D32) | The language and confinement checks pass, and packaged offline tools run and roll back on a fresh Eve installation in QEMU |
 
 [Eve Developer Preview 1](Agent-Desktop-Plan.md#eve-developer-preview-1) separates the three QEMU checkpoints from AD21. A preview does not establish physical support or close all of phase 13.
