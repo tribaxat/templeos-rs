@@ -2,7 +2,7 @@
 
 The baseline and offline --session attach their pinned target/sdk/sdk.img. The normal run
 exercises the stock reference, missing image and missing VT-d controls only.
---candidate runs a reviewed --plan-build result behind VT-d and contacts no provider.
+--candidate runs a reviewed --plan-build or --plan-session result behind VT-d and contacts no provider.
 """
 import http.client
 import importlib.util
@@ -315,7 +315,7 @@ class Session:
 
 
 class Candidate:
-    """One independently reviewed --plan-build receipt, consumed at most once by this controller.
+    """One independently reviewed build or session receipt, consumed at most once by this controller.
 
     The operator retains the receipt's SHA-256 from its review. Nothing in the
     build directory can choose the stage, the attempt or the executable.
@@ -323,18 +323,31 @@ class Candidate:
 
     def __init__(self, stage_dir, build_dir, approved_sha):
         equal = guest.require_equal
-        raw = (build_dir / 'plan-build.json').read_bytes()
+        found = [n for n in ('plan-build.json', 'plan-session.json') if (build_dir / n).exists()]
+        equal(len(found), 1, 'single build receipt')
+        work = found == ['plan-session.json']
+        raw = (build_dir / found[0]).read_bytes()
         equal(guest.digest(raw), approved_sha, 'reviewed build receipt')
         receipt = json.loads(raw)
         equal(receipt['run'], build_dir.name, 'receipt run directory')
+        # A session may take any number of exchanges. A build response is a single one.
+        requests = receipt['source_requests']
+        if not work or type(requests) is not int or requests < 1:
+            requests = 1
         equal({k: receipt[k] for k in ('operator_outcome', 'synthetic', 'approved', 'source_requests', 'model')},
-              dict(operator_outcome='ready-revoked', synthetic=False, approved=True, source_requests=1,
+              dict(operator_outcome='ready-revoked', synthetic=False, approved=True, source_requests=requests,
                    model=PLAN_MODEL), 'one live approved build')
+        session = {}
+        if work:
+            session = dict(work_session=True, renewals=receipt['renewals'], last_build=receipt['last_build'],
+                           files=receipt['records'] | {'main.rs': receipt['binding']['sources']['main.rs']})
+            equal({k: receipt['last_build'][k] for k in ('tool', 'status', 'exit')},
+                  dict(tool='build', status='success', exit='0'), 'successful last build')
         attempt = json.loads((build_dir / 'attempt.json').read_bytes())
         equal(attempt, dict(head=receipt['harness_head'], attempt=receipt['attempt'], synthetic=False, approved=True,
-                            source_requests=1, reported_built=True, terminal='revoked', forced=False,
+                            source_requests=requests, reported_built=True, terminal='revoked', forced=False,
                             outcome='ready-revoked', revocation='confirmed', serial=receipt['serial'],
-                            author_failure=None, relay_failure=None), 'confirmed attempt')
+                            author_failure=None, relay_failure=None, **session), 'confirmed attempt')
         equal(run_kernel.sha256(build_dir / 'serial.log'), receipt['serial'], 'attempt serial')
         stage = (stage_dir / 'stage.json').read_bytes()
         equal(guest.digest(stage), receipt['stage'], 'approved stage')
@@ -345,6 +358,8 @@ class Candidate:
         files = self.readback()
         self.binding = dict(self.check(files), mode='independent', session=receipt['attempt'], receipt=approved_sha,
                             final=receipt['final'], harness_head=receipt['harness_head'], model=PLAN_MODEL)
+        if work:
+            equal(guest.hashes(guest.work_records(self.disk)), session['files'], 'work records')
         self.state = 'built'
 
     def check(self, files):
@@ -458,12 +473,15 @@ def candidate_controls(folder, stage, approved, sample):
     files = sample(Mock(id=identity))
     elf = files['App.ELF']
 
-    def write(build, receipt, attempt):
-        (build / 'plan-build.json').write_text(json.dumps(receipt), encoding='ascii', newline='\n')
+    def write(build, receipt, attempt, name='plan-build.json'):
+        (build / name).write_text(json.dumps(receipt), encoding='ascii', newline='\n')
         (build / 'attempt.json').write_text(json.dumps(attempt), encoding='ascii', newline='\n')
-        return run_kernel.sha256(build / 'plan-build.json')
+        return run_kernel.sha256(build / name)
 
-    def make():
+    records = {'Local.AD24': b'ad24-local 1\n', 'main.rs': files['main.rs']}
+    last = dict(record='Local.AD24', tool='build', call='build App 1', status='success', exit='0', detail='', output='')
+
+    def make(work=False):
         build = Path(tempfile.mkdtemp(dir=folder))
         for name, data in (('session.img', b'built'), ('sdk.img', b'sdk'), ('serial.log', b'serial')):
             (build / name).write_bytes(data)
@@ -476,10 +494,16 @@ def candidate_controls(folder, stage, approved, sample):
         # Use the real writer, so that a changed attempt.json format fails here.
         relay = RelayAttempt(identity, build=True)
         relay.phase, relay.ready, relay.built, relay.requests = 'revoked', True, True, 1
+        if work:
+            receipt.update(source_requests=10, renewals=2, last_build=last,
+                           records=guest.hashes({'Local.AD24': records['Local.AD24']}))
+            relay.work, relay.requests, relay.renewals = True, 10, 2
+            relay.retained = dict(files=guest.hashes(records), last_build=last)
         write_attempt(build, BASE, relay, receipt['serial'], False, final=True)
         return build, receipt, json.loads((build / 'attempt.json').read_bytes())
 
     with (patch.object(guest, 'workspace', side_effect=lambda *a, **k: dict(files)) as read,
+          patch.object(guest, 'work_records', side_effect=lambda disk: dict(records)) as recorded,
           patch.object(module, 'compile_image', side_effect=lambda src, dest, *f: src.name.encode()) as compiled,
           patch.object(module, 'boot') as boots):
         build, receipt, attempt = make()
@@ -522,6 +546,35 @@ def candidate_controls(folder, stage, approved, sample):
             read.side_effect = lambda *a, **k: files | change
             guest.refused(Candidate, folder, build, sha)
         read.side_effect = lambda *a, **k: dict(files)
+
+        # A work session receipt passes the same checks, with its own exchange count and records.
+        name = 'plan-session.json'
+        session, receipt2, attempt2 = make(work=True)
+        good2 = Candidate(folder, session, write(session, receipt2, attempt2, name))
+        guest.require_equal(good2.consume(deepcopy(good2.binding), b'stock'), elf, 'session candidate bytes')
+        for key, value, reason in (
+                ('source_requests', 0, 'one live approved build'), ('source_requests', True, 'confirmed attempt'),
+                ('source_requests', '10', 'one live approved build'), ('source_requests', 9, 'confirmed attempt'),
+                ('synthetic', True, 'one live approved build'), ('renewals', 1, 'confirmed attempt'),
+                ('operator_outcome', 'stopped-revoked', 'one live approved build'),
+                ('records', {}, 'confirmed attempt'), ('last_build', last | dict(output='x'), 'confirmed attempt'),
+                ('last_build', last | dict(status='failed'), 'successful last build'),
+                ('last_build', last | dict(exit='1'), 'successful last build')):
+            changed = write(session, receipt2 | {key: value}, attempt2, name)
+            guest.refused(Candidate, folder, session, changed, reason='unexpected ' + reason)
+        for key in ('work_session', 'renewals', 'files', 'last_build'):
+            changed = write(session, receipt2, {k: v for k, v in attempt2.items() if k != key}, name)
+            guest.refused(Candidate, folder, session, changed, reason='unexpected confirmed attempt')
+        # Neither kind of receipt can stand in for the other.
+        changed = write(build, receipt | dict(source_requests=10), attempt | dict(source_requests=10))
+        guest.refused(Candidate, folder, build, changed, reason='unexpected one live approved build')
+        sha2 = write(session, receipt2, attempt2, name)
+        recorded.side_effect = lambda disk: records | {'Local.AD24': b'changed'}
+        guest.refused(Candidate, folder, session, sha2, reason='unexpected work records')
+        recorded.side_effect = lambda disk: dict(records)
+        (session / 'plan-build.json').write_bytes(b'{}')
+        guest.refused(Candidate, folder, session, sha2, reason='unexpected single build receipt')
+        sha = write(build, receipt, attempt)
 
         def refuse(change, reason):
             candidate = Candidate(folder, build, sha)

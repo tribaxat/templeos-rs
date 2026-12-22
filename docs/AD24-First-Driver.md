@@ -333,8 +333,24 @@ preflight, and fresh browser consent. There is no limit on turns or total
 time. `--plan-build` keeps its one-response contract above. Panel and Author
 receive `ad24_plan_session` in addition to `ad24_plan_build`, and the host uses
 a separate attempt class. The rehearsal with the synthetic provider passed in
-QEMU on 2026-12-22 at `fa48dd01`. No live session has run yet. The host tests use
-synthetic transcripts and sockets.
+QEMU on 2026-12-22 at `fa48dd01`. The host tests use synthetic transcripts and
+sockets.
+
+**First live session.** The user ran it on 2026-12-22 at `5c4620f1` (run
+`tmpirsvw1vt`). `gpt-6.3-astra` at medium effort wrote the driver in 10 exchanges
+without a fault or a token refresh. It read the task, the device notes and
+`tos.rs`, wrote `main.rs`, revised it once and built it at the first attempt.
+Sign-out was confirmed. An offline recheck derived the build binding again from
+the disk and replayed the serial transcript. It matched the receipt. QEMU printed
+`failed to WSAEventSelect()` warnings, as it did in the rehearsal that passed.
+The driver has not been run, so nothing here shows that it works.
+
+| Artifact | SHA-256 |
+|---|---|
+| `plan-session.json` | `f3d3cdbcb6af96a56eda5a84e9b52c46ac6f1820f6ea865bef964cf95fdf7d45` |
+| `main.rs` | `46bcce54f58a5df07a53c2fa2a7a5386479fe242136e471c8100aa9038adeb8c` |
+| `App.ELF` | `7822772f583213ba9e1392bf8f4f72188e631a5266effff46c43cd7df68b1b75` |
+| `serial.log` | `04866d73f5c5375e2e6a5c9fb37fdf0d7ef6c1ef0f662c7735039d91dff1572e` |
 
 These invariants hold at every step:
 
@@ -448,8 +464,8 @@ session did not complete. `attempt.json` always lists the digests and contains
 the last build's status and output. A completed session also has them in
 `plan-session.json`, which exists only after every host check passed. The outcome is `ready-revoked` for a completed
 session, `stopped-revoked` when Author ended it and `cancelled-revoked` when the
-operator did. `plan-session.json` also contains the exchange and refresh counts and the build binding. `--candidate` accepts only `plan-build.json`, so it refuses
-this receipt.
+operator did. `plan-session.json` also contains the exchange and refresh counts and the build binding. `--candidate` accepts
+this receipt as well as `plan-build.json`.
 
 `--plan-session-rehearse` uses the loopback sign-in fixture and test
 certificates. The synthetic provider refreshes the token once, sends a source
@@ -458,19 +474,23 @@ sends one malformed call and claims completion. The fixture changes records afte
 
 ### Candidate trial
 
-`--candidate` boots the ELF from one live `--plan-build` run behind VT-d. It
-has been checked only with synthetic receipts and boots. No candidate exists.
+`--candidate` boots the ELF from one live `--plan-build` or `--plan-session` run
+behind VT-d. It has been checked only with synthetic receipts and boots. The
+driver of the first live session waits for its trial.
 The command contacts no provider and needs its own operator authorization
 after independent review of the build receipt. The operator supplies the
-SHA-256 of `plan-build.json` retained from that review and the reviewed
+SHA-256 of the receipt retained from that review and the reviewed
 harness commit. The digest is the approval, so a saved file alone cannot
 authorize a launch.
 
 These invariants hold before any boot:
 
 - The receipt matches the retained digest and names its own run directory.
-  It records one live source request, the expected model, a local build and
-  confirmed revocation. `attempt.json` and the serial log agree with it.
+  It records a live run, the expected model, a local build and confirmed
+  revocation. `attempt.json` and the serial log agree with it. A `--plan-build`
+  receipt has exactly one source request. A `--plan-session` receipt has at least
+  one, a successful last build and the work records that are on the disk. A
+  directory with both receipts is refused.
   A rehearsal, cancelled, forced or unconfirmed attempt is refused.
 - The build began from the approved `cf622548` stage (user decision 2026-12-21). The result disk and SDK
   match their recorded digests. `Local` holds only the neutral inputs, the
