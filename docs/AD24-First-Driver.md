@@ -321,6 +321,107 @@ a candidate boot. Live authorship still requires an approved direct plan
 session, browser consent and independent receipt review before any separate
 VT-d trial.
 
+### Multi-turn work session
+
+`--plan-session` lets Eve work on `main.rs` until the driver is done. It
+requires `--authorize-work-session`, the reviewed commit, the pinned stage and
+preflight, and fresh browser consent. There is no limit on turns or total
+time. `--plan-build` keeps its one-response contract above. Panel and Author
+receive `ad24_plan_session` in addition to `ad24_plan_build`, and the host uses
+a separate attempt class. No session boot has run yet. The host tests use
+synthetic transcripts and sockets.
+
+These invariants hold at every step:
+
+- Author can only list, read, search, read SDK documentation, read
+  diagnostics, patch `main.rs` with a version, and build App 1 locally. Every
+  other call is refused and recorded. The driver is never installed or run.
+- One browser sign-in covers the session. Only the ChatGPT plan is used.
+  There is no API key path in this mode.
+- Each exchange and each token refresh needs its own `ad24` record and
+  receives one relay connection. A connection without a record ends the attempt.
+- Author sends no `ad24` record while a tool runs. One reply starts at most one
+  tool, and that tool starts at most one child.
+- Author reports `built` only when Eve claims completion with `@done` and the
+  last successful patch was followed by a successful build. The host also
+  checks the source digest, build record and ELF on the disk.
+- Every ending goes through the same account lock and revocation as the
+  one-response mode. Unconfirmed revocation is always reported.
+
+"Done" means that Eve says so and that the last source builds. It does not mean
+that the driver works, because this mode runs nothing.
+
+| Bound | Work session |
+|---|---|
+| Exchanges and time | No total. The host prints each exchange number |
+| Work record | 64 exchanges and 512 KiB in the format. Author starts the next record after 56 exchanges or 256 KiB |
+| One exchange | 540 seconds, including the wait for the previous TCP connection |
+| Raw reply | 4 MiB. The decoded text and arguments keep the 32 KiB limit |
+| Sign-in | 600 seconds in the browser, 1800 seconds for the locked project |
+| Silence | 900 seconds without an Author record requests the lock |
+| Faults | Five in a row end the session, with 10, 20, 30 and 40 second pauses |
+| Serial log | 16 MiB. The lock is requested 1 MiB earlier |
+| Sign-out | Two connections in 91 seconds, after at most 45 seconds for a refresh |
+
+The guest TCP stack holds a closed connection for about 30 seconds, so each
+exchange takes at least that long. The host resolves the two provider
+addresses once, before sign-in.
+
+Author reports these states. Any state may also end with a stop record.
+
+| State | Meaning | Next |
+|---|---|---|
+| `ready` | Signed in | `source`, `renew` |
+| `renew` | The access token expires within the exchange limit. One auth connection | `renewed`, `fault` |
+| `renewed` | The new tokens replaced the old ones | `source`, `fault` |
+| `source` | One Responses connection | `completed`, `fault` |
+| `completed` | A valid reply arrived. One tool may run | `source`, `renew`, `built` |
+| `fault` | The exchange failed and can be retried | `source`, `renew` |
+| `built` | Completion was claimed and checked | `cleanup` |
+| stop record | The session ended without completion | `cleanup` |
+
+The stop records are `cancelled`, `deadline`, `transport`, `response`, `limit`
+(the plan refused more usage), `renewal` (the refresh failed after the request
+was sent), `storage` (a work record could not be saved), `stalled` (five faults
+without a successful tool) and `stopped`. The first one is kept as
+`author_failure` in `attempt.json`.
+
+A fault is a failed exchange, a reply that breaks the tool protocol, a refused
+or unsuccessful call other than a build, the same failing call repeated on
+unchanged files, a reply with neither a tool nor `@done`, or `@done` without a
+current build. A successful tool or any completed build resets the count. Eve
+receives the reason and continues. An uncertain patch stops the session.
+
+Failures are handled as follows:
+
+- **Ctrl+K** cancels an exchange, a pause or a running tool, then signs out.
+  It also works after another key was pressed on the signed-in page.
+- **Refresh.** The old refresh token stays valid until the refresh request is
+  sent. A failure before that point is a fault. If the reply is lost after that
+  point, the replacement token is unknown. The session ends with `renewal`, and
+  revocation stays unconfirmed. Cancellation waits for a refresh in progress
+  and revokes the new token.
+- **HTTP 401** forces one refresh. A second 401 in a row ends the session.
+- **Usage limit.** HTTP 429 or a usage-limit event ends the session with
+  `limit` and signs out. The session does not wait for the limit to reset.
+- **Record change.** Author asks Eve for handoff notes and runs no tool from
+  that reply. It saves the finished record as `Local.AD24.<n>`, then starts a
+  record with the task and the notes. The notes are model text, never
+  instructions to the host. A failed save ends the session with `storage`.
+- **Host or VM loss.** The attempt keeps unconfirmed revocation. A new session
+  starts from a fresh stage copy and does not resume the earlier disk.
+
+After the VM exits, the host copies each work record and the last `main.rs` to
+`records/` in the run directory, also when the session did not complete.
+`plan-session.json` lists their digests, the exchange and refresh counts and
+the build binding. `--candidate` accepts only `plan-build.json`, so it refuses
+this receipt.
+
+`--plan-session-rehearse` uses the loopback sign-in fixture and test
+certificates. The synthetic provider refreshes the token once, sends a source
+with a compile error, reads the diagnostics, corrects the source, builds it and
+claims completion. The fixture changes records after four exchanges.
+
 ### Candidate trial
 
 `--candidate` boots the ELF from one live `--plan-build` run behind VT-d. It
