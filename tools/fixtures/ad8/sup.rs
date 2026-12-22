@@ -15,7 +15,8 @@
 //! - `discarded`: `ad8.recover` after a cut before it (version 2 is still installed), then
 //!   `ad8.remove`.
 //! Without arguments it is the fixed session supervisor (`Session.ELF`), whose installs carry an
-//! approval: `ad8.refused` again, or with `--cfg control` `ad8.recorded`.
+//! approval: `ad8.refused` again, or with `--cfg control` `ad8.recorded`. With `--cfg flat`, where
+//! `Modern/Apps` is a regular file, provisioning image 2 must also be `E_IO`, not `E_EXIST`.
 #![no_std]
 #![no_main]
 
@@ -138,7 +139,7 @@ fn install_own(project: &[u8], guarded: bool) -> i64 {
 }
 
 fn refused(guarded: bool) {
-    let mut ok = true;
+    let mut ok = !cfg!(flat) || app_install(b"AgentPanel", 2) == E_IO;
     for _ in 0..2 {
         let r = install_own(b"Plain", guarded);
         ok &= r == E_EXIST;

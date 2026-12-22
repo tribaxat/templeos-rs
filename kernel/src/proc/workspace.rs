@@ -644,8 +644,15 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64, deadline: u64) -> Resu
                 return Err(E_INVAL);
             }
             let path = [APPS, &p].concat();
+            // `Panel::open` takes E_EXIST as installed, so a file in the place of APPS is E_IO.
             // SAFETY: disk supplies the locked filesystem context.
-            if disk(|cx| unsafe { dsk::file_find(cx, &path, null_mut(), 0) })? {
+            if disk(|cx| unsafe {
+                let apps = &APPS[..APPS.len() - 1];
+                if dsk::file_find(cx, apps, null_mut(), klib::hc::FUF_JUST_FILES)? {
+                    return Err(dsk::Throw::File);
+                }
+                dsk::file_find(cx, &path, null_mut(), 0)
+            })? {
                 installed(&p)?;
                 return Err(E_EXIST);
             }

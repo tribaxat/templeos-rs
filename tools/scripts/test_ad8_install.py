@@ -19,6 +19,7 @@ Usage: py -I tools/scripts/test_ad8_install.py
      recorded   ad8.recorded: the same install without the file, with and without a directory
      session    a boot without Run.TXT, whose fixed session supervisor is the fixture: ad8.refused
                 with an approved install, again on an unchanged disk
+     flat       the same on the copy whose Apps is a regular file, where provisioning image 2 is E_IO
      control    the same boot with the fixture's --cfg control: ad8.recorded with an approval
      setup      tests ad8.project, ad8.checkpoint, ad8.manifest and ad8.install
      reboot     ad8.survive: the project, its checkpoints and the installed app after a reboot
@@ -110,6 +111,7 @@ SEEDED = 13 + 4 * len(RECORDED)
 PHASES = [('refused', None, ['ad8.refused'], None),
           ('recorded', None, ['ad8.recorded'], None),
           ('session', None, ['ad8.refused'], None),
+          ('flat', None, ['ad8.refused'], None),
           ('control', None, ['ad8.recorded'], None),
           ('setup', None, ['ad8.project', 'ad8.checkpoint', 'ad8.manifest', 'ad8.install'], None),
           ('reboot', None, ['ad8.survive'], None),
@@ -118,7 +120,7 @@ PHASES = [('refused', None, ['ad8.refused'], None),
           ('update', 'data', [], 'clear'),
           ('discarded', None, ['ad8.recover', 'ad8.remove'], None)]
 # The images of a boot whose supervisor is the fixed session supervisor; without Run.TXT.
-SESSIONS = {'session': 'Ad8Sup.ELF', 'control': 'Ad8Ctl.ELF'}
+SESSIONS = {'session': 'Ad8Sup.ELF', 'flat': 'Ad8Flat.ELF', 'control': 'Ad8Ctl.ELF'}
 # What the host must find at the end, under Modern/.
 FILES = {'Apps/Plain': b'plain', **{f'History/{n}/1/main.rs': MAIN for n in RECORDED if n != 'Plain'},
          'Files/Note.TXT': b'top\n', 'Files/Hello/Main.rs': b'v2\n', 'Files/Hello/Extra.rs': b'x\n',
@@ -128,6 +130,7 @@ FILES = {'Apps/Plain': b'plain', **{f'History/{n}/1/main.rs': MAIN for n in RECO
 
 def build():
     for elf, src, *cfg in (('Ad8Sup.ELF', 'sup.rs'), ('Ad8Ctl.ELF', 'sup.rs', '--cfg', 'control'),
+                           ('Ad8Flat.ELF', 'sup.rs', '--cfg', 'flat'),
                            ('Hello.ELF', 'hello.rs')):
         cmd = [ad6.RUSTC, '--edition', '2024', '--target', 'x86_64-unknown-none', '-C', 'code-model=small',
                '-C', 'relocation-model=pie', '-C', 'panic=abort', '-C', 'link-arg=--entry=_start',
@@ -155,10 +158,8 @@ def digest(disk):
         return hashlib.file_digest(f, 'sha256').hexdigest()
 
 
-def flatten():
-    """FLAT, a copy of DISK whose directory entry Modern/Apps has lost its directory attribute."""
-    path = os.path.join(ROOT, FLAT)
-    shutil.copyfile(os.path.join(ROOT, DISK), path)
+def flatten(path):
+    """Takes the directory attribute from the entry Modern/Apps of the installed disk image `path`."""
     with open(path, 'r+b') as f:
         start = check_install.parts_ok(f, os.path.getsize(path) // check_install.BLK)[4][1]
         f.seek(start * check_install.BLK + 24)
@@ -297,9 +298,10 @@ def main():
     efi, img = ad7.install(base)
     hello = build()
     seed(base, hello)
-    flatten()
+    shutil.copyfile(os.path.join(ROOT, DISK), os.path.join(ROOT, FLAT))
+    flatten(os.path.join(ROOT, FLAT))
     fails = []
-    phases = [(*p, DISK) for p in PHASES]
+    phases = [(*p, FLAT if p[0] == 'flat' else DISK) for p in PHASES]
     phases.insert(1, (*PHASES[0], FLAT))
     for phase, fault, tests, header, disk in phases:
         before = digest(disk) if tests == ['ad8.refused'] else None
