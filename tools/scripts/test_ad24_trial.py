@@ -331,9 +331,8 @@ class Candidate:
         receipt = json.loads(raw)
         equal(receipt['run'], build_dir.name, 'receipt run directory')
         # A session may take any number of exchanges. A build response is a single one.
-        requests = receipt['source_requests']
-        if not work or type(requests) is not int or requests < 1:
-            requests = 1
+        requests = receipt['source_requests'] if work else 1
+        equal(type(requests) is int and requests >= 1, True, 'session exchange count')
         equal({k: receipt[k] for k in ('operator_outcome', 'synthetic', 'approved', 'source_requests', 'model')},
               dict(operator_outcome='ready-revoked', synthetic=False, approved=True, source_requests=requests,
                    model=PLAN_MODEL), 'one live approved build')
@@ -359,7 +358,11 @@ class Candidate:
         self.binding = dict(self.check(files), mode='independent', session=receipt['attempt'], receipt=approved_sha,
                             final=receipt['final'], harness_head=receipt['harness_head'], model=PLAN_MODEL)
         if work:
-            equal(guest.hashes(guest.work_records(self.disk)), session['files'], 'work records')
+            records = guest.work_records(self.disk)
+            equal(guest.hashes(records), session['files'], 'work records')
+            equal(last_build(records), receipt['last_build'], 'last build record')
+            records.pop('main.rs')
+            check_records(records)
         self.state = 'built'
 
     def check(self, files):
@@ -478,8 +481,11 @@ def candidate_controls(folder, stage, approved, sample):
         (build / 'attempt.json').write_text(json.dumps(attempt), encoding='ascii', newline='\n')
         return run_kernel.sha256(build / name)
 
-    records = {'Local.AD24': b'ad24-local 1\n', 'main.rs': files['main.rs']}
-    last = dict(record='Local.AD24', tool='build', call='build App 1', status='success', exit='0', detail='', output='')
+    records = {'Local.AD24': b'ad24-local 1\nproject Local\nstatus done\nrev 1\nexchanges 10\n4:done\nprovenance 0 0\n'
+                             b'rec 1 build success 0 1 9 0 1 0\n11:build App 1\n5:local\n5:built\n6:output\nend\n',
+               'main.rs': files['main.rs']}
+    last = dict(record='Local.AD24', tool='build', call='build App 1', status='success', exit='0',
+                detail='built', output='output')
 
     def make(work=False):
         build = Path(tempfile.mkdtemp(dir=folder))
@@ -553,8 +559,9 @@ def candidate_controls(folder, stage, approved, sample):
         good2 = Candidate(folder, session, write(session, receipt2, attempt2, name))
         guest.require_equal(good2.consume(deepcopy(good2.binding), b'stock'), elf, 'session candidate bytes')
         for key, value, reason in (
-                ('source_requests', 0, 'one live approved build'), ('source_requests', True, 'confirmed attempt'),
-                ('source_requests', '10', 'one live approved build'), ('source_requests', 9, 'confirmed attempt'),
+                ('source_requests', 0, 'session exchange count'), ('source_requests', True, 'session exchange count'),
+                ('source_requests', '10', 'session exchange count'), ('source_requests', 10.0, 'session exchange count'),
+                ('source_requests', 9, 'confirmed attempt'),
                 ('synthetic', True, 'one live approved build'), ('renewals', 1, 'confirmed attempt'),
                 ('operator_outcome', 'stopped-revoked', 'one live approved build'),
                 ('records', {}, 'confirmed attempt'), ('last_build', last | dict(output='x'), 'confirmed attempt'),
@@ -572,6 +579,20 @@ def candidate_controls(folder, stage, approved, sample):
         recorded.side_effect = lambda disk: records | {'Local.AD24': b'changed'}
         guest.refused(Candidate, folder, session, sha2, reason='unexpected work records')
         recorded.side_effect = lambda disk: dict(records)
+        # The receipt and attempt.json agree, but the records on the disk say otherwise.
+        for forged in (dict(call='build App 2'), dict(record='Local.AD24.1'), dict(output='forged')):
+            forged = dict(last_build=last | forged)
+            changed = write(session, receipt2 | forged, attempt2 | forged, name)
+            guest.refused(Candidate, folder, session, changed, reason='unexpected last build record')
+        for kept, reason in (({}, 'unexpected last build record'),
+                             ({n: records['Local.AD24'] for n in ('Local.AD24', 'Local.AD24.2')}, 'incomplete work records')):
+            disk = kept | {'main.rs': records['main.rs']}
+            recorded.side_effect = lambda _: dict(disk)
+            changed = write(session, receipt2 | dict(records=guest.hashes(kept)),
+                            attempt2 | dict(files=guest.hashes(disk)), name)
+            guest.refused(Candidate, folder, session, changed, reason=reason)
+        recorded.side_effect = lambda disk: dict(records)
+        sha2 = write(session, receipt2, attempt2, name)
         (session / 'plan-build.json').write_bytes(b'{}')
         guest.refused(Candidate, folder, session, sha2, reason='unexpected single build receipt')
         sha = write(build, receipt, attempt)
