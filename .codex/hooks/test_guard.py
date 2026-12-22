@@ -108,4 +108,26 @@ with tempfile.TemporaryDirectory() as repo:
         result = subprocess.run([sys.executable, "-I", ".githooks/staged.py"], cwd=repo, capture_output=True)
         assert result.returncode == status, (name, result.stderr)
         git("restore", "--staged", name)
+    # A credential on an added line is refused by kind and path, never by value. The fake is built at run time.
+    fake = "AK" + "IA" + "C3D4" * 4
+    sample = Path(repo, "docs/a key.txt")
+    for text, status in (("plain\n", 0), (f"++ {fake}\n", 1), ("plain\n", 0)):
+        sample.write_text(text, newline="\n")
+        git("add", "-f", ".")
+        result = subprocess.run([sys.executable, "-I", ".githooks/staged.py"], cwd=repo, capture_output=True, text=True)
+        assert result.returncode == status, (text, result.stderr)
+        assert ("docs/a key.txt: AWS access key" in result.stderr) == bool(status), result.stderr
+        assert fake not in result.stdout + result.stderr
+    # Removing a credential must stay possible.
+    sample.write_text(f"{fake}\n", newline="\n")
+    git("add", "-f", ".")
+    git("commit", "-qm", "synthetic credential")
+    sample.write_text("plain\n", newline="\n")
+    git("add", "-f", ".")
+    result = subprocess.run([sys.executable, "-I", ".githooks/staged.py"], cwd=repo, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    # Without a usable guard the check says so and the commit goes on.
+    Path(repo, ".claude/hooks/guard.py").write_text("raise ValueError\n")
+    result = subprocess.run([sys.executable, "-I", ".githooks/staged.py"], cwd=repo, capture_output=True, text=True)
+    assert result.returncode == 0 and "not checked for credentials" in result.stderr, result.stderr
 print("Passed configured hooks, staged checks and T3 merge checks")
