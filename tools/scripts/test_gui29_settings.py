@@ -56,10 +56,28 @@ fn write(line: &[u8]) {
     for handle in &h[..3] { close(*handle); }
 }
 
+fn check_appearance() {
+    for (key, expected) in [(&b"theme"[..], &b"theme=light\n"[..]),
+                            (&b"accent"[..], &b"accent=green\n"[..])] {
+        let mut buf = [0; SETTINGS_MAX];
+        assert_eq!(settings_get(key, &mut buf), expected.len() as i64);
+        assert_eq!(&buf[..expected.len()], expected);
+    }
+}
+
 fn main() -> u32 {
     let mut buf = [0; CHUNK];
     if args().next() == Some(b"writer") {
         let n = stdin(&mut buf);
+        // The supervisor starts this writer after seeing the light green frame.
+        if n > 0 && &buf[..n as usize] == b"utc_offset_minutes=330" {
+            for bad in [&b"theme=sepia"[..], &b"accent=pink"[..]] {
+                check_appearance();
+                assert_eq!(settings_write(bad), E_INVAL);
+                check_appearance();
+            }
+            debug(b"invalid appearance rejected");
+        }
         assert_eq!(settings_write(b"display=bad"), E_INVAL);
         assert_eq!(settings_write(b"display=1280x800@1\n\r\n"), E_INVAL);
         assert_eq!(settings_write(b"display=1920x1080@3"), E_INVAL);
@@ -197,8 +215,8 @@ def check_client(log, win, page, w, h, px, *, apply=False, scale=None):
         at = 3 * scale * ((top + j) * w + left + i)
         return px[at:at + 3]
 
-    def digest(y, end, right):
-        rows = b''.join(pixel(i, j) for j in range(y, end) for i in range(212, right))
+    def digest(y, end, right, start=212):
+        rows = b''.join(pixel(i, j) for j in range(y, end) for i in range(start, right))
         return hashlib.sha256(rows).hexdigest()[:16]
 
     def region(x, y, width, height):
@@ -210,6 +228,18 @@ def check_client(log, win, page, w, h, px, *, apply=False, scale=None):
     if page in DISPLAY_FRAMES:
         actual = region(212, 12, 360, 84), region(348, 110, 128, 64), region(212, 182, 330, 26)
         assert actual == DISPLAY_FRAMES[page], (page, actual)
+        return
+    if page in ('appearance', 'refused'):
+        denied = page == 'refused'
+        assert pixel(570, 260) == (b'\xf2\xf3\xf5' if denied else b'\0\0\0'), page
+        assert pixel(368, 90) == (b'\x17\x80\x3f' if denied else b'\xff\xb0\0'), page
+        # Heading, both controls clear of the pointer, and status before the
+        # notification area. The reboot has the saved rows and an empty status.
+        actual = digest(12, 36, 359), digest(52, 118, 542, 350), digest(200, 224, 438)
+        expected = (('d6d212d981c8973a', '52aa20b01f12b74b', '66f32bc58a7c0145') if denied else
+                    ('2761efdac0078422', 'd0bfa7b729c078ff',
+                     '219e6485a9dc6c15' if scale == 2 else '7996a87256099d65'))
+        assert actual == expected, (page, actual)
         return
     if page == 'input':
         # These four value columns exclude focus, the pointer and status text.
@@ -252,6 +282,8 @@ def live_change():
         assert expected == f'{fnv(px):016x}', (page, 'not the composed frame')
         check_client(log, 1, page, w, h, px, apply=page == 'date')
     assert 'proc 1: clean refreshed' in log
+    assert 'proc 2: appearance recovery retained' in log
+    assert 'invalid appearance rejected' in log
     print('ok live palette, pending Apply and focused clean refresh')
 
 
@@ -268,7 +300,10 @@ def scenario(boot):
                 + wait(4, 'page 0 focus 1') + shot + key('esc') + '\x01'
                 + 'Settings\n' + wait(5, 'stored Some(330)') + offset('-3')
                 + wait(5, 'write -4 stored Some(330)') + wait(5, 'page 0 focus 1') + shot
-                + key('shift-tab') + key('down') * 4 + wait(5, 'page 4 focus 0')
+                + key('shift-tab') + key('down') * 3 + wait(5, 'page 3 focus 0')
+                + key('tab') + key('right') + wait(5, 'appearance theme=high-contrast result -4')
+                + key('tab') + key('right') + wait(5, 'appearance accent=orange result -4')
+                + wait(5, 'page 3 focus 2') + shot + key('tab') + key('down') + wait(5, 'page 4 focus 0')
                 + key('tab') + key('right') + wait(5, 'input keyboard_layout=uk result -4')
                 + key('esc') + '\x01\x02quit\n')
     if boot == 2:
@@ -281,8 +316,15 @@ def scenario(boot):
                 + key('tab') + key('right') + wait(4, 'input key_repeat_delay_ms=750 result 0')
                 + key('tab') + key('right') + wait(4, 'input key_repeat_rate=12 result 0')
                 + key('tab') + key('right') + wait(4, 'input pointer_speed_percent=105 result 0')
-                + wait(4, 'page 4 focus 4') + shot + key('esc') + '\x01\x02quit\n')
-    return (launch('Settings') + wait(4, 'stored Some(-210)') + key('down') * 4
+                + wait(4, 'page 4 focus 4') + shot + key('tab') + key('up') + wait(4, 'page 3 focus 0')
+                + key('tab') + key('right') + wait(4, 'appearance theme=high-contrast result 0')
+                + key('tab') + key('right') + wait(4, 'appearance accent=orange result 0')
+                + wait(4, 'page 3 focus 2') + shot + key('esc') + '\x01\x02quit\n')
+    return (launch('Settings') + wait(4, 'stored Some(-210)') + key('down') * 3
+            + key('shift-tab') + wait(4, 'page 3 focus 2') + shot
+            + key('left') + wait(4, 'appearance accent=green result 0')
+            + key('shift-tab') + key('left') + wait(4, 'appearance theme=light result 0')
+            + key('shift-tab') + key('down')
             + wait(4, 'page 4 focus 0') + shot + key('esc') + '\x01\x02quit\n')
 
 
@@ -296,7 +338,15 @@ def check(log, boot, shots, size):
                 2: [('0', 'Some(-210)')], 3: []}[boot]
     assert writes == expected, writes
     themes = re.findall(r'^desk theme=(\S+) accent=(\S+)', log, re.M)
-    assert themes and set(themes) == {('light', 'green')}, themes
+    palettes = [('light', 'green'), ('high-contrast', 'green'), ('high-contrast', 'orange')]
+    changes = [pair for i, pair in enumerate(themes) if not i or themes[i - 1] != pair]
+    assert changes == {1: palettes[:1], 2: palettes, 3: palettes[::-1]}[boot], changes
+    appearance = re.findall(r'^proc (\d+): settings appearance (\S+) result (-?\d+)', log, re.M)
+    assert appearance == {
+        1: [('5', 'theme=high-contrast', '-4'), ('5', 'accent=orange', '-4')],
+        2: [('4', 'theme=high-contrast', '0'), ('4', 'accent=orange', '0')],
+        3: [('4', 'accent=green', '0'), ('4', 'theme=light', '0')],
+    }[boot], appearance
     if boot == 2:
         assert 'settings page 2 focus 0' in log
     results = re.findall(r'^proc \d+: settings input (\S+) result (-?\d+)', log, re.M)
@@ -306,12 +356,15 @@ def check(log, boot, shots, size):
                        3: []}[boot], results
     if boot == 3:
         assert 'desk input keyboard_layout=uk ' in log and 'pointer_speed_percent=105' in log
+    input_values = None
     for name, path in shots.items():
         w, h, pixels = ppm(path)
         assert (w, h) == size, path
-        values = check_client(log, 3 if name == 'denied' else 2, name, w, h, pixels)
+        win = 3 if name in ('denied', 'refused') else 2
+        values = check_client(log, win, name, w, h, pixels)
         if name == 'input':
-            return values
+            input_values = values
+    return input_values
 
 
 def display_scenario(base, esp, image):
@@ -443,7 +496,8 @@ def main():
     os.environ.pop('TOS_RELEASE')
     live_change()
     os.environ['TOS_RELEASE'] = '1'
-    names = {1: ('date', 'denied'), 2: ('date', 'network', 'about', 'input'), 3: ('input',)}
+    names = {1: ('date', 'denied', 'refused'), 2: ('date', 'network', 'about', 'input', 'appearance'),
+             3: ('appearance', 'input')}
     for boot, scale, display, size in [(1, 1, None, (1280, 800)), (2, 2, b'1920x1080\n', (1920, 1080)),
                                        (3, 1, None, (1280, 800))]:
         shots = {n: OUT / f'{n}{scale}.ppm' for n in names[boot]}
