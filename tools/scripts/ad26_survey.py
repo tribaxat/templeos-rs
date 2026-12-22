@@ -3,12 +3,13 @@
 Usage: py -I tools/scripts/ad26_survey.py --fetch     download the pinned files (needs the network)
        py -I tools/scripts/ad26_survey.py --build     try the unmodified upstream sources in WSL
        py -I tools/scripts/ad26_survey.py --imports   digest and imports of every module
-       py -I tools/scripts/ad26_survey.py [GROUP...]  run the modules from Term in QEMU, one boot per group
+       py -I tools/scripts/ad26_survey.py [GROUP...]  run the modules in QEMU, one boot per group
        py -I tools/scripts/ad26_survey.py --test      self-check of the module reader, no files or VM
 
 Everything lands in target/ad26-survey. Downloads are data: archives are read by name and nothing from them
-runs on the host outside the WSL build. The QEMU run needs the output of --fetch and --build. It records what
-each module does and exits 1 when that differs from CASES.
+runs on the host outside the WSL build. The QEMU run needs the output of --fetch and --build, and
+target/ad26/lua.wasm from test_ad26_wasi.py. A supervisor starts `wasi run` with launch(), without Term. The
+script prints what each module does and exits 1 when that differs from CASES.
 """
 import hashlib
 import json
@@ -148,7 +149,7 @@ def fetch():
     jobs = []
     for name, (url, _) in SOURCES.items():
         if not (OUT / name).exists():
-            jobs.append(subprocess.Popen(['curl.exe', '-fsSL', '-m', '120', url, '-o', OUT / name]))
+            jobs.append(subprocess.Popen(['curl.exe', '-fsSL', '--remove-on-error', '-m', '120', url, '-o', OUT / name]))
     if any([job.wait() for job in jobs]):
         raise SystemExit('a download failed')
     for name in SOURCES:
@@ -166,7 +167,7 @@ def fetch():
 
 def show_imports():
     known = recorded()
-    for path in sorted(OUT.glob('*.wasm')):
+    for path in [*sorted(OUT.glob('*.wasm')), *ad26.OUT.glob('lua.wasm')]:   # the adapted Lua last
         data = path.read_bytes()
         print(f'{path.stem}: {len(data)} bytes, sha256 {hashlib.sha256(data).hexdigest()}')
         try:
@@ -340,7 +341,9 @@ def judge(group, log):
         print(f'{group} {i}: wasi run {module}.wasm {" ".join(args)}')
         for line in lines:
             print('    ' + line)
-        if f'status {status}' not in lines or not any(text in x for x in lines):
+        # Program output must match a whole line, so that 420 is not 42. Notes carry offsets and times.
+        found = text in lines if text.startswith('out ') else any(text in x for x in lines)
+        if f'status {status}' not in lines or not found:
             fails.append(f'case {i} {module}: expected status {status} and {text!r}')
     return fails
 
@@ -370,8 +373,9 @@ def main():
     if '--build' in sys.argv:
         for name in SOURCES:
             verified(name)
-        return subprocess.run(['wsl', '-d', 'templeos-build', '--', 'bash', '../../tools/fixtures/ad26/survey.sh'],
-                              cwd=OUT, check=True, timeout=600)
+        subprocess.run(['wsl', '-d', 'templeos-build', '--', 'bash', '../../tools/fixtures/ad26/survey.sh'],
+                       cwd=OUT, check=True, timeout=600)
+        return
     if '--imports' in sys.argv:
         return show_imports()
     compiler.OUT = term.OUT = str(OUT)

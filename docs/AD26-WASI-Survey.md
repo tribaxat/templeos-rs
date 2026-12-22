@@ -16,7 +16,7 @@ An unmodified build is upstream source, or a published module, that nobody patch
 | Git | None found, and the 2.56.1 source does not build | Not run | Build: `syslog.h` is missing |
 | BusyBox | None. A patched port of 1.38.0 is published, and the 1.37.0 source does not build | Port does not load | Exception handling in the module |
 
-curl, Git and BusyBox lack a WASI build that this runtime could load. Their rows are not evidence of a runner fault. Lua, QuickJS-ng and SQLite have runtime failures. The [adapted Lua](#lua) runs a project script in QEMU.
+No unmodified Preview 1 build of curl, Git or BusyBox was found. The ports of curl and BusyBox need features that the runtime lacks: threads and WASIX calls for curl, and exception handling and host functions for BusyBox. Git has no port to run. Lua, QuickJS-ng and SQLite have runtime failures. The [adapted Lua](#lua) runs a project script in QEMU.
 
 The published modules were looked up on 2026-12-22 in each project's releases, GitHub repository search and the Wasmer registry. A build published elsewhere may have been missed.
 
@@ -71,20 +71,24 @@ The modules that the survey builds, with wasi-sdk 34:
 
 ## Imports
 
-The runtime implements 27 Preview 1 calls. `--imports` lists all imports of each module. The table names those outside the 27. An import that the module never calls does no harm, because it is linked as a trap.
+The runtime implements 27 Preview 1 calls. `--imports` lists all imports of each module. The table names them in two columns, those among the 27 and those outside. An import that the module never calls does no harm, because it is linked as a trap.
 
-| Module | Inside | Outside |
+| Module | Among the 27 | Outside |
 |---|---|---|
-| Lua, `@antonz` | 0 | All 19 are in the older module name `wasi_unstable` |
-| Lua, `src-lua_shim` | 18 | `fd_renumber` |
-| QuickJS-ng | 21 | `path_filestat_set_times`, `poll_oneoff` |
-| jq, `src-jq_src` | 18 | None |
-| jq, Wasmer | 0 | All 17 are in `wasi_unstable` |
-| SQLite, `src-sqlite_nosystem` and `breeze833` | 23 | `fd_sync`, `path_filestat_set_times`, `path_symlink`, `poll_oneoff` |
-| SQLite, `@antonz` | 0 | All 20 are in `wasi_unstable` |
-| SQLite, `sqlite-wasm` | 7 | `fd_sync`, 26 Emscripten functions of `env` and an imported memory |
-| curl, WASIX port | 23 | `fd_renumber`, `path_filestat_set_times`, `poll_oneoff`, `sock_recv`, `sock_send`, 24 functions of `wasix_32v1` (sockets, name lookup, futexes, threads, pipes and terminal) and an imported shared memory |
-| BusyBox, patched port | 24 | `fd_pread`, `path_filestat_set_times`, `path_symlink`, `poll_oneoff`, `sock_accept`, `sock_shutdown` and 15 `env::__host_*` functions for its own host |
+| Lua, `@antonz` | None | From `wasi_unstable` (19): `args_get`, `args_sizes_get`, `clock_time_get`, `environ_get`, `environ_sizes_get`, `fd_close`, `fd_fdstat_get`, `fd_fdstat_set_flags`, `fd_prestat_dir_name`, `fd_prestat_get`, `fd_read`, `fd_renumber`, `fd_seek`, `fd_write`, `path_open`, `path_remove_directory`, `path_rename`, `path_unlink_file`, `proc_exit` |
+| Lua, `src-lua_shim` | 18: `args_get`, `args_sizes_get`, `clock_time_get`, `environ_get`, `environ_sizes_get`, `fd_close`, `fd_fdstat_get`, `fd_fdstat_set_flags`, `fd_prestat_dir_name`, `fd_prestat_get`, `fd_read`, `fd_seek`, `fd_write`, `path_open`, `path_remove_directory`, `path_rename`, `path_unlink_file`, `proc_exit` | 1: `fd_renumber` |
+| Lua, AD26 port `lua.wasm` | 18: `args_get`, `args_sizes_get`, `clock_time_get`, `environ_get`, `environ_sizes_get`, `fd_close`, `fd_fdstat_get`, `fd_fdstat_set_flags`, `fd_prestat_dir_name`, `fd_prestat_get`, `fd_read`, `fd_seek`, `fd_write`, `path_open`, `path_remove_directory`, `path_rename`, `path_unlink_file`, `proc_exit` | 1: `fd_renumber` |
+| QuickJS-ng | 21: `args_get`, `args_sizes_get`, `clock_time_get`, `environ_get`, `environ_sizes_get`, `fd_close`, `fd_fdstat_get`, `fd_fdstat_set_flags`, `fd_prestat_dir_name`, `fd_prestat_get`, `fd_read`, `fd_readdir`, `fd_seek`, `fd_write`, `path_create_directory`, `path_filestat_get`, `path_open`, `path_remove_directory`, `path_rename`, `path_unlink_file`, `proc_exit` | 2: `path_filestat_set_times`, `poll_oneoff` |
+| jq, `src-jq_src` | 18: `args_get`, `args_sizes_get`, `clock_time_get`, `environ_get`, `environ_sizes_get`, `fd_close`, `fd_fdstat_get`, `fd_fdstat_set_flags`, `fd_filestat_get`, `fd_prestat_dir_name`, `fd_prestat_get`, `fd_read`, `fd_seek`, `fd_write`, `path_filestat_get`, `path_open`, `path_readlink`, `proc_exit` | None |
+| jq, Wasmer | None | From `wasi_unstable` (17): `args_get`, `args_sizes_get`, `clock_time_get`, `environ_get`, `environ_sizes_get`, `fd_close`, `fd_fdstat_get`, `fd_fdstat_set_flags`, `fd_filestat_get`, `fd_prestat_dir_name`, `fd_prestat_get`, `fd_read`, `fd_seek`, `fd_write`, `path_filestat_get`, `path_open`, `proc_exit` |
+| SQLite, `src-sqlite_nosystem` | 23: `args_get`, `args_sizes_get`, `clock_time_get`, `environ_get`, `environ_sizes_get`, `fd_close`, `fd_fdstat_get`, `fd_fdstat_set_flags`, `fd_filestat_get`, `fd_filestat_set_size`, `fd_prestat_dir_name`, `fd_prestat_get`, `fd_read`, `fd_readdir`, `fd_seek`, `fd_write`, `path_create_directory`, `path_filestat_get`, `path_open`, `path_readlink`, `path_remove_directory`, `path_unlink_file`, `proc_exit` | 4: `fd_sync`, `path_filestat_set_times`, `path_symlink`, `poll_oneoff` |
+| SQLite, `breeze833` | 23: `args_get`, `args_sizes_get`, `clock_time_get`, `environ_get`, `environ_sizes_get`, `fd_close`, `fd_fdstat_get`, `fd_fdstat_set_flags`, `fd_filestat_get`, `fd_filestat_set_size`, `fd_prestat_dir_name`, `fd_prestat_get`, `fd_read`, `fd_readdir`, `fd_seek`, `fd_write`, `path_create_directory`, `path_filestat_get`, `path_open`, `path_readlink`, `path_remove_directory`, `path_unlink_file`, `proc_exit` | 4: `fd_sync`, `path_filestat_set_times`, `path_symlink`, `poll_oneoff` |
+| SQLite, `@antonz` | None | From `wasi_unstable` (20): `args_get`, `args_sizes_get`, `clock_time_get`, `environ_get`, `environ_sizes_get`, `fd_close`, `fd_fdstat_get`, `fd_fdstat_set_flags`, `fd_filestat_get`, `fd_prestat_dir_name`, `fd_prestat_get`, `fd_read`, `fd_seek`, `fd_sync`, `fd_write`, `path_filestat_get`, `path_open`, `path_unlink_file`, `poll_oneoff`, `proc_exit` |
+| SQLite, `sqlite-wasm` | 7: `environ_get`, `environ_sizes_get`, `fd_close`, `fd_fdstat_get`, `fd_read`, `fd_seek`, `fd_write` | 1: `fd_sync`. From `env` (27): `__syscall_chmod`, `__syscall_faccessat`, `__syscall_fchmod`, `__syscall_fchown32`, `__syscall_fcntl64`, `__syscall_fstat64`, `__syscall_ftruncate64`, `__syscall_getcwd`, `__syscall_ioctl`, `__syscall_lstat64`, `__syscall_mkdirat`, `__syscall_newfstatat`, `__syscall_openat`, `__syscall_readlinkat`, `__syscall_rmdir`, `__syscall_stat64`, `__syscall_unlinkat`, `__syscall_utimensat`, `_emscripten_get_now_is_monotonic`, `_localtime_js`, `_mmap_js`, `_munmap_js`, `_tzset_js`, `emscripten_date_now`, `emscripten_get_now`, `emscripten_resize_heap`, `memory` (memory) |
+| curl, WASIX port | 23: `args_get`, `args_sizes_get`, `clock_time_get`, `environ_get`, `environ_sizes_get`, `fd_close`, `fd_fdstat_get`, `fd_fdstat_set_flags`, `fd_filestat_get`, `fd_filestat_set_size`, `fd_prestat_dir_name`, `fd_prestat_get`, `fd_read`, `fd_readdir`, `fd_seek`, `fd_write`, `path_create_directory`, `path_filestat_get`, `path_open`, `path_rename`, `path_unlink_file`, `proc_exit`, `sched_yield` | 5: `fd_renumber`, `path_filestat_set_times`, `poll_oneoff`, `sock_recv`, `sock_send`. From `env` (1): `memory` (memory). From `wasix_32v1` (24): `callback_signal`, `fd_dup`, `fd_pipe`, `futex_wait`, `futex_wake_all`, `futex_wake`, `proc_id`, `resolve`, `sock_accept_v2`, `sock_addr_local`, `sock_addr_peer`, `sock_bind`, `sock_connect`, `sock_listen`, `sock_open`, `sock_recv_from`, `sock_send_to`, `sock_set_opt_flag`, `sock_set_opt_size`, `sock_set_opt_time`, `thread_exit`, `thread_signal`, `tty_get`, `tty_set` |
+| BusyBox, patched port | 24: `args_get`, `args_sizes_get`, `clock_time_get`, `environ_get`, `environ_sizes_get`, `fd_close`, `fd_fdstat_get`, `fd_fdstat_set_flags`, `fd_filestat_get`, `fd_prestat_dir_name`, `fd_prestat_get`, `fd_read`, `fd_readdir`, `fd_seek`, `fd_write`, `path_create_directory`, `path_filestat_get`, `path_link`, `path_open`, `path_readlink`, `path_remove_directory`, `path_rename`, `path_unlink_file`, `proc_exit` | 6: `fd_pread`, `path_filestat_set_times`, `path_symlink`, `poll_oneoff`, `sock_accept`, `sock_shutdown`. From `env` (15): `__host_builtin_lookup`, `__host_builtin_name`, `__host_builtin_run`, `__host_dup2`, `__host_dup`, `__host_interrupt`, `__host_pipe`, `__host_sock_bind`, `__host_sock_connect`, `__host_sock_listen`, `__host_sock_open`, `__host_sock_resolve`, `__host_trace`, `__host_winch`, `__host_winsize` |
+
+Git has no module, because its build fails, so it has no imports to record.
 
 ## Results by tool
 
@@ -112,6 +116,8 @@ The upstream module runs a script and, with `--std`, writes and reads a project 
 3. With the journal in memory as well, the write reaches `fd_sync`, which traps.
 
 With `-vfs unix-none`, `journal_mode=memory` and `synchronous=off` the shell creates a database, and later processes read it and add a row. This has no lock and no protection against a crash during a commit, so it is a diagnosis and not a recommended setting. The [AD26 command adapter](AD17-WASI.md#offline-commands) remains the tested way to keep data.
+
+The `:memory:` queries succeed but leave lines such as `wasirt: demo/:memory:: E_INVAL` on standard error, and `breeze833` also leaves one for its SQL text. The shell looks its arguments up as paths, and the runtime notes each name that the file service rejects. Data cases 2 to 4 of the survey show them. AD26.2 ([#597](https://github.com/AMisljenovic/templeos-rs/issues/597)) has to account for this when it checks a tool's standard error.
 
 SQLite's own `sqlite-wasm` is a library for JavaScript. It imports its memory and Emscripten's functions and is not a WASI command.
 
