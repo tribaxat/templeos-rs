@@ -257,17 +257,34 @@ Rehearsal does not verify live consent or remote revocation.
 The separate `--plan-build` command requires `--authorize-one-local-build`,
 the reviewed commit, the pinned stage and preflight, and fresh browser consent.
 Only this live mode admits one Responses connection after verified sign-in.
-Author sends the fixed Task.txt and Device.txt prompt to GPT-6.2 Sol.
+Author sends the fixed Task.txt and Device.txt prompt to the ChatGPT plan
+model of D40.
 It accepts one native patch creating main.rs and chooses the local App 1
 build itself. No second response, refresh, installation or execution is allowed.
 Completion or refusal requests a lock. Ctrl+K cancels in Eve. Cancellation
 closes the source connection even during its TLS handshake and leaves the
 auth route available for revocation. Author may report a pending request or
 completion before it reports that it stopped. A cancelled build with confirmed
-sign-out records `cancelled-revoked` and produces no build receipt.
+sign-out records `cancelled-revoked` and produces no build receipt. When the
+compiler or linker refuses the source, the outcome is `build-failed-revoked`.
+Every ending copies `main.rs` to `records/` in the run directory. `attempt.json`
+lists its digest when no build receipt exists. This mode does not retain the compiler output.
 `attempt.json` starts with unconfirmed revocation and retains the admission
 count on forced teardown. Confirmation requires a complete, consistent
 lifecycle transcript, the panel closure notice and a clean VM exit.
+The transcript pairs every kernel `proc N start` note with the next
+`proc.start` event and every termination with its `proc.end` event; other
+output such as `win N closed` may come between a termination and its event,
+but no process start, termination, process event or `ad24`/`operator` record.
+Panel is process 1 and Author process 2. After Author reports
+`completed`, it may launch Patch (3), then Build (4) only after Patch
+succeeded, and WASI (5) only while Build runs. Build cannot end before
+WASI. Author reports `built` only after all three tools succeeded and
+sends no record while a tool runs. Termination numbers must be canonical
+decimal or `0x` hexadecimal without leading zeros. The families
+`proc N: ad24`, `proc N: operator` and the `proc.start` and `proc.end`
+events are reserved: a malformed, misplaced or unpaired record fails the
+transcript.
 The receipt counts admitted source connections. It checks
 the accepted source digest against Local, the compiler and linker arguments,
 the process sequence, the ELF and the build record. A ready account adds
@@ -308,6 +325,188 @@ a candidate boot. Live authorship still requires an approved direct plan
 session, browser consent and independent receipt review before any separate
 VT-d trial.
 
+### Multi-turn work session
+
+`--plan-session` lets Eve work on `main.rs` until the driver is done. It
+requires `--authorize-work-session`, the reviewed commit, the pinned stage and
+preflight, and fresh browser consent. There is no limit on turns or total
+time. `--plan-build` keeps its one-response contract above. Panel and Author
+receive `ad24_plan_session` in addition to `ad24_plan_build`, and the host uses
+a separate attempt class. The rehearsal with the synthetic provider passed in
+QEMU on 2026-12-22 at `fa48dd01`. No live session has run yet. The host tests use
+synthetic transcripts and sockets.
+
+These invariants hold at every step:
+
+- Author can only list, read, search, read SDK documentation, read
+  diagnostics, patch `main.rs` with a version, and build App 1 locally. Every
+  other call is refused and recorded. The driver is never installed or run.
+- One browser sign-in covers the session. Only the ChatGPT plan is used, with
+  the model and effort of D40.
+  There is no API key path in this mode.
+- Each exchange and each token refresh needs its own `ad24` record and
+  receives one relay connection. A connection without a record ends the attempt.
+- Author sends no `ad24` record while a tool runs. One reply starts at most one
+  tool, and that tool starts at most one child.
+- Author reports `built` only when Eve claims completion with `@done` and the
+  last successful patch was followed by a successful build. The host also
+  checks the source digest, build record and ELF on the disk.
+- Every ending goes through the same account lock and revocation as the
+  one-response mode. Unconfirmed revocation is always reported.
+
+"Done" means that Eve says so and that the last source builds. It does not mean
+that the driver works, because this mode runs nothing.
+
+The user confirmed these behaviours on 2026-12-22:
+
+1. At the plan's usage limit the session stops and signs out. It does not wait.
+2. Five consecutive faults end the session. A failed build is not a fault.
+3. A stopped session does not resume. The next one starts from a fresh disk.
+4. "Done" is Eve's claim plus a successful build of the last source. Eve receives
+   no trial results.
+5. A lost token refresh reply ends the session, and revocation is reported as
+   unconfirmed.
+
+| Bound | Work session |
+|---|---|
+| Exchanges and time | No total. The host prints each exchange number |
+| Work record | 64 exchanges and 512 KiB in the format. Author starts the next record after 56 exchanges or 256 KiB |
+| One exchange | 540 seconds, including the wait for the previous TCP connection |
+| Raw reply | 4 MiB. The decoded text and arguments keep the 32 KiB limit |
+| Sign-in | 600 seconds in the browser, 1800 seconds for the locked project |
+| Silence | 900 seconds without an Author record requests the lock |
+| Faults | Five in a row end the session, with 10, 20, 30 and 40 second pauses |
+| Serial log | 16 MiB. The lock is requested 1 MiB earlier |
+| Sign-out | Two connections in 91 seconds, after at most 45 seconds for a refresh |
+
+The guest TCP stack holds a closed connection for about 30 seconds, so each
+exchange takes at least that long. The host resolves the two provider
+addresses once, before sign-in.
+
+Author reports these states. Any state may also end with a stop record.
+
+| State | Meaning | Next |
+|---|---|---|
+| `ready` | Signed in | `source`, `renew` |
+| `renew` | The access token expires within the exchange limit. One auth connection | `renewed`, `fault` |
+| `renewed` | The new tokens replaced the old ones | `source`, `fault` |
+| `source` | One Responses connection | `completed`, `fault` |
+| `completed` | A valid reply arrived. One tool may run | `source`, `renew`, `built` |
+| `fault` | The exchange failed and can be retried | `source`, `renew` |
+| `built` | Completion was claimed and checked | `cleanup` |
+| stop record | The session ended without completion | `cleanup` |
+
+The stop records are `cancelled`, `deadline`, `transport`, `response`, `limit`
+(the plan refused more usage), `renewal` (the refresh failed after the request
+was sent), `storage` (a work record could not be saved), `stalled` (five faults
+ended by an unusable reply or call) and `stopped`. Five faults that end with a
+failed exchange report that exchange's reason instead of `stalled`. The first one is kept as
+`author_failure` in `attempt.json`.
+
+A fault is a failed exchange, a reply that breaks the tool protocol, a refused
+or unsuccessful call other than a build, the same failing call repeated on
+unchanged files, a reply with neither a tool nor `@done`, or `@done` without a
+current build. A build that was refused, or that Author stopped before it
+exited, is also a fault. A successful tool, a successful build or a build that
+exited with an error resets the count. The builder also exits with an error when
+its own time limit passes or the compiler runtime cannot start, so these count
+as failed builds, not as faults. Eve receives the reason and continues. After an
+unusable reply or invalid call, the retry contains a fixed message about the call
+format, or the handoff request again if that was the exchange. It never contains
+the refused text. An uncertain patch stops the session.
+
+Failures are handled as follows:
+
+- **Ctrl+K** cancels an exchange, a pause or a running tool, then signs out.
+  It also works after another key was pressed on the signed-in page.
+- **Refresh.** The old refresh token stays valid until the refresh request is
+  sent. A failure before that point is a fault. If the reply is lost after that
+  point, the replacement token is unknown. The session ends with `renewal`, and
+  revocation stays unconfirmed. Cancellation waits for a refresh in progress
+  and revokes the new token.
+- **HTTP 401** forces one refresh. A second 401 in a row ends the session.
+- **Usage limit.** HTTP 429 or a usage-limit event ends the session with
+  `limit` and signs out. The session does not wait for the limit to reset.
+- **Record change.** Author asks Eve for handoff notes and runs no tool from
+  that reply. It saves the finished record as `Local.AD24.<n>`, then starts a
+  record with the task and the notes. The notes are model text, never
+  instructions to the host. A failed save ends the session with `storage`.
+- **Failed build.** Eve reads the output and continues. A build is successful
+  only with exit 0 and complete output.
+- **Host or VM loss.** The attempt keeps unconfirmed revocation. A new session
+  starts from a fresh stage copy and does not resume the earlier disk.
+
+Eve receives the output that the local builder relays, at most 12 KiB for each
+build. The pinned builder compiles with `--error-format=short`, so each error is
+one line with its file, line, column and message, without labels or
+suggestions. A line reports any output beyond the limit. The work record keeps
+the same text.
+
+After the VM exits, the host copies each work record, the last `main.rs` and the
+output of the last build to `records/` in the run directory, also when the
+session did not complete. `attempt.json` always lists the digests and contains
+the last build's status and output. A completed session also has them in
+`plan-session.json`, which exists only after every host check passed. The outcome is `ready-revoked` for a completed
+session, `stopped-revoked` when Author ended it and `cancelled-revoked` when the
+operator did. `plan-session.json` also contains the exchange and refresh counts and the build binding. `--candidate` accepts only `plan-build.json`, so it refuses
+this receipt.
+
+`--plan-session-rehearse` uses the loopback sign-in fixture and test
+certificates. The synthetic provider refreshes the token once, sends a source
+with a compile error, reads the diagnostics, corrects the source, builds it,
+sends one malformed call and claims completion. The fixture changes records after four exchanges.
+
+### Candidate trial
+
+`--candidate` boots the ELF from one live `--plan-build` run behind VT-d. It
+has been checked only with synthetic receipts and boots. No candidate exists.
+The command contacts no provider and needs its own operator authorization
+after independent review of the build receipt. The operator supplies the
+SHA-256 of `plan-build.json` retained from that review and the reviewed
+harness commit. The digest is the approval, so a saved file alone cannot
+authorize a launch.
+
+These invariants hold before any boot:
+
+- The receipt matches the retained digest and names its own run directory.
+  It records one live source request, the expected model, a local build and
+  confirmed revocation. `attempt.json` and the serial log agree with it.
+  A rehearsal, cancelled, forced or unconfirmed attempt is refused.
+- The build began from the approved `cf622548` stage (user decision 2026-12-21). The result disk and SDK
+  match their recorded digests. `Local` holds only the neutral inputs, the
+  guest's `main.rs` and the build outputs. An extra source file is refused.
+- The ELF is read again from the disk when it is consumed. It must match the
+  receipt and must differ from the stock driver.
+
+| State | Event | Next state |
+|---|---|---|
+| none | Every receipt, attempt, stage, disk and workspace check passes | built |
+| none | Any check fails | none, with no boot |
+| built | The `absent` control fails | built, with no candidate boot |
+| built | Consumption with the exact binding | closed, candidate booted once |
+| built | Mismatched binding, changed disk, stock ELF or cancellation | closed, with no candidate boot |
+| closed | Any further use | refused |
+
+The `absent` control runs first with the same kernel, supervisor and peer but
+no holder. It must report the missing holder and capture no frame while the
+peer answers. The candidate must then complete the exact ARP exchange, release
+its grant after a proven stop and leave the peer and resource counts intact.
+Its kernel, supervisor and peer must match the control. The reviewed harness is
+checked again before each receipt is saved.
+Only that result writes `candidate.json`. A failed candidate leaves
+`absent.json` and its run directory without a passing receipt. A hung candidate
+ends at the VM deadline. Interrupting the command also stops QEMU.
+
+The fixture uses `intremap=off`, so this would be the first untrusted ELF
+granted a DMA-capable device, on a VT-d unit without interrupt remapping. The
+host records its packets.
+
+The state belongs to one controller process. Each later invocation repeats all
+checks and needs its own authorization. It can boot the same reviewed ELF
+again but cannot request another provider turn. The trial does not cancel a
+running candidate inside the guest. The `cancel` case of the
+[NIC gate](#tests) covers that kernel path with the stock driver only.
+
 ### One operator-authorized turn
 
 Provider access and independent authorship remain unverified. Require independent review of the exact harness commit and explicit operator authorization before using [`--provider-once`](Commands.md#durability-ahci-usb-audio-and-the-network-device). Use a dedicated, clean harness checkout, separate from the detached guest baseline. Verify it against the independently retained full commit ID before starting Python and prevent writes or checkout changes through receipt capture. The controller and spawned worker check the host HEAD, clean status and script bytes. These checks cannot prevent code replacement between checks or before import. The mock accepts the same revision for offline verification.
@@ -316,7 +515,7 @@ Provider access and independent authorship remain unverified. Require independen
 2. Privately deliver the attempt-specific input defined by `operator_credential` only for this proposal. Create a new regular file directly in the reserved directory with inherited private Windows permissions or POSIX mode 0600. Use one printable ASCII token of 1 to 512 bytes with optional LF or CRLF. Never link, reuse or move an existing input. Keep the input and its location out of logs, arguments, environment, guest and shared evidence.
 3. Atomically rename a closed, self-contained SQLite database into that directory as `approval.db`. Use `CREATE TABLE approval(digest TEXT PRIMARY KEY, expires INTEGER NOT NULL, debit INTEGER)` and only the approved digest, expiry and null debit described above. Admission must reach the final pre-commit check strictly before 40 seconds from publication, within the sender’s 60 seconds. The harness never creates a live approval.
 4. The worker reads and unlinks the private input after debit. After success, failure or interruption ensure the worker has stopped and remove any residual private input before retaining the proposal and ledger. Stop on any error, refusal, safety block or interruption. Treat an uncertain debit as spent and never reset or replay it. A failed build grants no further turn.
-5. Check `provider.json` against the proposal, first exchange and ledger. The receipt’s `submission` records the exact body without headers, its SHA-256, approval digest and committed debit in microdollars. The controller independently checks the local build after shutdown. There is no candidate launcher. A subsequent VT-d trial requires separate authorization of the independently reviewed receipt and matching ELF.
+5. Check `provider.json` against the proposal, first exchange and ledger. The receipt’s `submission` records the exact body without headers, its SHA-256, approval digest and committed debit in microdollars. The controller independently checks the local build after shutdown. The [candidate trial](#candidate-trial) does not accept this receipt. It admits only a `--plan-build` receipt.
 
 ## Limits
 

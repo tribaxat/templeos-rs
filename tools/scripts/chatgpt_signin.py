@@ -153,6 +153,14 @@ class Browser(BaseHTTPRequestHandler):
                 return self.respond(409, page('Already started', 'Finish in the tab where you began.'))
             if getattr(s, 'panel', False):
                 if getattr(s, 'ad24', False):
+                    if getattr(s, 'work', False) is True:
+                        return self.respond(200, page('AD24 · ChatGPT work session',
+                            f'Continue only if Eve shows <strong>{s.tag}</strong>. '
+                            'Eve sends the fixed QEMU driver task, device notes, its source and tool results to OpenAI '
+                            'in as many requests as it needs. There is no limit on requests or time. '
+                            'This may use plan allowance or eligible credits. Eve builds locally, '
+                            'never installs or runs the result, then signs out. Ctrl+K cancels in Eve. '
+                            'Closing this tab does not confirm revocation.', s.csrf))
                     if getattr(s, 'plan_build', False):
                         return self.respond(200, page('AD24 · One ChatGPT local build',
                             f'Continue only if Eve shows <strong>{s.tag}</strong>. '
@@ -177,7 +185,7 @@ class Browser(BaseHTTPRequestHandler):
                     'Manage usage</a>.', s.csrf))
             return self.respond(200, page('Check a single reply in Eve',
                 'Sign in on OpenAI’s site and allow plan usage for TempleOS Eve. '
-                'Eve will ask GPT-6.2 Sol to reply EVE_OK once, then sign out. '
+                'Eve will ask GPT-6.3 Astra to reply EVE_OK once, then sign out. '
                 'This uses your plan allowance or eligible credits under your current settings. '
                 'No files or API keys are sent. The app registration may remain in ChatGPT settings.', s.csrf))
         if self.path.startswith('/auth/callback?') and s.started and s.result is None:
@@ -449,8 +457,8 @@ def verify_success(steps, live):
 
 
 @contextmanager
-def serve(mode, record, root, *, panel=False, folder=None, smoke=False, ad24=False, plan_build=False):
-    if plan_build and not ad24:
+def serve(mode, record, root, *, panel=False, folder=None, smoke=False, ad24=False, plan_build=False, work=False):
+    if (plan_build or work) and not ad24:
         raise ValueError('build requires AD24')
     if ad24 and (not panel or smoke or folder is not None or mode != 'live'):
         raise ValueError('AD24 requires the sign-in-only panel')
@@ -467,6 +475,7 @@ def serve(mode, record, root, *, panel=False, folder=None, smoke=False, ad24=Fal
             listener.settimeout(0.25)
         browser.ad24 = ad24
         browser.plan_build = plan_build
+        browser.work = work
         browser.cancelled = False
         channel = Companion(mode, folder or Path(tmp), record, root, browser, listener,
                             panel=panel, persistent=folder is not None, smoke=smoke)

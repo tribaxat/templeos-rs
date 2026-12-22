@@ -120,7 +120,7 @@ class Provider:
         data = json.loads(body)
         require(self.turns == 0 and self.renewals == 1 and self.revokes == 0 and
                 headers.get('authorization') == 'Bearer ' + self.access and
-                data == dict(model='gpt-6.2-sol', stream=True, store=False,
+                data == dict(model='gpt-6.3-astra', reasoning=dict(effort='medium'), stream=True, store=False,
                              input=[dict(role='user', content='Reply with exactly EVE_OK and nothing else.')]))
         self.turns += 1
         events = [dict(type='rate_limits.updated'),
@@ -205,8 +205,8 @@ class PanelProvider(Provider):
         data = json.loads(body)
         require(headers.get('authorization') == 'Bearer ' + self.access and self.revokes == 0)
         require(headers['content-type'] == 'application/json' and self.turns < 2)
-        require(set(data) == {'model','input','instructions','stream','store','parallel_tool_calls','tools'})
-        require(data['model'] == 'gpt-6.2-sol' and data['stream'] is True and data['store'] is False
+        require(set(data) == {'model','reasoning','input','instructions','stream','store','parallel_tool_calls','tools'})
+        require(data['model'] == 'gpt-6.3-astra' and data['reasoning'] == dict(effort='medium') and data['stream'] is True and data['store'] is False
                 and data['parallel_tool_calls'] is False and 'eve.workspace' in data['instructions'])
         group, = data['tools']
         tool, = group['tools']

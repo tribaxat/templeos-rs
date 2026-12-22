@@ -12,12 +12,18 @@ use alloc::{format, string::String};
 
 const BAD: &str = "Incomplete ChatGPT response";
 const TOOL: &str = "Invalid ChatGPT workspace call";
+pub const EXHAUSTED: &str = "ChatGPT limit reached. See chatgpt.com/settings/usage";
 
 // Keep native function provenance and retained results when a user resumes a
 // task. A line of text cannot create a function call in a future request.
-pub fn request(model: &str, work: &Work, system: &str) -> Result<String> {
+pub fn request(model: &str, effort: Option<&str>, work: &Work, system: &str) -> Result<String> {
     let mut out = String::from("{\"model\":");
     quote(&mut out, model);
+    if let Some(effort) = effort {
+        out.push_str(",\"reasoning\":{\"effort\":");
+        quote(&mut out, effort);
+        out.push('}');
+    }
     out.push_str(r#","store":false,"stream":true,"parallel_tool_calls":false,"tools":[{"type":"namespace","name":"eve","description":"The current Eve project","tools":[{"type":"function","name":"workspace","description":"Run a single Eve tool. Set command to its name and arguments, including patch body lines. Omit @tool and @end.","strict":true,"parameters":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"],"additionalProperties":false}}]}],"instructions":"#);
     let (_, tools) = system.split_once("Tools: ").ok_or(TOOL)?;
     quote(
@@ -228,14 +234,57 @@ fn snapshot(item: &Value, answer: &str) -> Result<bool> {
     }
 }
 
+/// Whether a failed event names a used-up plan. The code is only classified.
+fn exhausted(v: &Value) -> bool {
+    [Some(v), v.get("response")]
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.get("error").and_then(|e| e.get("code")).or(v.get("code")))
+        .filter_map(Value::str)
+        .any(|code| {
+            ["usage_limit_exceeded", "usage_limit_reached", "insufficient_quota"]
+                .iter()
+                .any(|limit| code.ends_with(limit))
+        })
+}
+
 /// Match the public plan client's event selection. Metadata cannot supply
 /// text, trigger actions or complete a request. A late error still fails.
 pub fn completed(reply: &Reply, tools: bool) -> Result<(String, Option<String>)> {
+    #[cfg(ad24_build_fixture)]
+    for raw in [
+        b"\xff".as_slice(),
+        b"data: {\n\n",
+        b"data: {\"type\":1,\"type\":2}\n\n",
+    ] {
+        let malformed = Reply {
+            status: 200,
+            body: super::wire::Bytes(raw.to_vec()),
+            media: Media::Events,
+        };
+        if validated(&malformed, tools) != Err(BAD) {
+            return Err("fixture failed");
+        }
+    }
+    validated(reply, tools)
+}
+
+fn validated(reply: &Reply, tools: bool) -> Result<(String, Option<String>)> {
+    let result = parse_response(reply, tools);
+    // A work session must not retry against an exhausted plan.
+    #[cfg(ad24_plan_build)]
+    let result = result.map_err(|e| {
+        if cfg!(ad24_plan_session) && e == EXHAUSTED { e } else { BAD }
+    });
+    result
+}
+
+fn parse_response(reply: &Reply, tools: bool) -> Result<(String, Option<String>)> {
     if reply.status != 200 {
         return Err(match reply.status {
             401 => "ChatGPT session expired. Sign in again.",
             403 => "ChatGPT plan permission or model unavailable",
-            429 => "ChatGPT limit reached. See chatgpt.com/settings/usage",
+            429 => EXHAUSTED,
             503 => "ChatGPT plan temporarily unavailable",
             _ => "ChatGPT refused the request",
         });
@@ -297,6 +346,9 @@ pub fn completed(reply: &Reply, tools: bool) -> Result<(String, Option<String>)>
             || kind.starts_with("response.refusal.")
             || !tools && kind.starts_with("response.function_call")
         {
+            if cfg!(ad24_plan_session) && exhausted(v) {
+                return Err(EXHAUSTED);
+            }
             return Err("ChatGPT stopped the reply");
         }
         if done && kind.starts_with("response.") {
@@ -526,6 +578,20 @@ mod tests {
     }
 
     #[test]
+    fn only_named_plan_limits_are_exhausted() {
+        for (event, expected) in [
+            (r#"{"type":"response.failed","response":{"error":{"code":"subscription_sharing_usage_limit_exceeded"}}}"#, true),
+            (r#"{"type":"error","code":"insufficient_quota"}"#, true),
+            (r#"{"type":"error","error":{"code":"usage_limit_reached"}}"#, true),
+            (r#"{"type":"error","error":{"code":"server_error","message":"usage_limit_exceeded"}}"#, false),
+            (r#"{"type":"response.failed","response":{"error":null}}"#, false),
+            (r#"{"type":"error","code":7}"#, false),
+        ] {
+            assert_eq!(exhausted(&json(event.as_bytes()).unwrap().0), expected, "{event}");
+        }
+    }
+
+    #[test]
     fn explicitly_unfinished_reasoning_cannot_close_an_output_slot() {
         let call = stream().replace("\"output_index\":0", "\"output_index\":1");
         let (created, rest) = call.split_once("\n\n").unwrap();
@@ -600,6 +666,7 @@ mod tests {
             good.replace("response.output_item.done", "response.output_item.added"),
             good.replace("response.output_item.done", "extra"),
             good.replace("list", "not_a_tool"),
+            good.replace("list", "patch main.rs new"),
             good.trim_end().into(),
             format!("{good}data: {{\"type\":\"error\"}}\n\n"),
         ] {
@@ -625,7 +692,7 @@ mod tests {
             id: "call_A".into(),
             text: "Plan.\n@tool list\n@end".into(),
         });
-        assert!(request("gpt-6.2-sol", &work, agent::SYSTEM).is_err());
+        assert!(request("gpt-6.3-astra", Some("medium"), &work, agent::SYSTEM).is_err());
         work.msgs.push(Msg::Result(1));
         work.records.push(Record {
             id: 1,
@@ -642,8 +709,12 @@ mod tests {
             payload: "test".into(),
             omitted: false,
         });
-        let req = request("gpt-6.2-sol", &work, agent::SYSTEM).unwrap();
+        let req = request("other", None, &work, agent::SYSTEM).unwrap();
+        assert!(json(req.as_bytes()).unwrap().0.get("reasoning").is_none());
+        let req = request("gpt-6.3-astra", Some("medium"), &work, agent::SYSTEM).unwrap();
         let data = json(req.as_bytes()).unwrap();
+        assert_eq!(field(&data.0, "model"), Ok("gpt-6.3-astra"));
+        assert_eq!(field(data.0.get("reasoning").unwrap(), "effort"), Ok("medium"));
         for removed in [
             "max_output_tokens",
             "previous_response_id",

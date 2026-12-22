@@ -436,8 +436,12 @@ impl Vault {
     }
 
     fn lock_plan(&mut self, to: u64) {
+        self.send_lock(to, &[0xff]);
+    }
+
+    fn send_lock(&mut self, to: u64, message: &[u8]) {
         self.plan = None;
-        if send(to, &[0xff]) == 0 { self.stage = Stage::Locking; }
+        if send(to, message) == 0 { self.stage = Stage::Locking; }
         else { self.finish(b"Agent unavailable. Close the project."); }
     }
 
@@ -699,6 +703,8 @@ struct App {
     #[cfg(ad24_operator)]
     ended: bool,
     #[cfg(ad24_operator)]
+    lock_message: &'static [u8],
+    #[cfg(ad24_operator)]
     unresolved: bool,
     /// The user confirmed; the supervisor's answer is awaited.
     asked: bool,
@@ -771,6 +777,8 @@ impl App {
             arm_index: 0,
             #[cfg(ad24_operator)]
             ended: false,
+            #[cfg(ad24_operator)]
+            lock_message: &[0xff],
             #[cfg(ad24_operator)]
             unresolved: false,
             asked: false,
@@ -992,7 +1000,7 @@ impl App {
             debug(concat!("ad24 ", env!("AD24_ATTEMPT"), " cancel").as_bytes());
         }
         if let (Some(v), Some(a)) = (&mut self.vault, &self.agent) {
-            v.lock_plan(a.to);
+            v.send_lock(a.to, self.lock_message);
             if v.stage == Stage::Locking {
                 debug(concat!("operator lock sent ", env!("AD24_ATTEMPT")).as_bytes());
             }
@@ -1014,18 +1022,29 @@ impl App {
         if self.lock_control(code, mods) { return; }
         let ctrl = mods & (MOD_CTRL | MOD_ALT) == MOD_CTRL;
         #[cfg(ad24_operator)]
-        if ctrl && code | 32 == 0x71 { self.stop_attempt(); }
+        if ctrl && code | 32 == 0x71 {
+            if cfg!(ad24_plan_build) { self.lock_message = &[0xff, 0]; }
+            self.stop_attempt();
+        }
         #[cfg(ad24_panel)]
         if !(ctrl && code | 32 == 0x71) {
             #[cfg(ad24_operator)]
             {
+                // A stray key disarms the page. It must not disable cancellation for hours.
+                #[cfg(ad24_plan_session)]
+                if ctrl && code | 32 == 0x6b && !self.ended && self.vault.as_ref().is_some_and(|v| v.plan.is_some()) {
+                    self.lock_message = &[0xff, 0];
+                    return self.stop_attempt();
+                }
                 if !self.active || !self.armed || self.quitting || self.ended { return; }
+                if ctrl && code | 32 == 0x6b && self.vault.as_ref().is_some_and(|v| v.plan.is_some()) {
+                    if cfg!(ad24_plan_build) { self.lock_message = &[0xff, 0]; }
+                    return self.stop_attempt();
+                }
                 let Some(a) = &self.agent else { return };
                 if let Some(v) = &mut self.vault {
                     let Some(page) = &mut v.plan else { return };
-                    if ctrl && code | 32 == 0x6b {
-                        return self.stop_attempt();
-                    } else if mods & !MOD_SHIFT == 0 {
+                    if mods & !MOD_SHIFT == 0 {
                         match page.key(a.to, code) {
                             plan::Action::Back => {
                                 self.stop_attempt();
@@ -1664,7 +1683,8 @@ impl App {
                 return;
             }
             let ready = self.view[0] == b"Locked" && self.project == b"Local" && self.agent.is_some();
-            let title: &[u8] = if cfg!(ad24_plan_build) { b"AD24   /   One ChatGPT local build" }
+            let title: &[u8] = if cfg!(ad24_plan_session) { b"AD24   /   ChatGPT work session" }
+                else if cfg!(ad24_plan_build) { b"AD24   /   One ChatGPT local build" }
                 else if cfg!(ad24_operator) { b"AD24   /   ChatGPT sign-in only" } else { b"AD24   /   Offline check" };
             c.text(20, 20, title, 48, ui::pal().focus);
             if ready {
@@ -1773,6 +1793,18 @@ fn main() -> u32 {
     #[cfg(ad24_operator)]
     {
         // Exercise both notice orders on disposable state, without sending to Author.
+        #[cfg(ad24_build_fixture)]
+        for (key, expected) in [(107, &[0xff, 0][..]), (108, &[0xff][..])] {
+            let mut probe = App::new(h);
+            probe.active = true;
+            probe.armed = true;
+            let mut vault = Vault::new(Stage::Plan, None);
+            let Ok(page) = plan::Page::open() else { return 6 };
+            vault.plan = Some(page);
+            probe.vault = Some(vault);
+            probe.key(key, MOD_CTRL);
+            if !probe.ended || probe.lock_message != expected { return 6; }
+        }
         for armed in [false, true] {
             let mut probe = App::new(h);
             probe.vault = Some(Vault::new(Stage::Plan, None));

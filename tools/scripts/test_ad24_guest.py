@@ -309,10 +309,12 @@ def host():
     print('AD24 mock, authoring inputs, build receipt and synthetic trial controls PASS')
 
 
-def refused(fn, *args):
+def refused(fn, *args, reason=None):
     try:
         fn(*args)
-    except (ValueError, KeyError):
+    except (ValueError, KeyError) as error:
+        if reason is not None and str(error) != reason:
+            raise AssertionError(f'{fn.__name__} refused for {error!r}, expected {reason!r}') from error
         return
     raise AssertionError(f'{fn.__name__} accepted invalid evidence')
 
@@ -430,6 +432,11 @@ def registration(disk):
     return _read_files(disk, (), registration_only=True)
 
 
+def work_records(disk):
+    """The AD24 work records and the last main.rs, also from an unfinished session."""
+    return _read_files(disk, (), records_only=True)
+
+
 def _registration_kind(data):
     # account.rs emits a canonical v4 host, then either a dash or one
     # pairing value and exactly one newly bound slot on a clean stage.
@@ -442,7 +449,7 @@ def _registration_kind(data):
     raise ValueError('invalid account record')
 
 
-def _read_files(disk, documents, *, registration_only=False):
+def _read_files(disk, documents, *, registration_only=False, records_only=False):
     with disk.open('rb') as f:
         _, first, last = ci.parts_ok(f, disk.stat().st_size // rs.BLK)[4]
 
@@ -482,6 +489,13 @@ def _read_files(disk, documents, *, registration_only=False):
             if flags & rs.ATTR_DIR or not 0 < size <= 2048:
                 raise ValueError('invalid account extent')
             return _registration_kind(read(start, size))
+        if records_only:
+            local = children(*files[b'Local'])
+            found = {n: e for n, e in files.items() if re.fullmatch(rb'Local[.]AD24(?:[.][1-9][0-9]{0,6})?', n)}
+            found |= {n: e for n, e in local.items() if n == b'main.rs'}
+            if any(flags & rs.ATTR_DIR for flags, _, _ in found.values()):
+                raise ValueError('invalid work record')
+            return {n.decode('ascii'): read(start, size) for n, (_, start, size) in found.items()}
         if b'Local' not in files:
             return None
         entries = children(*files[b'Local'])
