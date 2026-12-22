@@ -588,11 +588,13 @@ and leave the controller off. The cases are:
 - Six malformed receive descriptors.
 
 The simulator follows the same summary of the model as the host agent's driver.
-It is not independent evidence of how the device behaves. The two drivers place
-the receive error summary differently: Eve uses bit 20 and `klib::rtl8139::RES`
-is bit 21. Linux's `8139cp.c` has the summary at bit 20 and a length error at bit
-21. QEMU 11.1's model sets neither, so no run in QEMU can tell them apart.
-Issue #825 tracks this.
+It is not independent evidence of how the device behaves. The datasheet (Rev. 1.5
+of 2001/12/06, Rx Status Descriptor, page 71) puts the receive error summary (RES)
+at bit 20 and the watchdog error (RWT, a frame over 4096 bytes) at bit 21. RES
+covers CRC, RUNT, RWT and FAE and is valid only with LS set. Linux's `8139cp.c`
+agrees on both bits. Eve's driver checks bit 20. `klib::rtl8139` refuses a frame
+with either bit set. QEMU 11.1's model sets neither, so only the host tests cover
+these checks.
 
 **Earlier live attempts.** Two one-response attempts came before the session.
 Each started from a fresh copy of the same stage and SDK, and both signed out.
