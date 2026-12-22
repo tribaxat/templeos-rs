@@ -11,6 +11,8 @@ py -I tools/scripts/distribution.py minimal minimal --boot
 py -I tools/scripts/distribution.py desktop desktop --boot
 py -I tools/scripts/distribution.py developer developer --boot
 py -I tools/scripts/distribution.py sdk sdk
+# Check the licence notices that ship with every image and kit, or write them again after a dependency change.
+py -I tools/scripts/notices.py [--write]
 
 # The first two commands also work with a relocated kit. Adjust the paths accordingly.
 py -I target/distributions/sdk/build.py target/distributions/sdk/sdk/Hello.rs Hello.ELF

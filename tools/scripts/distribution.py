@@ -13,6 +13,7 @@ ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 import guest_sdk
 import mkimage
+import notices
 import xfile
 
 # Source name -> installed commands. Each alias gets its own AD18 manifest.
@@ -40,6 +41,7 @@ def export(kit, apps):
     shutil.copyfile(ROOT / 'tools/sdk/tos.rs', kit / 'sdk/tos.rs')
     for name in ('Hello.rs', 'SDK.TXT', 'Calls.TXT'):
         shutil.copyfile(ROOT / 'tools/sdk/doc' / name, kit / 'sdk' / name)
+    shutil.copyfile(notices.FILE, kit / notices.FILE.name)
     (kit / 'fonts').mkdir()
     for name in ('Sans.TTF', 'Mono.TTF', 'LICENSE-DejaVu.txt'):
         shutil.copyfile(ROOT / 'tools/fonts' / name, kit / 'fonts' / name)
@@ -134,6 +136,9 @@ def produce(profile, dest, tree=None):
         kit = Path(tmp)
         export(kit, dict(apps, install='Install'))
         over = overlay(kit, apps, dest, live=True)
+    # The licences ask for their notices with every copy: inside the image, and beside it for the loose packages.
+    shutil.copyfile(notices.FILE, over / 'Licenses.TXT')
+    shutil.copyfile(notices.FILE, dest / notices.FILE.name)
     image = mkimage.build_image([str(ROOT / 'patches'), str(over)])
     (dest / 'TempleOS.IMG').write_bytes(image)
     print(f'{profile}: {len(image)} bytes')
@@ -150,6 +155,7 @@ def main():
     if (not xfile.name_ok(args.output) or args.output.endswith('.')
             or (hasattr(os.path, 'isreserved') and os.path.isreserved(args.output))):
         parser.error('use a single short directory name')
+    notices.check()
     root = ROOT / 'target/distributions'
     if root.resolve() != root:
         parser.error('refused redirected output directory')

@@ -29,4 +29,4 @@ The guest can [compile applications](../docs/AD17-Build.md), [export packages](.
 
 ## Licence
 
-Public domain, like TempleOS itself. See [LICENSE](../LICENSE).
+The project's own code is in the public domain, like TempleOS itself. See [LICENSE](../LICENSE). The images and the SDK also contain third-party libraries and fonts under their own permissive licences and the MPL-2.0. See [THIRD-PARTY-LICENSES.txt](../THIRD-PARTY-LICENSES.txt).

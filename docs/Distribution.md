@@ -59,6 +59,20 @@ Only a `Base-<name>` project containing just `Pending.XFILE` with exactly the bu
 
 Changing images leaves the existing applications and projects on drive C. Use a fresh disposable image to measure default contents. The modern variants retain the shared base tree, so their size difference measures the additional software. The builder prints the image size in bytes. The [AD17 volume](AD17-SDK.md) must be attached separately for guest compilation. The developer image grants wasi 1024 MiB when launched. It contains no provider configuration or credentials. The [AD20 release workflow](Hard-Work-Decomposition.md#release-session-x4) has separate acceptance criteria.
 
+## Licence notices
+
+The project's own code stays in the public domain ([LICENSE](../LICENSE)). The images and the host SDK also contain compiled libraries and fonts, and their licences ask for their notices with every copy. [THIRD-PARTY-LICENSES.txt](../THIRD-PARTY-LICENSES.txt) holds all of them. The builders put it in these places:
+
+| Download | Notices |
+|---|---|
+| `TempleOS.IMG` | `/Licenses.TXT` inside the image |
+| `Boot.img`, `target/TempleOS.img` | `LICENSES.TXT` on the FAT32 partition, readable on any PC |
+| Host SDK, and the folder with the packages | `THIRD-PARTY-LICENSES.txt` |
+
+Publish a loose `.XFILE` package together with that file. `distribution.py` and `mkrelease.py` stop when the file does not match the libraries that ship. After a dependency change run `py -I tools/scripts/notices.py --write` and review the difference. A new licence outside the known permissive ones stops it until a person decides.
+
+Do not publish the [AD17 compiler volume](AD17-SDK.md) yet. It carries the licence texts of Rust and Wild, and lacks those of the libraries compiled into the two, such as Cranelift, wasi-libc and `colored` (MPL-2.0).
+
 ## Host SDK
 
 Export the kit with the [documented commands](Commands.md#distributions-and-the-host-sdk). Move the complete directory to a host with the same Rust compiler and guest target. Start with the Hello example, which imports just the system call wrappers. For a graphical app see the exported editor and its shared UI modules. The standalone build uses rustc and Python and needs neither Cargo nor the OS checkout.
