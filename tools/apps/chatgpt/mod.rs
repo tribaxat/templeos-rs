@@ -16,6 +16,8 @@ use crate::{
     model, tos,
 };
 use account::Accounts;
+#[cfg(ad24_plan_build)]
+pub(super) use account::DEFAULT_MODEL;
 pub(super) use account::digest;
 use alloc::{format, string::String};
 use core::{
@@ -498,7 +500,9 @@ impl Session {
             self.invalid = false;
         }
         check.ok()?;
-        let body = response::request(&self.model, work, system)?;
+        // Another model from the account page can lack this effort setting.
+        let effort = (self.model == account::DEFAULT_MODEL).then_some(account::EFFORT);
+        let body = response::request(&self.model, effort, work, system)?;
         check.ok()?;
         #[cfg(siwc_smoke)]
         {

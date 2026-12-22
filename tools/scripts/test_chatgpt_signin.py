@@ -32,7 +32,7 @@ RESUME = 'panel agent agent request resume'
 RETIRED = 'panel agent agent work incomplete model unavailable: ChatGPT session ended locally; use Ctrl+K'
 REVOCATION_WARNING = 'panel Remote revocation unconfirmed. Disconnect in ChatGPT settings.'
 TASK = 'Use the workspace function once with command list. Reply EVE_OK and mark done. Never read files.\n'
-MODEL = 'gpt-6.2-sol'
+MODEL = 'gpt-6.3-astra'
 
 
 def configure(folder):

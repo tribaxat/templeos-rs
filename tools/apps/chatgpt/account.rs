@@ -5,7 +5,9 @@ use core::fmt::Write as _;
 
 pub const MAX: usize = 4;
 pub const CODE: usize = 32;
-pub const DEFAULT_MODEL: &str = "gpt-6.2-sol";
+/// The user's choice for the ChatGPT plan (D40), always sent with its effort.
+pub const DEFAULT_MODEL: &str = "gpt-6.3-astra";
+pub const EFFORT: &str = "medium";
 pub const PORT: u16 = 47823;
 pub const REDIRECT: u16 = 47824;
 const FILE: &[u8] = b"ChatGPT.ID";

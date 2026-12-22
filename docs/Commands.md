@@ -318,7 +318,7 @@ Only for a separately approved live check, run
 address on the QEMU computer within nine minutes. Choose **Continue with
 ChatGPT**, check the intended account and workspace, then approve plan use
 on OpenAI's site. No one needs to copy codes or tokens. The test uses
-one GPT-6.2 Sol request under the account's [plan and credit settings](https://chatgpt.com/settings/usage).
+one GPT-6.3 Astra request at medium effort under the account's [plan and credit settings](https://chatgpt.com/settings/usage).
 It asks for `EVE_OK` and signs out automatically. Confirm both the completed
 reply and revocation in the terminal. A browser redirect alone proves neither.
 Never include this command in automated tests.

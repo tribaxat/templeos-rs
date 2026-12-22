@@ -185,7 +185,7 @@ class Browser(BaseHTTPRequestHandler):
                     'Manage usage</a>.', s.csrf))
             return self.respond(200, page('Check a single reply in Eve',
                 'Sign in on OpenAI’s site and allow plan usage for TempleOS Eve. '
-                'Eve will ask GPT-6.2 Sol to reply EVE_OK once, then sign out. '
+                'Eve will ask GPT-6.3 Astra to reply EVE_OK once, then sign out. '
                 'This uses your plan allowance or eligible credits under your current settings. '
                 'No files or API keys are sent. The app registration may remain in ChatGPT settings.', s.csrf))
         if self.path.startswith('/auth/callback?') and s.started and s.result is None:

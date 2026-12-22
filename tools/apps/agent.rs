@@ -1002,7 +1002,9 @@ const AD24_TASK: &str = concat!(
     include_str!("../fixtures/ad24/Task.txt"), "\n",
     include_str!("../fixtures/ad24/Device.txt"), "\n",
     "Work until the driver is complete. There is no limit on turns, so read, search, patch and build as often ",
-    "as you need. The SDK supplies mod tos; read tos.rs before you use it. A reply holds at most 32 KiB, so ",
+    "as you need. The SDK supplies tos.rs. Declare mod tos; and define fn main() -> u32. tos.rs already defines ",
+    "_start, the allocator and the panic handler, so do not define them. Read tos.rs before you write the driver, ",
+    "also for the channel calls. A reply holds at most 32 KiB, so ",
     "write a long source in several patches. Read the compiler output after a failed build and correct the source. ",
     "Nothing you build is run in this session, so check the driver against the task and device notes yourself. ",
     "Reply @done only when main.rs implements the whole task and its last version builds."
@@ -1357,7 +1359,7 @@ impl Rt {
         if !self.ad24 || !self.local || self.project != "Local" { return Err("stopped"); }
         if self.input.cancel() { return Err(self.input.plan_stop()); }
         let Ok((_, Access::Plan(session))) = &mut self.model else { return Err("stopped") };
-        if session.model != "gpt-6.2-sol" { return Err("stopped"); }
+        if session.model != chatgpt::DEFAULT_MODEL { return Err("stopped"); }
         let mut work = Work::new("Local");
         work.msgs.push(Msg::User(concat!(
             "One response only. Return a single native patch main.rs new. The controller builds it. ",
@@ -1411,7 +1413,7 @@ impl Rt {
     fn plan_session(&mut self) -> Result<(), &'static str> {
         self.input.explicit_cancel = false;
         if !self.ad24 || !self.local || self.project != "Local"
-            || !matches!(&self.model, Ok((_, Access::Plan(s))) if s.model == "gpt-6.2-sol") {
+            || !matches!(&self.model, Ok((_, Access::Plan(s))) if s.model == chatgpt::DEFAULT_MODEL) {
             return Err("stopped");
         }
         // The host's silence limit and Ctrl+K replace the project deadline.
@@ -1485,8 +1487,9 @@ impl Rt {
                                 "cannot save invocation; nothing ran" | "result not saved; inspect workspace before retrying");
                             return Err(if unsaved { "storage" } else { "stopped" });
                         }
-                        let success = self.work.records.last()
-                            .is_some_and(|r| matches!(r.status, Status::Success | Status::Limited));
+                        // Output over the limit marks even a failed build Limited.
+                        let success = self.work.records.last().is_some_and(|r| r.status == Status::Success
+                            || r.status == Status::Limited && r.tool != Tool::Build);
                         if progress.tool(step, success) {
                             self.pause(progress.fault().ok_or("stalled")?)?;
                         }

@@ -2,12 +2,12 @@
 use crate::{Result, wire::Reply};
 use alloc::string::String;
 
-pub const MODEL: &str = "gpt-6.2-sol";
+pub const MODEL: &str = "gpt-6.3-astra";
 
 pub fn request() -> String {
     // The plan route requires an input array and omits max_output_tokens.
     alloc::format!(
-        r#"{{"model":"{MODEL}","stream":true,"store":false,"input":[{{"role":"user","content":"Reply with exactly EVE_OK and nothing else."}}]}}"#
+        r#"{{"model":"{MODEL}","reasoning":{{"effort":"medium"}},"stream":true,"store":false,"input":[{{"role":"user","content":"Reply with exactly EVE_OK and nothing else."}}]}}"#
     )
 }
 

@@ -257,14 +257,18 @@ Rehearsal does not verify live consent or remote revocation.
 The separate `--plan-build` command requires `--authorize-one-local-build`,
 the reviewed commit, the pinned stage and preflight, and fresh browser consent.
 Only this live mode admits one Responses connection after verified sign-in.
-Author sends the fixed Task.txt and Device.txt prompt to GPT-6.2 Sol.
+Author sends the fixed Task.txt and Device.txt prompt to the ChatGPT plan
+model of D40.
 It accepts one native patch creating main.rs and chooses the local App 1
 build itself. No second response, refresh, installation or execution is allowed.
 Completion or refusal requests a lock. Ctrl+K cancels in Eve. Cancellation
 closes the source connection even during its TLS handshake and leaves the
 auth route available for revocation. Author may report a pending request or
 completion before it reports that it stopped. A cancelled build with confirmed
-sign-out records `cancelled-revoked` and produces no build receipt.
+sign-out records `cancelled-revoked` and produces no build receipt. When the
+compiler or linker refuses the source, the outcome is `build-failed-revoked`.
+Every ending copies `main.rs` to `records/` in the run directory. `attempt.json`
+lists its digest when no build receipt exists. This mode does not retain the compiler output.
 `attempt.json` starts with unconfirmed revocation and retains the admission
 count on forced teardown. Confirmation requires a complete, consistent
 lifecycle transcript, the panel closure notice and a clean VM exit.
@@ -336,7 +340,8 @@ These invariants hold at every step:
 - Author can only list, read, search, read SDK documentation, read
   diagnostics, patch `main.rs` with a version, and build App 1 locally. Every
   other call is refused and recorded. The driver is never installed or run.
-- One browser sign-in covers the session. Only the ChatGPT plan is used.
+- One browser sign-in covers the session. Only the ChatGPT plan is used, with
+  the model and effort of D40.
   There is no API key path in this mode.
 - Each exchange and each token refresh needs its own `ad24` record and
   receives one relay connection. A connection without a record ends the attempt.
@@ -409,13 +414,24 @@ Failures are handled as follows:
   that reply. It saves the finished record as `Local.AD24.<n>`, then starts a
   record with the task and the notes. The notes are model text, never
   instructions to the host. A failed save ends the session with `storage`.
+- **Failed build.** Eve reads the output and continues. A build is successful
+  only with exit 0 and complete output.
 - **Host or VM loss.** The attempt keeps unconfirmed revocation. A new session
   starts from a fresh stage copy and does not resume the earlier disk.
 
-After the VM exits, the host copies each work record and the last `main.rs` to
-`records/` in the run directory, also when the session did not complete.
-`plan-session.json` lists their digests, the exchange and refresh counts and
-the build binding. `--candidate` accepts only `plan-build.json`, so it refuses
+Eve receives the output that the local builder relays, at most 12 KiB for each
+build. The pinned builder compiles with `--error-format=short`, so each error is
+one line with its file, line, column and message, without labels or
+suggestions. A line reports any output beyond the limit. The work record keeps
+the same text.
+
+After the VM exits, the host copies each work record, the last `main.rs` and the
+output of the last build to `records/` in the run directory, also when the
+session did not complete. The receipt lists the digests and contains the last
+build's status and output. That is `plan-session.json` for a completed session
+and `attempt.json` otherwise. The outcome is `ready-revoked` for a completed
+session, `stopped-revoked` when Author ended it and `cancelled-revoked` when the
+operator did. `plan-session.json` also contains the exchange and refresh counts and the build binding. `--candidate` accepts only `plan-build.json`, so it refuses
 this receipt.
 
 `--plan-session-rehearse` uses the loopback sign-in fixture and test
