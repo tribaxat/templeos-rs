@@ -4,6 +4,16 @@ Workspace for TempleOS and HolyC.
 
 The plans and reference notes are versioned here with the code they describe. See [.github/README.md](.github/README.md) for the public project overview.
 
+## Start here
+
+| Purpose | Run from the root |
+|---|---|
+| Setup check, installs nothing | `py -I tools/scripts/doctor.py` |
+| Fast checks for a change | `py -I tools/scripts/gate_overlap.py --focus [path ...]` prints them |
+| Everything a pull request needs | `py -I tools/scripts/gate_run.py --detach ../TempleOS-lane1`, one worktree per lane |
+
+The setup check names the fix for each missing tool. See [focused checks](docs/Commands.md#focused-checks) for the options.
+
 ## Contents
 
 - [Distribution guide](docs/Distribution.md) and [commands](docs/Commands.md#distributions-and-the-host-sdk). `tools/scripts/distribution.py` builds four RAM disks, optionally wraps them in AD27 boot media and exports the host kit. `tools/scripts/guest_sdk.py` builds standalone apps. `tools/scripts/xfile.py` shares the package format with the disk exporter. `tools/scripts/test_distribution.py` checks the kit and installed images.

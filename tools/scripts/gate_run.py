@@ -3,6 +3,7 @@
 Usage: py -I tools/scripts/gate_run.py [--detach] [--resume] [--timeout S] [--commands FILE] WORKTREE...
        py -I tools/scripts/gate_run.py --status [DIR]   progress of the newest run (or DIR); exit 3 while it runs,
                                                         4 when its runner is gone without a summary
+       py -I tools/scripts/gate_run.py --evidence [DIR] print the finished run as a table for the pull request
        py -I tools/scripts/gate_run.py --stop [DIR]     stop a detached run and every process it started
        py -I tools/scripts/gate_run.py --test   self-test with fake commands, no git or VM
 
@@ -13,13 +14,14 @@ that already passed at this head in an earlier run of this checkout, so a stoppe
 
 It takes the commands of `gate_overlap.py --gates` (or FILE), prepares each worktree once with `gate_overlap.py
 --prepare`. The quick checks then run first, one after another in the first worktree: every cargo command,
-arch_check.py, check_docs.py and, as the boot canary, test_kernel_diff.py. A failure there ends the run before
+arch_check.py, check_docs.py, the agent setup's tests and, as the boot canary, test_kernel_diff.py. A failure there ends the run before
 any long gate starts. Then one worker per worktree takes the next command from a shared queue, longest first
 by the times of earlier runs (target/gate_run/times.json of the main checkout, shared by every worktree). Every command runs with stdin closed, so a child that reads stdin (WSL does) cannot
 stall it, and is stopped with its whole process tree after --timeout seconds (default 7200).
 
 Commands are trusted input: they run through the shell in the worktree. Each must be `py -I tools/scripts/
-<name>.py [args]` or `cargo [args]`; anything else is refused before the run starts.
+<name>.py [args]`, a test in .claude/hooks/ or .codex/hooks/, or `cargo [args]`; anything else is refused
+before the run starts.
 
 Failures follow docs/Gate-Flakes.md (D38). A failed gate with a row in that register is rerun once, in the
 worktree it failed in, after the queue is empty and only while no QEMU runs; the QEMU list at rerun start and
@@ -45,10 +47,11 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-QUICK = re.compile(r'cargo |py -I tools/scripts/(arch_check|check_docs|test_kernel_diff)\.py')
+QUICK = re.compile(r'cargo |py -I (tools/scripts/(arch_check|check_docs|test_kernel_diff|agent_eval|doctor)'
+                   r'|\.(claude|codex)/hooks/\w+)\.py')
 FLAKES = ROOT / 'docs/Gate-Flakes.md'
 UNKNOWN = 10 ** 6   # never-timed commands go first, as the longest might be among them
-ALLOWED = re.compile(r'(py -I tools/scripts/[\w-]+\.py|cargo)( [\w./=:,-]+)*')
+ALLOWED = re.compile(r'(py -I (?:tools/scripts|\.(?:claude|codex)/hooks)/[\w-]+\.py|cargo)( [\w./=:,-]+)*')
 RUN_DIR = re.compile(r'run recorded in (target[/\\]runs[/\\][\w-]+)')
 
 
@@ -351,6 +354,26 @@ def status(out):
     return 4
 
 
+def evidence(s, here, selected):
+    """The Markdown table of a finished run for a pull request: what ran at which head, and what did not."""
+    text = [f'Head `{s["head"]}`' + (' (current).' if s['head'] == here else
+            f', but this checkout is at `{here}`. Check `gate_overlap.py --gated {s["head"][:8]}`.'), '',
+            '| Command | Result | Seconds | Log |', '|---|---|---|---|']
+    for r in s['results']:
+        if r['run'] == 'rerun alone':   # told in the row of its first run
+            continue
+        result = ('did not run' if r['rc'] is None else 'passed' if r['rc'] == 0 else
+                  'failed, passed the one rerun alone, needs review' if r.get('rerun') == 'pass' else 'FAILED')
+        if r['run'] == 'resumed':
+            result += ' in an earlier run at this head'
+        if r['rc'] != 0 and r.get('rerun') != 'pass' and (why := r.get('reason') or r.get('rerun')):
+            result += f' ({why})'.replace('|', '/')
+        text.append(f'| `{r["command"]}` | {result} | {r.get("seconds", "-")} | {r.get("log", "-")} |')
+    ran = {r['command'] for r in s['results']}
+    text += ['', *[f'Not in this run: `{c}`' for c in selected if c not in ran]]
+    return '\n'.join(text).rstrip()
+
+
 def halt(out):
     pid = out / 'runner.pid'
     if not pid.exists() or not alive(int(pid.read_text())):
@@ -387,6 +410,15 @@ def main(args):
         return test()
     if args[:1] == ['--status']:
         return status(pick(args[1:]))
+    if args[:1] == ['--evidence']:
+        out = pick(args[1:])
+        if not (out / 'summary.json').exists():
+            raise SystemExit(f'{out}: no summary, so nothing is proven yet; see --status')
+        selected = subprocess.run([sys.executable, '-I', 'tools/scripts/gate_overlap.py', '--gates'], cwd=ROOT,
+                                  capture_output=True, text=True, check=True).stdout.splitlines()
+        print(evidence(json.loads((out / 'summary.json').read_text(encoding='utf-8')),
+                       git(ROOT, 'rev-parse', 'HEAD'), selected))
+        return 0
     if args[:1] == ['--stop']:
         return halt(pick(args[1:]))
     timeout, commands, out, detached, resume, forward = 7200, None, None, False, False, []
@@ -465,7 +497,11 @@ def test():
     import tempfile
     py = f'"{sys.executable}" -c'
     check_commands(['py -I tools/scripts/test_kernel.py --smoke', 'cargo clippy -p kernel --target x86_64-unknown-uefi'])
-    for bad in ([], ['rm -rf /'], ['py -I tools/scripts/x.py; rm x']):
+    setup = ['py -I .claude/hooks/test_guard.py', 'py -I .codex/hooks/test_guard.py',
+             'py -I tools/scripts/agent_eval.py test', 'py -I tools/scripts/doctor.py --test']
+    check_commands(setup)
+    assert all(QUICK.match(c) for c in setup), 'the setup tests run before any long gate'
+    for bad in ([], ['rm -rf /'], ['py -I tools/scripts/x.py; rm x'], ['py -I .claude/x.py'], ['py -I .codex/hooks/../x.py']):
         try:
             check_commands(bad)
             raise AssertionError(f'accepted {bad}')
@@ -498,6 +534,12 @@ def test():
             == review['tree'], 'the rerun ran in another lane'
         assert [r['command'] for r in s['failed']] == [rowless] and 'no row' in s['failed'][0]['rerun']
         assert s['commands'] == 8 and s['passed'] == 6, s
+        # The evidence tells each result apart, names a moved head and every selected command that did not run.
+        told = evidence(dict(head='a' * 40, **s), 'b' * 40, [commands[0], 'cargo test'])
+        row = {c: next(line for line in told.split('\n') if line.startswith(f'| `{c}`')) for c in commands}
+        assert '| passed |' in row[commands[0]] and 'needs review' in row[flaky] and 'FAILED (none: no row' in row[rowless]
+        assert '--gated aaaaaaaa' in told and told.endswith('Not in this run: `cargo test`'), told
+        assert told.count('\n| `') == 8 and '(current)' in evidence(dict(head='a', **s), 'a', [])
         # A rerun is skipped while another QEMU runs.
         os.remove(mark)
         out2 = Path(tmp, 'out2')

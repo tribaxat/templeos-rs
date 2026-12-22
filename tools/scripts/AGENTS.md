@@ -1,5 +1,7 @@
 # Host tools and validation
 
+`py -I tools/scripts/doctor.py` checks this environment and names the fix for each miss.
+
 Environment: Rust stable with the `x86_64-unknown-uefi` target is in `%USERPROFILE%/.cargo/bin`, which a project hook adds to `PATH` for the Bash tool (other shells may lack it). QEMU 11.1.0 is in `C:\Program Files\qemu` (not on `PATH`); its `share/edk2-x86_64-code.fd` is the OVMF firmware. `tools/scripts/tos_ref.py` runs a HolyC file on the original TempleOS (the reference machine) in QEMU and returns its output.
 
 - Concurrent `run_kernel.py` boots in one checkout are safe: each has its own directory under `target/runs/`. Concurrent builds share `target/x86_64-unknown-uefi`, so a session that builds other `KERNEL_FAULT` or `KERNEL_TRACE` settings works in its own worktree.

@@ -1081,6 +1081,8 @@ At coordinator rollover, run `py -I .claude/skills/guide-maintenance/sizes.py` f
 
 ### Local setup
 
+Run `py -I tools/scripts/doctor.py` first. It checks Python, Cargo, both Rust targets, QEMU and its firmware, the original tree and the Git hooks, prints the fix for each miss and changes nothing. It exits 1 while a needed item is missing. `--test` is its self-test.
+
 See [agent setup](AI-Setup.md) for staged checks, review criteria, `/agent-doctor --eval`, `--retro` and the measurement commands. In PowerShell use `$env:NAME = 'value'` and the installed Cargo under `$HOME/.cargo/bin` if PATH is overridden. T3 executes the documented procedure directly. Use available search, review and simplification equivalents for Claude-only commands. Review unsafe boundaries, untrusted disk and firmware inputs and JIT memory where applicable. Report unavailable checks.
 
 Run these in the working checkout. The Windows setup preserves an existing
@@ -1088,13 +1090,14 @@ local config. The hook tests use a temporary repository and perform no merge.
 
 ```sh
 py -I .codex/setup_local.py
+py -I .claude/hooks/test_guard.py
 py -I .codex/hooks/test_guard.py
 codex debug prompt-input
 ```
 
 In the local prompt, look for the [project skills](../AGENTS.md) and the root
 instructions. Repeat from a crate or the probe directory to check its local
-instructions. Keep the prompt private. The Windows hooks resolve scripts from the current Git checkout. They check the proposed commit with the checker from
+instructions. Keep the prompt private. The Windows hooks look for their script from the current folder upward, so a worktree uses its own copy and a nested clone such as `tools/ree` uses the one above it. They check the proposed commit with the checker from
 `origin/main`. If the revision or checker cannot be read, the hook can pass
 without checking. Verify the revision directly before merging in that case.
 
@@ -1159,10 +1162,12 @@ py -I tools/scripts/arch_check.py [--no-lints | --update | --test]
 # --status prints progress from results.jsonl (exit 3 running, 4 runner gone without a summary, else the run's status); --stop ends a detached
 # run with its process tree; --resume skips the commands that already passed at this head in an earlier run. A failed gate with a row in
 # docs/Gate-Flakes.md is rerun once alone in its own lane; exit 0 all passed, 2 passed only on such a rerun (the
-# reviewer matches the log to the row), 1 otherwise. Create a lane worktree: git worktree add --detach ../TempleOS-laneN HEAD
+# reviewer matches the log to the row), 1 otherwise. --evidence prints a finished run as the table for the pull request:
+# the head, each result, and every command --gates selects now that the run lacks. Create a lane worktree: git worktree add --detach ../TempleOS-laneN HEAD
 py -I tools/scripts/gate_overlap.py --prepare [FILE]
 py -I tools/scripts/gate_run.py [--detach] [--resume] [--timeout S] [--commands FILE] ../TempleOS-lane1 ../TempleOS-lane2 [...]
 py -I tools/scripts/gate_run.py --status [DIR]
+py -I tools/scripts/gate_run.py --evidence [DIR]
 py -I tools/scripts/gate_run.py --stop [DIR]
 # AD17 preflight, no VM, a few seconds. --focus and --gates print it first when a listed test boots the volume.
 # It rebuilds a missing or stale volume from the compiler cached for the pins in target/sdk-cache/ of the main
