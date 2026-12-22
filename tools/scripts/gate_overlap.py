@@ -33,8 +33,8 @@ behind origin/main or such a request exists.
 With --gated it lists what changed between the gated commit and HEAD. When only ungated files changed
 the finished run stands; otherwise the short check applies and it exits 1.
 
-Ungated files are the ones no kernel gate reads: docs/, *.md, .github/, .claude/, .codex/ and
-tools/prototypes/.
+Ungated files are the ones no kernel gate reads: docs/, *.md, .github/, .githooks/, .claude/, .codex/ and
+tools/prototypes/. The hook files and their settings still select their own tests, which need no VM.
 
 With --gates it prints the commands to run before the pull request; check_docs.py is always the last. Every boot of test_kernel.py compiles
 Adam with the holyc crate, so a change to any crate or to patches/ needs all three kernel gates; only the
@@ -58,7 +58,12 @@ from pathlib import Path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # mksdk; -I drops the script directory
-UNGATED = ('docs/', '.github/', '.claude/', '.codex/', 'tools/prototypes/')
+UNGATED = ('docs/', '.github/', '.githooks/', '.claude/', '.codex/', 'tools/prototypes/')
+# The tests of the agent setup, in seconds and without a VM.
+SETUP = {('.claude/hooks/', '.claude/settings.json'): 'py -I .claude/hooks/test_guard.py',
+         ('.claude/hooks/', '.claude/settings.json', '.codex/', '.githooks/'): 'py -I .codex/hooks/test_guard.py',
+         ('tools/scripts/agent_eval.py',): 'py -I tools/scripts/agent_eval.py test',
+         ('tools/scripts/doctor.py',): 'py -I tools/scripts/doctor.py --test'}
 SHORT = 'kernel build, both clippy lines, one test_kernel_diff.py boot'
 
 
@@ -289,6 +294,7 @@ def entry_only(test, base):
 
 def gates(paths, base=None, focus=False):
     """The commands whose result the changed `paths` can alter, in the order to run them."""
+    setup = [test for prefixes, test in SETUP.items() if any(p.startswith(prefixes) for p in paths)]
     paths = [p for p in paths if gated(p)]
     # A changed script is checked by its own test: itself, or test_<name>.py beside it when that exists.
     tests = []
@@ -307,7 +313,7 @@ def gates(paths, base=None, focus=False):
     boots = any((p.startswith(BOOTED) or not p.startswith('tools/'))
                 and ('/tests/' not in p or p.startswith('holyc/tests/diff/')) for p in paths)
     # A test script's imports and fixture paths feed the selection, so --gates checks it again.
-    selector = [f'py -I tools/scripts/{s}.py --test' for s in ('gate_overlap', 'gate_run')
+    selector = setup + [f'py -I tools/scripts/{s}.py --test' for s in ('gate_overlap', 'gate_run')
                 if f'tools/scripts/{s}.py' in paths or s == 'gate_overlap' and not focus
                 and any(re.fullmatch(r'tools/scripts/test_\w+\.py', p) for p in paths)]
     # D37: the architecture and lint ratchet covers the workspace crates and their configuration.
@@ -799,6 +805,13 @@ def test():
     assert gated('kernel/src/cpu.rs') and gated('Cargo.lock') and gated('tools/scripts/run_kernel.py')
     assert not gated('docs/RustPort-Plan.md') and not gated('CLAUDE.md')
     assert not gated('tools/prototypes/ad5/run.py') and not gated('.claude/hooks/guard.py')
+    # The setup's own tests follow its files, and no hook edit boots a kernel.
+    claude, codex = 'py -I .claude/hooks/test_guard.py', 'py -I .codex/hooks/test_guard.py'
+    for focus in (False, True):
+        assert gates(['.claude/hooks/guard.py'], focus=focus) == gates(['.claude/settings.json'], focus=focus) == [claude, codex]
+        assert gates(['.githooks/staged.py'], focus=focus) == gates(['.codex/hooks.json'], focus=focus) == [codex]
+        assert gates(['tools/scripts/agent_eval.py'], focus=focus) == ['py -I tools/scripts/agent_eval.py test']
+        assert gates(['tools/scripts/doctor.py'], focus=focus) == ['py -I tools/scripts/doctor.py --test']
     prs = [{'number': 1, 'title': 'a', 'files': [{'path': 'kernel/src/cpu.rs'}, {'path': 'docs/x.md'}]},
            {'number': 2, 'title': 'b', 'files': [{'path': 'docs/x.md'}]},
            {'number': 3, 'title': 'c', 'files': [{'path': 'klib/src/mem.rs'}]}]

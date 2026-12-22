@@ -175,7 +175,7 @@ I120 defines the implementation target for #543. Integrate with the release netw
 
 ## Phase 8 (#31) and AD21 (#66)
 
-Both wait for the user: three named machines, test media, and people to carry out the boots (D16). The user confirmed on 2026-12-10 that they stay postponed, without preparation work. Two things could be prepared in QEMU when they are taken up:
+Both wait for the user: a named machine, test media, and people to carry out the boots (D16). Phase 8 uses one machine booted from USB (D41). The user confirmed on 2026-12-10 that they stay postponed, without preparation work. Two things could be prepared in QEMU when they are taken up:
 
 1. A fault dump that reaches the screen and a file, because a laptop has no serial port and no monitor to sample.
 2. Runs on QEMU's other device models and machine types, to find assumptions tied to the one admitted model before a real device does.

@@ -35,7 +35,7 @@ The check proves that a document is referenced and that its references exist. It
 2. Write the commit message with `caveman:caveman-commit`. Cite originals as `Kernel/KMain.HC:216`.
 3. Rebase on `origin/main`.
 4. Push, open the pull request and link it to the thread.
-5. No GitHub check runs on a pull request: the workflows start only by hand. The evidence is the local gate run, named in the pull request.
+5. No GitHub check runs on a pull request: the workflows start only by hand. The evidence is the local gate run. Paste the output of `py -I tools/scripts/gate_run.py --evidence` instead of writing the table by hand. It covers one run, so add the table of an earlier one it continues. Call anything outside a table not run, unless you name the command, head and log that show it.
 
 ## 4. Merge
 

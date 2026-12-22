@@ -21,7 +21,7 @@ The full text and the reasons of every decision are in section 10 of [RustPort-P
 | Process and resource calls, ending another process (GUI26), task manager (GUI27) | I111, I131 | `docs/AD6-Process-Contract.md` |
 | Agent's system context, system log and source records (AD25) | I113, D26 | `docs/AD15-Agent.md`, `docs/AD6-Process-Contract.md` |
 | Eve preview and release session (AD20) | D29, I106, I120 | [Checkpoints](Agent-Desktop-Plan.md#eve-developer-preview-1), [acceptance](Hard-Work-Decomposition.md#ad20-65-the-product-scenario), [fixture evidence](AD20-Product.md) |
-| Driver isolation before physical validation | D16, D22, D31 | [Phase order](RustPort-Plan.md#6-phases), [driver isolation](AD22-Driver-Agent.md) |
+| Driver isolation before physical validation, and the scope of Phase 8 | D16, D22, D31, D41 | [Phase order](RustPort-Plan.md#6-phases), [driver isolation](AD22-Driver-Agent.md) |
 | Third-party WASI applications and optional browser | D25, D27, D32 | [Phase 15](Agent-Desktop-Plan.md#phase-15-third-party-wasi-applications), [AD17 runtime](AD17-WASI.md) |
 | Retired OpenCode host pilot | D33 | [AD33 QEMU evidence](Agent-Desktop-Plan.md#retired-opencode-host-pilot) |
 | Eve AI independence and provider sign-in | D34, D17, D40, I79b | [Native credentials](AD15-Agent.md#native-credentials), [ChatGPT plan](AD34-Subscription-Paths.md#agent-panel), [Phase 13.5](Agent-Desktop-Plan.md#phase-135-eve-ai-independence) |

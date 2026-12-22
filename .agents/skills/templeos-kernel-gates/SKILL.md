@@ -97,7 +97,7 @@ BattleLines (suite ID 9) is not part of the suite gate. The runner skips it as "
 
 Run `py -I tools/scripts/gate_overlap.py --gated <gated commit>`.
 
-- When only ungated files changed (`docs/`, `*.md`, `.github/`, `.claude/`, `.codex/`, `tools/prototypes/`), the finished run stands.
+- When only ungated files changed (`docs/`, `*.md`, `.github/`, `.githooks/`, `.claude/`, `.codex/`, `tools/prototypes/`), the finished run stands.
 - Otherwise build the kernel, run both clippy lines and one `test_kernel_diff.py` boot.
 - Rerun one long gate only when a conflict was in code that gate covers, and say why in the pull request.
 

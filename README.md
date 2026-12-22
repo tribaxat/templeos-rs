@@ -4,6 +4,16 @@ Workspace for TempleOS and HolyC.
 
 The plans and reference notes are versioned here with the code they describe. See [.github/README.md](.github/README.md) for the public project overview.
 
+## Start here
+
+| Purpose | Run from the root |
+|---|---|
+| Setup check, installs nothing | `py -I tools/scripts/doctor.py` |
+| Fast checks for a change | `py -I tools/scripts/gate_overlap.py --focus [path ...]` prints them |
+| Everything a pull request needs | `py -I tools/scripts/gate_run.py --detach ../TempleOS-lane1`, one worktree per lane |
+
+The setup check names the fix for each missing tool. See [focused checks](docs/Commands.md#focused-checks) for the options.
+
 ## Contents
 
 - [Distribution guide](docs/Distribution.md) and [commands](docs/Commands.md#distributions-and-the-host-sdk). `tools/scripts/distribution.py` builds four RAM disks, optionally wraps them in AD27 boot media and exports the host kit. `tools/scripts/guest_sdk.py` builds standalone apps. `tools/scripts/xfile.py` shares the package format with the disk exporter. `tools/scripts/test_distribution.py` checks the kit and installed images.
@@ -36,6 +46,7 @@ The plans and reference notes are versioned here with the code they describe. Se
 - `tools/scripts/shots.py` and `docs/screenshots/`: UI screenshots kept as a record of progress. The script converts QEMU's PPM screendumps to PNG, names them by local timestamp and area, skips images already recorded and lists them newest first in `docs/screenshots/README.md`.
 - `tools/scripts/tos_ref.py`: the reference machine. It installs the original TempleOS into a QEMU disk image under `vm/` and runs a HolyC file there, returning its output.
 - `tools/scripts/guest_events.py`: bounded host serial event decoder, recorded by `run_kernel.py`; `tools/scripts/test_guest_events.py` tests its protocol and resource bounds without a VM.
+- `tools/scripts/doctor.py`: the setup check above.
 - `tools/scripts/arch_check.py` and `tools/arch/baseline.json`: the D37 ratchet for the [architecture rules](docs/Architecture.md): crate graph, kernel layers, hardware access and per-file clippy counts, which may only shrink.
 - `kernel/src/usb.rs` and `tools/scripts/test_usb.py`: QEMU-only xHCI enumeration, HID boot keyboards and mice, and their WHPX fixtures; see `docs/P7-USB-Runtime.md` and `docs/P7-HID-Integration.md`.
 - `kernel/src/hda.rs` and `tools/scripts/test_hda.py`: a QEMU-only bounded HD Audio tone and its WHPX WAV-capture fixture. `Snd` stays the PC speaker; see `docs/P7-Audio-Runtime.md`.
