@@ -1904,7 +1904,9 @@ def doomed_controller(path, request, stage, phase, notify):
         sender = AnthropicOnce(ENDPOINT, MODEL, path, partial(blocked_credential, notify))
     else:
         sender = mock_sender(path, Mock(return_value='synthetic'), slow=True, notify=notify)
-    with patch.dict(globals(), SYSTEM_SHA=guest.digest(b'test'), SUBMISSION_SECS=8):
+    # The deadline outlasts the check's 12 s and 2 s waits, so on a slow host a surviving worker
+    # cannot end by itself inside the check and pass.
+    with patch.dict(globals(), SYSTEM_SHA=guest.digest(b'test'), SUBMISSION_SECS=30):
         if phase == 'startup':
             process = multiprocessing.get_context('spawn').Process
             start = process.start
@@ -1913,7 +1915,7 @@ def doomed_controller(path, request, stage, phase, notify):
                 *args, permission = child._args
                 child._args = (*args, AnnouncedPermission(permission, notify))
                 start(child)
-                child.join(10)
+                child.join(30)
 
             with patch.object(process, 'start', pause):
                 sender.send(session, request)
@@ -1979,8 +1981,8 @@ def refused_as(message, check, *args):
 
 def controller_death_controls(path, request, stage):
     ctx = multiprocessing.get_context('spawn')
-    ended = partial(check_worker_ended, phase='control', seconds=0.5)
-    reached = partial(check_phase, phase='control', seconds=0.5)
+    ended = partial(check_worker_ended, phase='control', seconds=10)
+    reached = partial(check_phase, phase='control', seconds=10)
     late, missed = 'unexpected worker message', 'worker did not reach control'
     # The peer acts before the wait, or during it when delayed.
     for delay in (0, 0.2):
@@ -2007,8 +2009,8 @@ def controller_death_controls(path, request, stage):
                 thread.join()
     reader, writer = ctx.Pipe(duplex=False)
     with reader, writer:
-        refused_as('worker survived controller death during control', ended, reader)
-        refused_as(missed, reached, reader)
+        refused_as('worker survived controller death during control', partial(ended, seconds=0.5), reader)
+        refused_as(missed, partial(reached, seconds=0.5), reader)
     # The first kill does nothing. The cleanup kill is real.
     kill, calls = ctx.Process.kill, []
 
