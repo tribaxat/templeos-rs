@@ -67,8 +67,9 @@ def capture(shot):
 def scenario(shot, first, small):
     # Session, Term and shell precede Probe. Its confined Logs sees only its own
     # start. Closing it lets Probe fault. Launch Logs again from the desktop.
+    # Term may start its shell after the session is ready (#835). Wait, or Probe takes process 3.
     esc = key('esc')
-    return ('\x01' + launch('Probe') + '\x05proc 5: logs page 1 matches 1\n'
+    return ('\x05proc 3 start: an installed app\n\x01' + launch('Probe') + '\x05proc 5: logs page 1 matches 1\n'
             + 'synthetic' + '\x05proc 5: logs page 1 matches 0\n' + esc + esc
             + '\x05proc 4 fault 6 \n' + launch('Logs') + '\x05proc 6: logs page 1 matches \n'
             + key('down') * 3 + key('up') * 3 + 'zzzz' + esc + key('ret')
