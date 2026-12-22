@@ -266,11 +266,37 @@ impl Icon {
     }
 }
 
+/// The installed application that runs module packages (AD26.3), `tools/apps/wasi.rs`.
+pub const RUNTIME: &[u8] = b"wasi";
+/// The package member that holds a module, in place of `App.ELF`.
+pub const MODULE_FILE: &[u8] = b"App.WASM";
+
+/// An `abi=` value: `1`, a native image (`None`), or `wasi <n>`, a WebAssembly module that
+/// needs version `n` or later of [`RUNTIME`].
+fn abi(v: &[u8]) -> Result<Option<u32>, i64> {
+    match v.strip_prefix(b"wasi ") {
+        None if v == b"1" => Ok(None),
+        None => Err(E_INVAL),
+        Some(n) => number(n).ok().filter(|&n| n > 0).map(Some).ok_or(E_INVAL),
+    }
+}
+
+/// The package member that holds the image of `manifest`, by its second line alone: the
+/// install checks the manifest itself.
+pub fn image_member(manifest: &[u8]) -> &'static [u8] {
+    match manifest.split(|&c| c == b'\n').nth(1) {
+        Some(l) if l.starts_with(b"abi=wasi ") => MODULE_FILE,
+        _ => b"App.ELF",
+    }
+}
+
 /// An application manifest (AD8): what it declares of the application and its image.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Manifest<'a> {
     pub name: &'a [u8],
     pub version: u32,
+    /// For a module, the least version of [`RUNTIME`] it needs; `None` for a native image.
+    pub runtime: Option<u32>,
     /// The memory grant in MiB, `GRANT_MIN` when the manifest names none (X2).
     pub memory: u32,
     /// The file endings the application opens, comma-separated; empty when it names none
@@ -292,7 +318,7 @@ fn number(v: &[u8]) -> Result<u32, i64> {
 }
 
 /// Reads an application manifest (AD8, docs/AD8-Install.md): exactly the lines
-/// `name=<name>`, `abi=1`, `version=<n>`, `size=<bytes of the image>` and `crc=<CRC-32 of the
+/// `name=<name>`, `abi=1` (or `abi=wasi <n>` for a module, AD26.3), `version=<n>`, `size=<bytes of the image>` and `crc=<CRC-32 of the
 /// image, 8 lowercase hex digits>`, in this order, each ending in a line feed, at most 256
 /// bytes; that is version 1. Version 2 (X2, shared with K1) may add one more line,
 /// `memory=<MiB>`, the grant the process gets at launch, at least 16. Any version may add
@@ -312,7 +338,7 @@ pub fn manifest(text: &[u8]) -> Result<Manifest<'_>, i64> {
     };
     let app = field(b"name=")?;
     name(app)?;
-    let abi = field(b"abi=")?;
+    let runtime = abi(field(b"abi=")?)?;
     let version = number(field(b"version=")?)?;
     let size = number(field(b"size=")?)?;
     let crc = field(b"crc=")?;
@@ -346,11 +372,11 @@ pub fn manifest(text: &[u8]) -> Result<Manifest<'_>, i64> {
         _ => false,
     };
     let hex = |c: &u8| c.is_ascii_digit() || (b'a'..=b'f').contains(c);
-    if lines.next().is_some() || abi != b"1" || version == 0 || crc.len() != 8 {
+    if lines.next().is_some() || version == 0 || crc.len() != 8 {
         return Err(E_INVAL);
     }
-    if memory < GRANT_MIN {
-        return Err(E_INVAL);
+    if memory < GRANT_MIN || (runtime.is_some() && app == RUNTIME) {
+        return Err(E_INVAL); // the runtime itself is native
     }
     if !crc.iter().all(hex) {
         return Err(E_INVAL);
@@ -358,6 +384,7 @@ pub fn manifest(text: &[u8]) -> Result<Manifest<'_>, i64> {
     Ok(Manifest {
         name: app,
         version,
+        runtime,
         memory,
         opens,
         icon,
@@ -442,7 +469,9 @@ pub fn opener<'a, 'c>(
 
 impl Manifest<'_> {
     /// Checks that `image` is the one the manifest describes, by its size and CRC-32, and that
-    /// it passes `elf::check_app`, whose ABI note version 1 is the manifest's `abi` line.
+    /// it passes `elf::check_app`, whose ABI note version 1 is the manifest's `abi` line. A
+    /// module instead starts with the header of a core WebAssembly module, version 1; the
+    /// runtime validates the rest when it runs.
     /// Nothing of the image runs. `E_INVAL` otherwise, also when the image cannot be read. The
     /// image is read in pieces, so a file need not be held whole (X1).
     pub fn check(&self, mut image: impl crate::elf::Src) -> Result<(), i64> {
@@ -459,6 +488,15 @@ impl Manifest<'_> {
         }
         if self.crc != format!("{crc:08x}").as_bytes() {
             return Err(E_INVAL);
+        }
+        if self.runtime.is_some() {
+            let mut head = [0u8; 8];
+            image.read(0, &mut head).map_err(|_| E_INVAL)?;
+            return if &head == b"\0asm\x01\0\0\0" {
+                Ok(())
+            } else {
+                Err(E_INVAL)
+            };
         }
         crate::elf::check_app(image).map_err(|_| E_INVAL)?;
         Ok(())
@@ -873,6 +911,41 @@ mod tests {
             assert_eq!(manifest(&[base, hint].concat()).map(|m| m.icon), Ok(icon));
         }
         assert!(manifest(&[&base[..], b"icon=Files\nextra=1\n"].concat()).is_err());
+    }
+
+    #[test]
+    fn manifest_modules() {
+        let text = |abi: &str, name: &str, img: &[u8]| {
+            let crc = crate::gpt::crc32(&[img]);
+            format!(
+                "name={name}\nabi={abi}\nversion=1\nsize={}\ncrc={crc:08x}\nmemory=64\n",
+                img.len()
+            )
+            .into_bytes()
+        };
+        let elf = crate::elf::tests::good();
+        let wasm = b"\0asm\x01\0\0\0rest";
+        let check = |abi: &str, img: &[u8]| {
+            let t = text(abi, "lua", img);
+            manifest(&t).and_then(|m| m.check(img).map(|()| m.runtime))
+        };
+        assert_eq!(check("1", &elf), Ok(None));
+        assert_eq!(check("wasi 2", wasm), Ok(Some(2)));
+        // Neither kind passes as the other, nor does a component or a cut header.
+        assert_eq!(check("1", wasm), Err(E_INVAL));
+        assert_eq!(check("wasi 1", &elf), Err(E_INVAL));
+        assert_eq!(check("wasi 1", b"\0asm\x0d\0\x01\0"), Err(E_INVAL));
+        assert_eq!(check("wasi 1", b"\0asm\x01\0\0"), Err(E_INVAL));
+        for bad in [
+            "wasi", "wasi ", "wasi 0", "wasi 01", "wasi x", "wasi 1 ", "2", "wasip2 1",
+        ] {
+            assert_eq!(check(bad, wasm), Err(E_INVAL), "{bad}");
+        }
+        assert_eq!(manifest(&text("wasi 1", "wasi", wasm)), Err(E_INVAL));
+        assert!(manifest(&text("1", "wasi", &elf)).is_ok());
+        assert_eq!(image_member(&text("wasi 1", "lua", wasm)), MODULE_FILE);
+        assert_eq!(image_member(&text("1", "lua", &elf)), b"App.ELF");
+        assert_eq!(image_member(b""), b"App.ELF");
     }
 
     #[test]
