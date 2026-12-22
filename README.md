@@ -18,6 +18,7 @@ The setup check names the fix for each missing tool. See [focused checks](docs/C
 
 - [Distribution guide](docs/Distribution.md) and [commands](docs/Commands.md#distributions-and-the-host-sdk). `tools/scripts/distribution.py` builds four RAM disks, optionally wraps them in AD27 boot media and exports the host kit. `tools/scripts/guest_sdk.py` builds standalone apps. `tools/scripts/xfile.py` shares the package format with the disk exporter. `tools/scripts/test_distribution.py` checks the kit and installed images.
 
+- [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt): the notices of the libraries and fonts in the images and the SDK. `tools/scripts/notices.py` writes and checks it, see [licence notices](docs/Distribution.md#licence-notices). The project's own code is under [LICENSE](LICENSE).
 - `TempleOS_v5-03.ISO`: TempleOS 5.03 install image, 17,346,560 bytes, downloaded 2026-12-06 from https://templeos.net/downloads/TempleOS_v5-03.ISO
   - SHA256: `3C68CA395D0B64F779F1FFA330E2685798B17862E3C36AE4E349537FD676B40B`
   - The hash was computed after download. It has not been compared with a published value.

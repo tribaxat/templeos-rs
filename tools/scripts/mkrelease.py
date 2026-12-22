@@ -15,6 +15,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import check_install
 import mksdk
+import notices
 import run_kernel
 
 ROOT = HERE.parent.parent
@@ -137,6 +138,7 @@ def build(*, bundle=None):
         root = {b'EFI        ': {b'BOOT       ': {b'BOOTX64 EFI': selector.read_bytes()}, b'TOS        ': tos}}
         root[b'FONTS      '] = {b'SANS    TTF': (fonts / 'Sans.TTF').read_bytes(),
                                b'MONO    TTF': (fonts / 'Mono.TTF').read_bytes()}
+        root[b'LICENSESTXT'] = notices.FILE.read_bytes()   # readable on any PC, unlike the RAM disk's copy
         root[b'TEMPLEOSIMG'] = ram.read_bytes()
         with image.open('xb') as f:
             write_disk(f, root)
@@ -148,4 +150,5 @@ def build(*, bundle=None):
 if __name__ == '__main__':
     if len(sys.argv) != 1:
         raise SystemExit(__doc__)
+    notices.check(offline=True)
     build()

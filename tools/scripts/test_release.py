@@ -88,7 +88,7 @@ def read_medium(f):
     find = check.fat_read(f, 2048)
     files = {}
     for path in ('EFI/BOOT/BOOTX64.EFI', 'EFI/TOS/KERNEL.EFI', 'EFI/TOS/PROFILE.TXT',
-                 'Fonts/Sans.TTF', 'Fonts/Mono.TTF', 'TempleOS.IMG'):
+                 'Fonts/Sans.TTF', 'Fonts/Mono.TTF', 'Licenses.TXT', 'TempleOS.IMG'):
         names = []
         for part in path.upper().split('/'):
             stem, _, ext = part.partition('.')
@@ -96,6 +96,7 @@ def read_medium(f):
         files[path] = find(names)
     require(find([b'PROFILE TXT'], optional=True) is None, 'unexpected root profile')
     require(files['EFI/TOS/PROFILE.TXT'] == b'modern\n', 'wrong installed profile')
+    require(files['Licenses.TXT'] == media.notices.FILE.read_bytes(), 'licence notices missing or old')
     return files
 
 

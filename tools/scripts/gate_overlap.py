@@ -67,8 +67,11 @@ SETUP = {('.claude/hooks/', '.claude/settings.json'): 'py -I .claude/hooks/test_
 SHORT = 'kernel build, both clippy lines, one test_kernel_diff.py boot'
 
 
+NOTICES = 'THIRD-PARTY-LICENSES.txt'   # shipped with every image, read by no kernel gate
+
+
 def gated(path):
-    return not (path.startswith(UNGATED) or path.endswith('.md'))
+    return not (path.startswith(UNGATED) or path.endswith('.md') or path == NOTICES)
 
 
 HOST = ('holyc/', 'klib/', 'desktop/', 'hcbindgen/', 'Cargo.')   # what `cargo test` and the host clippy line cover
@@ -92,7 +95,7 @@ RUNS = {AD17: AD17_TESTS, ('tools/apps/relay.rs',): ['tools/scripts/test_ad15_ui
         ('klib/src/sys.rs',): ['tools/scripts/test_gui27_tasks.py', 'tools/scripts/test_gui36_log.py',
                                'tools/scripts/test_gui31_files.py'],
         ('tools/scripts/guest_sdk.py', 'tools/scripts/app_export.py', 'tools/scripts/xfile.py',
-         'tools/apps/', 'tools/fonts/', 'tools/sdk/'):
+         'tools/scripts/notices.py', 'tools/apps/', 'tools/fonts/', 'tools/sdk/'):
             ['tools/scripts/test_distribution.py']}
 IMPORT = re.compile(r'^\s*(?:import|from) (test_\w+)', re.M)
 USES = re.compile(r'(?:tools/(?=apps/)|\b(?=fixtures/))(apps/\w+\.rs|fixtures/\w+)\b')
@@ -295,6 +298,9 @@ def entry_only(test, base):
 def gates(paths, base=None, focus=False):
     """The commands whose result the changed `paths` can alter, in the order to run them."""
     setup = [test for prefixes, test in SETUP.items() if any(p.startswith(prefixes) for p in paths)]
+    # The licence notices follow the libraries that ship.
+    legal = ['py -I tools/scripts/notices.py'] if any(
+        p in (NOTICES, 'Cargo.lock', 'tools/scripts/notices.py') or p.endswith('Cargo.toml') for p in paths) else []
     paths = [p for p in paths if gated(p)]
     # A changed script is checked by its own test: itself, or test_<name>.py beside it when that exists.
     tests = []
@@ -322,6 +328,7 @@ def gates(paths, base=None, focus=False):
         arch.append('py -I tools/scripts/arch_check.py --test')
     if any(p.startswith(ARCH) for p in paths):
         arch.append('py -I tools/scripts/arch_check.py')
+    arch += legal
     if focus:
         out = [f'cargo test -p {crate}' for crate in ('holyc', 'klib', 'desktop', 'hcbindgen', 'tls', 'wasirt')
                if any(p.startswith(crate + '/') for p in paths)]
@@ -804,6 +811,9 @@ def test():
         assert gates([sched]) == gates(['tools/fixtures/ad6/common.rs'])
     assert gated('kernel/src/cpu.rs') and gated('Cargo.lock') and gated('tools/scripts/run_kernel.py')
     assert not gated('docs/RustPort-Plan.md') and not gated('CLAUDE.md')
+    legal = 'py -I tools/scripts/notices.py'
+    assert gates([NOTICES]) == [legal] and legal in gates(['Cargo.lock']) and legal in gates(['tls/Cargo.toml'], focus=True)
+    assert gates(['tools/scripts/notices.py']) == [legal, 'py -I tools/scripts/test_distribution.py']
     assert not gated('tools/prototypes/ad5/run.py') and not gated('.claude/hooks/guard.py')
     # The setup's own tests follow its files, and no hook edit boots a kernel.
     claude, codex = 'py -I .claude/hooks/test_guard.py', 'py -I .codex/hooks/test_guard.py'

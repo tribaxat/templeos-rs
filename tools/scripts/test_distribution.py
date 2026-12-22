@@ -379,7 +379,44 @@ def check_install_inputs():
                 check_payload(disk, ram)
 
 
+def check_notices():
+    """The file matches what ships. A stale, unknown or textless library is refused."""
+    notices = dist.notices
+    notices.check()
+    text = notices.FILE.read_text(encoding='utf-8')
+    crates = {(name, version): licence for name, version, licence in notices.ROW.findall(text)}
+    mpl, spin = (next(key for key in crates if key[0] == name) for name in ('ucs2', 'spin'))
+    assert crates[mpl] == 'MPL-2.0' and 'Mozilla Public License' in text and 'Bitstream Vera' in text
+    assert notices.problems(text, crates) == []
+    other = {**crates, ('added', '1.0.0'): 'MIT', mpl: 'GPL-3.0'}
+    del other[spin]
+    assert [line.split(':')[0] for line in notices.problems(text, other)] == ['missing', 'no longer ships', 'licence changed']
+    with patch.object(notices, 'shipped', return_value=other):
+        with TestCase().assertRaisesRegex(SystemExit, '(?s)stale.*missing: added 1.0.0'):
+            notices.check()
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for name in ('Apache-2.0.txt', 'LLVM-exception.txt', 'Unicode-3.0.txt', 'fonts.txt'):
+            (root / name).write_text(f'text of {name}', encoding='utf-8')
+        crate = root / 'crate'
+        crate.mkdir()
+
+        def compose(licence):
+            return notices.compose({('demo', '1.0.0'): licence}, {('demo', '1.0.0'): crate}, root, root / 'fonts.txt')
+
+        assert '  demo 1.0.0  MIT OR Apache-2.0' in compose('MIT OR Apache-2.0')
+        with TestCase().assertRaisesRegex(SystemExit, 'no licence file'):
+            compose('MIT')
+        for unknown in ('GPL-3.0', 'Apache-2.0 AND GPL-2.0', ''):
+            with TestCase().assertRaisesRegex(SystemExit, 'needs a decision'):
+                compose(unknown)
+        (crate / 'LICENSE').write_text('Copyright Demo', encoding='utf-8')
+        (crate / 'NOTICE').write_text('Demo notice', encoding='utf-8')
+        assert 'Copyright Demo' in compose('MIT') and 'Demo notice' in compose('MIT OR Apache-2.0')
+
+
 def check():
+    check_notices()
     check_install_inputs()
     for endings in ['rs', '', None, b'rs', {'rs'}, [None], [[]], ('rs', 'rs'), ('TXT',),
                     ('',), ('toolong99',), tuple('123456789')]:
@@ -395,6 +432,8 @@ def check():
     with tempfile.TemporaryDirectory() as tmp:
         kit = Path(tmp) / 'kit'
         dist.export(kit, dist.DEVELOPER)
+        notice = dist.notices.FILE.read_bytes()
+        assert (kit / dist.notices.FILE.name).read_bytes() == notice
         for source in ('sdk/Hello.rs', 'apps/edit.rs'):
             subprocess.run([sys.executable, '-I', 'build.py', source, 'app.ELF'], cwd=kit, check=True)
             assert (kit / 'app.ELF').read_bytes().startswith(b'\x7fELF')
@@ -422,6 +461,8 @@ def check():
             dest = Path(tmp) / profile
             dest.mkdir()
             dist.produce(profile, dest)
+            assert (dest / dist.notices.FILE.name).read_bytes() == notice
+            assert notice in (dest / 'TempleOS.IMG').read_bytes(), 'the image lacks the licence notices'
             expected = {name for names in apps.values() for name in names.split()}
             # Tasks opens by shortcut only.
             listed = expected - {'Tasks'}
