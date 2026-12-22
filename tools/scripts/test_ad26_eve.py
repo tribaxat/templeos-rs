@@ -44,7 +44,7 @@ ROOT = dist.ROOT
 OUT = ROOT / 'target/ad26eve'
 MEDIUM = OUT / 'medium'
 DISK = OUT / 'disk.img'
-BASE = '-accel whpx'
+BASE = os.environ.get('TOS_QEMU_ARGS_BASE', '-accel whpx')
 HOOK = b'module hook '
 NOTES = b'written by the user\n'
 # Every installed module and its version; tool changes with the boots.
