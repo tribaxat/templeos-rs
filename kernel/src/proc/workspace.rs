@@ -649,9 +649,14 @@ pub(super) fn app_install(ptr: u64, len: u64, index: u64, deadline: u64) -> Resu
                 installed(&p)?;
                 return Err(E_EXIST);
             }
-            let memory = if p == b"wasi" { "memory=1024\n" } else { "" };
+            // The runtime's version is distribution.py's; version 1 ran no packages (AD26.3).
+            let (version, memory) = if p == app::RUNTIME {
+                (2, "memory=1024\n")
+            } else {
+                (1, "")
+            };
             own_text = alloc::format!(
-                "name={}\nabi=1\nversion=1\nsize={}\ncrc={:08x}\n{memory}",
+                "name={}\nabi=1\nversion={version}\nsize={}\ncrc={:08x}\n{memory}",
                 core::str::from_utf8(&p).map_err(|_| E_INVAL)?,
                 image.len(),
                 klib::gpt::crc32(&[image])

@@ -82,9 +82,9 @@ def binary(name, version, image, memory=16, *, opens=(), icon=None, runtime=None
     or with `runtime`, the least version of the installed `wasi` it needs, a WebAssembly module."""
     if not name_ok(name) or not 1 <= version <= 0xffffffff or not 16 <= memory <= 0xffffffff:
         raise SystemExit('invalid name, version or memory grant')
-    if runtime is not None and (not 1 <= runtime <= 0xffffffff or name == 'wasi'
+    if runtime is not None and (not 2 <= runtime <= 0xffffffff or name == 'wasi' or opens
                                 or not image.startswith(b'\0asm\1\0\0\0')):
-        raise SystemExit('not a core WebAssembly module, or an invalid name or runtime version')
+        raise SystemExit('not a core WebAssembly module, or an invalid name, runtime version (2 or later) or file ending')
     abi = '1' if runtime is None else f'wasi {runtime}'
     grant = f'memory={memory}\n' if memory != 16 else ''
     manifest = (f'name={name}\nabi={abi}\nversion={version}\nsize={len(image)}\n'

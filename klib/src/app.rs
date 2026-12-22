@@ -268,16 +268,22 @@ impl Icon {
 
 /// The installed application that runs module packages (AD26.3), `tools/apps/wasi.rs`.
 pub const RUNTIME: &[u8] = b"wasi";
+/// The first version of [`RUNTIME`] that runs packages. Version 1 predates them and stays on
+/// disks installed before, so a manifest may not name it.
+pub const RUNTIME_MIN: u32 = 2;
 /// The package member that holds a module, in place of `App.ELF`.
 pub const MODULE_FILE: &[u8] = b"App.WASM";
 
 /// An `abi=` value: `1`, a native image (`None`), or `wasi <n>`, a WebAssembly module that
-/// needs version `n` or later of [`RUNTIME`].
+/// needs version `n` or later of [`RUNTIME`], at least [`RUNTIME_MIN`].
 fn abi(v: &[u8]) -> Result<Option<u32>, i64> {
     match v.strip_prefix(b"wasi ") {
         None if v == b"1" => Ok(None),
         None => Err(E_INVAL),
-        Some(n) => number(n).ok().filter(|&n| n > 0).map(Some).ok_or(E_INVAL),
+        Some(n) => match number(n)? {
+            n if n >= RUNTIME_MIN => Ok(Some(n)),
+            _ => Err(E_INVAL),
+        },
     }
 }
 
@@ -375,8 +381,12 @@ pub fn manifest(text: &[u8]) -> Result<Manifest<'_>, i64> {
     if lines.next().is_some() || version == 0 || crc.len() != 8 {
         return Err(E_INVAL);
     }
-    if memory < GRANT_MIN || (runtime.is_some() && app == RUNTIME) {
-        return Err(E_INVAL); // the runtime itself is native
+    if memory < GRANT_MIN {
+        return Err(E_INVAL);
+    }
+    // The runtime itself is native. A module opens no files: `app_spawn` gives it no project.
+    if runtime.is_some() && (app == RUNTIME || !opens.is_empty()) {
+        return Err(E_INVAL);
     }
     if !crc.iter().all(hex) {
         return Err(E_INVAL);
@@ -933,17 +943,20 @@ mod tests {
         assert_eq!(check("wasi 2", wasm), Ok(Some(2)));
         // Neither kind passes as the other, nor does a component or a cut header.
         assert_eq!(check("1", wasm), Err(E_INVAL));
-        assert_eq!(check("wasi 1", &elf), Err(E_INVAL));
-        assert_eq!(check("wasi 1", b"\0asm\x0d\0\x01\0"), Err(E_INVAL));
-        assert_eq!(check("wasi 1", b"\0asm\x01\0\0"), Err(E_INVAL));
+        assert_eq!(check("wasi 2", &elf), Err(E_INVAL));
+        assert_eq!(check("wasi 2", b"\0asm\x0d\0\x01\0"), Err(E_INVAL));
+        assert_eq!(check("wasi 2", b"\0asm\x01\0\0"), Err(E_INVAL));
         for bad in [
-            "wasi", "wasi ", "wasi 0", "wasi 01", "wasi x", "wasi 1 ", "2", "wasip2 1",
+            "wasi", "wasi ", "wasi 0", "wasi 1", "wasi 02", "wasi x", "wasi 2 ", "2", "wasip2 2",
         ] {
             assert_eq!(check(bad, wasm), Err(E_INVAL), "{bad}");
         }
-        assert_eq!(manifest(&text("wasi 1", "wasi", wasm)), Err(E_INVAL));
+        assert_eq!(manifest(&text("wasi 2", "wasi", wasm)), Err(E_INVAL));
+        let opens = |abi: &str| [&text(abi, "lua", wasm)[..], b"opens=lua\n"].concat();
+        assert_eq!(manifest(&opens("wasi 2")), Err(E_INVAL));
+        assert!(manifest(&opens("1")).is_ok());
         assert!(manifest(&text("1", "wasi", &elf)).is_ok());
-        assert_eq!(image_member(&text("wasi 1", "lua", wasm)), MODULE_FILE);
+        assert_eq!(image_member(&text("wasi 2", "lua", wasm)), MODULE_FILE);
         assert_eq!(image_member(&text("1", "lua", &elf)), b"App.ELF");
         assert_eq!(image_member(b""), b"App.ELF");
     }

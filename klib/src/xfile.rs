@@ -316,7 +316,7 @@ mod tests {
             })
             .unwrap()
         };
-        let b = file("wasi 1");
+        let b = file("wasi 2");
         assert_eq!(unpack(&b).map(|p| p.image), Ok(&b"\0asm"[..]));
         // The member's name and the manifest must agree, both ways.
         for (b, from, to) in [
