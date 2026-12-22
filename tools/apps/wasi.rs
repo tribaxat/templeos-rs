@@ -1,4 +1,6 @@
-//! `wasi run MODULE ARG...` runs a single project module with the shell's streams.
+//! `wasi run MODULE ARG...` runs a single project module with the shell's streams. An installed
+//! module package (AD26.3) runs the same way: the kernel starts this runtime under the package's
+//! name and arguments, with the module as the start block's fourth handle.
 //! The AD17 runtime (T6, #323, docs/AD17-WASI.md, decision I105): runs WebAssembly modules,
 //! `rustc.wasm` and `wild.wasm` of the SDK volume, with Wasmi (D25) and the `wasirt` WASI layer,
 //! one after the other in one process, so their temporary files stay in its memory.
@@ -320,14 +322,29 @@ fn parse(project: &[u8]) -> Option<(Vec<(Vec<u8>, Src)>, Vec<Vec<u8>>, Vec<Cmd>)
     (!cmds.is_empty()).then_some((maps, env, cmds))
 }
 
+/// All of the open file `h`.
+fn read_module(h: u64) -> Result<Vec<u8>, i64> {
+    let mut out = Vec::new();
+    let mut buf = alloc::vec![0u8; 64 << 10];
+    loop {
+        match read_at(h, out.len() as u64, &mut buf) {
+            0 => return Ok(out),
+            n if n < 0 => return Err(n),
+            n => out.extend_from_slice(&buf[..n as usize]),
+        }
+    }
+}
+
 fn run() -> u32 {
     // The current directory `app_launch` gives is `/<project>`.
     let project = cwd().and_then(|d| d.strip_prefix(b"/")).unwrap_or_default();
-    let mut args = args().skip(1);
-    let single = args.next() == Some(&b"run"[..]);
+    let packaged = block().handles[3]; // klib::sys::MODULE
+    let mut args = args();
+    let own = args.next();
+    let single = packaged != 0 || args.next() == Some(&b"run"[..]);
     let sys = Box::new(Guest::default());
     let (runtime, env, cmds) = if single {
-        let Some(module) = args.next() else {
+        let Some(module) = (if packaged != 0 { own } else { args.next() }) else {
             note(b"usage: wasi run MODULE [ARG...]");
             return FAILED;
         };
@@ -356,7 +373,14 @@ fn run() -> u32 {
             name.to_vec()
         };
         let start = clock_time().unwrap_or(0);
-        let wasm = match w.load(&module) {
+        let loaded = if packaged != 0 {
+            let r = read_module(packaged);
+            close(packaged);
+            r.map_err(|e| alloc::format!("installed module: {}", wasirt::error_name(e)))
+        } else {
+            w.load(&module)
+        };
+        let wasm = match loaded {
             Ok(b) => b,
             Err(e) => {
                 note(&[b"wasirt: ", e.as_bytes()].concat());

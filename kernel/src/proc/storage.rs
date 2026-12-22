@@ -146,6 +146,7 @@ fn spawn(k: &mut Kernel, arg: &str) -> Result<(), &'static str> {
         },
         argc: u32::from(!arg.is_empty()),
         name: b"nvme".to_vec(),
+        module: None,
     };
     // `load` names the process `next_pid`; the driver's pid lies outside that sequence.
     let next = core::mem::replace(&mut k.next_pid, pid);

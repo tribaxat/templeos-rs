@@ -245,6 +245,8 @@ pub const READ_MAX: usize = 64 << 10;
 pub const STDOUT: usize = 0;
 pub const STDIN: usize = 1;
 pub const STDERR: usize = 2;
+/// For the runtime started for a module package (AD26.3): a read handle on the module; else 0.
+pub const MODULE: usize = 3;
 
 /// A number with no call.
 pub const E_NOSYS: i64 = -1;

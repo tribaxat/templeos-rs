@@ -47,9 +47,17 @@ if __name__ == '__main__':
     parser.add_argument('output', type=Path)
     parser.add_argument('--version', type=int, help='make a binary .XFILE named for the output stem')
     parser.add_argument('--memory', type=int, default=16, help='package memory grant in MiB')
+    parser.add_argument('--runtime', type=int, help='package SOURCE, a WASI module, for this version of wasi or later')
     args = parser.parse_args()
     root = Path(__file__).resolve().parent
-    if args.output.suffix == '.XFILE' and args.version is not None:
+    if args.runtime is not None:
+        if args.output.suffix != '.XFILE' or args.version is None:
+            parser.error('a module needs Name.XFILE --version N')
+        sys.path.insert(0, str(root))
+        import xfile
+        args.output.write_bytes(xfile.binary(args.output.stem, args.version, args.source.read_bytes(),
+                                             args.memory, runtime=args.runtime))
+    elif args.output.suffix == '.XFILE' and args.version is not None:
         sys.path.insert(0, str(root))
         import xfile
         with tempfile.TemporaryDirectory() as tmp:

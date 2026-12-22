@@ -17,6 +17,7 @@ pub(super) fn new_proc(
         args,
         argc,
         name,
+        module: _, // `spawn` hands it over
     } = img;
     // Every rule is checked before anything is made for the process (S11).
     let info = elf::check_app(&mut *img).map_err(|e| {
