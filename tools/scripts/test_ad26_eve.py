@@ -102,8 +102,7 @@ def build():
     for folder in (MEDIUM, OUT / 'control'):
         shutil.rmtree(folder, ignore_errors=True)
         folder.mkdir(parents=True)
-    pkgs.OUT = OUT / 'pkg'
-    pkgs.OUT.mkdir(exist_ok=True)
+    pkgs.OUT.mkdir(parents=True, exist_ok=True)
     made = pkgs.packages()
     upgrade = made / 'tool2.XFILE'
     with tempfile.TemporaryDirectory() as tmp:
