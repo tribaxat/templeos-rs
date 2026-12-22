@@ -662,6 +662,33 @@ pub fn status(
     b
 }
 
+/// Slot `s` as Settings shows it (GUI29, call 56): `slot.a=<state>`, the manifest's version after
+/// a space when it has one, and LF. `booted` is the running slot, on trial until the record
+/// confirms it. Only the header is read, so no state says that the slot verifies.
+pub fn slot_line(w: &Record, booted: u8, s: u8, slot: &SlotStatus) -> Vec<u8> {
+    let i = usize::from(s & 1);
+    let state = if s == booted {
+        if w.trial == s { "trial" } else { "running" }
+    } else if w.trial == s {
+        "pending"
+    } else if w.confirmed & (1 << i) != 0 && slot.stamp == Some(w.stamps[i]) {
+        "confirmed"
+    } else if w.failed == s && slot.stamp.is_none_or(|x| x == w.failed_stamp) {
+        "failed"
+    } else if slot.stamp.is_some() {
+        "staged"
+    } else {
+        "empty"
+    };
+    let mut line = format!("slot.{}={state}", ["a", "b"][i]).into_bytes();
+    if slot.version_len > 0 {
+        line.push(b' ');
+        line.extend_from_slice(&slot.version[..slot.version_len]);
+    }
+    line.push(b'\n');
+    line
+}
+
 /// Slot `at`'s status through `io`: the header block and the manifest region.
 pub fn slot_status<E>(at: u64, io: &mut impl FnMut(Io) -> Result<(), E>) -> Option<SlotStatus> {
     let mut h = [0; BLK];
@@ -1791,6 +1818,53 @@ mod tests {
         assert_eq!(u64at(&b, 608), B + 5);
         assert_eq!(&b[616..625], b"installed");
         assert!(status(None, 1, true, &s)[..BLK].iter().all(|&x| x == 0));
+    }
+
+    #[test]
+    fn slot_lines() {
+        let slot = |stamp: Option<u64>, v: &[u8]| {
+            let mut s = SlotStatus {
+                stamp,
+                version: [0; 64],
+                version_len: v.len(),
+            };
+            s.version[..v.len()].copy_from_slice(v);
+            s
+        };
+        let line = |w: &Record, booted, s, x: &SlotStatus| {
+            String::from_utf8(slot_line(w, booted, s, x)).unwrap()
+        };
+        let (none, b) = (slot(None, b""), slot(Some(7), b"v 2"));
+        let w = Record::installed(5);
+        assert_eq!(
+            line(&w, 0, 0, &slot(Some(5), b"installed")),
+            "slot.a=running installed\n"
+        );
+        assert_eq!(line(&w, 0, 1, &none), "slot.b=empty\n");
+        assert_eq!(line(&w, 0, 1, &b), "slot.b=staged v 2\n");
+        let t = activate(&w, 1, 7);
+        assert_eq!(line(&t, 0, 1, &b), "slot.b=pending v 2\n");
+        assert_eq!(line(&t, 1, 1, &b), "slot.b=trial v 2\n");
+        assert_eq!(line(&t, 1, 0, &slot(Some(5), b"")), "slot.a=confirmed\n");
+        // Confirmed during this boot.
+        assert_eq!(line(&confirm(&t), 1, 1, &b), "slot.b=running v 2\n");
+        // Both failures of the decision table; another write of the slot ends the state.
+        for tries in [0, 2] {
+            let stamp = |s: u8| (s == 0).then_some(5);
+            let Act::Write(f, None) = decide(Some(&Record { tries, ..t }), Mode::Write, stamp)
+            else {
+                panic!("no rollback")
+            };
+            assert_eq!(line(&f, 0, 1, &b), "slot.b=failed v 2\n");
+            assert_eq!(line(&f, 0, 1, &none), "slot.b=failed\n");
+            let other = slot(Some(8), b"");
+            assert_eq!(line(&f, 0, 1, &other), "slot.b=staged\n");
+            // The same slot tried again and confirmed is no longer failed, and a slot
+            // rewritten behind the record is not confirmed.
+            let c = confirm(&activate(&f, 1, 7)).make_active(0);
+            assert_eq!(line(&c, 0, 1, &b), "slot.b=confirmed v 2\n");
+            assert_eq!(line(&c, 0, 1, &other), "slot.b=staged\n");
+        }
     }
 
     #[test]

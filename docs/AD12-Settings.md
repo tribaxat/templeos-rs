@@ -1,10 +1,10 @@
 # AD12: the Settings application (GUI29)
 
-Issue #380 is split by page. Display, Appearance, Keyboard and pointer (#388), Date and time, Network and About are implemented. Installed applications with removal and system updates and slots (AD19) follow in later pull requests. Claimed for QEMU only (D16).
+Issue #380 is split by page. Display, Appearance, Keyboard and pointer (#388), Date and time, Network, About and [Updates](#updates) (AD19) are implemented. Installed applications with removal follow in a later pull request. Claimed for QEMU only (D16).
 
 | File | What |
 |---|---|
-| `klib/src/prefs.rs` | The rules, with host tests: typed time zones, their labels, the line of calls 56 and 57, the local clock and what each write result tells the user |
+| `klib/src/prefs.rs` | The rules, with host tests: typed time zones, their labels, the line of calls 56 and 57, the local clock, what each write result tells the user and what the Updates page says of a slot |
 | `tools/apps/settings.rs` | The application, in the desktop and developer images as `Settings` and `/Modern/Settings.ELF` |
 | `tools/apps/session.rs` | Starts Settings from its fixed image and grants right 4 |
 | `tools/scripts/test_gui29_settings.py` | The QEMU scenario below |
@@ -15,7 +15,7 @@ The settings store of [GUI28](AD12-Shell.md#settings-gui28) accepts call 57 only
 
 ## Pages
 
-The window opens at 600 by 300 logical pixels with a minimum of 560 by 260. A list on the left selects the page: Date and time, Network, About, Appearance, Keyboard and pointer, Display, Shortcuts ([GUI55](AD12-Shell.md#shortcuts-gui55)). Up and Down move through it, Tab and Shift+Tab move between the list and the active page’s controls, Esc closes the window.
+The window opens at 600 by 300 logical pixels with a minimum of 560 by 260. A list on the left selects the page: Date and time, Network, About, Appearance, Keyboard and pointer, Display, Shortcuts ([GUI55](AD12-Shell.md#shortcuts-gui55)), [Updates](#updates). Up and Down move through it, Tab and Shift+Tab move between the list and the active page’s controls, Esc closes the window.
 
 **Date and time.** The page shows the local time, UTC and the saved time zone, for example `UTC+05:30`. Tab into the field selects the whole offset, so typing replaces it. The field accepts an optional `UTC`, a sign, one or two hour digits and optional minutes, with or without a colon: `+5:30`, `utc-3`, `0545`. Enter or Apply writes it. A value outside -12:00 to +14:00, or one that does not parse, is refused before any call and the saved value stays. A successful write updates the page, the panel clock and every window that listens for event 7. Each result has one message: saved; not allowed; refused; drive C cannot save; or interrupted, which asks for a restart. The application rereads the store after every attempt and on event 7, so the page always shows what is saved.
 
@@ -35,7 +35,28 @@ Active shows what the current desktop uses. Saved shows the next request, or Aut
 
 Call 56 with `display_active` or `display` returns the corresponding `key=WIDTHxHEIGHT@SCALE` line with LF, or `E_NOENT` when absent. Call 57 accepts `display=WIDTHxHEIGHT@SCALE` only for a usable resolution recorded at boot and a scale leaving at least 640x480 logical pixels. Invalid or unsupported input returns `E_INVAL`. After checking right 4 and confinement the kernel requires a unique disk admitted by the [boot reader](AD11-Display.md#installed-request), rechecks the disk identity and commits the line without the key to `C:/Modern/Display.TXT`. Missing admission returns `E_IO` even for an unchanged request. The page reports “Display setting not saved.” and keeps the previous Saved value. A successful change sends event 7.
 
+## Updates
+
+The page shows both [system slots](AD19-Update.md#slot-format): the state and the version of each. It reads them when it opens. Choose another page and return to read them again.
+
+Call 56 with `slot.a` or `slot.b` returns `slot.<a|b>=<state> <version>` with LF, without the space and the version when the slot has no readable manifest. A line is at most 82 bytes. The call reads the boot-state record and the slot's header and manifest, and writes nothing. It does not verify the slot, so no state claims that the slot is intact. `klib::update::slot_line` holds the rule and `klib::prefs::slot` the page's words. The first row that applies wins.
+
+| State | Page | When |
+|---|---|---|
+| `running`, `trial` | Running now, Running on trial | This boot started from the slot; on trial while the record still names it as the trial |
+| `pending` | Starts at the next restart | The record names the slot as the trial |
+| `confirmed` | Kept, worked before | The slot is confirmed and holds the stamp the record vouches for |
+| `failed` | Update failed, not used | The last rollback left this slot and nothing was written to it since |
+| `staged` | Written, not started | A valid header that the record does not know |
+| `empty` | Empty | No valid header |
+
+The two keys need right 4 and an unconfined process, checked before the disk is read: `E_RIGHTS` otherwise. AD19's status is the supervisor's, and the supervisor gives that right only to the fixed Settings image. A boot without the selector's hand-over, Try Eve included, returns `E_NOENT`, and the page says that the system was not started from a slot. `E_IO` means that the record or the slot cannot be read.
+
+The page changes nothing. Staging, activation and confirmation, the manual return to the other slot included, stay with the supervisor (calls 37 and 38).
+
 ## Scenario
+
+The Updates scenario boots a copy of the fresh installation from its own selector. At scale 1 the launcher copy shows slot A running and slot B empty, and the Term copy is refused. The host then writes slot B and a trial record with one try left. At scale 2 the page shows B on trial and A kept. Nothing confirms the trial, so the next boot returns to A and the page shows that the update failed. The last boot starts a development kernel with a probe in slot B. A process without right 4 gets `E_RIGHTS`. One with the right reads both exact lines and is refused for a short buffer, an unwritable buffer, an unreadable key, six malformed names, a write of a slot line and calls 37 and 38's status and confirmation.
 
 The Display scenario boots a copy of the fresh installation from its own selector. It saves 1920x1080 at scale 2 from the default desktop, rejects an impossible scale, an unavailable resolution and the Term copy, then saves scale 1 for the same resolution. A third boot applies that scale. The host checks the on-disk request and the active geometry separately. A direct boot with the same disk and a launcher grant must refuse a save. With a temporary 1024x768 ESP override and the selector, saving scale 2 succeeds. Removing the override applies that choice. The test then saves scale 1 again.
 

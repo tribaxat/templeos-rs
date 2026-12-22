@@ -1,6 +1,7 @@
 """GUI29 (#380). Exercise installed Settings on disposable QEMU NVMe disks.
 
---display stops after the installed-selector boots, refusal cases and journal replay.
+--display runs only the installed-selector boots, refusal cases and journal replay, --updates only
+the boots of the Updates page: a fresh installation, an update on trial, its rollback and the refusals.
 
 A development boot tests a second authorized writer and composed client frames.
 Release boot 1 (scale 1) launches Settings from the launcher, refuses +15:00 in the
@@ -14,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -25,6 +27,7 @@ import distribution as dist
 import check_install
 import mkimage
 import run_kernel
+import test_ad6_memory as mem
 import test_install as install
 from test_display import fnv, ppm
 
@@ -56,6 +59,56 @@ fn write(line: &[u8]) {
     for handle in &h[..3] { close(*handle); }
 }
 
+/// The keys of the Updates page on a system started from a slot, here B on trial.
+fn check_slots() {
+    let mut buf = [0; 96];
+    for (key, start) in [(&b"slot.a"[..], &b"slot.a=confirmed installed\n"[..]),
+                         (&b"slot.b"[..], &b"slot.b=trial host\n"[..])] {
+        let n = settings_get(key, &mut buf);
+        assert_eq!(n, start.len() as i64);
+        assert_eq!(&buf[..n as usize], start);
+        assert_eq!(settings_get(key, &mut buf[..n as usize - 1]), E_LIMIT);
+        assert_eq!(settings_get(key, &mut []), E_LIMIT);
+        assert_eq!(sc(56, u64::MAX, 96, key.as_ptr() as u64, 6), E_FAULT);
+        assert_eq!(sc(56, check_slots as usize as u64, 96, key.as_ptr() as u64, 6), E_FAULT);
+    }
+    assert_eq!(sc(56, buf.as_mut_ptr() as u64, 96, u64::MAX, 6), E_FAULT);
+    for bad in [&b"slot"[..], b"slot.", b"slot.c", b"slot.A", b"slot.ab", b"slot.a\n"] {
+        assert_eq!(settings_get(bad, &mut buf), E_INVAL);
+    }
+    assert_eq!(settings_get(&[b's'; SETTINGS_MAX + 1], &mut buf), E_LIMIT);
+    // Reading is all the right gives: no slot line can be written, and AD19's calls stay refused.
+    assert_eq!(settings_write(b"slot.b=running"), E_INVAL);
+    assert_eq!(boot_slot(SLOT_STATUS, 0, &mut [0; STATUS_LEN]), E_RIGHTS);
+    assert_eq!(boot_slot(SLOT_CONFIRM, 1, &mut buf), E_RIGHTS);
+}
+
+fn slots() -> u32 {
+    // Process 1 is the supervisor. A copy without the right is refused, a granted one is not.
+    let mut h = [0; 4];
+    assert_eq!(spawn(1, 0, &mut h), 0);
+    assert_eq!(send(h[1], b"plain"), 0);
+    assert_eq!(wait(h[0]), 0);
+    let h = granted(1);
+    assert_eq!(send(h[1], b"granted"), 0);
+    assert_eq!(wait(h[0]), 0);
+    debug(b"slot reads checked");
+    0
+}
+
+fn slot_reader() -> u32 {
+    let mut buf = [0; CHUNK];
+    let n = stdin(&mut buf);
+    if n > 0 && &buf[..n as usize] == b"granted" {
+        check_slots();
+    } else {
+        for key in [&b"slot.a"[..], b"slot.b"] {
+            assert_eq!(settings_get(key, &mut buf), E_RIGHTS);
+        }
+    }
+    0
+}
+
 fn check_appearance() {
     for (key, expected) in [(&b"theme"[..], &b"theme=light\n"[..]),
                             (&b"accent"[..], &b"accent=green\n"[..])] {
@@ -66,8 +119,15 @@ fn check_appearance() {
 }
 
 fn main() -> u32 {
+    match args().next() {
+        Some(b"slots") => return slots(),
+        Some(b"reader") => return slot_reader(),
+        _ => {}
+    }
     let mut buf = [0; CHUNK];
     if args().next() == Some(b"writer") {
+        // This boot has no selector hand-over, so there are no slots to name.
+        assert_eq!(settings_get(b"slot.a", &mut buf), E_NOENT);
         let n = stdin(&mut buf);
         // The supervisor starts this writer after seeing the light green frame.
         if n > 0 && &buf[..n as usize] == b"utc_offset_minutes=330" {
@@ -146,6 +206,8 @@ def build():
                                        '/Modern/Settings.ELF\n', newline='\n')
         (OUT / 'probe.img').write_bytes(mkimage.build_image([str(tree), str(ROOT / 'patches'),
                                                             str(probe.parent)]))
+        (probe / 'Run.TXT').write_text('/Modern/Writer.ELF slots\n/Modern/Writer.ELF reader\n', newline='\n')
+        (OUT / 'slots.img').write_bytes(mkimage.build_image([str(probe.parent)]))
     return str(image)
 
 
@@ -202,6 +264,15 @@ DISPLAY_FRAMES = {
 }
 
 
+# The Updates page: heading, both slots and the note. The fresh, trial, failed and refused views.
+UPDATE_FRAMES = {
+    'updates-fresh': ('efd1fbd85a75e102', '4a6049c8cd93fdce', 'c0026dae86076da5'),
+    'updates-denied': ('efd1fbd85a75e102', 'c5ee25ac08f4d08b', 'c0026dae86076da5'),
+    'updates-trial': ('a9073b961d948263', 'ac035ce61bd7951c', 'ea32539a4b59ea7a'),
+    'updates-failed': ('a9073b961d948263', '3f27700d2c3bc9d3', 'ea32539a4b59ea7a'),
+}
+
+
 def check_client(log, win, page, w, h, px, *, apply=False, scale=None):
     assert len(px) == w * h * 3, (page, 'wrong RGB byte count', len(px), w * h * 3)
     if scale is None:
@@ -228,6 +299,11 @@ def check_client(log, win, page, w, h, px, *, apply=False, scale=None):
     if page in DISPLAY_FRAMES:
         actual = region(212, 12, 360, 84), region(348, 110, 128, 64), region(212, 182, 330, 26)
         assert actual == DISPLAY_FRAMES[page], (page, actual)
+        return
+    if page.startswith('updates'):
+        # The heading, the value column and the note, clear of the pointer.
+        actual = region(212, 12, 130, 24), region(348, 50, 224, 104), region(212, 170, 360, 48)
+        assert actual == UPDATE_FRAMES.get(page), (page, actual)
         return
     if page in ('appearance', 'refused'):
         denied = page == 'refused'
@@ -475,6 +551,71 @@ def display_scenario(base, esp, image):
     boot('recovered', '\x02quit\n', high)
 
 
+def updates_scenario(base, image, kernel):
+    """The Updates page on a disposable copy: installed, then an update on trial that nobody confirms, then
+    its rollback. The host writes slot B and the record as calls 37 and 38 would (test_ad19_stage.py)."""
+    name = 'target/gui29/updates.img'
+    disk = ROOT / name
+    shutil.copyfile(ROOT / DISK, disk)
+    args = (f'{base} -machine q35 -smp 1 -drive file={name},format=raw,if=none,id=nv0 '
+            '-device nvme,serial=gui29upd,drive=nv0,bootindex=0')
+    shot = key('print') + '\x05screenshot saved Shot\n'
+    page = key('down') * 7
+
+    def host(*command):
+        subprocess.run(install.CHECK + [command[0], name, *command[1:]], check=True)
+
+    def candidate(copy, kernel, image):
+        host('write-slot', 'b', str(kernel), str(image))
+        host('write-record', str(copy), 'trial=1', 'tries=1', 'confirmed=1', 'stamp_b=slot')
+
+    def boot(label, keys, slot, size, shots, ready='proc 1: ready session'):
+        log = run_kernel.run(timeout=120, esp=False, qemu_args=args, keys=keys, ready=(ready, 1))
+        (OUT / f'updates-{label}.log').write_text(log, encoding='utf-8', newline='\n')
+        assert f'select: starting slot {slot}' in log and 'panic' not in log, log[-3000:]
+        files = re.findall(r'^screenshot saved (Shot\d{4}\.PPM)', log, re.M)
+        assert len(files) == len(shots), files
+        with tempfile.TemporaryDirectory(dir=OUT) as tmp, disk.open('rb') as f:
+            # check_install.py check wants an empty slot B, so read drive C's files here.
+            f.seek(check_install.DATA_START * 512 + 24)
+            root, = struct.unpack('<q', f.read(8))
+            f.seek(root * 512 + 48)
+            length, = struct.unpack('<q', f.read(8))
+            check_install.redsea_extract.walk(f, root, length, tmp, {'files': 0, 'bytes': 0, 'failed': []})
+            for file, (page, win) in zip(files, shots, strict=True):
+                path = OUT / f'{page}.ppm'
+                path.write_bytes((Path(tmp) / 'Modern/Files' / file).read_bytes())
+                w, h, px = ppm(path)
+                assert (w, h) == size, path
+                check_client(log, win, page, w, h, px)
+        print('updates', label, 'ok')
+
+    def reads(pid, a, b):
+        return wait(pid, f'slot.a {a}') + wait(pid, f'slot.b {b}') + wait(pid, 'page 7 focus 0')
+
+    quit_vm = key('esc') + '\x01\x02quit\n'
+    small, large = (1280, 800), (1920, 1080)
+    boot('fresh', launch('Settings') + page + reads(4, 'Running now: installed', 'Empty: ') + shot
+         + key('up') * 2 + wait(4, 'page 5 focus 0') + key('tab') + '1920x1080' + key('tab') + '2' + key('ret')
+         + wait(4, 'display 1920x1080@2 result 0') + key('esc') + '\x01'
+         # The copy started from Term has no right 4.
+         + 'Settings\n' + wait(5, 'stored Some(0)') + page + wait(5, 'slot.a result -4')
+         + wait(5, 'page 7 focus 0') + shot + quit_vm,
+         'A', small, [('updates-fresh', 2), ('updates-denied', 3)])
+    candidate(1, kernel, image)
+    boot('trial', launch('Settings') + page
+         + reads(4, 'Kept, worked before: installed', 'Running on trial: host') + shot + quit_vm,
+         'B', large, [('updates-trial', 2)])
+    boot('failed', launch('Settings') + page
+         + reads(4, 'Running now: installed', 'Update failed, not used: host') + shot + quit_vm,
+         'A', large, [('updates-failed', 2)])
+    # A development kernel with the probe in slot B: bad arguments, no right, and right 4 on real slots.
+    with patch.dict(os.environ, TOS_RELEASE='0'):
+        mem.build_kernel()
+    candidate(0, mem.KERNEL, OUT / 'slots.img')
+    boot('refusals', '\x02quit\n', 'B', None, [], 'proc 1: slot reads checked')
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     image = build()
@@ -488,8 +629,12 @@ def main():
                  'install: done', 'r=1')
     # Only this process's installation run can supply the reference EFI.
     esp = max((ROOT / run_kernel.RUNS).glob(f'*-{os.getpid()}-*')) / 'esp'
-    display_scenario(base, esp, image)
+    if sys.argv[1:] != ['--updates']:
+        display_scenario(base, esp, image)
     if sys.argv[1:] == ['--display']:
+        return
+    updates_scenario(base, image, esp / 'EFI/BOOT/BOOTX64.EFI')
+    if sys.argv[1:] == ['--updates']:
         return
     os.environ['TOS_QEMU_ARGS'] = (f'{base} -drive file={DISK},format=raw,if=none,id=nv0 '
                                    '-device nvme,serial=gui29,drive=nv0')

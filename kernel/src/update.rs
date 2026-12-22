@@ -282,13 +282,26 @@ pub fn boot_slot(op: u64, slot: u64) -> Result<i64, i64> {
     }
 }
 
+fn slot_status(s: usize, io: Disk) -> Result<update::SlotStatus, i64> {
+    update::slot_status(SLOTS[s], &mut |r| io(r)).ok_or(E_IO)
+}
+
+/// Call 56's line for slot `s`, 0 or 1 (GUI29): reads the record and that slot, writes nothing.
+pub fn slot_line(s: u8) -> Result<alloc::vec::Vec<u8>, i64> {
+    let h = handover().ok_or(E_NOENT)?;
+    on_disk(None, |io| {
+        let (_, w) = record(io)?;
+        let slot = slot_status(usize::from(s), io)?;
+        Ok(update::slot_line(&w, h.slot, s, &slot))
+    })
+}
+
 /// `boot_slot(STATUS)`: the status block of `klib::update::status`.
 pub fn status() -> Result<[u8; update::STATUS_LEN], i64> {
     let h = handover().ok_or(E_NOENT)?;
     on_disk(None, |io| {
         let (_, w) = record(io)?;
-        let s = |s: usize, io: Disk| update::slot_status(SLOTS[s], &mut |r| io(r)).ok_or(E_IO);
-        let slots = [s(0, io)?, s(1, io)?];
+        let slots = [slot_status(0, io)?, slot_status(1, io)?];
         Ok(update::status(Some(&w), h.slot, h.trial, &slots))
     })
 }

@@ -10,6 +10,7 @@ pub const MAX: i16 = 840;
 const KEY: &[u8] = b"utc_offset_minutes=";
 
 const E_FAULT: i64 = -2;
+const E_NOENT: i64 = -9;
 const E_RIGHTS: i64 = -4;
 const E_LIMIT: i64 = -5;
 const E_INVAL: i64 = -8;
@@ -106,6 +107,37 @@ pub fn write_status(r: i64) -> &'static str {
     }
 }
 
+/// Room for call 56's `slot.a` or `slot.b` line: the key, a state and a 64-byte version.
+pub const SLOT_MAX: usize = 96;
+
+/// What the Updates page says of a slot, and its version, from call 56's line for `key`
+/// (`klib::update::slot_line`).
+pub fn slot<'a>(key: &str, reply: &'a [u8]) -> Option<(&'static str, &'a str)> {
+    let line = core::str::from_utf8(reply).ok()?.strip_suffix('\n')?;
+    let value = line.strip_prefix(key)?.strip_prefix('=')?;
+    let (state, version) = value.split_once(' ').unwrap_or((value, ""));
+    let label = match state {
+        "running" => "Running now",
+        "trial" => "Running on trial",
+        "pending" => "Starts at the next restart",
+        "confirmed" => "Kept, worked before",
+        "failed" => "Update failed, not used",
+        "staged" => "Written, not started",
+        "empty" => "Empty",
+        _ => return None,
+    };
+    Some((label, version))
+}
+
+/// Why the Updates page has no slots, after call 56 returned `r`.
+pub fn slot_error(r: i64) -> &'static str {
+    match r {
+        E_RIGHTS => "Not allowed. Open Settings from the launcher.",
+        E_NOENT => "This system was not started from a slot.",
+        _ => "The system slots cannot be read.",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -123,9 +155,12 @@ mod tests {
     #[test]
     fn errors_match_sys() {
         assert_eq!(
-            [E_FAULT, E_RIGHTS, E_LIMIT, E_INVAL, E_IO, E_RECOVERY],
+            [
+                E_FAULT, E_NOENT, E_RIGHTS, E_LIMIT, E_INVAL, E_IO, E_RECOVERY
+            ],
             [
                 sys::E_FAULT,
+                sys::E_NOENT,
                 sys::E_RIGHTS,
                 sys::E_LIMIT,
                 sys::E_INVAL,
@@ -202,6 +237,64 @@ mod tests {
         assert_eq!(clock(0, MIN), "12:00");
         assert_eq!(clock(86_399, 1), "00:00");
         assert_eq!(clock(1_767_225_600 + 3_600 * 13, 330), "18:30");
+    }
+
+    #[test]
+    fn slot_replies() {
+        assert_eq!(
+            slot("slot.a", b"slot.a=running installed\n"),
+            Some(("Running now", "installed"))
+        );
+        assert_eq!(
+            slot("slot.b", b"slot.b=failed v 2\n"),
+            Some(("Update failed, not used", "v 2"))
+        );
+        assert_eq!(slot("slot.b", b"slot.b=empty\n"), Some(("Empty", "")));
+        for bad in [
+            &b""[..],
+            b"slot.b=empty",
+            b"slot.a=empty\n",
+            b"slot.b\n",
+            b"slot.b=\n",
+            b"slot.b=other v\n",
+            b"slot.b=\xff\n",
+        ] {
+            assert_eq!(slot("slot.b", bad), None, "{bad:?}");
+        }
+        // Every line the kernel makes is understood and fits.
+        use crate::update::{Record, SlotStatus, activate, slot_line};
+        let s = SlotStatus {
+            stamp: Some(5),
+            version: [b'x'; 64],
+            version_len: 64,
+        };
+        let w = Record::installed(5);
+        let failed = Record {
+            failed: 1,
+            reason: 2,
+            failed_stamp: 5,
+            ..w
+        };
+        for (w, booted, n) in [
+            (w, 0, 0),
+            (activate(&w, 1, 5), 1, 1),
+            (w, 1, 0),
+            (w, 0, 1),
+            (activate(&w, 1, 5), 0, 1),
+            (failed, 0, 1),
+        ] {
+            let line = slot_line(&w, booted, n, &s);
+            assert!(line.len() <= SLOT_MAX);
+            let got = slot(["slot.a", "slot.b"][usize::from(n)], &line);
+            assert_eq!(got.map(|g| g.1.len()), Some(64));
+        }
+    }
+
+    #[test]
+    fn slot_errors() {
+        assert!(slot_error(sys::E_RIGHTS).starts_with("Not allowed"));
+        assert!(slot_error(sys::E_NOENT).contains("not started from a slot"));
+        assert!(slot_error(sys::E_IO).contains("cannot be read"));
     }
 
     #[test]

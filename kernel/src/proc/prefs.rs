@@ -58,7 +58,7 @@ pub(super) fn display_text(r: desktop::display::Request) -> String {
 }
 
 /// Call 56: the line of the setting `key` names (`Settings::read`), the offset line for an
-/// empty key (GUI32).
+/// empty key (GUI32). `slot.a` and `slot.b` need right 4.
 pub(super) fn settings_read(ptr: u64, cap: u64, at: u64, len: u64) -> Result<i64, i64> {
     if len > SETTINGS_MAX as u64 {
         return Err(E_LIMIT);
@@ -77,6 +77,15 @@ pub(super) fn settings_read(ptr: u64, cap: u64, at: u64, len: u64) -> Result<i64
             display_text(crate::display::active().ok_or(E_NOENT)?)
         )
         .into_bytes(),
+        // GUI29: only the supervisor sees AD19's boot state, and the process it granted right 4.
+        b"slot.a" | b"slot.b" => {
+            let me = cur(state());
+            if !me.may_write_settings || me.confine.is_some() {
+                return Err(E_RIGHTS);
+            }
+            let s = u8::from(key == b"slot.b");
+            on_load_stack(|| crate::update::slot_line(s))?
+        }
         _ => state().settings.read(key)?,
     };
     if cap < text.len() as u64 {

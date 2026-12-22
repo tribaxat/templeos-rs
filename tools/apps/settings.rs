@@ -34,7 +34,7 @@ use alloc::{
 use tos::*;
 use ui::{Canvas, Edit, List, Rect, TextField};
 
-const PAGES: [&str; 7] = [
+const PAGES: [&str; 8] = [
     "Date and time",
     "Network",
     "About",
@@ -42,10 +42,12 @@ const PAGES: [&str; 7] = [
     "Keyboard and pointer",
     "Display",
     "Shortcuts",
+    "Updates",
 ];
 const APPEARANCE: usize = 3;
 const DISPLAY: usize = 5;
 const SHORTCUTS: usize = 6;
+const UPDATES: usize = 7;
 const INPUT: usize = 4;
 const INPUT_KEYS: [&str; 4] = [
     "keyboard_layout",
@@ -152,6 +154,25 @@ fn lines(page: usize) -> Vec<(&'static str, String)> {
         (NETWORK | ABOUT, None) => say("System totals are unavailable."),
         _ => Vec::new(),
     }
+}
+
+/// The Updates page: both AD19 slots, or why they cannot be shown. Each read goes to the disk, so
+/// the page reads once when it opens and not for every redraw.
+fn slots() -> Vec<(&'static str, String)> {
+    let mut v = Vec::new();
+    for (key, name) in [("slot.a", "Slot A"), ("slot.b", "Slot B")] {
+        let mut buf = [0; prefs::SLOT_MAX];
+        let r = settings_get(key.as_bytes(), &mut buf);
+        let reply = usize::try_from(r).ok().and_then(|n| buf.get(..n));
+        let Some((state, version)) = reply.and_then(|b| prefs::slot(key, b)) else {
+            debug(format!("settings {key} result {r}").as_bytes());
+            return vec![("", prefs::slot_error(r).into())];
+        };
+        debug(format!("settings {key} {state}: {version}").as_bytes());
+        v.push((name, state.into()));
+        v.push(("Version", if version.is_empty() { "none" } else { version }.into()));
+    }
+    v
 }
 
 /// Labels at the left edge and values in one column beside them.
@@ -490,6 +511,7 @@ struct App {
     input_status: &'static str,
     appearance_result: Option<i64>,
     display: DisplayPage,
+    slots: Vec<(&'static str, String)>,
 }
 
 impl App {
@@ -658,6 +680,16 @@ impl App {
         if self.page == SHORTCUTS {
             return self.keys.draw(c, self.focus, h);
         }
+        if self.page == UPDATES {
+            rows(c, &self.slots);
+            for (y, text) in [
+                (176, "An update goes to the slot that is not running."),
+                (196, "If it fails to start, the other slot runs again."),
+            ] {
+                c.text(X, y, text.as_bytes(), 60, ui::pal().dim);
+            }
+            return;
+        }
         if self.page != DATE {
             rows(c, &lines(self.page));
             return;
@@ -722,6 +754,7 @@ fn main() -> u32 {
         input_status: "",
         appearance_result: None,
         display: DisplayPage::new(),
+        slots: Vec::new(),
     };
     #[cfg(gui29_probe)]
     {
@@ -770,7 +803,8 @@ fn main() -> u32 {
                 Err(_) => return 1,
             }
         };
-        let date = app.page == DATE;
+        let page = app.page;
+        let date = page == DATE;
         let input = app.page == INPUT;
         let appearance = app.page == APPEARANCE;
         let display = app.page == DISPLAY;
@@ -934,6 +968,9 @@ fn main() -> u32 {
             EV_WHEEL if keys && app.focus == 1 => app.keys.list.wheel(ev[3] as i32),
             EV_WHEEL => list.wheel(ev[3] as i32),
             _ => {}
+        }
+        if app.page == UPDATES && page != UPDATES {
+            app.slots = slots();
         }
     }
 }
