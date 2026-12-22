@@ -122,7 +122,7 @@ pub fn slot<'a>(key: &str, reply: &'a [u8]) -> Option<(&'static str, &'a str)> {
         "pending" => "Starts at the next restart",
         "confirmed" => "Kept, worked before",
         "failed" => "Update failed, not used",
-        "staged" => "Written, not started",
+        "staged" => "Written, not in use",
         "empty" => "Empty",
         _ => return None,
     };

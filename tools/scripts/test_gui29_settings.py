@@ -126,9 +126,10 @@ fn main() -> u32 {
     }
     let mut buf = [0; CHUNK];
     if args().next() == Some(b"writer") {
-        // This boot has no selector hand-over, so there are no slots to name.
-        assert_eq!(settings_get(b"slot.a", &mut buf), E_NOENT);
         let n = stdin(&mut buf);
+        // The supervisor grants right 4 before it sends the line. This boot has no selector
+        // hand-over, so there are no slots to name.
+        assert_eq!(settings_get(b"slot.a", &mut [0; 96]), E_NOENT);
         // The supervisor starts this writer after seeing the light green frame.
         if n > 0 && &buf[..n as usize] == b"utc_offset_minutes=330" {
             for bad in [&b"theme=sepia"[..], &b"accent=pink"[..]] {

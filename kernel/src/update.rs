@@ -287,6 +287,7 @@ fn slot_status(s: usize, io: Disk) -> Result<update::SlotStatus, i64> {
 }
 
 /// Call 56's line for slot `s`, 0 or 1 (GUI29): reads the record and that slot, writes nothing.
+/// `E_NOENT` only without a hand-over; a disk that fails or is refused is `E_IO`.
 pub fn slot_line(s: u8) -> Result<alloc::vec::Vec<u8>, i64> {
     let h = handover().ok_or(E_NOENT)?;
     on_disk(None, |io| {
@@ -294,6 +295,7 @@ pub fn slot_line(s: u8) -> Result<alloc::vec::Vec<u8>, i64> {
         let slot = slot_status(usize::from(s), io)?;
         Ok(update::slot_line(&w, h.slot, s, &slot))
     })
+    .map_err(|e| if e == E_NOENT { E_IO } else { e })
 }
 
 /// `boot_slot(STATUS)`: the status block of `klib::update::status`.

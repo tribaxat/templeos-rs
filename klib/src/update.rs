@@ -670,7 +670,12 @@ pub fn slot_line(w: &Record, booted: u8, s: u8, slot: &SlotStatus) -> Vec<u8> {
     let state = if s == booted {
         if w.trial == s { "trial" } else { "running" }
     } else if w.trial == s {
-        "pending"
+        // As `decide`: without a try or the vouched stamp the next boot rolls back.
+        if w.tries > 0 && slot.stamp == Some(w.stamps[i]) {
+            "pending"
+        } else {
+            "failed"
+        }
     } else if w.confirmed & (1 << i) != 0 && slot.stamp == Some(w.stamps[i]) {
         "confirmed"
     } else if w.failed == s && slot.stamp.is_none_or(|x| x == w.failed_stamp) {
@@ -1844,6 +1849,12 @@ mod tests {
         assert_eq!(line(&w, 0, 1, &b), "slot.b=staged v 2\n");
         let t = activate(&w, 1, 7);
         assert_eq!(line(&t, 0, 1, &b), "slot.b=pending v 2\n");
+        // Out of tries, rewritten or without a header, the trial will not start again.
+        let spent = Record { tries: 0, ..t };
+        assert_eq!(line(&spent, 0, 1, &b), "slot.b=failed v 2\n");
+        assert_eq!(line(&t, 0, 1, &slot(Some(8), b"")), "slot.b=failed\n");
+        assert_eq!(line(&t, 0, 1, &none), "slot.b=failed\n");
+        assert_eq!(line(&spent, 1, 1, &b), "slot.b=trial v 2\n");
         assert_eq!(line(&t, 1, 1, &b), "slot.b=trial v 2\n");
         assert_eq!(line(&t, 1, 0, &slot(Some(5), b"")), "slot.a=confirmed\n");
         // Confirmed during this boot.
