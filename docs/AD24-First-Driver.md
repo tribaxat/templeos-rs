@@ -300,6 +300,10 @@ and reports only the classification.
 It checks the fixed authenticated request, a single synthetic streamed patch,
 refusal of other commands, local compilation and linking, and one revocation
 without refresh. Its receipt cannot establish live authorization.
+Panel discards keys that arrive before it has redrawn the account screen. Both
+build rehearsals therefore send each pairing key after the redraw of the last
+one. They stop with an error if a redraw does not follow within 10 seconds or
+an extra one appears (#816).
 Use the same independent review, final checks and disconnection requirements
 as for sign-in. A failed attempt grants no retry.
 
