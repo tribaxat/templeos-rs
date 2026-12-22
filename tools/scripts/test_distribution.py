@@ -388,6 +388,11 @@ def check_notices():
     mpl, spin = (next(key for key in crates if key[0] == name) for name in ('ucs2', 'spin'))
     assert crates[mpl] == 'MPL-2.0' and 'Mozilla Public License' in text and 'Bitstream Vera' in text
     assert notices.problems(text, crates) == []
+    assert notices.external('spin v0.9.9|MIT (*)') == ('spin', '0.9.9', 'MIT')
+    assert notices.external(f'klib v0.1.0 ({dist.ROOT / "klib"})|') is None
+    for foreign in ('(https://example.org/x?rev=1#abc)', '(C:/elsewhere/x)', f'({dist.ROOT}-other/x)'):
+        with TestCase().assertRaisesRegex(SystemExit, 'not from crates.io'):
+            notices.external(f'x v1.0.0 {foreign}|MIT')
     other = {**crates, ('added', '1.0.0'): 'MIT', mpl: 'GPL-3.0'}
     del other[spin]
     assert [line.split(':')[0] for line in notices.problems(text, other)] == ['missing', 'no longer ships', 'licence changed']

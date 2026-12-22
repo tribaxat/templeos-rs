@@ -55,6 +55,15 @@ def options(licence):
     return [licence] if ' AND ' in licence else re.split(r' OR |/', licence)
 
 
+def external(line):
+    """(crate, version, licence) of a `cargo tree` line, or None for a crate of this repository."""
+    package, licence = line.removesuffix(' (*)').rsplit('|', 1)
+    name, version, *rest = package.replace(' (proc-macro)', '').split(' ', 2)
+    if rest and not rest[0].lower().startswith(f'({ROOT}{os.sep}'.lower()):
+        raise SystemExit(f'{name} comes from {rest[0]}, not from crates.io: decide how to credit it before it ships')
+    return None if rest else (name, version.removeprefix('v'), licence)
+
+
 def shipped(offline=False):
     """{(crate, version): licence expression} of every external crate linked into what we distribute."""
     import run_kernel
@@ -65,10 +74,8 @@ def shipped(offline=False):
                                '--prefix', 'none', '-f', '{p}|{l}', *[a for c in crates for a in ('-p', c)]],
                               cwd=ROOT, env=env, check=True, capture_output=True, text=True, encoding='utf-8').stdout
         for line in filter(None, text.splitlines()):
-            package, licence = line.removesuffix(' (*)').rsplit('|', 1)
-            name, version, *rest = package.split(' ')
-            if not any(part.startswith('(') and part != '(proc-macro)' for part in rest):   # a path: our own crate
-                out[name, version.removeprefix('v')] = licence
+            if found := external(line):
+                out[found[:2]] = found[2]
     return out
 
 
