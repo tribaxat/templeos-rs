@@ -67,12 +67,16 @@ fn run(args: &[&[u8]], input: &[u8], flags: u64) -> (i64, Vec<u8>) {
     finish(args[0], h, input)
 }
 
-/// Starts `name` as the launcher does: without arguments and a current directory.
+/// Starts `name` without arguments or a current directory, as the launcher does. The launcher
+/// passes no flags and closes the handles; standard error is added here only to read the text.
 fn click(name: &[u8]) -> (i64, Vec<u8>) {
     let mut h = [0u64; 4];
     match app_spawn(name, SPAWN_STDERR, &mut h) {
         0 => finish(name, h, b""),
-        r => (r, Vec::new()),
+        r => {
+            debug(&[b"sup ", name, format!(" refused {r}").as_bytes()].concat());
+            (r, Vec::new())
+        }
     }
 }
 
