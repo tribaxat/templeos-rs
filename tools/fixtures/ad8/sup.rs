@@ -4,6 +4,9 @@
 //! 3 is a file over 4 MiB (`FILE_MAX`). A compatibility boot before `setup` seeds the projects `Large`,
 //! `Packed`, `Odd` and `Clash` and the applications `Alias`, `Tamp`, `Sub`, `Dot` and `Clash`. Each boot of the test
 //! runs one phase on the same disk and reports `test <name> pass|fail`:
+//! - `refused`: `ad8.refused` (#827): a build recorded by `Build.REC` is refused where a regular
+//!   file has the place of its application's directory; the host requires an unchanged disk;
+//! - `recorded`: `ad8.recorded`, the same install without that file, with and without a directory;
 //! - `setup`: `ad8.project`, `ad8.checkpoint`, `ad8.manifest` and `ad8.install`;
 //! - `reboot`: `ad8.survive`, then the project's manifest is raised to version 2;
 //! - `update`: installs version 2 as the boot's first write; the test cuts it in the journal;
@@ -11,6 +14,9 @@
 //!   then the manifest is raised to version 3;
 //! - `discarded`: `ad8.recover` after a cut before it (version 2 is still installed), then
 //!   `ad8.remove`.
+//! Without arguments it is the fixed session supervisor (`Session.ELF`), whose installs carry an
+//! approval: `ad8.refused` again, or with `--cfg control` `ad8.recorded`. With `--cfg flat`, where
+//! `Modern/Apps` is a regular file, provisioning image 2 must also be `E_IO`, not `E_EXIST`.
 #![no_std]
 #![no_main]
 
@@ -110,6 +116,53 @@ fn run_hello() -> bool {
         close(*x);
     }
     n > 0 && &m[..n as usize] == b"hello from an installed app\n" && code == 5
+}
+
+/// Installs the project's own `App.ELF`; with `guarded` as the product session does, with the
+/// record the user approved and a deadline.
+fn install_own(project: &[u8], guarded: bool) -> i64 {
+    if !guarded {
+        return app_install(project, 0);
+    }
+    let Ok(h) = open(cat(&[project, b"/Build.REC"]).s(), OPEN_READ) else {
+        return E_NOENT;
+    };
+    let mut req = [0u8; 1024];
+    let at = project.len() + 1;
+    req[..at - 1].copy_from_slice(project);
+    let n = read(h, &mut req[at..]);
+    close(h);
+    if n <= 0 {
+        return E_IO;
+    }
+    sc(19, req.as_ptr() as u64, at as u64 + n as u64, 0, u64::MAX)
+}
+
+fn refused(guarded: bool) {
+    let mut ok = !cfg!(flat) || app_install(b"AgentPanel", 2) == E_IO;
+    for _ in 0..2 {
+        let r = install_own(b"Plain", guarded);
+        ok &= r == E_EXIST;
+        debug(if r == E_EXIST {
+            b"install refused: E_EXIST"
+        } else if r == E_IO {
+            b"install refused: E_IO"
+        } else {
+            b"install: another result"
+        });
+    }
+    verdict(b"ad8.refused", ok && restore(b"Plain", 1) == E_NOENT);
+}
+
+/// `new` has no application directory yet, `held` an empty one. Each takes one revision.
+fn recorded(new: &[u8], held: &[u8], guarded: bool) {
+    let ok = [new, held].iter().all(|p| {
+        install_own(p, guarded) == 0
+            && install_own(p, guarded) == E_EXIST
+            && restore(p, 1) == 0
+            && restore(p, 2) == E_NOENT
+    });
+    verdict(b"ad8.recorded", ok);
 }
 
 fn setup(size: &[u8], crc: &[u8], jsize: &[u8], jcrc: &[u8]) {
@@ -270,6 +323,12 @@ fn main() -> u32 {
     let v = |n: &[u8]| manifest(b"1", n, size, crc, b"");
     debug(b"counts before");
     match phase {
+        b"" if cfg!(control) => recorded(b"Guard", b"Held", true),
+        b"" => refused(true),
+        // The kernel starts an ended session supervisor again, a bounded number of times.
+        b"restart" => {}
+        b"refused" => refused(false),
+        b"recorded" => recorded(b"Fresh", b"Ready", false),
         b"setup" => setup(size, crc, a.next().unwrap_or(b""), a.next().unwrap_or(b"")),
         b"reboot" => {
             let ok = holds(b"Hello/Main.rs", b"v1\n")

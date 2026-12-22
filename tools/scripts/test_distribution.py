@@ -136,6 +136,7 @@ def verify_files(disk, retry, package, stage=None):
 
 def first_use(directory, disk, args, packages, work, shots):
     import run_kernel
+    import test_ad8_install
     from test_install import need
     desktop = 'Edit' in packages
     with tempfile.TemporaryDirectory() as tmp:
@@ -194,6 +195,14 @@ def first_use(directory, disk, args, packages, work, shots):
                     if scale == 1:
                         log = fixture('committed')
                         need(log, 'setup interrupted after install', 'app install: shell version 1')
+                        # A regular file in the place of Modern/Apps has its own notice (#827).
+                        saved = Path(tmp) / 'committed.img'
+                        shutil.copyfile(target, saved)
+                        test_ad8_install.flatten(target)
+                        log = boot_installed('')
+                        need(log, 'proc 1: shell blocked: check Modern/Apps', 'blocked: check Modern/Apps')
+                        assert 'app install:' not in log and 'move Base-shell' not in log
+                        shutil.copyfile(saved, target)
                         expected.remove('shell')
                 keys = '\x01cd Sample\nEdit hello.txt\n'
                 if retry:

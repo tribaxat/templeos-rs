@@ -97,6 +97,7 @@ const INSTALL_PACKAGE: u64 = 1 << 62; // AD18, klib::sys::INSTALL_PACKAGE
 #[derive(PartialEq)]
 enum SetupError {
     Full,
+    Blocked,
     Service(i64),
 }
 
@@ -161,7 +162,11 @@ fn install_tool(name: &[u8], bytes: &[u8], installed: bool) -> Result<(), SetupE
         }
         let result = app_install(&path, INSTALL_PACKAGE);
         if result != 0 {
-            return Err(SetupError::Service(result));
+            // Nothing is installed here, so the name is taken by a file or directory.
+            return Err(match result {
+                E_EXIST => SetupError::Blocked,
+                e => SetupError::Service(e),
+            });
         }
         if cfg!(session_committed) {
             debug(b"setup interrupted after install");
@@ -180,6 +185,7 @@ fn install_tool(name: &[u8], bytes: &[u8], installed: bool) -> Result<(), SetupE
 fn setup_notice(name: &[u8], error: SetupError) -> alloc::vec::Vec<u8> {
     match error {
         SetupError::Full => [name, b": free a Setup0-63 name"].concat(),
+        SetupError::Blocked => [name, b" blocked: check Modern/Apps"].concat(),
         SetupError::Service(E_EXIST) if name == b"Sample" => {
             b"Move Sample aside, then reboot".to_vec()
         }
@@ -230,6 +236,7 @@ fn module_hook() {
             Ok(()) => app_install(b"Upgrade/tool.XFILE", INSTALL_PACKAGE),
             Err(SetupError::Service(e)) => e,
             Err(SetupError::Full) => E_LIMIT,
+            Err(SetupError::Blocked) => E_EXIST,
         },
         b"remove" => app_remove(b"tool"),
         _ => E_INVAL,
