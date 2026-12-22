@@ -331,13 +331,14 @@ class Candidate:
         receipt = json.loads(raw)
         equal(receipt['run'], build_dir.name, 'receipt run directory')
         # A session may take any number of exchanges. A build response is a single one.
-        requests = receipt['source_requests'] if work else 1
-        equal(type(requests) is int and requests >= 1, True, 'session exchange count')
+        requests = receipt['source_requests']
+        equal(type(requests) is int and requests >= 1, True, 'source request count')
         equal({k: receipt[k] for k in ('operator_outcome', 'synthetic', 'approved', 'source_requests', 'model')},
-              dict(operator_outcome='ready-revoked', synthetic=False, approved=True, source_requests=requests,
-                   model=PLAN_MODEL), 'one live approved build')
+              dict(operator_outcome='ready-revoked', synthetic=False, approved=True,
+                   source_requests=requests if work else 1, model=PLAN_MODEL), 'one live approved build')
         session = {}
         if work:
+            equal(type(receipt['last_build']), dict, 'last build')
             session = dict(work_session=True, renewals=receipt['renewals'], last_build=receipt['last_build'],
                            files=receipt['records'] | {'main.rs': receipt['binding']['sources']['main.rs']})
             equal({k: receipt['last_build'][k] for k in ('tool', 'status', 'exit')},
@@ -523,7 +524,8 @@ def candidate_controls(folder, stage, approved, sample):
         # Even an approved digest cannot admit a rehearsal, an incomplete attempt or other inputs.
         for key, value, reason in (
                 ('synthetic', True, 'one live approved build'), ('approved', False, 'one live approved build'),
-                ('source_requests', 2, 'one live approved build'), ('model', 'other', 'one live approved build'),
+                ('source_requests', 2, 'one live approved build'), ('source_requests', True, 'source request count'),
+                ('source_requests', 1.0, 'source request count'), ('model', 'other', 'one live approved build'),
                 ('operator_outcome', 'cancelled-revoked', 'one live approved build'),
                 ('run', 'other', 'receipt run directory'), ('attempt', 'other', 'confirmed attempt'),
                 ('harness_head', '0' * 40, 'confirmed attempt'), ('serial', 'other', 'confirmed attempt'),
@@ -559,14 +561,14 @@ def candidate_controls(folder, stage, approved, sample):
         good2 = Candidate(folder, session, write(session, receipt2, attempt2, name))
         guest.require_equal(good2.consume(deepcopy(good2.binding), b'stock'), elf, 'session candidate bytes')
         for key, value, reason in (
-                ('source_requests', 0, 'session exchange count'), ('source_requests', True, 'session exchange count'),
-                ('source_requests', '10', 'session exchange count'), ('source_requests', 10.0, 'session exchange count'),
+                ('source_requests', 0, 'source request count'), ('source_requests', True, 'source request count'),
+                ('source_requests', '10', 'source request count'), ('source_requests', 10.0, 'source request count'),
                 ('source_requests', 9, 'confirmed attempt'),
                 ('synthetic', True, 'one live approved build'), ('renewals', 1, 'confirmed attempt'),
                 ('operator_outcome', 'stopped-revoked', 'one live approved build'),
                 ('records', {}, 'confirmed attempt'), ('last_build', last | dict(output='x'), 'confirmed attempt'),
                 ('last_build', last | dict(status='failed'), 'successful last build'),
-                ('last_build', last | dict(exit='1'), 'successful last build')):
+                ('last_build', last | dict(exit='1'), 'successful last build'), ('last_build', None, 'last build')):
             changed = write(session, receipt2 | {key: value}, attempt2, name)
             guest.refused(Candidate, folder, session, changed, reason='unexpected ' + reason)
         for key in ('work_session', 'renewals', 'files', 'last_build'):
@@ -1117,6 +1119,9 @@ def work_provider_controls(identity):
 
 def host(folder):
     """Synthetic record. Never run the sample, even for the positive admission check."""
+    # The guest agent's source is evidence of its live session. It stays as Eve wrote it.
+    guest.require_equal(run_kernel.sha256(FIX / 'eve/main.rs'),
+                        '46bcce54f58a5df07a53c2fa2a7a5386479fe242136e471c8100aa9038adeb8c', 'guest-written driver')
     resolver_controls()
     panel_source_control(folder)
     if os.name == 'nt':
