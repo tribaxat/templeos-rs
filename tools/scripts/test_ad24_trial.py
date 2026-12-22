@@ -4505,7 +4505,8 @@ def lifecycle_controls(owner, identity):
     pin = '0123456789abcdef' * 2
     typing = ['p', *pin, 'ret']
     for work in (False, True):
-        for lost, stray in ((None, None), (1, None), (20, None), (34, None), (None, 20)):
+        for lost, stray, stop in ((None, None, None), (1, None, None), (20, None, None), (34, None, None),
+                                  (None, 20, None), (None, None, 20)):
             trial = WorkAttempt(identity) if work else RelayAttempt(identity, build=True)
             trial.fixture = Mock(pin=pin)
             taken, dropped, now, redraw = [], [], [0], [None]
@@ -4523,12 +4524,15 @@ def lifecycle_controls(owner, identity):
 
                 def sleep(seconds):
                     now[0] += seconds
-                    if redraw[0] is not None and now[0] >= redraw[0]:
-                        redraw[0] = None
-                        with serial.open('ab') as log:
+                    with serial.open('ab') as log:
+                        if redraw[0] is not None and now[0] >= redraw[0]:
+                            redraw[0] = None
                             log.write(drawn * (2 if len(taken) == stray else 1))
-                            if len(taken) == len(typing):
+                            if len(taken) == stop:
                                 log.write((panel + 'cancel\n').encode())
+                        elif redraw[0] is None and len(taken) == len(typing):
+                            # The harness has seen the last redraw by now.
+                            log.write((panel + 'cancel\n').encode())
 
                 vm = Mock()
                 vm.poll.return_value = None
@@ -4541,7 +4545,7 @@ def lifecycle_controls(owner, identity):
                         guest.refused(follow_attempt, vm, serial, trial, False, armed,
                                       reason=f'account screen lost key {lost} of 34' if lost else
                                       f'unexpected key on the account screen after key {stray} of 34')
-            count = lost - 1 if lost else stray or len(typing)
+            count = lost - 1 if lost else stray or stop or len(typing)
             equal((taken, dropped), (typing[:count], [typing[lost - 1]] if lost else []), 'one key for each redraw')
             equal(trial.lock_requested, False, 'no lock request after a lost key')
 
