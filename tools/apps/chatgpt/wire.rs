@@ -11,7 +11,9 @@ use alloc::{format, vec::Vec};
 use tls::{Client, Error, Transport, rustls};
 
 #[cfg(not(test))]
-const LIMIT: usize = 1024 * 1024;
+// Each argument delta costs about 300 bytes of event framing, so a 32 KiB
+// patch can exceed 1 MiB. Author's 16 MiB memory limit bounds this value.
+const LIMIT: usize = if cfg!(ad24_plan_session) { 4 } else { 1 } * 1024 * 1024;
 const BAD: &str = "Invalid HTTP framing";
 
 /// Secrets have no Display or Debug. Also clear transient HTTP and form buffers.

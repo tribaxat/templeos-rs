@@ -31,13 +31,18 @@ pub const LIVE: bool = !cfg!(any(agent_test_root, session_test_ca, siwc_fixture)
 #[cfg(ad24_routes)]
 const _: () = assert!(LIVE != cfg!(ad24_build_fixture));
 #[cfg(ad24_routes)]
-fn lifecycle(event: &str) {
+pub(super) fn lifecycle(event: &str) {
     tos::debug(format!("ad24 {} {event}", env!("AD24_ATTEMPT")).as_bytes());
 }
 const TOKEN: &str = "/api/accounts/oauth/token";
 const REVOKE: &str = "/api/accounts/oauth/revoke";
 const CANCEL: &str = "Sign-in cancelled";
 pub const UNKNOWN: &str = "Sign-out unconfirmed. Disconnect in ChatGPT settings.";
+#[cfg(ad24_plan_session)]
+pub(super) use response::EXHAUSTED;
+/// The refresh request may have rotated the grant, or its reply was unusable.
+#[cfg(ad24_plan_session)]
+pub(super) const RENEWAL: &str = "ChatGPT session refresh failed";
 const INVALID: &str = "Invalid ChatGPT account";
 const FIXTURE_IP: [u8; 4] = [10, 0, 2, 4];
 const FIXTURE_PORT: u16 = 8244;
@@ -276,6 +281,9 @@ pub struct Session {
     pub label: String,
     pub model: String,
     pub invalid: bool,
+    // One 401 forces a refresh. A second in a row ends the session.
+    #[cfg(ad24_plan_session)]
+    denied: bool,
     #[cfg(siwc_smoke)]
     sent: u8,
 }
@@ -397,6 +405,8 @@ fn login(req: Login, input: &mut Input) -> Result<Session> {
         renew,
         expires,
         invalid: false,
+        #[cfg(ad24_plan_session)]
+        denied: false,
         label: format!("{}-{}", req.slot + 1, accounts.label(req.slot)),
         model: req.model,
         #[cfg(siwc_smoke)]
@@ -423,8 +433,16 @@ impl Session {
         let reply = self
             .renew
             .auth
-            .request(TOKEN, &form.0, None, &Deadline::cleanup())?;
-        let token = good(reply)?;
+            .request(TOKEN, &form.0, None, &Deadline::cleanup());
+        // These end before the form is sent, so the old grant is still current.
+        #[cfg(ad24_plan_session)]
+        if matches!(
+            reply,
+            Err("TCP unavailable" | "Certificate rejected" | "TLS connection failed")
+        ) {
+            self.renew.rotation_pending = false;
+        }
+        let token = good(reply?)?;
         self.renew.refresh = oauth::token(&token.0, "refresh_token")?;
         self.renew.rotation_pending = false;
         self.access = oauth::plan(&token.0)?;
@@ -444,7 +462,7 @@ impl Session {
         if cfg!(ad24_routes) && !cfg!(ad24_plan_build) {
             return Err("AD24 sign-in only");
         }
-        #[cfg(ad24_plan_build)]
+        #[cfg(all(ad24_plan_build, not(ad24_plan_session)))]
         {
             use core::sync::atomic::{AtomicBool, Ordering};
             static SENT: AtomicBool = AtomicBool::new(false);
@@ -459,6 +477,23 @@ impl Session {
         }
         if self.expires <= check.at {
             self.invalid = true;
+            #[cfg(ad24_plan_session)]
+            {
+                lifecycle("renew");
+                if let Err(reason) = self.refresh() {
+                    // Retry only what never reached the token endpoint.
+                    if matches!(
+                        reason,
+                        "TCP unavailable" | "Certificate rejected" | "TLS connection failed"
+                    ) {
+                        self.invalid = false;
+                        return Err(reason);
+                    }
+                    return Err(RENEWAL);
+                }
+                lifecycle("renewed");
+            }
+            #[cfg(not(ad24_plan_session))]
             self.refresh()?;
             self.invalid = false;
         }
@@ -476,6 +511,15 @@ impl Session {
                 .request("/v1/responses", body.as_bytes(), Some(&self.access), check)?;
         if matches!(reply.status, 401 | 403) {
             self.invalid = true;
+        }
+        #[cfg(ad24_plan_session)]
+        {
+            let denied = reply.status == 401;
+            if denied && !self.denied {
+                self.invalid = false;
+                self.expires = 0;
+            }
+            self.denied = denied;
         }
         let (text, id) = response::completed(&reply, true)?;
         if id.as_ref().is_some_and(|call| {

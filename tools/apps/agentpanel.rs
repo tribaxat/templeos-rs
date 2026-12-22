@@ -1030,6 +1030,12 @@ impl App {
         if !(ctrl && code | 32 == 0x71) {
             #[cfg(ad24_operator)]
             {
+                // A stray key disarms the page. It must not disable cancellation for hours.
+                #[cfg(ad24_plan_session)]
+                if ctrl && code | 32 == 0x6b && !self.ended && self.vault.as_ref().is_some_and(|v| v.plan.is_some()) {
+                    self.lock_message = &[0xff, 0];
+                    return self.stop_attempt();
+                }
                 if !self.active || !self.armed || self.quitting || self.ended { return; }
                 if ctrl && code | 32 == 0x6b && self.vault.as_ref().is_some_and(|v| v.plan.is_some()) {
                     if cfg!(ad24_plan_build) { self.lock_message = &[0xff, 0]; }
@@ -1677,7 +1683,8 @@ impl App {
                 return;
             }
             let ready = self.view[0] == b"Locked" && self.project == b"Local" && self.agent.is_some();
-            let title: &[u8] = if cfg!(ad24_plan_build) { b"AD24   /   One ChatGPT local build" }
+            let title: &[u8] = if cfg!(ad24_plan_session) { b"AD24   /   ChatGPT work session" }
+                else if cfg!(ad24_plan_build) { b"AD24   /   One ChatGPT local build" }
                 else if cfg!(ad24_operator) { b"AD24   /   ChatGPT sign-in only" } else { b"AD24   /   Offline check" };
             c.text(20, 20, title, 48, ui::pal().focus);
             if ready {

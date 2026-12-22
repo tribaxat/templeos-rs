@@ -256,7 +256,9 @@ impl Page {
         text(
             c,
             58,
-            if cfg!(ad24_plan_build) {
+            if cfg!(ad24_plan_session) {
+                b"QEMU driver prompts and tool results go to OpenAI until done."
+            } else if cfg!(ad24_plan_build) {
                 b"One QEMU driver prompt to OpenAI. Local build only."
             } else if cfg!(ad24_operator) {
                 b"Sign-in only. No prompts or tool results will be sent."
@@ -376,7 +378,8 @@ impl Page {
                     p.fg,
                 );
                 if cfg!(ad24_operator) {
-                    text(c, 174, if cfg!(ad24_plan_build) { b"One local build. No install or execution." }
+                    text(c, 174, if cfg!(ad24_plan_session) { b"Eve is working. Local builds only. No install or execution." }
+                        else if cfg!(ad24_plan_build) { b"One local build. No install or execution." }
                         else { b"Sign-in only. No task will be sent." }, p.fg);
                     text(c, 198, b"Ctrl+K locks the account. Ctrl+Q closes the panel.", p.dim);
                     return;

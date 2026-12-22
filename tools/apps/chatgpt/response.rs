@@ -12,6 +12,7 @@ use alloc::{format, string::String};
 
 const BAD: &str = "Incomplete ChatGPT response";
 const TOOL: &str = "Invalid ChatGPT workspace call";
+pub const EXHAUSTED: &str = "ChatGPT limit reached. See chatgpt.com/settings/usage";
 
 // Keep native function provenance and retained results when a user resumes a
 // task. A line of text cannot create a function call in a future request.
@@ -228,6 +229,20 @@ fn snapshot(item: &Value, answer: &str) -> Result<bool> {
     }
 }
 
+/// Whether a failed event names a used-up plan. The code is only classified.
+fn exhausted(v: &Value) -> bool {
+    [Some(v), v.get("response")]
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.get("error").and_then(|e| e.get("code")).or(v.get("code")))
+        .filter_map(Value::str)
+        .any(|code| {
+            ["usage_limit_exceeded", "usage_limit_reached", "insufficient_quota"]
+                .iter()
+                .any(|limit| code.ends_with(limit))
+        })
+}
+
 /// Match the public plan client's event selection. Metadata cannot supply
 /// text, trigger actions or complete a request. A late error still fails.
 pub fn completed(reply: &Reply, tools: bool) -> Result<(String, Option<String>)> {
@@ -251,8 +266,11 @@ pub fn completed(reply: &Reply, tools: bool) -> Result<(String, Option<String>)>
 
 fn validated(reply: &Reply, tools: bool) -> Result<(String, Option<String>)> {
     let result = parse_response(reply, tools);
+    // A work session must not retry against an exhausted plan.
     #[cfg(ad24_plan_build)]
-    let result = result.map_err(|_| BAD);
+    let result = result.map_err(|e| {
+        if cfg!(ad24_plan_session) && e == EXHAUSTED { e } else { BAD }
+    });
     result
 }
 
@@ -261,7 +279,7 @@ fn parse_response(reply: &Reply, tools: bool) -> Result<(String, Option<String>)
         return Err(match reply.status {
             401 => "ChatGPT session expired. Sign in again.",
             403 => "ChatGPT plan permission or model unavailable",
-            429 => "ChatGPT limit reached. See chatgpt.com/settings/usage",
+            429 => EXHAUSTED,
             503 => "ChatGPT plan temporarily unavailable",
             _ => "ChatGPT refused the request",
         });
@@ -323,6 +341,9 @@ fn parse_response(reply: &Reply, tools: bool) -> Result<(String, Option<String>)
             || kind.starts_with("response.refusal.")
             || !tools && kind.starts_with("response.function_call")
         {
+            if cfg!(ad24_plan_session) && exhausted(v) {
+                return Err(EXHAUSTED);
+            }
             return Err("ChatGPT stopped the reply");
         }
         if done && kind.starts_with("response.") {
@@ -548,6 +569,20 @@ mod tests {
                 &format!("\"sequence_number\":{invalid},"),
             );
             assert!(parse(&bad, true).is_err());
+        }
+    }
+
+    #[test]
+    fn only_named_plan_limits_are_exhausted() {
+        for (event, expected) in [
+            (r#"{"type":"response.failed","response":{"error":{"code":"subscription_sharing_usage_limit_exceeded"}}}"#, true),
+            (r#"{"type":"error","code":"insufficient_quota"}"#, true),
+            (r#"{"type":"error","error":{"code":"usage_limit_reached"}}"#, true),
+            (r#"{"type":"error","error":{"code":"server_error","message":"usage_limit_exceeded"}}"#, false),
+            (r#"{"type":"response.failed","response":{"error":null}}"#, false),
+            (r#"{"type":"error","code":7}"#, false),
+        ] {
+            assert_eq!(exhausted(&json(event.as_bytes()).unwrap().0), expected, "{event}");
         }
     }
 

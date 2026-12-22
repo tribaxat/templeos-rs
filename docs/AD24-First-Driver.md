@@ -383,7 +383,8 @@ Author reports these states. Any state may also end with a stop record.
 The stop records are `cancelled`, `deadline`, `transport`, `response`, `limit`
 (the plan refused more usage), `renewal` (the refresh failed after the request
 was sent), `storage` (a work record could not be saved), `stalled` (five faults
-without a successful tool) and `stopped`. The first one is kept as
+ended by an unusable reply or call) and `stopped`. Five faults that end with a
+failed exchange report that exchange's reason instead of `stalled`. The first one is kept as
 `author_failure` in `attempt.json`.
 
 A fault is a failed exchange, a reply that breaks the tool protocol, a refused
