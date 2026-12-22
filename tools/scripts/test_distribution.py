@@ -440,9 +440,11 @@ def check():
                 assert members['App.ELF'].startswith(b'\x7fELF')
                 endings = [line for line in members['App.TXT'].splitlines() if line.startswith(b'opens=')]
                 assert endings == ([b'opens=rs,txt,md'] if path.stem == 'Edit' else [])
+                assert ('Icon.RAW' in members) == (path.stem in {'Edit', 'Files', 'Term', 'AgentPanel'})
                 if path.stem == 'Edit':
                     # A manual AD18 update has a higher version than the bundled package.
-                    update = dist.xfile.binary('Edit', 2, members['App.ELF'], opens=['rs', 'txt', 'md'])
+                    update = dist.xfile.binary('Edit', 2, members['App.ELF'], opens=['rs', 'txt', 'md'],
+                                               icon=members['Icon.RAW'])
                     manifest = dict(app_export.unpack(update))['App.TXT']
                     assert b'version=1\n' in members['App.TXT']
                     assert manifest == members['App.TXT'].replace(b'version=1\n', b'version=2\n')
