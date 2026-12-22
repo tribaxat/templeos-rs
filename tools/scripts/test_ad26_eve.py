@@ -170,7 +170,7 @@ def keys_for(name):
     keys += capture(name)
     step = {'tools': 'upgrade', 'rollback': 'remove'}.get(name)
     if step:
-        keys += ('' if name != 'tools' else command('mkdir /Hook')) + command(f'echo {step} >/Hook/do')
+        keys += (command('mkdir /Hook') if name == 'tools' else '') + command(f'echo {step} >/Hook/do')
     if name == 'upgrade':
         keys += (key('meta_l-spc') + '\x01AgentPanel\n' + wait('proc 1: sup started AgentPanel')
                  + '\x01\x01previous tool\n' + wait('app previous: tool version 1') + capture('panel')
@@ -210,6 +210,20 @@ def judge(name, log):
         require('tool missing: move Base-tool aside' in log, 'provisioning did not meet the removed package')
 
 
+def controls(name, log):
+    """judge() must refuse this boot's log with any one result changed."""
+    bad = [log.replace(f'term {text}', f'term {text}0') for _, _, out in BOOTS[name] for text in out]
+    bad += [log.replace(f'term status {status} ', 'term status 9 ') for _, status, _ in BOOTS[name]]
+    bad += [log + '\nproc 1: module hook upgrade 0', log + '\napp install: tool version 3', log + '\npanic']
+    for changed in bad:
+        require(changed != log, f'{name}: a control changed nothing')
+        try:
+            judge(name, changed)
+        except SystemExit:
+            continue
+        raise SystemExit(f'test_ad26_eve: {name}: the judge accepted a changed log')
+
+
 def drive(name, disk):
     """The project Demo and tool's installed version (None when absent), read by the host."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -231,6 +245,7 @@ def boot(name, disk):
                                    'format=raw,if=none,id=nv0 -device nvme,serial=ad26eve,drive=nv0,bootindex=0')
     (OUT / f'{name}.log').write_text(log, newline='\n')
     judge(name, log)
+    controls(name, log)
     return record['run']
 
 

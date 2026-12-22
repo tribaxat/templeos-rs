@@ -144,6 +144,22 @@ A fresh developer image contains the runtime only. No image contains a module pa
 
 Recorded result: on 2026-12-22 under QEMU with WHPX (`-cpu host`), all 9 rows passed in both boots, with equal kernel counts at the start and end of each.
 
+### On an installed Eve
+
+`py -I tools/scripts/test_ad26_eve.py` ([#839](https://github.com/AMisljenovic/templeos-rs/issues/839)) runs the packages on a disk that Eve's own installer wrote. It builds a developer medium whose session also provisions `tool` 1, `lua`, `js`, `jq` and `sql`, installs it from the live session onto a blank 512 MiB image, and boots that image alone with `-nic none`. Commands are typed into Term in the project `Demo`. After each boot the host reads drive C, compares the project with its state after `tools` and opens the SQLite file.
+
+| Boot | Checks |
+|---|---|
+| `tools` | First boot installs all packages. Lua and QuickJS run scripts, Lua pipes JSON into jq, and jq ends with status 5 on invalid JSON. SQLite commits a row, a second transaction is cancelled with Ctrl+C, and a fresh process reads only the committed row. `tool` prints version 1 |
+| `control` | On a copy of the disk, a session built with the image builder's flags finds the hook's trigger file, leaves it in place, and `tool` 1 still runs |
+| `upgrade` | `tool` 2 installs and runs. `previous tool` in the agent panel makes version 1 active |
+| `rollback` | After the restart `tool` prints version 1, and the project's files and the SQLite row are intact |
+| `remove` | `tool` is refused with status 127, provisioning does not install it again, and the project's files and the row are intact |
+
+No shipped command updates or removes a package yet ([#572](https://github.com/AMisljenovic/templeos-rs/issues/572)). The session of the test medium is therefore built with `--cfg session_modules`: the file `Hook/do` makes its next boot install `tool` 2 or remove `tool`. The scenario requires that the control, the image builder's session and the live session do not contain the hook. A module has no source revision, so the panel reports `version 1 active; source restore failed: no valid revision` after a successful return.
+
+Recorded result: on 2026-12-22 under QEMU with WHPX (`-cpu host`), the installation and all five boots passed.
+
 ## Scenario and evidence
 
 `test_ad18_packages.py` installs onto a blank 512 MiB image (`target/ad18pkg/disk.img`) with compatibility boots and copies it to `blank.img`. It then boots the modern profile with `-nic none` and the SDK image as NVMe namespace 2. The supervisor is `tools/fixtures/ad18/sup.rs`, the application is `Tally` from the project `tally`, built in the guest with `build`.

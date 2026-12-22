@@ -137,6 +137,11 @@ py -I tools/scripts/ad26_survey.py [--fetch | --build | --imports | --test | GRO
 # installed, upgraded, returned to the previous version and removed over two boots, offline and without the SDK
 # drive. Uses the same pinned cache and WSL; logs in target/ad26pkg/.
 py -I tools/scripts/test_ad26_packages.py
+# Phase 15 on installed Eve (#839, docs/AD18-Packages.md, "Module packages"): builds a developer medium that also
+# carries the tool packages, installs it with the live session's Install onto a blank disk, then boots that disk alone
+# five times with -nic none: the four workflows typed into Term, a release control, upgrade, rollback and removal
+# (about 9 minutes). Same pinned cache and WSL, no TOS_TREE; logs and screenshots in target/ad26eve/.
+py -I tools/scripts/test_ad26_eve.py
 # T8 acceptance (docs/AD17-Build.md, "Acceptance"): two modern boots under WHPX with -nic none and the SDK image as
 # drive L; keys typed into the terminal and the editor build, fix, install and launch an application, cancel a build
 # while rustc runs, then the supervisor builds and runs a floating-point program, cancels a build during its link,
