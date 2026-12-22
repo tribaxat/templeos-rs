@@ -21,3 +21,5 @@ Each finding cites `path:line` from the diff or the code it calls, and says what
 ## Skip
 
 `docs/evidence/`, `docs/screenshots/`, generated files and `Cargo.lock`, unless the change edits them by hand.
+
+Missing `SAFETY` comments and formatting in `tools/fixtures/ad24/eve/main.rs`. The guest agent wrote it, and it is kept byte for byte as evidence.

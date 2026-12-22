@@ -59,7 +59,7 @@ The [guest harness](../tools/scripts/test_ad24_guest.py) separates three checks.
 
 - The restricted transport probe compiles [author.rs](../tools/fixtures/ad24/author.rs) with only the SDK source from `cf622548` in a fresh directory. Its RAM disk contains only that executable and its launch line. The SHA-256 manifest in `target/ad24guest/inputs.json` records the inputs and image. With `restrict=on`, the probe requests two separate one-byte exchanges at 10.0.2.4:8244 and tries unforwarded port 8245. The fixed per-connection [QEMU guestfwd command](https://github.com/qemu/qemu/blob/master/qemu-options.hx) uses the host interpreter and this script. No guest data selects a command or destination. Windows QEMU 11.1.0 under WHPX accepted the rule but reported `Slirp: fork_exec: Failed to execute helper program (No such file or directory)`. All three calls returned E_IO on 2026-12-20. The negative port alone cannot establish isolation when the positive control fails.
 - The scripted fallback uses the [AD15 local scenario](../tools/scripts/test_ad15_ui.py) on a disposable disk with the read-only AD17 SDK. Its TLS fixture listens on loopback. QEMU uses `restrict=off` for this trusted mock only. It has a synthetic credential and no remote build endpoint. The script supplies a sample application, cancels a local build and retries. The sample stays uninstalled and unexecuted.
-- Host controls reject extra files and substituted inputs. Synthetic trial observations check a revision and executable digest, an AD22 grant and release, an ordered ARP request and gateway reply, the supervisor's reply report and continued peer progress. They exercise missing, stale, substituted and silent candidates. The receipt and logs are simulated. The actual trial still needs an independently captured guest build receipt and a separate VT-d boot with `restrict=on` and no relay.
+- Host controls reject extra files and substituted inputs. Synthetic trial observations check a revision and executable digest, an AD22 grant and release, an ordered ARP request and gateway reply, the supervisor's reply report and continued peer progress. They exercise missing, stale, substituted and silent candidates. The receipt and logs are simulated. The trial with a real receipt and a separate VT-d boot is under [Guest-written driver](#guest-written-driver).
 
 ### Scripted build evidence
 
@@ -553,6 +553,8 @@ their start values. Kernel, supervisor and peer were the same in both boots.
 
 These are not shown:
 
+- A host simulation of Eve's driver. Acceptance 1 of #644 asks for one with each
+  implementation. Only the host agent's driver has [one](#tests).
 - More than one exchange or one boot. The trial ran once, under WHPX. There was
   no TCG run.
 - A fault, a cancellation or a crash of Eve's driver. The [NIC gate](#tests)
@@ -580,7 +582,7 @@ the later driver is the first with one.
 
 ### One operator-authorized turn
 
-Provider access and independent authorship remain unverified. Require independent review of the exact harness commit and explicit operator authorization before using [`--provider-once`](Commands.md#durability-ahci-usb-audio-and-the-network-device). Use a dedicated, clean harness checkout, separate from the detached guest baseline. Verify it against the independently retained full commit ID before starting Python and prevent writes or checkout changes through receipt capture. The controller and spawned worker check the host HEAD, clean status and script bytes. These checks cannot prevent code replacement between checks or before import. The mock accepts the same revision for offline verification.
+Provider access and independent authorship remain unverified for this path. Require independent review of the exact harness commit and explicit operator authorization before using [`--provider-once`](Commands.md#durability-ahci-usb-audio-and-the-network-device). Use a dedicated, clean harness checkout, separate from the detached guest baseline. Verify it against the independently retained full commit ID before starting Python and prevent writes or checkout changes through receipt capture. The controller and spawned worker check the host HEAD, clean status and script bytes. These checks cannot prevent code replacement between checks or before import. The mock accepts the same revision for offline verification.
 
 1. Use the approved stage and a fresh directory name under a private persistent local parent outside both checkouts. The command reserves the directory exclusively with mode 0700 (Windows requires Python 3.13 or later and a filesystem enforcing ACLs). On the first valid exchange it publishes `proposal.json`. Check the harness revision, session, stage, pinned offer, exact UTF-8 bytes of the decoded `body`, body SHA-256 and debit. Independently recompute `approval_id` before authorizing.
 2. Privately deliver the attempt-specific input defined by `operator_credential` only for this proposal. Create a new regular file directly in the reserved directory with inherited private Windows permissions or POSIX mode 0600. Use one printable ASCII token of 1 to 512 bytes with optional LF or CRLF. Never link, reuse or move an existing input. Keep the input and its location out of logs, arguments, environment, guest and shared evidence.
