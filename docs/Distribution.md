@@ -4,6 +4,8 @@ The [I122 decision](RustPort-Plan.md#10-decisions) keeps the base OS in one repo
 
 ## Source boundaries
 
+Edit source, never a generated kit or image.
+
 | Responsibility | Source | Contract |
 |---|---|---|
 | Kernel, selector and shared formats | `kernel/`, `select/`, `klib/` | [Process ABI](AD6-Process-Contract.md) and [system updates](AD19-Update.md) |

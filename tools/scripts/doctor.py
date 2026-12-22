@@ -65,7 +65,8 @@ def checks():
     shared = main / 'extracted/TempleOS'
     yield 'original tree', str(tree) if (tree / 'Kernel/KMain.HC').is_file() else None, (
         f'set TOS_TREE to {shared.as_posix()}' if (shared / 'Kernel/KMain.HC').is_file() else
-        'py -I tools/scripts/redsea_extract.py TempleOS_v5-03.ISO extracted/TempleOS'), True
+        ('' if (ROOT / 'TempleOS_v5-03.ISO').is_file() else 'download TempleOS_v5-03.ISO as README.md says, then ')
+        + 'py -I tools/scripts/redsea_extract.py TempleOS_v5-03.ISO extracted/TempleOS'), True
     hooks = output('git', 'config', '--get', 'core.hooksPath')
     yield 'Git hooks', hooks if hooks == '.githooks' else None, \
         'git config --local core.hooksPath .githooks (keep another hook manager, see docs/AI-Setup.md)', True

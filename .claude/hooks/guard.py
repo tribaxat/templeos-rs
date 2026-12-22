@@ -85,6 +85,7 @@ PRIVATE = re.compile(r"(?<![\w.-])\.env(?:\.[\w.*?-]+)?(?![\w.-])", re.I)
 PROTECTED = re.compile(r"(?:^|/)(?:extracted(?:$|/(?:TempleOS|\*)(?:/|$))|tools/ree(?:/|$)|TempleOS_v5-03\.ISO$"
                        r"|klib/src/hc\.rs$|kernel/src/exports\.rs$)", re.I)
 ORIGINAL = re.compile(r"(?:^|/)extracted(?:/TempleOS)?/?$", re.I)   # the tree itself, not a file in it
+RECURSIVE = re.compile(r"-(?=[rfvid]*r)[rfvid]+|-rec[a-z]*|--recursive|/s")
 DEVICE = re.compile(r"PhysicalDrive[\d$]|(?:^|=)/dev/(?:[sh]d[a-z]|nvme\d|disk\d|mmcblk\d)", re.I)
 DISK_TOOLS = {"diskpart", "clear-disk", "initialize-disk", "format-volume", "new-partition", "set-partition",
               "remove-partition", "mountvol", "bcdedit"}
@@ -93,6 +94,7 @@ DISK_TOOLS = {"diskpart", "clear-disk", "initialize-disk", "format-volume", "new
 # a script, a variable or an unusual quoting can still hide an operation.
 HEREDOC = re.compile(r"<<-?[ \t]*(?P<q>['\"]?)(?P<tag>\w+)(?P=q)(?P<head>[^\n]*)\n"
                      r"(?P<body>(?:.*?\n)??)[ \t]*(?P=tag)[ \t]*(?=\n|\)|\Z)", re.S)
+PIPED = re.compile(r"\|\s*(?:\S*/)?(?:ba|z)?sh\b|\|\s*(?:pwsh|powershell)\b", re.I)   # a heredoc fed to a shell
 OWNER = re.compile(r"(?:^|[;&|(\n])[ \t]*([\w./-]+)[^;&|(\n]*\Z")
 TOKEN = re.compile(r"""(?P<redirect>&>>?|\d?[<>]+[|&]?)|(?P<end>[;&|()\n]+|[{}](?=\s|[;|)]|\Z))"""
                    r"""|(?P<word>@'.*?\n'@|@".*?\n"@|(?:"[^"]*"|'[^']*'|[^\s;&|<>()"'])+)""", re.S)
@@ -154,22 +156,23 @@ def subcommand(args):
 
 
 def unsafe_git(words):
-    action, args = subcommand(words)
-    args = [a.lower() for a in args]
+    action, given = subcommand(words)
+    args = [a.lower() for a in given]
     options = args[:args.index("--")] if "--" in args else args
     if action in ("push", "clean") and "--no-dry-run" not in options and any(
             a == "--dry-run" or re.fullmatch(r"-[a-z]*n[a-z]*", a) for a in options):
         return False
     if action == "reset" and "--hard" in args:
         return True
-    if action in ("push", "commit") and "--no-verify" in args:
+    if action in ("push", "commit") and "--no-verify" in args or (
+            action == "commit" and any(re.fullmatch(r"-[aqsv]*n[a-z]*", a) for a in given)):
         return True
     if action in ("push", "clean") and any(re.fullmatch(r"-[a-z]*f[a-z]*|--force", a) for a in args):
         return True
     if action == "push" and any(a.startswith("+") or a.split(":")[-1] in ("main", "refs/heads/main") for a in args):
         return True
     # A discard of every uncommitted change. Only unstaging keeps the files.
-    unstages = action == "restore" and {"--staged", "-s"} & set(args) and not {"--worktree", "-w"} & set(args)
+    unstages = action == "restore" and {"--staged", "-S"} & set(given) and not {"--worktree", "-W"} & set(given)
     return action in ("checkout", "restore") and not unstages and any(a in (".", "./", ":/") for a in args)
 
 
@@ -203,14 +206,14 @@ def changed(program, args):
     if program in ("cp", "copy", "copy-item", "cpi"):
         paths = [a for a in args if not a.startswith("-")]
         into = [args[i + 1] for i, a in enumerate(low[:-1]) if a in ("-t", "--target-directory", "-destination")] or paths[-1:]
-        # A worktree gets its own copy of the original tree this way.
-        return [] if any(ORIGINAL.search(p) for p in paths if p not in into) else into
+        # A worktree gets its own copy of the original tree this way, whole or by its contents.
+        copies = any(ORIGINAL.search(re.sub(r"/[.*]$", "", p)) for p in paths if p not in into)
+        return [p for p in into if not (copies and ORIGINAL.search(p))]
     if program == "dd":
         return [a[3:] for a in args if a.startswith("of=")]
     if program in ("new-item", "ni") and {"junction", "symboliclink", "hardlink", "directory"} & set(low):
         return []   # creates a link or folder and never replaces one
-    if program in ("rm", "remove-item", "ri", "del", "erase") and not any(
-            re.fullmatch(r"-[a-z]{0,2}r[a-z]{0,2}|-recurse|--recursive|/s", a) for a in low):
+    if program in ("rm", "remove-item", "ri", "del", "erase") and not any(RECURSIVE.fullmatch(a) for a in low):
         return [p for a in args for p in a.split(",") if not ORIGINAL.search(p)]   # at most removes a link to the tree
     if program in CHANGES or program == "sed" and any(re.match(r"-[a-z]*i|--in-place", a) for a in low) or (
             program in ("rmdir", "rd") and {"/s", "-recurse", "-r"} & set(low)):
@@ -218,12 +221,25 @@ def changed(program, args):
     return []
 
 
+def substitutions(text):
+    """The commands inside each outermost $(...) of a string."""
+    out, i = [], text.find("$(")
+    while i >= 0:
+        depth, j = 1, i + 2
+        while j < len(text) and depth:
+            depth += {"(": 1, ")": -1}.get(text[j], 0)
+            j += 1
+        out.append(text[i + 2:j - 1])
+        i = text.find("$(", j)
+    return out
+
+
 def judge(cmd, depth=0):
     """'unsafe' or 'text' when the shell text must not run, else None."""
     text, found = cmd.replace("\r\n", "\n"), None
     while m := HEREDOC.search(text):
         owner = OWNER.search(text[:m.start()])
-        owner = lead([owner[1]])[0] if owner else ""
+        owner = "bash" if PIPED.search(m["head"]) else lead([owner[1]])[0] if owner else ""
         found = "text" if "\\" in m["body"] else found
         if owner in SHELLS and judge(m["body"], depth + 1) == "unsafe" or (
                 owner not in SHELLS | {"cat", "tee", "git", "gh"} and private(m["body"])):
@@ -231,7 +247,8 @@ def judge(cmd, depth=0):
         text = text[:m.start()] + m["head"] + text[m.end():]
     if "<<" in text and "\\" in cmd:   # not a complete heredoc: judge the whole command
         found = "text"
-    flat = text.replace("\\", "/")   # same length, so positions hold in both
+    # Join continued lines and turn Windows separators. The length stays, so positions hold in both.
+    flat = re.sub(r"[\\`]\n", "  ", text).replace("\\", "/")
     for words, out, source, start, stop in commands(flat):
         program, args = lead(words)
         raw, written = text[start:stop], changed(program, args) + out
@@ -243,7 +260,7 @@ def judge(cmd, depth=0):
             return "unsafe"
         if "\\" in raw and program not in SEARCH | {"git", "gh"} and WRITES_TEXT.search(raw):
             found = "text"
-        inner = [s for q in re.findall(r"'[^']*'|\"([^\"]*)\"", raw) for s in re.findall(r"\$\(([^()]*)\)", q)]
+        inner = [s for q in re.findall(r"'[^']*'|\"([^\"]*)\"", raw) for s in substitutions(q)]
         if program in SHELLS:
             inner += [" ".join(args[i + 1:]) for i, a in enumerate(args) if re.fullmatch(r"-\w*c|/c|-command", a, re.I)][:1]
         for part in inner if depth < 4 else ():
