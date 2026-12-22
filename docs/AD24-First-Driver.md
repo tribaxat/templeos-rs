@@ -405,10 +405,13 @@ failed exchange report that exchange's reason instead of `stalled`. The first on
 A fault is a failed exchange, a reply that breaks the tool protocol, a refused
 or unsuccessful call other than a build, the same failing call repeated on
 unchanged files, a reply with neither a tool nor `@done`, or `@done` without a
-current build. A build that was refused, stopped or cut short is also a fault. A
-successful tool, a successful build or a build that failed with exit status
-resets the count. Eve receives the reason and continues. After an unusable reply
-or invalid call, the retry contains a fixed message about the call format, never
+current build. A build that was refused, or that Author stopped before it
+exited, is also a fault. A successful tool, a successful build or a build that
+exited with an error resets the count. The builder also exits with an error when
+its own time limit passes or the compiler runtime cannot start, so these count
+as failed builds, not as faults. Eve receives the reason and continues. After an
+unusable reply or invalid call, the retry contains a fixed message about the call
+format, or the handoff request again if that was the exchange. It never contains
 the refused text. An uncertain patch stops the session.
 
 Failures are handled as follows:

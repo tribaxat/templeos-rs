@@ -5440,7 +5440,7 @@ def synthetic_provider(stack, identity):
     inputs = materials()
     prompt_text = ('One response only. Return a single native patch main.rs new. The controller builds it. '
                    'No follow-up requests. The pinned SDK supplies mod tos, which already defines _start, the allocator and the panic handler. '
-                   'Define only fn main() -> u32.\n'
+                   'Define fn main() -> u32; do not define `_start`, an allocator or a panic handler.\n'
                    + inputs['Task.txt'].decode() + '\n' + inputs['Device.txt'].decode())
 
     def inference(headers, body):

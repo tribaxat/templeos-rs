@@ -1018,7 +1018,7 @@ const AD24_TASK: &str = concat!(
 );
 #[cfg(ad24_plan_session)]
 const AD24_HANDOFF: &str = "This record is full and a new one follows. Use no tool in this reply. Write handoff \
-notes for yourself: what main.rs implements, what you verified, what is wrong or missing, and the next step. \
+notes for yourself, below 32 KiB: what main.rs implements, what you verified, what is wrong or missing, and the next step. \
 You will see only the task and these notes.";
 /// Fixed text. The refused reply is never repeated to the model or the log.
 #[cfg(ad24_plan_session)]
@@ -1376,7 +1376,7 @@ impl Rt {
         work.msgs.push(Msg::User(concat!(
             "One response only. Return a single native patch main.rs new. The controller builds it. ",
             "No follow-up requests. The pinned SDK supplies mod tos, which already defines _start, the allocator and the panic handler. ",
-            "Define only fn main() -> u32.\n",
+            "Define fn main() -> u32; do not define `_start`, an allocator or a panic handler.\n",
             include_str!("../fixtures/ad24/Task.txt"), "\n",
             include_str!("../fixtures/ad24/Device.txt")
         ).into()));
@@ -1461,7 +1461,8 @@ impl Rt {
                     chatgpt::lifecycle("fault");
                     if label == "response" {
                         // The same history would only produce the same reply.
-                        self.work.msgs.push(Msg::User(AD24_RETRY.into()));
+                        let retry = if handoff { AD24_HANDOFF } else { AD24_RETRY };
+                        self.work.msgs.push(Msg::User(retry.into()));
                         if !self.save() { return Err("storage"); }
                     }
                     self.pause(progress.fault().ok_or(label)?)?;
