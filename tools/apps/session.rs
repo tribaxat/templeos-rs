@@ -91,6 +91,9 @@ fn start(what: &[u8], name: &[u8], panel: &mut Option<Panel>) {
 }
 
 #[cfg(distribution)]
+const INSTALL_PACKAGE: u64 = 1 << 62; // AD18, klib::sys::INSTALL_PACKAGE
+
+#[cfg(distribution)]
 #[derive(PartialEq)]
 enum SetupError {
     Full,
@@ -156,7 +159,6 @@ fn install_tool(name: &[u8], bytes: &[u8], installed: bool) -> Result<(), SetupE
             debug(b"setup interrupted before install");
             return Err(SetupError::Service(E_IO));
         }
-        const INSTALL_PACKAGE: u64 = 1 << 62; // AD18, klib::sys::INSTALL_PACKAGE
         let result = app_install(&path, INSTALL_PACKAGE);
         if result != 0 {
             return Err(SetupError::Service(result));
@@ -212,6 +214,27 @@ fn obstruct_sample() -> bool {
     rename(b"Sample", b"Original") == 0
         && publish(b"Sample", b"hello.txt", b"keep me").is_ok()
         && publish(b"Base-Logs", b"App.XFILE", b"private").is_ok()
+}
+
+/// Test builds only (`--cfg session_modules`, `test_ad26_eve.py`, never the image builder's): no
+/// shipped command updates or removes a package yet (#572). The file `Hook/do` names one step. It is
+/// removed first, so a step runs once: a repeated upgrade would undo the return to version 1.
+#[cfg(session_modules)]
+fn module_hook() {
+    let step = read_file(b"Hook/do", 16).unwrap_or_default();
+    if step.is_empty() || remove(b"Hook/do") != 0 {
+        return;
+    }
+    let result = match step.trim_ascii() {
+        b"upgrade" => match publish(b"Upgrade", b"tool.XFILE", include_bytes!(env!("TOS_UPGRADE"))) {
+            Ok(()) => app_install(b"Upgrade/tool.XFILE", INSTALL_PACKAGE),
+            Err(SetupError::Service(e)) => e,
+            Err(SetupError::Full) => E_LIMIT,
+        },
+        b"remove" => app_remove(b"tool"),
+        _ => E_INVAL,
+    };
+    debug(&[b"module hook ", step.trim_ascii(), format!(" {result}").as_bytes()].concat());
 }
 
 /// Distribution images carry binary packages in the supervisor.
@@ -571,6 +594,9 @@ fn main() -> u32 {
         debug(b"sup large workspace ready");
     }
     if !restarted {
+        // First, so that this boot's provisioning already meets the removed package.
+        #[cfg(session_modules)]
+        module_hook();
         #[cfg(distribution)]
         let notice = provision();
         // A user list takes precedence over distribution defaults, even if empty.

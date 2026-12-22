@@ -7,6 +7,9 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-22 17:12:45 | [2026-12-22-171245-ad26-eve-remove.png](2026-12-22-171245-ad26-eve-remove.png) | 99ed6ea3323d | `target/ad26eve/remove.ppm` | #839 The removed package is refused and the project data remains |
+| 2026-12-22 17:11:36 | [2026-12-22-171136-ad26-eve-panel.png](2026-12-22-171136-ad26-eve-panel.png) | 323842d36094 | `target/ad26eve/panel.ppm` | #839 previous tool in the agent panel returns the module package to version 1 |
+| 2026-12-22 17:10:13 | [2026-12-22-171013-ad26-eve-tools.png](2026-12-22-171013-ad26-eve-tools.png) | 2efde5b24c2e | `target/ad26eve/tools.ppm` | #839 Lua, QuickJS, jq and SQLite run from module packages on a disk Eve's installer wrote |
 | 2026-12-21 03:09:46 | [2026-12-21-030946-ad24-panel.png](2026-12-21-030946-ad24-panel.png) | fc9624c8e830 | `target/ad24trial/tmpjinismg1/panel.ppm` | Offline Local build-only status at 4e34d271 after ignored account and task inputs. No NIC or sign-in. |
 | 2026-12-20 18:50:31 | [2026-12-20-185031-ad12-shell-switch2.png](2026-12-20-185031-ad12-shell-switch2.png) | a69c44c93e09 | `target/gui34/switch2.ppm` | #385 Scale 2. Dedicated Agent shield and label beside the status area. |
 | 2026-12-20 18:49:19 | [2026-12-20-184919-ad12-shell-switch1.png](2026-12-20-184919-ad12-shell-switch1.png) | 0ba90cbc8eac | `target/gui34/switch1.ppm` | #385 Scale 1. The dedicated Agent button now pairs its label with the winged shield. |
