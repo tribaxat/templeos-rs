@@ -949,12 +949,20 @@ pub(super) fn app_export(ptr: u64, len: u64, to: u64, tlen: u64) -> Result<i64, 
     Ok(bytes.len() as i64)
 }
 
-/// `E_EXIST` when a name of `KEPT` in the application directory `dir` is a directory (which
-/// compatibility code can make): `file_write` and `rename` would fail on it after staging.
+/// `E_EXIST` when a regular file has the place of `APPS` or of the application directory `dir`
+/// (#827), or a name of `KEPT` in `dir` is a directory (compatibility code can make both):
+/// `file_write` and `rename` would fail on it after staging or after a published checkpoint.
 ///
 /// # Safety
 /// `cx` is `disk`'s context.
 unsafe fn kept_files(cx: &dsk::Ctx, dir: &[u8]) -> Result<Result<(), i64>, dsk::Throw> {
+    for d in [APPS, dir] {
+        let d = &d[..d.len() - 1];
+        // SAFETY: the caller's; the null pointer asks for no entry back.
+        if unsafe { dsk::file_find(cx, d, null_mut(), klib::hc::FUF_JUST_FILES) }? {
+            return Ok(Err(E_EXIST));
+        }
+    }
     for n in KEPT.iter().flat_map(|&(c, p)| [c, p]) {
         // SAFETY: the caller's.
         if unsafe { dsk::is_dir(cx, &[dir, n].concat()) }? {

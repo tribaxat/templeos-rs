@@ -13,6 +13,13 @@ Usage: py -I tools/scripts/test_ad8_install.py
    A second compatibility boot seeds drive C with what the file service cannot write (SEED).
 3. Boots the modern profile once per phase, each on the disk the boot before left, under
    TOS_QEMU_ARGS_BASE (default "-accel whpx -cpu host"):
+     refused    ad8.refused (#827): installs with a build record where a regular file has the place
+                of Apps/Plain are E_EXIST, twice, and leave every byte of the disk as it was
+     refused    the same on a copy of the disk whose directory Apps is marked as a regular file
+     recorded   ad8.recorded: the same install without the file, with and without a directory
+     session    a boot without Run.TXT, whose fixed session supervisor is the fixture: ad8.refused
+                with an approved install, again on an unchanged disk
+     control    the same boot with the fixture's --cfg control: ad8.recorded with an approval
      setup      tests ad8.project, ad8.checkpoint, ad8.manifest and ad8.install
      reboot     ad8.survive: the project, its checkpoints and the installed app after a reboot
      update     a KERNEL_JOURNAL_FAULT=commit kernel: installing version 2 stops at the commit
@@ -27,22 +34,26 @@ Usage: py -I tools/scripts/test_ad8_install.py
    counts equal at the start and the end with no file, handle, channel or queued byte left, and
    no halt or fault dump.
 4. check_install.py reads the disk on the host: the journal header is clear; Modern/Files holds
-   the project's last files, Modern/History its three checkpoints, and Modern/Apps nothing.
+   the project's last files, Modern/History its three checkpoints, and Modern/Apps no Hello; the
+   regular file Modern/Apps/Plain is as seeded, without a checkpoint of its project.
 With TOS_STORAGE_IOMMU=1 every boot runs a KERNEL_IOMMU=qemu kernel on q35 with QEMU's intel-iommu and
 the NVMe controller at 00:04.0 in its own VT-d domain (#760); each modern boot then also needs that
 domain and no fault.
 A CPU without SMEP, SMAP, NX or syscall is reported as "not run" (exit 2). Exit 1 on failure.
 Needs TOS_TREE or extracted/TempleOS, QEMU and rustc with the x86_64-unknown-none target.
 """
+import hashlib
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)   # -I drops the script directory from sys.path
+import check_install  # noqa: E402
 import mkimage  # noqa: E402
 import run_kernel  # noqa: E402
 import test_ad6_memory as ad6  # noqa: E402
@@ -55,6 +66,12 @@ DISK = 'target/ad8inst/disk.img'
 SRC = 'tools/fixtures/ad8/'
 JUNK = b'not an ELF image\n' * 8
 LARGE = bytes((4 << 20) + 1)   # image 3, over app_install's 4 MiB (FILE_MAX, X1)
+# The disk copy on which Modern/Apps is a regular file.
+FLAT = 'target/ad8inst/flat.img'
+# Projects with a build of Hello, its sources and its Build.REC (#827). Plain's application path is a
+# regular file; Ready and Held have an empty application directory, Fresh and Guard none.
+RECORDED = ('Plain', 'Fresh', 'Ready', 'Guard', 'Held')
+MAIN = b'// the recorded source\n'
 # The seed boot (compatibility profile) puts on drive C what the file service cannot write: a
 # file over 4 MiB (FILE_MAX), a compressed file and a name with a leading dot in their own projects, and
 # installed applications whose manifest names another directory (Alias), whose image changed
@@ -64,6 +81,7 @@ LARGE = bytes((4 << 20) + 1)   # image 3, over app_install's 4 MiB (FILE_MAX, X1
 SEED = (f'U8 *b=CAlloc({(4 << 20) + 1}),*s;\nI64 n=0,z;\n'
         + ''.join(f'DirMk("C:/Modern/{d}");\n' for d in (
             'Files/Large', 'Files/Packed', 'Files/Odd', 'Apps', 'Apps/Alias', 'Apps/Tamp', 'Apps/Sub', 'Apps/Sub/D',
+            'Apps/Ready', 'Apps/Held', *(f'Files/{n}' for n in RECORDED),
             'Apps/Dot', 'Apps/Clash', 'Apps/Clash/App.ELF', 'Files/Clash', 'Files/Clash/A.TXT', 'History',
             'History/Clash', 'History/Clash/1', 'Files/Long', 'Files/Long/abcdefghijklmnopqrstuvwxyz0123456789',
             *('Files/Deep' + '/d' * i for i in range(8))))
@@ -81,27 +99,40 @@ SEED = (f'U8 *b=CAlloc({(4 << 20) + 1}),*s;\nI64 n=0,z;\n'
         + ''.join(f's=FileRead("B:/Modern/Seed/{s}",&z);n+=FileWrite("C:/Modern/Apps/{d}",s,z)>0;\n' for s, d in (
             ('Hello.ELF', 'Alias/App.ELF'), ('Alias.TXT', 'Alias/App.TXT'),
             ('Tamp.ELF', 'Tamp/App.ELF'), ('Tamp.TXT', 'Tamp/App.TXT')))
+        + 'n+=FileWrite("C:/Modern/Apps/Plain","plain",5)>0;\n'
+        + ''.join(f's=FileRead("B:/Modern/Seed/{s}",&z);n+=FileWrite("C:/Modern/Files/{p}/{d}",s,z)>0;\n'
+                  for p in RECORDED for s, d in (('Hello.ELF', 'App.ELF'), ('Main.rs', 'main.rs'),
+                                                 (p + '.TXT', 'App.TXT'), (p + '.REC', 'Build.REC')))
         + '"seed=%d\\n",n;\n')
 CHECK = [sys.executable, '-I', os.path.join(HERE, 'check_install.py')]
+SEEDED = 13 + 4 * len(RECORDED)
 # (phase, journal fault, test events that must pass, journal header after the boot)
-PHASES = [('setup', None, ['ad8.project', 'ad8.checkpoint', 'ad8.manifest', 'ad8.install'], None),
+PHASES = [('refused', None, ['ad8.refused'], None),
+          ('recorded', None, ['ad8.recorded'], None),
+          ('session', None, ['ad8.refused'], None),
+          ('control', None, ['ad8.recorded'], None),
+          ('setup', None, ['ad8.project', 'ad8.checkpoint', 'ad8.manifest', 'ad8.install'], None),
           ('reboot', None, ['ad8.survive'], None),
           ('update', 'commit', [], 'committed'),
           ('committed', None, ['ad8.recover'], None),
           ('update', 'data', [], 'clear'),
           ('discarded', None, ['ad8.recover', 'ad8.remove'], None)]
+# The images of a boot whose supervisor is the fixed session supervisor; without Run.TXT.
+SESSIONS = {'session': 'Ad8Sup.ELF', 'control': 'Ad8Ctl.ELF'}
 # What the host must find at the end, under Modern/.
-FILES = {'Files/Note.TXT': b'top\n', 'Files/Hello/Main.rs': b'v2\n', 'Files/Hello/Extra.rs': b'x\n',
+FILES = {'Apps/Plain': b'plain', **{f'History/{n}/1/main.rs': MAIN for n in RECORDED if n != 'Plain'},
+         'Files/Note.TXT': b'top\n', 'Files/Hello/Main.rs': b'v2\n', 'Files/Hello/Extra.rs': b'x\n',
          'History/Hello/1/Main.rs': b'v1\n', 'History/Hello/2/Main.rs': b'v2\n', 'History/Hello/2/Extra.rs': b'x\n',
          'History/Hello/3/Main.rs': b'v2\n', 'History/Hello/3/Extra.rs': b'x\n'}
 
 
 def build():
-    for elf, src in (('Ad8Sup.ELF', 'sup.rs'), ('Hello.ELF', 'hello.rs')):
+    for elf, src, *cfg in (('Ad8Sup.ELF', 'sup.rs'), ('Ad8Ctl.ELF', 'sup.rs', '--cfg', 'control'),
+                           ('Hello.ELF', 'hello.rs')):
         cmd = [ad6.RUSTC, '--edition', '2024', '--target', 'x86_64-unknown-none', '-C', 'code-model=small',
                '-C', 'relocation-model=pie', '-C', 'panic=abort', '-C', 'link-arg=--entry=_start',
                '-C', 'link-arg=--no-dynamic-linker', '-C', 'link-arg=-pie', '-C', 'strip=debuginfo',
-               '-o', os.path.join(OUT, elf), SRC + src]
+               *cfg, '-o', os.path.join(OUT, elf), SRC + src]
         subprocess.run(cmd, check=True, cwd=ROOT)
     with open(os.path.join(OUT, 'Hello.ELF'), 'rb') as f:
         return f.read()
@@ -111,15 +142,49 @@ def manifest(name, elf):
     return f'name={name}\nabi=1\nversion=1\nsize={len(elf)}\ncrc={zlib.crc32(elf):08x}\n'.encode()
 
 
+def record(name, elf):
+    """A build record klib::pkg::record accepts, of `elf` from the one source MAIN."""
+    zero = '0' * 64
+    return (f'build 1\napp {name} 1\ntarget x86_64-unknown-none\nabi 1\nflags test\nrustc {zero} 1\n'
+            f'wild {zero} 1\ndep sysroot/core {zero} 1\nsrc main.rs {len(MAIN)} {zlib.crc32(MAIN):08x}\n'
+            f'image {len(elf)} {zlib.crc32(elf):08x}\n').encode()
+
+
+def digest(disk):
+    with open(os.path.join(ROOT, disk), 'rb') as f:
+        return hashlib.file_digest(f, 'sha256').hexdigest()
+
+
+def flatten():
+    """FLAT, a copy of DISK whose directory entry Modern/Apps has lost its directory attribute."""
+    path = os.path.join(ROOT, FLAT)
+    shutil.copyfile(os.path.join(ROOT, DISK), path)
+    with open(path, 'r+b') as f:
+        start = check_install.parts_ok(f, os.path.getsize(path) // check_install.BLK)[4][1]
+        f.seek(start * check_install.BLK + 24)
+        blk, = struct.unpack('<q', f.read(8))   # the root directory
+        # CDirEntry: attr U16, name U8[38], clus I64, size I64, datetime
+        for name in (b'Modern', b'Apps'):
+            at = blk * check_install.BLK
+            f.seek(at + 48)
+            size, = struct.unpack('<q', f.read(8))
+            f.seek(at)
+            data = f.read(size)
+            off = next(o for o in range(0, size, 64) if data[o + 2:o + 40].split(b'\0')[0] == name)
+            blk, = struct.unpack_from('<q', data, off + 40)
+        f.seek(at + off)
+        f.write(bytes([data[off] & ~0x10]))   # RS_ATTR_DIR
+
+
 def seed(base, hello):
     """The seed boot: what the service cannot write, onto drive C by HolyC code."""
     test = os.path.join(OUT, 'Test.HC')
     with open(test, 'w', newline='\n') as f:
         f.write(SEED)
     log = ad7.boot(base, timeout=180, test=test, image=image('seed', hello))
-    if 'seed=12' not in log:
+    if f'seed={SEEDED}\n' not in log.replace('\r', ''):
         sys.stdout.write(log[-3000:])
-        raise SystemExit('seed: missing seed=12')
+        raise SystemExit(f'seed: missing seed={SEEDED}')
 
 
 def image(phase, hello):
@@ -132,21 +197,27 @@ def image(phase, hello):
         shutil.copyfile(os.path.join(OUT, elf), os.path.join(over, 'Modern', elf))
     tamp = hello[:-1] + bytes([hello[-1] ^ 1])
     seed = {'Hello.ELF': hello, 'Tamp.ELF': tamp, 'Alias.TXT': manifest('Hello', hello),
-            'Tamp.TXT': manifest('Tamp', hello)}
+            'Tamp.TXT': manifest('Tamp', hello), 'Main.rs': MAIN}
+    for n in RECORDED:
+        seed |= {n + '.TXT': manifest(n, hello), n + '.REC': record(n, hello)}
     os.makedirs(os.path.join(over, 'Modern', 'Seed'))
     for name, data in [('Junk.BIN', JUNK), ('Large.BIN', LARGE)] + [('Seed/' + n, d) for n, d in seed.items()]:
         with open(os.path.join(over, 'Modern', name), 'wb') as f:
             f.write(data)
     args = f'{phase} {len(hello)} {zlib.crc32(hello):08x} {len(JUNK)} {zlib.crc32(JUNK):08x}'
-    with open(os.path.join(over, 'Modern', 'Run.TXT'), 'w', newline='\n') as f:
-        f.write(f'/Modern/Ad8Sup.ELF {args}\n/Modern/Hello.ELF\n/Modern/Junk.BIN\n/Modern/Large.BIN\n')
+    if phase in SESSIONS:   # an image 2, AgentPanel, makes it the product session
+        shutil.copyfile(os.path.join(OUT, SESSIONS[phase]), os.path.join(over, 'Modern', 'Session.ELF'))
+        shutil.copyfile(os.path.join(OUT, 'Hello.ELF'), os.path.join(over, 'Modern', 'AgentPanel.ELF'))
+    else:
+        with open(os.path.join(over, 'Modern', 'Run.TXT'), 'w', newline='\n') as f:
+            f.write(f'/Modern/Ad8Sup.ELF {args}\n/Modern/Hello.ELF\n/Modern/Junk.BIN\n/Modern/Large.BIN\n')
     path = os.path.join(OUT, 'TempleOS.IMG')
     with open(path, 'wb') as f:
         f.write(mkimage.build_image([tree, os.path.join(ROOT, 'patches'), over]))
     return path
 
 
-def boot(base, phase, fault, hello):
+def boot(base, phase, fault, hello, disk=DISK):
     for k in ('KERNEL_AHCI', 'KERNEL_NVME_FAULT', 'KERNEL_INSTALL_FAULT', 'KERNEL_JOURNAL_FAULT', 'KERNEL_USB',
               'KERNEL_AD5'):
         os.environ.pop(k, None)
@@ -154,7 +225,7 @@ def boot(base, phase, fault, hello):
     if fault:
         os.environ['KERNEL_JOURNAL_FAULT'] = fault
     base, at, _ = test_durable.confine(base)   # TOS_STORAGE_IOMMU=1: confined NVMe (#760)
-    os.environ['TOS_QEMU_ARGS'] = (f'{base} -drive file={DISK},format=raw,if=none,id=nv0 '
+    os.environ['TOS_QEMU_ARGS'] = (f'{base} -drive file={disk},format=raw,if=none,id=nv0 '
                                    f'-device nvme,serial=ad8inst0,drive=nv0{at}')
     try:
         return run_kernel.run(keys=None, timeout=240, image=image(phase, hello), boot_profile=b'modern',
@@ -212,6 +283,8 @@ def host_check(efi, img):
             fails.append(f'{name} on the disk: {got!r}, expected {want!r}')
     if os.path.exists(os.path.join(data, 'Modern', 'Apps', 'Hello')):
         fails.append('Modern/Apps/Hello is still on the disk')
+    if os.path.exists(os.path.join(data, 'Modern', 'History', 'Plain')):
+        fails.append('a refused install left a checkpoint, Modern/History/Plain')
     if not fails:
         print(f'ok   the host reads {len(FILES)} project and checkpoint files; Modern/Apps/Hello is gone')
     return fails
@@ -224,9 +297,13 @@ def main():
     efi, img = ad7.install(base)
     hello = build()
     seed(base, hello)
+    flatten()
     fails = []
-    for phase, fault, tests, header in PHASES:
-        log = boot(base, phase, fault, hello)
+    phases = [(*p, DISK) for p in PHASES]
+    phases.insert(1, (*PHASES[0], FLAT))
+    for phase, fault, tests, header, disk in phases:
+        before = digest(disk) if tests == ['ad8.refused'] else None
+        log = boot(base, phase, fault, hello, disk)
         f, not_run = judge(log, tests, fault)
         if not_run:
             print('not run:', not_run)
@@ -235,6 +312,11 @@ def main():
             if l.startswith(('journal: ', 'app install', 'checkpoint ', 'proc 1: ')) \
                     or l.startswith('@TOS-EVENT\t1\ttest\t'):
                 print(f'  [{phase}]', l.replace('\t', ' '))
+        if before:
+            same = digest(disk) == before
+            print(f'  [{phase}] {disk} is {"unchanged" if same else "changed"}')
+            if not same:
+                f.append('a refused install changed the disk')
         if header:
             h = test_durable.journal_header(DISK)
             got = 'committed' if h[:8] == b'TOSJRNL1' else 'clear' if h == bytes(512) else h[:16].hex()
@@ -248,7 +330,7 @@ def main():
                 not re.search(r'start: an installed app, \d+ frames of 16384\b', log):
             f.append('the installed version 2 did not run with its 64 MiB grant')
         fails += [f'{phase}: {x}' for x in f]
-        print(f'{"FAIL" if f else "ok  "} phase {phase}' + (f' ({fault} cut)' if fault else ''))
+        print(f'{"FAIL" if f else "ok  "} phase {phase}' + (' (Apps a file)' if disk == FLAT else '') + (f' ({fault} cut)' if fault else ''))
         if f:
             break
     if not fails:
