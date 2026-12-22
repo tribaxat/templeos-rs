@@ -1,6 +1,6 @@
 # Isolated drivers and agent-written drivers: feasibility and plan (phase 14)
 
-Status: accepted as phase 14 (AD22 to AD24 in [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md)), decision D22. The AD22 first version runs in QEMU ([implementation](#implementation-642)); the AD23 workbench's first version runs in QEMU ([AD23-Workbench.md](AD23-Workbench.md)); AD24's host-agent driver, QEMU's RTL8139C+, runs in QEMU and its guest-agent repeat is open ([AD24-First-Driver.md](AD24-First-Driver.md)). The user proposed it on 2026-12-10 and set its goal, order and first scope on 2026-12-11.
+Status: accepted as phase 14 (AD22 to AD24 in [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md)), decision D22. The AD22 first version runs in QEMU ([implementation](#implementation-642)); the AD23 workbench's first version runs in QEMU ([AD23-Workbench.md](AD23-Workbench.md)); AD24's drivers for QEMU's RTL8139C+, one by a host agent and one by the guest agent, pass in QEMU ([AD24-First-Driver.md](AD24-First-Driver.md)). The user proposed it on 2026-12-10 and set its goal, order and first scope on 2026-12-11.
 
 ## Goal
 
