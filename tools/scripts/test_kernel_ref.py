@@ -7,10 +7,11 @@ table entries, clock, CPU count, per-core CCPU/TSS fields and the APIC-ID set as
 lines. The Rust kernel logs the same lines. Use identical TOS_QEMU_ARGS (including -smp) for both. Every key
 must be equal, except for the differences listed in EXPECTED. Needs vm/ref-base.img.
 
-Nothing is typed into the Rust kernel: it runs to the time limit of run_kernel.run, and only the facts
-logged by then decide the result (#832).
+Nothing is typed into the Rust kernel: it must still run at the time limit of run_kernel.run, and then only
+the facts logged by then decide the result (#832). A kernel that ends earlier, by a fault or a reset, fails.
 """
 import datetime
+import json
 import os
 import sys
 
@@ -38,7 +39,13 @@ def norm(key, value):
 
 def main():
     old = facts(tos_ref.run(os.path.join(HERE, 'probes', 'CpuState.HC')))
-    new = facts(run_kernel.run(keys=None))   # typed keys would fail a boot whose limit falls between two of them
+    record = {}
+    # Typed keys would fail a boot whose limit falls between two of them.
+    new = facts(run_kernel.run(keys=None, record=record))
+    with open(os.path.join(run_kernel.ROOT, record['run'], 'run.json'), encoding='utf-8') as f:
+        result = json.load(f)['result']
+    if result['timed_out'] is not True:
+        raise SystemExit(f'FAILED: the kernel ended before the time limit (QEMU exit {result["qemu_exit"]}): {record["run"]}')
     if not old or old.keys() != new.keys():
         raise SystemExit(f'FAILED: key sets differ: {sorted(old.keys() ^ new.keys())}; original printed {len(old)} keys')
     bad = 0

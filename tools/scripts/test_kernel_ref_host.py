@@ -4,10 +4,12 @@ Usage: py -I tools/scripts/test_kernel_ref_host.py
 """
 import contextlib
 import io
+import json
 import os
 import sys
+import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import ANY, call, patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_kernel_ref as gate  # noqa: E402
@@ -26,21 +28,33 @@ def fixture(count, visible):
     return rows
 
 
-def compare(old, new):
+def compare(old, new, timed_out=True, qemu_exit=0):
     def text(rows):
         return chr(10).join(f'ref {key}={value}' for key, value in rows.items())
-    with patch.object(gate.tos_ref, 'run', return_value=text(old)), \
-            patch.object(gate.run_kernel, 'run', return_value=text(new)) as boot, \
+
+    def booted(record, **_):
+        record['run'] = directory
+        with open(os.path.join(directory, 'run.json'), 'w', encoding='utf-8') as f:
+            json.dump({'result': {'timed_out': timed_out, 'qemu_exit': qemu_exit}}, f)
+        return text(new)
+    with tempfile.TemporaryDirectory() as directory, \
+            patch.object(gate.tos_ref, 'run', return_value=text(old)), \
+            patch.object(gate.run_kernel, 'run', side_effect=booted) as boot, \
             contextlib.redirect_stdout(io.StringIO()):
         gate.main()
     return boot
 
 
 class TimeLimit(unittest.TestCase):
-    def test_no_key_is_typed(self):
+    def test_no_key_is_typed_and_the_default_limit_stays(self):
         # Typing makes the verdict depend on where the time limit falls between two keys (#832).
         boot = compare(fixture(1, 1), fixture(1, 1))
-        self.assertIsNone(boot.call_args.kwargs['keys'])
+        self.assertEqual(boot.call_args, call(keys=None, record=ANY))
+
+    def test_a_kernel_that_ends_before_the_limit_is_rejected(self):
+        for code in (0, 1, 3):   # a reset, and exits through isa-debug-exit
+            with self.subTest(code=code), self.assertRaisesRegex(SystemExit, 'before the time limit'):
+                compare(fixture(1, 1), fixture(1, 1), timed_out=False, qemu_exit=code)
 
     def test_a_fact_missing_at_the_limit_is_rejected(self):
         new = fixture(1, 1)
