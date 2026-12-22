@@ -23,6 +23,10 @@ Each row names the gate, its issue, the symptom under load, the known or suspect
 
 | Gate | Issue | Symptom under load | Cause | Evidence for a rerun pass | First seen | Last seen |
 |---|---|---|---|---|---|---|
+| `test_gui27_tasks.py` | #810 | `keys: QEMU ended or the deadline passed before 'proc 4: spin spinning' was seen` | Not known; it passed alone | Both run directories, and the rerun alone passes | 2026-12-22 | 2026-12-22 |
+| `test_gui36_log.py` | #811 | `AssertionError` on `shell launch {name}` / `proc 1: launch {name}` in `check` | Not known; it passed alone | Both run directories, and the rerun alone passes | 2026-12-22 | 2026-12-22 |
+| `test_gui31_files.py` | #812 | `FileNotFoundError` for `Modern\Files\proof.txt` in the distribution boot | Not known; it passed alone | Both run directories, and the rerun alone passes | 2026-12-22 | 2026-12-22 |
+| `test_ad12_terminal.py` | #813 | `FAILED [1280x800 scale 1]: 'proc 9: paste 7' missing or out of order` | Not known; it passed alone | Both run directories, and the rerun alone passes | 2026-12-22 | 2026-12-22 |
 | `test_ad15_agent.py` | #738 | `FAIL first: missing: agent say @done stale` and `agent work unverified` | Not known; it passed alone in 387 s | Both run directories, and the rerun alone shows the `@done stale` message | 2026-12-17 | 2026-12-17 |
 | `test_ad8_install.py` | #739 | `app install refused: image 1: manifest error -8`, then `FAIL setup: test ad8.manifest: fail` | Not known. An error code, not a timeout, so possibly a real race; #739 investigates it before it is treated as load only | Both run directories, the same error code and nothing else in the failed run, and the rerun alone installs the app. Because #739 may be a real race, the pull request also quotes the failed run's log lines around the error | 2026-12-18 | 2026-12-18 |
 | `test_ad11_windows.py` | #740 | `no final frame after 'proc 1: test windows.children pass'` | Not known; it passed alone in 224 s | Both run directories, and the rerun alone records the final frame | 2026-12-18 | 2026-12-18 |
