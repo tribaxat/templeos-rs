@@ -447,6 +447,9 @@ if __name__ == '__main__':
             need(log, 'prompt')
             if log.count('usb: rejected port=5 reason=transfer completion') != refusals or 'usb: offline' in log:
                 raise AssertionError(f'{fault}: not {refusals} refusals of port 5')
+            if log.count('usb: trying again port=') != log.count('usb: trying again port=5') or \
+                    log.count('usb: trying again port=5') != min(refusals, 2):
+                raise AssertionError(f'{fault}: wrong attempts')
     if which in ('all', 'isolation'):
         log = boot('isolation', hotplug=True)
         for expected in ('usb: rejected port=7 reason=transfer completion',

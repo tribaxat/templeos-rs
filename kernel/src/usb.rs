@@ -77,9 +77,10 @@ type Strikes = [u8; 16];
 
 /// Shows what became of USB input on the desk of a build for real controllers: such a machine
 /// may have no serial port, and without input nobody can open the log.
-pub fn tell(text: &str, lasting: bool) {
+pub fn tell(text: &str) {
     if modern() && APPROVED.is_some() {
-        window::usb_notice(text, lasting);
+        log!("usb: on screen: {text}");
+        window::usb_notice(text);
     }
 }
 
@@ -93,10 +94,8 @@ pub fn dma_fault(f: &klib::vtd::Fault) -> bool {
     ours
 }
 
-/// Refusals that every PC has, for hubs, other devices and USB 3 ports: only logged.
-const EXPECTED: [&str; 2] = ["no boot keyboard or mouse", "unsupported port protocol"];
-/// HID resets, or attempts with a transaction error, in a row after which a port is left alone
-/// until its status changes.
+/// HID resets in a row after which a port is left alone until its status changes; also the
+/// attempts a device gets that is refused for a transaction error.
 const HID_RESETS: u8 = 3;
 
 fn modern() -> bool {
@@ -286,6 +285,11 @@ struct Usb {
     attempted: [bool; 16],
     // HID resets of each port since its last delivered report or port change.
     resets: [u8; 16],
+    // Attempts at each port in a row that ended with a transaction error.
+    tries: [u8; 16],
+    // What the desk says about each port, and the card it last showed.
+    states: [String; 16],
+    shown: String,
     // Controller failures while this port was enumerated, until its device is replaced.
     strikes: Strikes,
     // Refused at the slot budget: the next removal clears `attempted` once (PR187-F12).
@@ -354,7 +358,7 @@ pub fn modern_start() {
     match take() {
         // SAFETY: no process runs yet; the scheduler's `step` is the only later user.
         Ok(d) => unsafe { (&raw mut STEPPED).write(Some((d, 0))) },
-        Err(e) => tell(&format!("Off: {e}"), true),
+        Err(e) => tell(&format!("Off: {e}")),
     }
 }
 
@@ -380,11 +384,11 @@ pub fn step() {
         let slot = unsafe { (&raw mut STEPPED).as_mut_unchecked() };
         *slot = slot.take().and_then(|(d, _)| match d.restart() {
             Ok(d) => {
-                tell(&format!("Restarted: {e}{detail}"), true);
+                tell(&format!("Restarted: {e}{detail}"));
                 Some((d, 0))
             }
             Err(why) => {
-                tell(&format!("Off: {e}{detail}; {why}"), true);
+                tell(&format!("Off: {e}{detail}; {why}"));
                 None
             }
         });
@@ -648,6 +652,9 @@ fn initialize(
         devices: core::array::from_fn(|_| None),
         attempted: [false; 16],
         resets: [0; 16],
+        tries: [0; 16],
+        states: Default::default(),
+        shown: String::new(),
         strikes: [0; 16],
         waiting: [false; 16],
         replay: None,
@@ -719,6 +726,22 @@ impl Usb {
     fn detail(&mut self) -> String {
         let detail = self.detail.take();
         detail.map_or(String::new(), |d| format!(" ({d})"))
+    }
+    /// Shows all ports in one card, when something changed: the desk has room for three cards,
+    /// so a card for each event would push out the one that matters.
+    fn show(&mut self) {
+        let ports = self.states.iter().enumerate();
+        let list: Vec<String> = ports
+            .filter(|(_, state)| !state.is_empty())
+            .map(|(i, state)| format!("{} {state}", i + 1))
+            .collect();
+        let text = list.join("; ");
+        if text != self.shown {
+            if !text.is_empty() {
+                tell(&text);
+            }
+            self.shown = text;
+        }
     }
     fn reject(&mut self, reason: &'static str) -> &'static str {
         self.rejected = true;
@@ -1244,6 +1267,8 @@ impl Usb {
         self.caps.registers().ports.start as usize + (usize::from(port) - 1) * 16
     }
     fn ports(&mut self) -> Result<()> {
+        // Only an error of this scan may show its detail.
+        self.detail = None;
         self.health()?;
         // Drain idle port changes before scanning; no outstanding transfer here.
         for _ in 0..256 {
@@ -1280,8 +1305,7 @@ impl Usb {
                 self.attempted[i] = false;
             } else {
                 log!("usb: hid given up port={} until it changes", device.port);
-                let detail = self.detail();
-                tell(&format!("Port {}: given up{detail}", device.port), true);
+                self.states[i].push_str(", given up");
             }
         }
         for port in 1..=self.caps.max_ports() {
@@ -1310,6 +1334,8 @@ impl Usb {
                 }
                 self.attempted[usize::from(port) - 1] = false;
                 self.resets[usize::from(port) - 1] = 0;
+                self.tries[usize::from(port) - 1] = 0;
+                self.states[usize::from(port) - 1].clear();
                 // A new connection is a fresh attempt; an old slot-limit wait must not
                 // re-enumerate it after a later removal.
                 self.waiting[usize::from(port) - 1] = false;
@@ -1318,7 +1344,7 @@ impl Usb {
                 if self.strikes[usize::from(port) - 1] >= STRIKES {
                     self.attempted[usize::from(port) - 1] = true;
                     log!("usb: skipped port={port}, it stopped the controller {STRIKES} times");
-                    tell(&format!("Port {port} skipped: it stopped USB twice"), false);
+                    self.states[usize::from(port) - 1] = "skipped, stopped USB twice".into();
                     continue;
                 }
                 if fault("reconnect-window") && !self.fault_fired {
@@ -1367,13 +1393,18 @@ impl Usb {
                     self.check_sentinel();
                     log!("usb: rejected port={port} reason={reason}");
                     let detail = self.detail();
-                    let tries = &mut self.resets[usize::from(port) - 1];
+                    let tries = &mut self.tries[usize::from(port) - 1];
                     if self.again && *tries + 1 < HID_RESETS {
                         *tries += 1;
                         self.attempted[usize::from(port) - 1] = false;
                         log!("usb: trying again port={port}");
-                    } else if !EXPECTED.contains(&reason) {
-                        tell(&format!("Port {port}: {reason}{detail}"), true);
+                    } else {
+                        self.states[usize::from(port) - 1] = match reason {
+                            // Every PC has USB 3 ports; their devices are not for input.
+                            "unsupported port protocol" => String::new(),
+                            "no boot keyboard or mouse" => "other".into(),
+                            _ => format!("{reason}{detail}"),
+                        };
                     }
                     if matches!(FAULT, Some("isolation" | "capacity")) {
                         self.probe_retained()?;
@@ -1381,6 +1412,7 @@ impl Usb {
                 }
             }
         }
+        self.show();
         Ok(())
     }
     fn enumerate(&mut self, port: u8) -> Result<()> {
@@ -1660,7 +1692,8 @@ impl Usb {
                 return Err(e);
             }
             log!("usb: hid {:?} port={port} dci={}", pipe.kind, pipe.dci);
-            tell(&format!("Port {port}: {:?} ready", pipe.kind), true);
+            self.states[usize::from(port) - 1] = format!("{:?} ready", pipe.kind);
+            self.tries[usize::from(port) - 1] = 0;
         }
         self.devices[usize::from(slot) - 1] = Some(device);
         Ok(())
@@ -1763,7 +1796,7 @@ impl Usb {
             );
             pipe.detach();
             device.failed = true;
-            self.detail = Some(format!("report code {code}"));
+            self.states[usize::from(device.port) - 1] = format!("report code {code}");
             return Ok(());
         }
         let report = self.snapshot(
@@ -1773,8 +1806,7 @@ impl Usb {
         if !device.removing && pipe.live {
             self.resets[usize::from(device.port) - 1] = 0;
             if !core::mem::replace(&mut pipe.heard, true) {
-                let port = device.port;
-                tell(&format!("Port {port}: first report {report:02x?}"), false);
+                self.states[usize::from(device.port) - 1] = format!("{:?} in use", pipe.kind);
             }
             pipe.deliver(&report);
             self.submit(device.slot, pipe)?;

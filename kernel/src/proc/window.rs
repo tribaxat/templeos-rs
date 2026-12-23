@@ -960,14 +960,10 @@ pub fn fault_notice(name: &[u8], vector: u64) {
     }
 }
 
-/// What became of USB input (`usb::tell`); `lasting` keeps it on the screen.
-pub fn usb_notice(body: &str, lasting: bool) {
-    let Some(s) = svc() else { return };
-    let (title, body) = (b"USB input", body.as_bytes());
-    if lasting {
-        s.desk.post_lasting(title, body);
-    } else {
-        s.desk.post(title, body);
+/// What became of USB input (`usb::tell`), in a card that stays on the screen.
+pub fn usb_notice(body: &str) {
+    if let Some(s) = svc() {
+        s.desk.post_lasting(b"USB input", body.as_bytes());
     }
 }
 

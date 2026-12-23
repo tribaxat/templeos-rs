@@ -107,7 +107,7 @@ fn serving(k: &mut Kernel) -> Option<Inst> {
         Err(e) => {
             if core::mem::replace(&mut k.input.retry, now + RETRY_MS) == 0 {
                 log!("usb input: not started: {e}; retried with later reports");
-                crate::usb::tell(&format!("Input process not started: {e}"), true);
+                crate::usb::tell(&format!("Input process not started: {e}"));
             }
         }
     }
@@ -137,7 +137,7 @@ fn lost(k: &mut Kernel, why: &str) {
     log!("usb input: proc {} lost: {why}; released {held}", i.pid);
     if k.input.starts >= STARTS && !k.input.stopping {
         log!("usb input: not restarted: {STARTS} starts; USB keyboards and mice stay off");
-        crate::usb::tell("Off: its process ended too often", true);
+        crate::usb::tell("Off: its process ended too often");
     }
 }
 
