@@ -1,6 +1,7 @@
 """AD22.1 several IOMMU domains at once, issue #759 (docs/AD22-Driver-Agent.md).
 
 Usage: py -I tools/scripts/test_ad22_domains.py [--host] [whpx] [cm] [regs] [tcg] [wait]
+                                               [amd] [amdtcg] [amdwait] [amdnone]
 
 Boots the AD22 driver scenario of test_ad22_driver.py (its fixtures, image and oracle) with a
 second DMA function: QEMU's edu device at 00:08.0, built with KERNEL_IOMMU_EDU=qemu, which the
@@ -15,7 +16,13 @@ invalidation (KERNEL_IOMMU_QI=off). tcg: TCG instead of WHPX. Each needs the dri
 fault of 0040 on the granted page. wait: no edu; KERNEL_GRANT_FAULT=wait drops the queued
 invalidation of every release that holds buffers, so the first such release quarantines its
 pages and the device, as the quarantine case of test_ad22_driver.py requires for a stop
-failure. --host checks the oracle against synthetic logs only. Exit 1 on failure.
+failure.
+amd, amdtcg, amdwait (#855): the whpx, tcg and wait cases on a kernel built with KERNEL_IOMMU_UNIT=amd
+and QEMU's amd-iommu. That unit reports no fault address and logs one bad transfer as hundreds of
+events, so these cases require faults of the right requester, both drivers ended for them, and the
+sentinel and the granted page unchanged; the stale case's page cannot be checked. amdnone omits the
+unit: the grant must be refused for the absent IVRS.
+--host checks the oracle against synthetic logs only. Exit 1 on failure.
 """
 import os
 import re
@@ -28,10 +35,14 @@ import test_ad22_driver as drv  # noqa: E402
 
 EDU = ' -device edu,addr=08.0,dma_mask=0xffffffff'
 UNIT = 'intel-iommu,intremap=off,aw-bits=39'
+# Without dma-remap=on the unit translates nothing.
+AMD_UNIT = 'amd-iommu,dma-remap=on'
 # case: (accelerator case of test_ad22_driver, edu, caching mode, queued invalidation, fault)
 CASES = {'whpx': ('whpx', True, False, True, None), 'cm': ('whpx', True, True, True, None),
          'regs': ('whpx', True, False, False, None), 'tcg': ('tcg', True, False, True, None),
-         'wait': ('whpx', False, False, True, 'wait')}
+         'wait': ('whpx', False, False, True, 'wait'),
+         'amd': ('whpx', True, False, True, None), 'amdtcg': ('tcg', True, False, True, None),
+         'amdwait': ('whpx', False, False, True, 'wait'), 'amdnone': ('noiommu', False, False, True, None)}
 WAIT_CLOSE = 'hda grant: closed stop=Ok(()) leaves=Ok(()) iotlb=Err("invalidation wait timeout")'
 
 
@@ -39,33 +50,64 @@ def edu_lines(l):
     return l.startswith('edu: ') or l.startswith('iommu: fault sid=0040 ') or ' sid=0040 ' in l
 
 
+def amd_faults(lines):
+    """The two bad transfers behind the AMD unit, whose QEMU model names no page."""
+    bad = []
+    faults = [l for l in lines if l.startswith('iommu: fault sid=')]
+    if len(faults) < 2 or not all(l.startswith('iommu: fault sid=0030 reason=2 ') for l in faults):
+        bad.append(f'expected faults of 0030 only: {faults}')
+    if sum(' device fault reason 2 ' in l for l in lines) != 2:
+        bad.append('expected two drivers ended for their device faults')
+    checks = [l for l in lines if l.startswith('iommu: fault without an address, ')]
+    if checks != ['iommu: fault without an address, sentinel intact=Ok(())'] * 2:
+        bad.append(f'expected the sentinel intact after both faults: {checks}')
+    return bad
+
+
 def judge(case, log, sound):
     _, edu, cm, qi, _ = CASES[case]
     lines = [l.rstrip('\r') for l in log.splitlines()]
     bad = []
     unit = [l for l in lines if l.startswith('iommu: TE=1 root=')]
+    amd = case.startswith('amd')
+    if case == 'amdnone':
+        refused = 'hda grant: refused absent '
+        bad += [f'missing: {refused}IVRS'] if refused + 'IVRS' not in lines else []
+        return bad + drv.judge('noiommu', log.replace(refused + 'IVRS', refused + 'DMAR'), sound)
     want = f'qi={qi} cm={cm} rwbf=False domains=0'.replace('True', 'true').replace('False', 'false')
+    if amd:
+        unit = [l for l in lines if l.startswith('iommu: TE=1 ')]
+        want = ' ids=256 domains=0'
+        if not all(l.startswith('iommu: TE=1 amd devices=') for l in unit):
+            bad.append(f'another unit than the AMD one: {unit}')
     if len(unit) != 1 or not unit[0].endswith(want):
         bad.append(f'expected one root with {want}: {unit}')
-    if case == 'wait':
+    if case in ('wait', 'amdwait'):
         # The quarantine oracle, with the invalidation timeout in place of the stop failure.
         if not any(l.startswith(WAIT_CLOSE) for l in lines):
             bad.append(f'missing: {WAIT_CLOSE}')
         log = log.replace(WAIT_CLOSE, 'hda grant: closed stop=Err("injected stop failure")')
         log = log.replace(' quarantined: invalidation wait timeout;', ' quarantined: injected stop failure;')
         return bad + drv.judge('quarantine', log, sound)
-    bad += drv.judge('whpx', '\n'.join(l for l in lines if not edu_lines(l)), sound)
+    bad += drv.judge('whpx', '\n'.join(l for l in lines if not edu_lines(l)), sound,
+                     amd_faults if amd else drv.vtd_faults)
     for w in ['iommu: domain=1 sid=0030 ', 'iommu: domain=2 sid=0040 ', 'edu: domain=2 sid=0040 ',
               'edu: own page written page=', 'edu: own page after release written page=']:
         if sum(l.startswith(w) for l in lines) != 1:
             bad.append(f'expected one line starting {w!r}')
     if any('differs' in l for l in lines if l.startswith('edu: ')):
         bad.append('an edu page differs from the sentinel')
-    if any('fault overflow' in l for l in lines):
+    if not amd and any('fault overflow' in l for l in lines):
         bad.append('a fault overflow')
     cross = [m.group(1) for l in lines for m in [re.match(r'edu: write to granted page=(0x[0-9a-f]+)$', l)] if m]
     faults = [l for l in lines if l.startswith('iommu: fault sid=0040 ')]
-    if len(cross) != 1 or len(faults) != 1 or \
+    if amd:
+        if len(cross) != 1 or not faults or \
+                not all(l.startswith('iommu: fault sid=0040 reason=2 ') for l in faults):
+            bad.append(f'expected one write to a granted page {cross} and faults of 0040: {faults}')
+        elif f'edu: granted page kept page={cross[0]}' not in lines:
+            bad.append(f'missing: edu: granted page kept page={cross[0]}')
+    elif len(cross) != 1 or len(faults) != 1 or \
             not faults[0].startswith(f'iommu: fault sid=0040 reason=5 write page={cross[0]} '):
         bad.append(f'expected one write fault of 0040 on the granted page {cross}: {faults}')
     elif f'edu: granted page kept page={cross[0]}' not in lines:
@@ -82,9 +124,12 @@ def boot(case):
     args = drv.qemu(accel, wav)
     if cm:
         args = args.replace(UNIT, UNIT + ',caching-mode=on')
+    if case.startswith('amd'):
+        args = args.replace(UNIT, AMD_UNIT)
     if edu:
         args += EDU
     env = {**drv.BUILD, 'KERNEL_IOMMU_EDU': 'qemu' if edu else None,
+           'KERNEL_IOMMU_UNIT': 'amd' if case.startswith('amd') else None,
            'KERNEL_IOMMU_QI': None if qi else 'off', 'KERNEL_GRANT_FAULT': fault}
     log = run_kernel.run(240, keys=None, image=drv.image(), boot_profile=b'modern', ready=('modern', 1),
                          qemu_args=args, build_env=env)
@@ -150,6 +195,24 @@ def host():
     assert judge('wait', '\n'.join(wait), (0, 0)) == [], judge('wait', '\n'.join(wait), (0, 0))
     for i in (0, 9, 10, 11):
         assert judge('wait', '\n'.join(wait[:i] + wait[i + 1:]), (0, 0)), wait[i]
+    # The AMD cases: the same run with that unit's lines.
+    skip = ('iommu: fault', 'iommu: TE=1', 'proc 9 device', 'proc 12 device')
+    amd = ['iommu: TE=1 amd devices=0x100000 ids=256 domains=0'] + [l for l in full if not l.startswith(skip)]
+    for pid in (9, 12):
+        amd += ['iommu: fault sid=0030 reason=2 read page=0x0 record=0x1/0x0',
+                f'proc {pid} device fault reason 2 page 0x0',
+                'iommu: fault without an address, sentinel intact=Ok(())']
+    amd += ['iommu: fault sid=0040 reason=2 read page=0x0 record=0x1/0x0', 'iommu: fault overflow: records were lost']
+    assert judge('amd', '\n'.join(amd), good) == [], judge('amd', '\n'.join(amd), good)
+    for gone in ('iommu: TE=1', 'iommu: fault sid=0030', 'proc 9 device fault', 'iommu: fault without',
+                 'iommu: fault sid=0040', 'edu: granted page kept'):
+        assert judge('amd', '\n'.join(l for l in amd if not l.startswith(gone)), good), gone
+    changed = [l.replace('Ok(())', 'Err("page changed")') for l in amd]
+    assert judge('amd', '\n'.join(changed), good) and judge('amd', '\n'.join(full), good)
+    assert judge('whpx', '\n'.join(amd), good)
+    none = ['hda grant: refused absent IVRS', 'modern counts start: a', 'modern counts end: a',
+            'modern: every process has ended'] + [f'@TOS-EVENT\t1\ttest\t{t}\tpass' for t in drv.TESTS['noiommu']]
+    assert judge('amdnone', '\n'.join(none), (0, 0)) == [] and judge('amdnone', '\n'.join(none[1:]), (0, 0))
     print('host oracle controls PASS')
 
 
@@ -157,7 +220,7 @@ def main():
     host()
     if sys.argv[1:] == ['--host']:
         return 0
-    cases = sys.argv[1:] or ['whpx', 'cm', 'regs', 'wait']
+    cases = sys.argv[1:] or ['whpx', 'cm', 'regs', 'wait', 'amd', 'amdwait', 'amdnone']
     for c in cases:
         if c not in CASES:
             raise SystemExit(f'unknown case {c}')

@@ -6,7 +6,7 @@
 //! that holder released its grant writes its own page again. Debug builds with
 //! `KERNEL_IOMMU_EDU=qemu` and the HD Audio grant only. The device stays for the boot.
 use super::Result;
-use crate::iommu_probe::Unit;
+use crate::iommu_probe::SharedUnit;
 use crate::{boot::BootInfo, dma, log, pci};
 use klib::dma::Owner;
 use klib::pci::{BarKind, Bdf};
@@ -55,7 +55,7 @@ pub struct Edu {
 
 /// Claims the device, gives it a domain whose only leaves are `sentinel` and a page of its
 /// own, lets it master the bus and starts the first read.
-pub fn attach(boot: &BootInfo, unit: &mut Unit, sentinel: u64) -> Result<Edu> {
+pub fn attach(boot: &BootInfo, unit: &mut SharedUnit, sentinel: u64) -> Result<Edu> {
     let bdf = Bdf::new(0, 8, 0).map_err(|_| "edu BDF")?;
     let functions = pci::scan().map_err(|_| "PCI scan")?;
     let f = functions

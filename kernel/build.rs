@@ -16,6 +16,14 @@ fn main() {
     {
         println!("cargo:rustc-cfg=dev_guest_events");
     }
+    // #855: the grants of a debug build use an AMD IOMMU instead of a VT-d unit.
+    println!("cargo:rustc-check-cfg=cfg(amd_iommu)");
+    println!("cargo:rerun-if-env-changed=KERNEL_IOMMU_UNIT");
+    if std::env::var("PROFILE").as_deref() == Ok("debug")
+        && std::env::var("KERNEL_IOMMU_UNIT").as_deref() == Ok("amd")
+    {
+        println!("cargo:rustc-cfg=amd_iommu");
+    }
     nvme_driver();
     sound_driver();
     println!("cargo:rustc-link-arg-bins=/BASE:0x10000000");

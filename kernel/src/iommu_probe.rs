@@ -3,13 +3,23 @@
 //! [`share`]: a shared root with one domain per function, whose leaves change live. Each
 //! change runs the invalidations `vtd::Caps::plan` names (write buffer, context cache, domain
 //! IOTLB), through the invalidation queue when the unit offers one and the register interface
-//! otherwise, with bounded waits. No interrupt remapping.
+//! otherwise, with bounded waits. No interrupt remapping. In a build with
+//! `KERNEL_IOMMU_UNIT=amd` the shared unit is the AMD IOMMU of `amd` instead (#855); only the
+//! one-shot probe still looks for VT-d there.
 use crate::{acpi, boot::BootInfo, dma, log, paging};
 use alloc::collections::VecDeque;
 use core::sync::atomic::{AtomicBool, Ordering, fence};
 use klib::dma::Owner;
 use klib::pci::Bdf;
 use klib::vtd;
+
+#[cfg(amd_iommu)]
+mod amd;
+/// The unit the grants and the storage drivers share.
+#[cfg(amd_iommu)]
+pub use amd::Unit as SharedUnit;
+#[cfg(not(amd_iommu))]
+pub type SharedUnit = Unit;
 
 type Result<T> = core::result::Result<T, &'static str>;
 const BASE: u64 = 0xfed9_0000;
@@ -139,6 +149,12 @@ pub struct Unit {
     drop_wait: bool,
 }
 
+/// Whether the build enables a driver whose device has no domain yet (#761).
+fn competing() -> bool {
+    [option_env!("KERNEL_USB"), option_env!("KERNEL_NET")].contains(&Some("qemu"))
+}
+
+#[cfg_attr(amd_iommu, allow(dead_code, reason = "the grants use `amd::Unit`"))]
 impl Unit {
     /// `shared`: the unit the grants and the storage drivers share ([`share`]), where NVMe and
     /// AHCI get their own domains (#760); otherwise the one-shot probe, whose root covers
@@ -148,9 +164,7 @@ impl Unit {
         // active by the time Adam runs. USB and the network have no domain yet (#761): a
         // build that enables one is refused, and so is storage beside the one-shot probe.
         let storage = [option_env!("KERNEL_NVME"), option_env!("KERNEL_AHCI")];
-        if [option_env!("KERNEL_USB"), option_env!("KERNEL_NET")].contains(&Some("qemu"))
-            || (!shared && storage.contains(&Some("qemu")))
-        {
+        if competing() || (!shared && storage.contains(&Some("qemu"))) {
             return Err("competing DMA driver");
         }
         let t = acpi::dmar(boot, top)?;
@@ -654,7 +668,7 @@ impl Unit {
 /// The unit for the boot, shared by the AD22 device grants and the confined storage drivers
 /// (#760), with the faults drained from it and not yet taken.
 struct Shared {
-    unit: core::result::Result<Unit, &'static str>,
+    unit: core::result::Result<SharedUnit, &'static str>,
     /// The modern profile: a storage driver without its domain is refused, never unconfined.
     required: bool,
     faults: VecDeque<vtd::Fault>,
@@ -688,7 +702,10 @@ pub fn share(boot: &BootInfo, top: u64, required: bool) -> Result<()> {
     // SAFETY: the boot CPU before any AP, process or interrupt handler; the only writer.
     let s = unsafe { (&raw mut SHARED).as_mut_unchecked() };
     let s = s.get_or_insert_with(|| Shared {
+        #[cfg(not(amd_iommu))]
         unit: Unit::new(boot, top, true),
+        #[cfg(amd_iommu)]
+        unit: SharedUnit::new(boot, top),
         required,
         faults: VecDeque::new(),
     });
@@ -696,12 +713,12 @@ pub fn share(boot: &BootInfo, top: u64, required: bool) -> Result<()> {
 }
 
 /// `f` on the shared unit, or why there is none.
-pub fn with<T>(f: impl FnOnce(&mut Unit) -> Result<T>) -> Result<T> {
+pub fn with<T>(f: impl FnOnce(&mut SharedUnit) -> Result<T>) -> Result<T> {
     state(|s| match &mut s.unit {
         Ok(u) => f(u),
         Err(e) => Err(*e),
     })
-    .unwrap_or(Err("VT-d unit busy or absent"))
+    .unwrap_or(Err("IOMMU busy or absent"))
 }
 
 /// The next drained fault, of any requester. Once the last one drained is handed out, every
@@ -719,7 +736,7 @@ pub fn next_fault() -> Option<vtd::Fault> {
 /// Moves every pending record into the queue and clears it; returns whether the unit lost
 /// records (PFO), which it logs.
 fn drain(s: &mut Shared) -> bool {
-    let Ok(u) = &s.unit else {
+    let Ok(u) = &mut s.unit else {
         return false;
     };
     let q = &mut s.faults;
@@ -737,7 +754,7 @@ const FAULTS_KEPT: usize = 64;
 /// Drains every record, then removes the faults of requester `sid`, oldest first, into
 /// `each`. Faults of other requesters stay for [`next_fault`], at most [`FAULTS_KEPT`].
 /// Returns whether the command fails: `sid` faulted, or records were lost (`vtd::take_of`).
-fn take_faults_of(sid: u16, mut each: impl FnMut(vtd::Fault)) -> bool {
+pub fn take_faults_of(sid: u16, mut each: impl FnMut(vtd::Fault)) -> bool {
     state(|s| {
         let overflow = drain(s);
         let t = vtd::take_of(&mut s.faults, sid, FAULTS_KEPT, overflow);
