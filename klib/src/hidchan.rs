@@ -127,7 +127,8 @@ impl Answer {
         let word = |i: usize| i16::from_le_bytes([head[i], head[i + 1]]);
         let (dx, dy, dz) = (word(0), word(2), word(4));
         // A boot report's deltas are signed bytes; the wheel's sign is turned.
-        let moved = [dx, dy, dz].iter().all(|v| (-128..=128).contains(v));
+        let byte = -128..=127;
+        let moved = byte.contains(&dx) && byte.contains(&dy) && (-127..=128).contains(&dz);
         let buttons = u8::try_from(word(6)).ok().filter(|b| *b < 8)?;
         (bytes.is_empty() && moved).then_some(Answer::Pointer {
             dx,
@@ -152,6 +153,33 @@ fn whole_codes(bytes: &[u8]) -> bool {
         }
     }
     !prefix
+}
+
+/// The time the kernel gives the process. Nothing else runs while it works, so a process that
+/// always answers just in time must not stall the machine: it may use `LIMIT` at once and half
+/// of the time in the long run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Budget {
+    used: u64,
+    at: u64,
+}
+
+impl Budget {
+    /// Microseconds. A busy host can stop the machine for a good part of a second.
+    pub const LIMIT: u64 = 2_000_000;
+
+    /// What it may use from `now` on; 0 when it has used up its time.
+    pub fn left(&mut self, now: u64) -> u64 {
+        self.used = self.used.saturating_sub(now.saturating_sub(self.at) / 2);
+        self.at = now;
+        Self::LIMIT.saturating_sub(self.used)
+    }
+
+    /// It has used the time from the last `left` to `now`.
+    pub fn spend(&mut self, now: u64) {
+        self.used = self.used.saturating_add(now.saturating_sub(self.at));
+        self.at = now;
+    }
 }
 
 /// The process's side: the keyboards' state between reports.
@@ -322,6 +350,28 @@ mod tests {
     }
 
     #[test]
+    fn slow_answers_use_up_the_time() {
+        // Asks every `every` microseconds, each answer taking `took`: the requests served.
+        let serve = |every: u64, took: u64| {
+            let mut b = Budget::default();
+            let mut now = 5_000_000;
+            for n in 0..100_000 {
+                if b.left(now) <= took {
+                    return n;
+                }
+                b.spend(now + took);
+                now += took + every;
+            }
+            100_000
+        };
+        assert_eq!(serve(1000, 400), 100_000); // a slow machine under a busy mouse
+        assert_eq!(serve(1000, 1_900_000), 1); // just in time, again and again
+        assert!(serve(1000, 100_000) < 30);
+        assert_eq!(serve(10_000_000, 1_900_000), 100_000); // a rare pause of the host
+        assert_eq!(serve(0, Budget::LIMIT), 0);
+    }
+
+    #[test]
     fn malformed_answers_are_refused() {
         let keyboard = |codes: &[u8]| {
             let m = [&[0; HEAD][..], codes].concat();
@@ -356,7 +406,9 @@ mod tests {
         };
         assert!(mouse([-128, 127, 128, 7]));
         for bad in [
-            [129, 0, 0, 0],
+            [128, 0, 0, 0],
+            [0, 0, 129, 0],
+            [0, 0, -128, 0],
             [0, -129, 0, 0],
             [0, 0, i16::MIN, 0],
             [0, 0, 0, 8],

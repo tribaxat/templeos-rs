@@ -9,7 +9,7 @@
 use super::service::{self, Inst, Service};
 use super::*;
 use klib::hid::{Held, Kind as Hid};
-use klib::hidchan::{Answer, Op, REPORT, Request};
+use klib::hidchan::{Answer, Budget, Op, REPORT, Request};
 
 #[cfg(input_driver)]
 static IMAGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/input.elf"));
@@ -24,9 +24,8 @@ static SERVICE: Service = Service {
 
 /// Processes started per boot, as many as the controller's own starts.
 const STARTS: u32 = 4;
-/// Nothing else runs while a report is worked out, so a hang must be short; a busy host can
-/// stop the machine for a good part of a second.
-const ANSWER_US: u64 = 2_000_000;
+/// Between attempts to start a process while there is no slot or memory for one.
+const RETRY_MS: i64 = 1000;
 
 /// An attached keyboard or mouse.
 struct Source {
@@ -43,8 +42,10 @@ struct Source {
 pub(super) struct Driver {
     inst: Option<Inst>,
     starts: u32,
-    /// The last start failed; it is retried with each report and logged once.
-    failing: bool,
+    /// When a failed start is retried, in `now_ms`; 0 when the last one did not fail.
+    retry: i64,
+    /// The running process's time.
+    budget: Budget,
     stopping: bool,
     sources: Vec<Source>,
     last: u32,
@@ -90,17 +91,22 @@ fn serving(k: &mut Kernel) -> Option<Inst> {
     };
     // Below the NVMe driver's and the start-up sound's pids.
     let pid = handle::TAGS - 32 - d.starts;
+    let now = now_ms();
+    if d.retry > now {
+        return None;
+    }
     let made = service::free_slot(k).and_then(|slot| service::start(k, &SERVICE, slot, pid, arg));
     match made {
         Ok(i) => {
             k.input.inst = Some(i);
             k.input.starts += 1;
-            k.input.failing = false;
+            k.input.retry = 0;
+            k.input.budget = Budget::default();
             log!("usb input: proc {pid} serves, start {}", k.input.starts);
         }
         Err(e) => {
-            if !core::mem::replace(&mut k.input.failing, true) {
-                log!("usb input: not started: {e}; retried with each report");
+            if core::mem::replace(&mut k.input.retry, now + RETRY_MS) == 0 {
+                log!("usb input: not started: {e}; retried with later reports");
             }
         }
     }
@@ -128,7 +134,7 @@ fn lost(k: &mut Kernel, why: &str) {
     i.close(k);
     let held: usize = k.input.sources.iter_mut().map(release).sum();
     log!("usb input: proc {} lost: {why}; released {held}", i.pid);
-    if k.input.starts >= STARTS {
+    if k.input.starts >= STARTS && !k.input.stopping {
         log!("usb input: not restarted: {STARTS} starts; USB keyboards and mice stay off");
     }
 }
@@ -154,8 +160,11 @@ fn ask(k: &mut Kernel, at: usize, op: Op, report: &[u8]) {
     if !matches!(k.chans.peek(i.ans), Ok(None)) || !i.send(k, &request.encode()) {
         return lost(k, "it ended or sent an answer to nothing");
     }
-    let answered = i.wait(service::now_us().saturating_add(ANSWER_US));
+    let now = service::now_us();
+    let left = k.input.budget.left(now);
+    let answered = left > 0 && i.wait(now.saturating_add(left));
     let k = state();
+    k.input.budget.spend(service::now_us());
     if !answered {
         let why = if i.live(k) { "no answer" } else { "it ended" };
         return lost(k, why);
@@ -230,17 +239,15 @@ pub fn report(id: u32, report: &[u8]) {
 pub fn detach(id: u32) {
     let k = state();
     let Some(at) = find(k, id) else { return };
-    let s = &mut k.input.sources[at];
-    // Also without a key down: the departing keyboard cancels a preview.
-    if s.kind == Hid::Keyboard && release(s) == 0 {
-        window::usb_detach(id.into(), &[]);
-    }
-    release(s);
-    if s.kind == Hid::Keyboard && k.input.inst.is_some() {
+    let keyboard = k.input.sources[at].kind == Hid::Keyboard;
+    if keyboard && k.input.inst.is_some() {
         ask(k, at, Op::Detach, &[]);
     }
-    if let Some(at) = find(state(), id) {
-        state().input.sources.swap_remove(at);
+    // After the last answer, whatever it pressed. Also without a key down: the departing
+    // keyboard cancels a preview.
+    let mut s = state().input.sources.swap_remove(at);
+    if release(&mut s) == 0 && keyboard {
+        window::usb_detach(id.into(), &[]);
     }
 }
 

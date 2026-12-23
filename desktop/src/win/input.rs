@@ -485,6 +485,11 @@ impl Desk {
         self.scan_from(Some(source), b);
     }
 
+    /// The modifiers USB keyboards hold, for the kernel's log.
+    pub fn usb_mods(&self) -> u32 {
+        self.usb.mods()
+    }
+
     /// Cancel before any synthetic Alt release. `breaks` releases what the keyboard held.
     pub fn usb_detach(&mut self, source: u64, breaks: &[u8]) {
         self.dismiss_switcher();

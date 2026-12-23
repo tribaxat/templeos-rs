@@ -111,7 +111,9 @@ fn input_driver() {
                 "klib/src/hidchan.rs",
                 "klib/src/hid.rs",
                 "klib/src/usb.rs",
-                "klib/src/usb/descriptor.rs",
+                "klib/src/usb", // cargo watches the whole directory
+                "klib/src/dma.rs",
+                "klib/src/pci.rs",
             ],
         );
         println!("cargo:rustc-cfg=input_driver");

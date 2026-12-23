@@ -111,6 +111,10 @@ def judge_input(fault, lines):
     # Released: the Shift that was held, and nothing else.
     if len(lost) != times or not all(l.endswith(f' lost: {why}; released 1') for l in lost):
         bad.append(f'input processes lost: {lost}, not {times} for {why!r} with one key released')
+    # The desk's own account: it held Shift (1) and no modifier once the process was lost.
+    freed = [l for l in lines if l.startswith('usb detach: modifiers ')]
+    if len(freed) != times or any(l != 'usb detach: modifiers 0x1 to 0x0' for l in freed):
+        bad.append(f'the desk did not let go of Shift: {freed}')
     closed = any(l.endswith('usb input: 0 foreign calls open') for l in lines)
     if closed != (fault == 'input-reach') or any('foreign calls open' in l for l in lines) != closed:
         bad.append('the input process has other system calls than its own')
@@ -157,7 +161,7 @@ def host():
             'usb input: proc 99 serves, start 1', KEYBOARD + ' dci=3', 'win minimised 8', 'win focus 8']
 
     def lose(why, n):
-        return f'usb input: proc {100 - n} lost: {why}; released 1'
+        return f'usb detach: modifiers 0x1 to 0x0\nusb input: proc {100 - n} lost: {why}; released 1'
 
     def serve(n):
         return f'usb input: proc {100 - n} serves, start {n}'
@@ -178,6 +182,7 @@ def host():
     assert judge('vtd', '\n'.join(logs['dma'])) and judge('dma', '\n'.join(good))
     assert judge('dma', '\n'.join(logs['dma']).replace(INTACT, CHANGED))
     assert judge('crash', '\n'.join(logs['crash']).replace('released 1', 'released 0'))
+    assert judge('crash', '\n'.join(logs['crash']).replace('0x1 to 0x0', '0x1 to 0x1'))
     assert judge('reach', '\n'.join(logs['reach']).replace(' 0 foreign', ' 3 foreign'))
     assert judge('crashloop', '\n'.join(logs['crashloop'] + ['win focus 8']))
     assert judge('noiommu', '\n'.join(logs['noiommu'] + [RUNNING]))
