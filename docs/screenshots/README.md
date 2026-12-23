@@ -7,6 +7,8 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-23 12:04:51 | [2026-12-23-120451-gui45-wallpaper-wallpaper-1280x800.png](2026-12-23-120451-gui45-wallpaper-wallpaper-1280x800.png) | 95cc2798dbc8 | `target/wallpaper-1280x800.ppm` | #396 the default wallpaper behind the live session |
+| 2026-12-23 12:04:20 | [2026-12-23-120420-gui45-wallpaper-wallpaper-1920x1080.png](2026-12-23-120420-gui45-wallpaper-wallpaper-1920x1080.png) | ad1398ae1155 | `target/wallpaper-1920x1080.ppm` | #396 the default wallpaper behind the live session |
 | 2026-12-23 01:04:27 | [2026-12-23-010427-phase8-preview-preview-halt.png](2026-12-23-010427-phase8-preview-preview-halt.png) | 576f66b30d3d | `target/preview-halt.ppm` | Look-only preview (#854), QEMU |
 | 2026-12-23 01:03:54 | [2026-12-23-010354-phase8-preview-preview-eve.png](2026-12-23-010354-phase8-preview-preview-eve.png) | 5209b3a06e5b | `target/preview-eve.ppm` | Look-only preview (#854), QEMU |
 | 2026-12-23 01:03:32 | [2026-12-23-010332-phase8-preview-preview-menu.png](2026-12-23-010332-phase8-preview-preview-menu.png) | 88915db3ec5e | `target/preview-menu.ppm` | Look-only preview (#854), QEMU |
