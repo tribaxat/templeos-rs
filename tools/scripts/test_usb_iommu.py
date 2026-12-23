@@ -10,7 +10,9 @@ Keys typed through the QEMU monitor switch windows, which shows that USB input r
   amd        the same behind amd-iommu, with KERNEL_IOMMU_UNIT=amd
   dma        KERNEL_USB_FAULT=dma: the first control transfer names a page outside the domain. It must
              fault, the page must keep its pattern, and the keyboard must work after one restart
-  amddma     dma behind amd-iommu
+  stale      KERNEL_USB_FAULT=dma-stale: a transfer names the control buffer after it was unmapped, which
+             must end as dma does
+  amddma, amdstale  the same two behind amd-iommu
   loop       KERNEL_USB_FAULT=dma-loop: every start faults; USB must stay off after the fourth
   open       dma without an IOMMU build: the page must change, which shows that the fixture writes
   noiommu    no IOMMU device: the modern profile must refuse USB
@@ -34,6 +36,7 @@ AMD = '-device amd-iommu,dma-remap=on '
 CASES = {'vtd': ('whpx', VTD, 'qemu', None, None), 'tcg': ('tcg', VTD, 'qemu', None, None),
          'amd': ('whpx', AMD, 'qemu', 'amd', None), 'dma': ('whpx', VTD, 'qemu', None, 'dma'),
          'amddma': ('whpx', AMD, 'qemu', 'amd', 'dma'), 'loop': ('whpx', VTD, 'qemu', None, 'dma-loop'),
+         'stale': ('whpx', VTD, 'qemu', None, 'dma-stale'), 'amdstale': ('whpx', AMD, 'qemu', 'amd', 'dma-stale'),
          'open': ('whpx', '', None, None, 'dma'), 'noiommu': ('whpx', '', 'qemu', None, None),
          'adam': ('whpx', VTD, 'qemu', None, None)}
 SID = 'iommu: fault sid=0048 '
@@ -59,7 +62,7 @@ def judge(case, log):
     if count('iommu: domain=1 sid=0048 ') != 1 or count('iommu: domain=') != 1:
         bad.append('not exactly one domain, of 00:09.0')
     # `starts` counts the controller's starts; each but the last ends in an injected fault.
-    starts, faults = {None: (1, 0), 'dma': (2, 1), 'dma-loop': (4, 4)}[fault]
+    starts, faults = {None: (1, 0), 'dma': (2, 1), 'dma-stale': (2, 1), 'dma-loop': (4, 4)}[fault]
     if count(RUNNING) != starts:
         bad.append(f'{count(RUNNING)} controller starts, not {starts}')
     for l in (INTACT, 'usb: offline reason=DMA fault', 'usb: DMA revoked pages='):

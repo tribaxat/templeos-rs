@@ -245,7 +245,7 @@ struct Usb {
     pages: Pages,
     starts: u8,
     /// The page the `dma` fixtures aim a transfer at.
-    sentinel: Option<dma::Region>,
+    sentinel: Option<u64>,
     layout: Layout,
     command: ProducerRing,
     event: EventConsumer,
@@ -679,8 +679,8 @@ impl Usb {
         }
         log!("usb: DMA revoked pages={}", pages.len());
         DMA_FAULT.store(false, Ordering::Relaxed);
-        // SAFETY: bus mastering is off, the reset cancelled every transfer, and the domain no
-        // longer maps the pages, with the invalidation completed.
+        // SAFETY: the reset above cancelled every transfer, and the domain no longer maps the
+        // pages, with the invalidation completed: both returned without an error.
         unsafe { mem.free() };
         if starts >= STARTS {
             log!("usb: not restarted: {starts} starts");
@@ -692,7 +692,7 @@ impl Usb {
     /// Logs whether the page a `dma` fixture aimed at still holds its pattern.
     fn check_sentinel(&mut self) {
         if let Some(s) = self.sentinel.take() {
-            let intact = iommu_probe::page_intact(s.phys());
+            let intact = iommu_probe::page_intact(s);
             log!("usb: sentinel intact={intact:?}");
         }
     }
@@ -965,13 +965,24 @@ impl Usb {
         self.clear_page(self.bounce())?;
         self.change(device.slot, CONTROL, true)?;
         let mut address = self.bounce();
+        // The controller already used the buffer, for the 8-byte read that comes first.
+        if fault("dma-stale") && !self.fault_fired && length > 8 {
+            self.fault_fired = true;
+            iommu_probe::poison(address, PAGE)?;
+            if let Some(dma) = &self.dma {
+                dma.release(&[address])?;
+            }
+            log!("usb: injected transfer to stale page={address:#x}");
+            self.sentinel = Some(address);
+        }
         if (fault("dma") || fault("dma-loop")) && !self.fault_fired && length != 0 {
             self.fault_fired = true;
             let page = dma::alloc(Owner::Xhci, 1).map_err(|_| "sentinel page")?;
             iommu_probe::poison(page.phys(), PAGE)?;
             address = page.phys();
             log!("usb: injected transfer to unmapped page={address:#x}");
-            self.sentinel = Some(page);
+            // Dropping the region keeps the page out of use for the boot.
+            self.sentinel = Some(address);
         }
         let data = if length == 0 {
             None
