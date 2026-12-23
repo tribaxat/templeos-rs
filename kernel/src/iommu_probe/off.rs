@@ -18,6 +18,10 @@ pub fn next_fault() -> Option<klib::vtd::Fault> {
     None
 }
 
+pub fn take_faults_of(_: u16, _: impl FnMut(klib::vtd::Fault)) -> bool {
+    false
+}
+
 pub fn poison(_: u64, _: usize) -> Result<()> {
     Err(OFF)
 }

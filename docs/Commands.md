@@ -940,8 +940,10 @@ py -I tools/scripts/test_ad22_driver.py [--host] [whpx] [noiommu] [tcg] [quarant
 py -I tools/scripts/test_startup_sound.py
 # AD22.1 (#759): the same scenario with QEMU's edu device in a second VT-d domain (KERNEL_IOMMU_EDU=qemu).
 # Cases whpx, cm (caching-mode=on), regs (KERNEL_IOMMU_QI=off) and wait (KERNEL_GRANT_FAULT=wait, an
-# invalidation wait that times out) are the default; tcg too. About a minute each; --host checks the oracle only.
-py -I tools/scripts/test_ad22_domains.py [--host] [whpx] [cm] [regs] [tcg] [wait]
+# invalidation wait that times out) are the default; tcg too. The default also runs amd, amdwait and amdnone
+# (#855): a KERNEL_IOMMU_UNIT=amd kernel behind QEMU's amd-iommu, the same with a lost wait, and without a unit;
+# amdtcg is the TCG run. About a minute each; --host checks the oracle only.
+py -I tools/scripts/test_ad22_domains.py [--host] [whpx] [cm] [regs] [tcg] [wait] [amd] [amdtcg] [amdwait] [amdnone]
 # AD23 driver workbench (#643, docs/AD23-Workbench.md): host tests with cargo test -p klib workbench
 # (AD23_REGEN=1 rewrites the generated candidate and good.evidence). One boot on the AD22 fixture runs
 # pci_list, a stale match, the generated candidate, the incomplete hypothesis and its correction, a passed

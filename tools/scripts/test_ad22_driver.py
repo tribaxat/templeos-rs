@@ -102,7 +102,26 @@ def tone(path):
     return len(loud), crossings * rate / max(len(loud), 1)
 
 
-def judge(case, log, sound):
+def vtd_faults(lines):
+    """The two bad transfers behind VT-d: one recorded write fault each, naming its page."""
+    bad = []
+    faults = [l for l in lines if l.startswith('iommu: fault sid=')]
+    sentinel = next((l.split('sentinel=')[1] for l in lines if 'sentinel=' in l), None)
+    m = next((re.search(r'D stale page ([0-9a-f]{16})$', l) for l in lines if 'D stale page ' in l), None)
+    stale = f'{int(m.group(1), 16):#x}' if m else None
+    pages = [re.search(r' page=(0x[0-9a-f]+) ', l).group(1) for l in faults if ' page=0x' in l]
+    if len(faults) != 2 or not all(l.startswith('iommu: fault sid=0030 reason=5 write page=') for l in faults) \
+            or None in (sentinel, stale) or pages != [sentinel, stale] or sentinel == stale:
+        bad.append(f'expected write faults of 0030 on the sentinel {sentinel} then the stale page {stale}: {faults}')
+    for page in (sentinel, stale):
+        if f'iommu: faulted page unchanged bytes=4096 page={page}' not in lines:
+            bad.append(f'missing: iommu: faulted page unchanged bytes=4096 page={page}')
+    if sum(' device fault reason 5 ' in l for l in lines) != 2:
+        bad.append('expected two drivers ended for their device faults')
+    return bad
+
+
+def judge(case, log, sound, judge_faults=vtd_faults):
     lines = [l.rstrip('\r') for l in log.splitlines()]
     events = {}
     for l in lines:
@@ -150,19 +169,7 @@ def judge(case, log, sound):
     stops = [l for l in lines if l.startswith('hda grant: stopped ')]
     if len(stops) != GRANTS + 1 or any(l != STOP for l in stops):
         bad.append(f'expected {GRANTS + 1} proven stops (attach and every release): {stops}')
-    faults = [l for l in lines if l.startswith('iommu: fault sid=')]
-    sentinel = next((l.split('sentinel=')[1] for l in lines if 'sentinel=' in l), None)
-    m = next((re.search(r'D stale page ([0-9a-f]{16})$', l) for l in lines if 'D stale page ' in l), None)
-    stale = f'{int(m.group(1), 16):#x}' if m else None
-    pages = [re.search(r' page=(0x[0-9a-f]+) ', l).group(1) for l in faults if ' page=0x' in l]
-    if len(faults) != 2 or not all(l.startswith('iommu: fault sid=0030 reason=5 write page=') for l in faults) \
-            or None in (sentinel, stale) or pages != [sentinel, stale] or sentinel == stale:
-        bad.append(f'expected write faults of 0030 on the sentinel {sentinel} then the stale page {stale}: {faults}')
-    for page in (sentinel, stale):
-        if f'iommu: faulted page unchanged bytes=4096 page={page}' not in lines:
-            bad.append(f'missing: iommu: faulted page unchanged bytes=4096 page={page}')
-    if sum(' device fault reason 5 ' in l for l in lines) != 2:
-        bad.append('expected two drivers ended for their device faults')
+    bad += judge_faults(lines)
     loud, rate = sound
     # Three plays of at least a second each, a 440 Hz square wave: 880 crossings a second.
     if loud < 3 * 44_100 or not 800 <= rate <= 960:

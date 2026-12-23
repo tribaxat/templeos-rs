@@ -152,6 +152,20 @@ pub struct Requesters {
     pub alias: Option<u16>,
 }
 
+impl Requesters {
+    pub fn ids(self) -> impl Iterator<Item = u16> {
+        core::iter::once(self.own).chain(self.alias)
+    }
+
+    /// `f` as a fault of the device's own ID when one of its IDs caused it.
+    pub fn claim(self, f: vtd::Fault) -> Option<vtd::Fault> {
+        self.ids().any(|id| id == f.sid()).then_some(vtd::Fault {
+            high: f.high & !0xffff | u64::from(self.own),
+            low: f.low,
+        })
+    }
+}
+
 /// Reads the whole IVRS `t`, whose checksum the caller has verified. Firmware describes one
 /// unit in a block of type 10h, 11h or both, which must name the same devices. Refused: a second
 /// unit, a block or entry this module does not know (type 40h, with devices named by ACPI IDs,
@@ -310,22 +324,8 @@ fn pte(address: u64, next: u64) -> u64 {
 pub struct Domain(vtd::Domain);
 
 impl Domain {
-    /// `tables` is the first of `vtd::TABLES` contiguous zeroed pages; `base..end` the window.
-    pub fn new(
-        tables: u64,
-        base: u64,
-        end: u64,
-        id: u16,
-    ) -> core::result::Result<Domain, vtd::Error> {
-        vtd::Domain::new(tables, base, end, 0, id).map(Domain)
-    }
-
-    pub fn id(&self) -> u16 {
-        self.0.did()
-    }
-
-    pub fn tables(&self) -> u64 {
-        self.0.tables()
+    pub fn of(domain: vtd::Domain) -> Domain {
+        Domain(domain)
     }
 
     /// The writes that build the empty domain, as `vtd::Domain::build`.
@@ -344,7 +344,7 @@ impl Domain {
     /// The device table entry of each of the device's requester IDs. Its interrupts are
     /// refused (IV=1, IntCtl=0): the kernel polls the devices it grants.
     pub fn dte(&self) -> Dte {
-        let mut e = dte(self.tables(), self.id(), RW);
+        let mut e = dte(self.0.tables(), self.0.did(), RW);
         e[2] = 1;
         e
     }
@@ -365,6 +365,8 @@ pub mod command {
     pub fn domain(domain: u16) -> [u64; 2] {
         [u64::from(domain) << 32 | 3 << 60, 0x7fff_ffff_ffff_f003]
     }
+    /// Drops everything the unit caches. Only for a unit whose feature register has IASup.
+    pub const ALL: [u64; 2] = [8 << 60, 0];
 }
 
 /// An event log entry.
@@ -372,20 +374,24 @@ pub mod command {
 pub struct Event(pub [u64; 2]);
 
 impl Event {
-    pub const PAGE_FAULT: u8 = 2;
-
     /// The kind of event; 0 is no event.
     pub fn code(&self) -> u8 {
         self.0[0].to_be_bytes()[0] >> 4
     }
-    /// The device ID of an event that has one.
-    pub fn device(&self) -> u16 {
-        let b = self.0[0].to_le_bytes();
-        u16::from_le_bytes([b[0], b[1]])
-    }
-    /// The address of a page fault. QEMU 11.1 always reports 0.
-    pub fn address(&self) -> u64 {
-        self.0[1]
+    /// The refused request the event reports, as the VT-d record the kernel handles, with the
+    /// event's code as its reason. `None` for an event of the unit itself, about a command. A
+    /// request counts as a write only when the unit says so, which it does only for a present
+    /// page. QEMU 11.1 always reports the address 0.
+    pub fn fault(&self) -> Option<vtd::Fault> {
+        let code = self.code();
+        if !matches!(code, 1..=4 | 8 | 9) {
+            return None;
+        }
+        let write = self.0[0] >> 52 & 3 == 3;
+        Some(vtd::Fault {
+            high: 1 << 63 | u64::from(!write) << 62 | u64::from(code) << 32 | self.0[0] & 0xffff,
+            low: self.0[1] & !0xfff,
+        })
     }
 }
 
@@ -515,6 +521,11 @@ mod tests {
             alias: Some(8),
         };
         assert_eq!(u.requesters(0x100), Ok(want));
+        assert_eq!(want.ids().collect::<Vec<_>>(), [0x100, 8]);
+        let fault = |id: u64| Event([0x2020_0007_0000_0000 | id, 0x5000]).fault().unwrap();
+        assert_eq!(want.claim(fault(8)), Some(fault(0x100)));
+        assert_eq!(want.claim(fault(0x100)), Some(fault(0x100)));
+        assert_eq!(want.claim(fault(9)), None);
         // 0008 cannot be granted alone: 0100 sends as it.
         assert!(u.requesters(8).is_err());
         // An alias nothing lists, and one that is the unit's own ID.
@@ -528,14 +539,19 @@ mod tests {
         }
         // A second device with the alias, a second alias for the device, and an I/O APIC that
         // sends as the alias or as the device.
-        for more in [
-            [0x42, 1, 1, 0, 0, 8, 0, 0],
-            [0x42, 0, 1, 0, 0, 9, 0, 0],
-            [0x48, 0, 0, 0, 0x20, 8, 0, 1],
-            [0x48, 0, 0, 0, 0x20, 0, 1, 1],
+        let e = [&e[..], &[2, 9, 0, 0]].concat();
+        let interrupts = "requester ID of an interrupt controller";
+        for (more, why) in [
+            (
+                [0x42, 1, 1, 0, 0, 8, 0, 0],
+                "requester ID shared with another device",
+            ),
+            ([0x42, 0, 1, 0, 0, 9, 0, 0], "device with two aliases"),
+            ([0x48, 0, 0, 0, 0x20, 8, 0, 1], interrupts),
+            ([0x48, 0, 0, 0, 0x20, 0, 1, 1], interrupts),
         ] {
             let t = table(&[ivhd(0x11, 0x4000, &[&e[..], &more].concat())]);
-            assert!(parse(&t).unwrap().requesters(0x100).is_err());
+            assert_eq!(parse(&t).unwrap().requesters(0x100), Err(why));
         }
     }
 
@@ -672,7 +688,7 @@ mod tests {
     }
 
     fn domain() -> (Domain, BTreeMap<u64, u64>) {
-        let d = Domain::new(TABLES, BASE, END, 7).unwrap();
+        let d = Domain::of(vtd::Domain::new(TABLES, BASE, END, 0, 7).unwrap());
         let memory = d.build().map(|(at, v)| (TABLES + at, v));
         (d, memory.into_iter().collect())
     }
@@ -695,8 +711,7 @@ mod tests {
             assert_eq!(walk(&memory, d.dte(), outside, RW), None, "{outside:x}");
         }
         assert!(d.leaf(END).is_err() && d.leaf(BASE + 1).is_err());
-        assert_eq!(d.id(), 7);
-        assert!(Domain::new(TABLES, BASE, END, BLOCKED).is_err());
+        assert!(vtd::Domain::new(TABLES, BASE, END, 0, BLOCKED).is_err());
     }
 
     /// The unit may read an entry between two writes of its words. Granting and blocking open
@@ -738,9 +753,29 @@ mod tests {
         let pages = command::domain(7);
         assert_eq!(pages, [0x3000_0007_0000_0000, 0x7fff_ffff_ffff_f003]);
 
-        let e = Event([0x2020_0007_0000_0200, 0x3ff0_1000]);
-        assert_eq!((e.code(), e.device()), (Event::PAGE_FAULT, 0x200));
-        assert_eq!(e.address(), 0x3ff0_1000);
+        assert_eq!(command::ALL, [0x8000_0000_0000_0000, 0]);
+
+        // A write to a present page without permission: PE, RW and PR.
+        let f = Event([0x2070_0007_0000_0200, 0x3ff0_1040]).fault().unwrap();
+        assert!(f.pending() && f.write());
+        assert_eq!((f.sid(), f.reason(), f.page()), (0x200, 2, 0x3ff0_1000));
+        // RW says nothing about a page that is not present. What QEMU logs for a stray write.
+        for e in [0x2020_0007_0000_0200, 0x200a_0000_0000_0040] {
+            assert!(!Event([e, 0]).fault().unwrap().write());
+        }
+        // An illegal device table entry is the device's fault; a refused command is not.
+        assert_eq!(
+            Event([0x1000_0000_0000_0040, 0]).fault().unwrap().sid(),
+            0x40
+        );
+        assert!(Event([0x9000_0000_0000_0040, 0]).fault().is_some());
+        for command in [
+            0x5000_0000_0000_0000,
+            0x6000_0000_0000_0000,
+            0x7000_0000_0000_0040,
+        ] {
+            assert_eq!(Event([command, 0x1000]).fault(), None);
+        }
         assert_eq!(Event([0; 2]).code(), 0);
     }
 }

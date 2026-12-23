@@ -137,8 +137,8 @@ must set the option and must also show a blocked write.
 The probe used no TempleOS kernel. A host script set up the unit and the `edu` device
 (`-M q35 -device amd-iommu,dma-remap=on -device edu,addr=08.0,dma_mask=0xffffffff`) through QEMU's qtest
 socket while the CPU idled in SeaBIOS. So the run shows what QEMU's device model enforces in a process that
-uses each accelerator. It does not show a guest that programs the unit; the kernel fixture of #855 will repeat
-these cases and must fail when a write is not blocked. The script is not in the repository. A page filled with
+uses each accelerator. The kernel programs the unit itself in the
+[AMD cases of the domains fixture](AD22-Driver-Agent.md#amd-iommu-855). The script is not in the repository. A page filled with
 `a5` was the target of a 4 KiB device write of `5a`.
 
 | Device table entry of the requester | Page after the write | Event log |

@@ -281,6 +281,9 @@ pub(super) fn release_grant(k: &mut Kernel, token: u32) {
         n += 1;
     }
     let stopped = dev::close(&list[..n]);
+    // The device is stopped: a fault it left in the unit's log is this holder's, and must not
+    // end the next one.
+    crate::iommu_probe::take_faults_of(dev::sid(), |f| log_fault(&f));
     k.grant.finish(stopped.is_ok());
     let pages: u64 = bufs.iter().flatten().map(|b| b.pages).sum();
     for b in bufs.into_iter().flatten() {
@@ -317,16 +320,7 @@ pub(super) fn poll(k: &mut Kernel) -> bool {
     let Some(f) = crate::iommu_probe::next_fault() else {
         return false;
     };
-    let lines = FAULT_LINES
-        .fetch_add(1, Ordering::Relaxed)
-        .saturating_add(1);
-    if lines > FAULT_LINES_MAX {
-        if lines == FAULT_LINES_MAX + 1 {
-            log!("iommu: further faults not logged");
-        }
-    } else {
-        log_fault(&f);
-    }
+    log_fault(&f);
     let Some((_, h)) = k.grant.current() else {
         return true;
     };
@@ -354,6 +348,13 @@ pub(super) fn poll(k: &mut Kernel) -> bool {
     if k.procs[h.slot].as_deref().is_some_and(|p| p.refs == 0) {
         k.procs[h.slot] = None;
     }
+    // QEMU's AMD unit reports no address; the page a bad request aims at in the fixtures is
+    // the sentinel.
+    if cfg!(amd_iommu) && f.page() == 0 {
+        let intact = dev::isolation().and_then(|i| dev::page_intact(i.sentinel));
+        log!("iommu: fault without an address, sentinel intact={intact:?}");
+        return true;
+    }
     match dev::page_intact(f.page()) {
         Ok(()) => log!(
             "iommu: faulted page unchanged bytes=4096 page={:#x}",
@@ -365,6 +366,15 @@ pub(super) fn poll(k: &mut Kernel) -> bool {
 }
 
 fn log_fault(f: &klib::vtd::Fault) {
+    let lines = FAULT_LINES
+        .fetch_add(1, Ordering::Relaxed)
+        .saturating_add(1);
+    if lines > FAULT_LINES_MAX {
+        if lines == FAULT_LINES_MAX + 1 {
+            log!("iommu: further faults not logged");
+        }
+        return;
+    }
     let line = format!(
         "iommu: fault sid={:04x} reason={} {} page={:#x} record={:#x}/{:#x}",
         f.sid(),

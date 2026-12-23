@@ -39,9 +39,26 @@ fn root_pointer(boot: &BootInfo, top: u64) -> Result<acpi::Root, &'static str> {
     acpi_span::rsdp(|len| bytes(boot, boot.acpi_rsdp, len, top))
 }
 
-/// The optional probe requires an unambiguous, checksummed DMAR.
+/// The table that describes a VT-d unit.
 #[cfg(debug_assertions)]
 pub fn dmar(boot: &BootInfo, top: u64) -> Result<&'static [u8], &'static str> {
+    only(boot, top, b"DMAR", "duplicate DMAR")?.ok_or("absent DMAR")
+}
+
+/// The table that describes an AMD IOMMU.
+#[cfg(amd_iommu)]
+pub fn ivrs(boot: &BootInfo, top: u64) -> Result<&'static [u8], &'static str> {
+    only(boot, top, b"IVRS", "duplicate IVRS")?.ok_or("absent IVRS")
+}
+
+/// The checksummed table `signature`; an ambiguous one is refused as `twice`.
+#[cfg(debug_assertions)]
+fn only(
+    boot: &BootInfo,
+    top: u64,
+    signature: &[u8; 4],
+    twice: &'static str,
+) -> Result<Option<&'static [u8]>, &'static str> {
     let root = root_pointer(boot, top)?;
     let t = table(boot, root.addr, top)?;
     if t[..4] != *(if root.entry == 8 { b"XSDT" } else { b"RSDT" })
@@ -52,11 +69,11 @@ pub fn dmar(boot: &BootInfo, top: u64) -> Result<&'static [u8], &'static str> {
     let mut found = None;
     for addr in acpi::entries(t, root.entry) {
         let child = table(boot, addr, top)?;
-        if child.starts_with(b"DMAR") && found.replace(child).is_some() {
-            return Err("duplicate DMAR");
+        if child.starts_with(signature) && found.replace(child).is_some() {
+            return Err(twice);
         }
     }
-    found.ok_or("absent DMAR")
+    Ok(found)
 }
 
 /// Reads the tables the kernel uses, starting at the root pointer the firmware gave.
