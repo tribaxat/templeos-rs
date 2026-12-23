@@ -91,7 +91,7 @@ fn admit(boot: &crate::boot::BootInfo, _top: u64, probe: bool, shared: bool) -> 
         let probe = if probe {
             log!("iommu: claimed 00:06.0 bme=0");
             if shared {
-                crate::iommu_probe::share(boot, _top, true)?;
+                crate::iommu_probe::share(boot, _top, true, pci::last_requester())?;
                 None
             } else {
                 Some(crate::iommu_probe::Unit::new(boot, _top, false)?)

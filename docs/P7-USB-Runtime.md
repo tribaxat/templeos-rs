@@ -1,16 +1,34 @@
-# QEMU xHCI enumeration runtime
+# xHCI enumeration runtime
 
-`kernel::usb` implements the QEMU-only development path for #25. Admission requires a debug build, `KERNEL_USB=qemu`, the xHCI class and QEMU's PCI identity `1b36:000d`. Other controllers and default builds are refused before claim/probe/map. Boot-protocol keyboards and mice are consumed as described in [P7-HID-Integration.md](P7-HID-Integration.md) (#26); debugger input is not redirected to USB.
+`kernel::usb` implements the development path for #25. Admission requires a debug build, `KERNEL_USB=qemu`, the xHCI class and an approved PCI identity, by default only QEMU's `1b36:000d` revision 01 ([Admission and take-over](#admission-and-take-over-809)). Other controllers and default builds are refused before claim/probe/map. Boot-protocol keyboards and mice are consumed as described in [P7-HID-Integration.md](P7-HID-Integration.md) (#26); debugger input is not redirected to USB.
 
 ## Ownership and startup
 
 `main` calls `usb::attach` before APs seal the page tables. Adam calls `usb::start` after interrupts are enabled. Reset and a No Op command complete before a single CPU0 USB task starts. That task owns commands, EP0 transfers and port scanning; it sleeps 10 ms between bounded scans. Admission is one controller, four slots, seven interrupt-IN endpoints plus EP0 per slot, and USB2 root ports. Explicit PSI, hubs, streams, SuperSpeed and alternate/bulk configurations remain unsupported.
 
-The route relies on the bundled QEMU/OVMF fixture, not a general claim that ExitBootServices quiesces hardware. EDK2 [XhcExitBootService](https://github.com/tianocore/edk2/blob/master/MdeModulePkg/Bus/Pci/XhciDxe/Xhci.c) cancels firmware polling and halts the controller; QEMU [xhci_reset / xhci_disable_slot](https://github.com/qemu/qemu/blob/master/hw/usb/hcd-xhci.c) cancel endpoint schedules. A matching PCI ID is an emulation assumption, not hostile-device authentication. Hardware admission remains refused.
+The route relies on the bundled QEMU/OVMF fixture, not a general claim that ExitBootServices quiesces hardware. EDK2 [XhcExitBootService](https://github.com/tianocore/edk2/blob/master/MdeModulePkg/Bus/Pci/XhciDxe/Xhci.c) cancels firmware polling and halts the controller; QEMU [xhci_reset / xhci_disable_slot](https://github.com/qemu/qemu/blob/master/hw/usb/hcd-xhci.c) cancel endpoint schedules. A matching PCI ID is an emulation assumption, not hostile-device authentication.
 
-The PCI owner claims, sizes/maps BAR0 and enables decode. Every MMIO access checks alignment and BAR bounds. Production host helpers validate capabilities and the copied QEMU extended-capability window; a legacy handover capability is refused. Startup waits for CNR clear, halts, waits for HCHalted, resets, then waits for HCRST/CNR clear. DCBAAP, CRCR and ERSTBA use low/high DWORD writes while stopped. ERDP also uses low/high writes while running to acknowledge consumed events.
+The PCI owner claims, sizes/maps BAR0 and enables decode. Every MMIO access checks alignment and BAR bounds. Production host helpers validate capabilities and copy the extended-capability chain, and a controller with the legacy support capability is first taken over from the firmware. Startup waits for CNR clear, halts, waits for HCHalted, resets, then waits for HCRST/CNR clear. DCBAAP, CRCR and ERSTBA use low/high DWORD writes while stopped. ERDP also uses low/high writes while running to acknowledge consumed events.
 
 QEMU fetches the ERST synchronously on ERSTBA-high, even while halted (`xhci_er_reset`). The driver initializes owned DMA and the other stopped-controller registers, enables mastering, writes ERSTBA last, then starts.
+
+## Admission and take-over (#809)
+
+`KERNEL_USB_ALLOW` replaces the default list of approved controllers with its own, for example `KERNEL_USB_ALLOW=1022:43ee:00`: exact `vendor:device:revision` entries, separated by commas (`klib::usb::admission`). It is off by default and still needs `KERNEL_USB=qemu` in a debug build. The boot log lists the approved identities and what became of each xHCI controller. The first approved one is driven. The others are only read during the PCI scan; nothing is written to their registers or configuration space. A build with its own list refuses to run its controller without an IOMMU domain, in both profiles.
+
+The order for an approved controller is: bus mastering off, claim and map, translation on with every device blocked, its domain, take-over, halt, reset, and only then its first pages and bus mastering on.
+
+`klib::usb::takeover` does the take-over when the controller has the legacy support capability. It sets the system's ownership byte, waits up to one second for the firmware to clear its own, then turns every SMI source of the controller off and checks that they read back off and that the firmware did not take the controller back. Firmware that does not let go keeps the controller: the request is withdrawn and USB stays off with bus mastering off. The halt and the reset follow in the same module. All of it runs against simulations in the host tests, which include firmware that never lets go and a controller that never becomes ready. QEMU has no controller with this capability, so the kernel's side of it has not run.
+
+**What may reach a device.** Every control request goes through one function, `Usb::control`, and `admission::allowed` lets it send only these: read a descriptor or the device status, SET_CONFIGURATION, and SET_PROTOCOL and SET_IDLE of a HID interface. None of them carries data to a device. A vendor request, a report (the keyboard LEDs too), a firmware download and every request of another class are refused before the controller learns of them. A device without a boot keyboard or mouse is refused before SET_CONFIGURATION, and of the others only the endpoints of their boot interfaces are configured. The input process has no way to ask for a request.
+
+A USB 2 port may state its speeds in a list instead of using the implied IDs; the listed bit rate then decides. After a port reset the driver waits 10 ms, and 2 ms after Address Device, as USB 2.0 asks for real devices.
+
+Test: `test_usb_iommu.py` cases `nec`, `necdma`, `refuse`, `two` and `foreign`. They use QEMU's `nec-usb-xhci` as the other identity, once behind a PCI Express port, so with a requester ID outside bus 0. `refuse` and `foreign` read QEMU's trace: a refused controller gets no register or configuration write after the kernel's PCI scan, and only the keyboard and the mouse get SET_CONFIGURATION.
+
+Known limits: the guard is kernel code, so it does not hold against a fault in the kernel itself. Other devices that still send DMA when translation goes on are blocked, but can fill the fault log, and lost records use up the controller's starts.
+
+Not tested: any real controller, and ports whose power the controller switches. The driver relies on the reset turning port power on, which is the default in the specification.
 
 ## Memory, bounds and device isolation
 
@@ -30,7 +48,7 @@ HID pipes stay inside the same service task: it submits and retires their interr
 
 ## Confinement (#761)
 
-A debug build with `KERNEL_USB=qemu KERNEL_IOMMU=qemu` gives the controller, which must be at 00:09.0, its own domain on the shared IOMMU ([AD22](AD22-Driver-Agent.md#storage-domains-760)). `KERNEL_IOMMU_UNIT=amd` selects the AMD unit. The driver itself runs in the kernel, so a crash in it is not contained; only the reports are worked out in [a process](#input-process-761). Without an admitted unit, the modern profile refuses USB and the compatibility profile logs `DMA unconfined` and runs as before.
+A debug build with `KERNEL_USB=qemu KERNEL_IOMMU=qemu` gives the controller its own domain on the shared IOMMU ([AD22](AD22-Driver-Agent.md#storage-domains-760)). With VT-d it must be at 00:09.0. `KERNEL_IOMMU_UNIT=amd` selects the AMD unit, behind which it may lie on any bus. The driver itself runs in the kernel, so a crash in it is not contained; only the reports are worked out in [a process](#input-process-761). Without an admitted unit, the modern profile refuses USB and the compatibility profile logs `DMA unconfined` and runs as before.
 
 The domain maps only the pages in use. `klib::usb::isolation::Pages` computes them from a slot and a part of it, never from an address:
 
@@ -41,9 +59,9 @@ The domain maps only the pages in use. `klib::usb::isolation::Pages` computes th
 | An interrupt ring with its report buffer | Before Configure Endpoint | With its slot |
 | The control buffer | Before each control transfer | After it completed, or with its slot |
 
-Every health check asks for faults of requester 0048. A fault, or lost fault records of any device, takes the controller offline as any other controller failure does. A confined controller is then reset, all its pages are unmapped and invalidated, the reservation is freed, and the controller starts again. Held keys and buttons are released first. After four starts in one boot USB stays off; lost fault records of another device use up these starts too. When the reset or the invalidation fails, the pages stay in quarantine and there is no restart. This also covers failures that are not DMA faults, for example a command timeout.
+Every health check asks for faults of the controller's requester ID. A fault, or lost fault records of any device, takes the controller offline as any other controller failure does. A confined controller is then reset, all its pages are unmapped and invalidated, the reservation is freed, and the controller starts again. Held keys and buttons are released first. After four starts in one boot USB stays off; lost fault records of another device use up these starts too. When the reset or the invalidation fails, the pages stay in quarantine and there is no restart. This also covers failures that are not DMA faults, for example a command timeout.
 
-`py -I tools/scripts/test_usb_iommu.py` runs the modern profile under WHPX and TCG behind `intel-iommu` and under WHPX behind `amd-iommu`, and the USB desktop scenario of the compatibility profile. `KERNEL_USB_FAULT=dma` aims the first control transfer at an unmapped page: it faults, the page keeps its pattern and the keyboard works after one restart. The same transfer without a domain changes the page. `dma-stale` does this with the control buffer after its first use, when it is unmapped again. `dma-loop` repeats the fault at every start. Not tested: scratchpads, which QEMU's controller does not ask for, and a restart in the compatibility profile.
+`py -I tools/scripts/test_usb_iommu.py` runs the modern profile under WHPX and TCG behind `intel-iommu` and under WHPX behind `amd-iommu`, and the USB desktop scenario of the compatibility profile. `KERNEL_USB_FAULT=dma` aims the first control transfer at an unmapped page: it faults, the page keeps its pattern and the keyboard works after one restart. The same transfer without a domain changes the page. `dma-stale` does this with the control buffer after its first use, when it is unmapped again. `dma-loop` repeats the fault at every start. Not tested: scratchpads, which QEMU's controller does not ask for, and a restart in the compatibility profile. QEMU's `amd-iommu` logs a fault under the device and function number without the bus, so a restart after a fault is tested on bus 0 only.
 
 ## Input process (#761)
 

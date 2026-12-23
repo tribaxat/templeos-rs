@@ -217,7 +217,7 @@ fn main() -> Status {
     if iommu_probe::CONFINED {
         // #760: the unit's registers are mapped before the APs share the page tables; a
         // refusal leaves the drivers unconfined in this profile, which the drivers log.
-        let _ = iommu_probe::share(&boot, top, false);
+        let _ = iommu_probe::share(&boot, top, false, pci::last_requester());
     }
     nvme::attach(&boot); // before the APs share the page tables
     if boot.live {

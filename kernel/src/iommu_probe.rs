@@ -122,7 +122,7 @@ const STORAGE: bool = qemu(option_env!("KERNEL_IOMMU")) && (NVME || AHCI);
 /// Where a confined build expects QEMU's NVMe controller and the AHCI disk's controller.
 pub const NVME_DEVFN: u8 = 4 << 3;
 pub const AHCI_DEVFN: u8 = 5 << 3;
-pub const USB_DEVFN: u8 = 9 << 3;
+const USB_DEVFN: u8 = 9 << 3;
 /// A kernel driver of this build needs the unit before it attaches.
 pub const CONFINED: bool = STORAGE || USB;
 
@@ -379,22 +379,20 @@ impl Unit {
         Ok(())
     }
 
-    /// Gives the bus-0 function `devfn` its own domain over the window `base..end`, with a
-    /// new domain ID and no leaf, and makes its context entry present. Refused with nothing
-    /// written when the function already has one or the IDs are exhausted.
-    pub fn add_domain(&mut self, devfn: u8, base: u64, end: u64) -> Result<vtd::Domain> {
+    /// Gives the function `sid` its own domain over the window `base..end`, with a new domain
+    /// ID and no leaf, and makes its context entry present. Refused with nothing written when
+    /// the function is not on bus 0, already has one or the IDs are exhausted.
+    pub fn add_domain(&mut self, sid: u16, base: u64, end: u64) -> Result<vtd::Domain> {
         self.enforced()?;
+        if sid > 0xff {
+            return Err("function outside the root tables");
+        }
         let root = self
             .tables
             .as_ref()
             .map(dma::Region::phys)
             .ok_or("no root")?;
-        if self
-            .domains
-            .iter()
-            .flatten()
-            .any(|(d, _)| d.devfn() == devfn)
-        {
+        if self.domains.iter().flatten().any(|(d, _)| d.sid() == sid) {
             return Err("function already has a domain");
         }
         let slot = self
@@ -404,7 +402,7 @@ impl Unit {
             .ok_or("domain IDs exhausted")?;
         let did = self.ids.peek().ok_or("domain IDs exhausted")?;
         let tables = dma::alloc(Owner::Hda, vtd::TABLES).map_err(|_| "VT-d allocation")?;
-        let d = vtd::Domain::new(tables.phys(), base, end, devfn, did)
+        let d = vtd::Domain::new(tables.phys(), base, end, sid, did)
             .map_err(|_| "DMA reservation outside the domain")?;
         // Spent only once the domain exists; the tables are still unpublished.
         self.ids.take();
@@ -702,15 +700,19 @@ fn state<T>(f: impl FnOnce(&mut Shared) -> T) -> Option<T> {
 
 /// Claims the unit for the boot on the first call and returns whether it was admitted; later
 /// calls return the first result. Maps its registers, so the first call runs on the boot CPU
-/// before the APs start. Translation goes on at the first [`Unit::enable_root`].
-pub fn share(boot: &BootInfo, top: u64, required: bool) -> Result<()> {
+/// before the APs start. Translation goes on at the first [`Unit::enable_root`]. `last` is
+/// the highest requester ID of the machine (`pci::last_requester`), which sizes the AMD
+/// unit's device table.
+pub fn share(boot: &BootInfo, top: u64, required: bool, last: u16) -> Result<()> {
+    #[cfg(not(amd_iommu))]
+    let _ = last;
     // SAFETY: the boot CPU before any AP, process or interrupt handler; the only writer.
     let s = unsafe { (&raw mut SHARED).as_mut_unchecked() };
     let s = s.get_or_insert_with(|| Shared {
         #[cfg(not(amd_iommu))]
         unit: Unit::new(boot, top, true),
         #[cfg(amd_iommu)]
-        unit: SharedUnit::new(boot, top),
+        unit: SharedUnit::new(boot, top, last),
         required,
         faults: VecDeque::new(),
     });
@@ -827,7 +829,7 @@ pub struct Storage {
 }
 
 impl Storage {
-    /// The domain of the bus-0 function `bdf` over the DMA reservation, with no leaf. `None`
+    /// The domain of the function `bdf` over the DMA reservation, with no leaf. `None`
     /// in a build that does not confine the driver, and in the compatibility profile when the
     /// unit was not admitted: translation is then off, and the driver runs unconfined, which
     /// is logged. Refused when the unit was not admitted in the modern profile, and whenever
@@ -851,14 +853,17 @@ impl Storage {
             log!("{name}: DMA unconfined: {e}");
             return Ok(None);
         }
-        let devfn = bdf.devfn();
-        if bdf.bus() != 0 || devfn != fixed {
+        let sid = bdf.requester();
+        // The DMAR check and the storage grants name fixed addresses. The AMD unit's table is
+        // parsed for the device, so the USB controller may lie anywhere there.
+        let anywhere = cfg!(amd_iommu) && name == "usb";
+        if sid != u16::from(fixed) && !anywhere {
             return Err("controller outside the DMAR fixture");
         }
         let (base, end) = dma::range();
         let domain = with(|u| {
             u.enable_root()?;
-            u.add_domain(devfn, base, end)
+            u.add_domain(sid, base, end)
         })?;
         Ok(Some(Storage { domain }))
     }

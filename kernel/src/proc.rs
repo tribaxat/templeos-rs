@@ -545,7 +545,7 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
     if crate::iommu_probe::CONFINED {
         // #760, #761: storage and USB need their own domain here; without the unit they are
         // refused.
-        let _ = crate::iommu_probe::share(&boot, top, true);
+        let _ = crate::iommu_probe::share(&boot, top, true, crate::pci::last_requester());
     }
     if boot.live {
         // SAFETY: B is mounted, no process runs and no disk controller has been attached.

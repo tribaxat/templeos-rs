@@ -142,6 +142,12 @@ pub fn scan() -> Result<Vec<Function>, Error> {
     result.map_err(|e| failure.unwrap_or(Error::Config(e)))
 }
 
+/// The highest requester ID a function answers on; the last one of bus 0 when the scan fails.
+pub fn last_requester() -> u16 {
+    let ids = scan().map(|fs| fs.iter().map(|f| f.bdf.requester()).max());
+    ids.ok().flatten().unwrap_or(0xff)
+}
+
 /// `sys_pci_busses` in place of the PCI BIOS's last bus plus one (KStart16.HC:147-156):
 /// the last bus a function answers on, plus one. Stays 256, as the original's fallback,
 /// when the scan fails.

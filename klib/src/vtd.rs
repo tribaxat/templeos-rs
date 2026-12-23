@@ -295,13 +295,13 @@ pub struct Domain {
     tables: u64,
     base: u64,
     end: u64,
-    devfn: u8,
+    sid: u16,
     did: u16,
 }
 
 impl Domain {
     /// `tables` is the first of `TABLES` contiguous zeroed pages; `base..end` the window.
-    pub fn new(tables: u64, base: u64, end: u64, devfn: u8, did: u16) -> Result<Domain, Error> {
+    pub fn new(tables: u64, base: u64, end: u64, sid: u16, did: u16) -> Result<Domain, Error> {
         let fits = tables
             .checked_add(TABLES as u64 * PAGE)
             .is_some_and(|e| e <= AW39);
@@ -320,7 +320,7 @@ impl Domain {
             tables,
             base,
             end,
-            devfn,
+            sid,
             did,
         })
     }
@@ -334,13 +334,14 @@ impl Domain {
         self.did
     }
 
+    /// The function's slot in the context table of its bus.
     pub fn devfn(&self) -> u8 {
-        self.devfn
+        self.sid.to_le_bytes()[0]
     }
 
-    /// The bus-0 requester ID of the function.
+    /// The requester ID of the function.
     pub fn sid(&self) -> u16 {
-        u16::from(self.devfn)
+        self.sid
     }
 
     fn at(page: u64, slot: u64) -> u64 {
@@ -374,9 +375,11 @@ impl Domain {
 
     /// The function's context entry, as (byte offset from the root tables, value): the high
     /// word (AW=1, 39 bits, three levels; the domain ID in bits 23:8) first, then the low word,
-    /// whose P makes it present. Written after `build`.
+    /// whose P makes it present. Written after `build`. Only for a function on bus 0, the one
+    /// bus the root tables cover.
     pub fn context(&self) -> [(u64, u64); 2] {
-        let c = PAGE + u64::from(self.devfn) * 16;
+        debug_assert!(self.sid <= 0xff);
+        let c = PAGE + u64::from(self.devfn()) * 16;
         [(c + 8, u64::from(self.did) << 8 | 1), (c, self.tables | P)]
     }
 
@@ -545,8 +548,8 @@ mod tests {
     /// whose CAP.ND is 0.
     fn two(base: u64) -> (Domain, Domain) {
         let mut ids = Ids::new(0);
-        let a = Domain::new(0x20_0000, base, base + MB, A, ids.take().unwrap()).unwrap();
-        let b = Domain::new(0x30_0000, base, base + MB, B, ids.take().unwrap()).unwrap();
+        let a = Domain::new(0x20_0000, base, base + MB, A.into(), ids.take().unwrap()).unwrap();
+        let b = Domain::new(0x30_0000, base, base + MB, B.into(), ids.take().unwrap()).unwrap();
         (a, b)
     }
 
@@ -922,7 +925,7 @@ mod tests {
         fn nvme_maps_each_command_and_releases_it() {
             let (queues, list_at, bounce) = ([BASE, BASE + 4096], BASE + 5 * 4096, BASE + 6 * 4096);
             for caps in every() {
-                let d = Domain::new(0x20_0000, BASE, BASE + MB, NVME, 1).unwrap();
+                let d = Domain::new(0x20_0000, BASE, BASE + MB, NVME.into(), 1).unwrap();
                 let mut s = Sim::new(caps);
                 s.add(&d);
                 map(&mut s, &d, &queues);
@@ -963,7 +966,7 @@ mod tests {
             let bounce = BASE + 6 * 4096;
             let p = nvme::prp(bounce, 32 * 4096, BASE + 5 * 4096).unwrap();
             assert_eq!(p.pages().len(), COMMAND_PAGES);
-            let d = Domain::new(0x20_0000, BASE, BASE + MB, NVME, 1).unwrap();
+            let d = Domain::new(0x20_0000, BASE, BASE + MB, NVME.into(), 1).unwrap();
             assert!(p.pages().iter().all(|&a| d.leaf(a).is_ok()));
         }
 
@@ -977,7 +980,7 @@ mod tests {
                 read_only: false,
             };
             for caps in every() {
-                let d = Domain::new(0x20_0000, BASE, BASE + MB, AHCI, 2).unwrap();
+                let d = Domain::new(0x20_0000, BASE, BASE + MB, AHCI.into(), 2).unwrap();
                 let mut s = Sim::new(caps);
                 s.add(&d);
                 map(&mut s, &d, &[meta]);
@@ -1048,7 +1051,7 @@ mod tests {
         fn a_skipped_invalidation_leaves_the_page_reachable() {
             // The control for the cases above: a unit that caches the translation keeps it
             // when the leaf is cleared without the IOTLB invalidation.
-            let d = Domain::new(0x20_0000, BASE, BASE + MB, NVME, 1).unwrap();
+            let d = Domain::new(0x20_0000, BASE, BASE + MB, NVME.into(), 1).unwrap();
             let mut s = Sim::new(Caps::default());
             s.add(&d);
             map(&mut s, &d, &[BASE]);

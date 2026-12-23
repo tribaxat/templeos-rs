@@ -1,4 +1,5 @@
-//! QEMU-only xHCI enumeration. CPU0 owns this controller; one service task polls
+//! xHCI enumeration, for QEMU's controller or the ones a build approves by their exact PCI
+//! identity (#809). CPU0 owns this controller; one service task polls
 //! ports and performs one command/control transfer at a time. Boot-protocol keyboards
 //! and mice keep one interrupt-IN transfer pending per interface; their reports go to
 //! `kbd` and `ms` (docs/P7-HID-Integration.md). In the modern profile no task runs it: the
@@ -10,18 +11,20 @@
 //! See docs/P7-USB-Runtime.md.
 use crate::{dma, iommu_probe, kbd, log, ms, pci, proc::input, task, timer};
 use alloc::{boxed::Box, vec::Vec};
-use core::sync::atomic::{AtomicBool, Ordering, compiler_fence};
+use core::sync::atomic::{AtomicBool, AtomicU16, Ordering, compiler_fence};
 use klib::{
     dma::Owner,
     hid,
     pci::{Bar, Controller as Class},
     usb::{
+        admission,
         capability::Capabilities,
         descriptor::{self, Speed},
         extended,
         isolation::Pages,
         layout::Layout,
         ring::{Event, EventConsumer, ProducerRing, RingKind, Ticket, Trb},
+        takeover,
         transfer::{
             Command, ContextSize, ControlTransfer, DataBuffer, Direction, InputContext, Setup,
             interrupt_in,
@@ -49,10 +52,15 @@ const STARTS: u8 = 4;
 const CONTROL: u8 = 8;
 /// The scheduler's fault poll drained a DMA fault of the controller.
 static DMA_FAULT: AtomicBool = AtomicBool::new(false);
+/// The confined controller's requester ID; 0, the host bridge's, before it has a domain.
+static REQUESTER: AtomicU16 = AtomicU16::new(0);
+/// The PCI identities a build approves (`admission::approved`) in place of QEMU's qemu-xhci.
+const APPROVED: Option<&str> = option_env!("KERNEL_USB_ALLOW");
 
 /// Takes `f` when the confined controller caused it; [`Usb::health`] then stops the controller.
 pub fn dma_fault(f: &klib::vtd::Fault) -> bool {
-    let ours = admitted_build() && f.sid() == u16::from(iommu_probe::USB_DEVFN);
+    let sid = REQUESTER.load(Ordering::Relaxed);
+    let ours = sid != 0 && f.sid() == sid;
     if ours {
         DMA_FAULT.store(true, Ordering::Relaxed);
     }
@@ -81,7 +89,7 @@ fn fault(name: &str) -> bool {
     option_env!("KERNEL_USB_FAULT") == Some(name)
 }
 
-/// Whether this build carries the QEMU development admission, the only USB route.
+/// Whether this build carries the development admission, the only USB route.
 pub fn admitted_build() -> bool {
     cfg!(debug_assertions) && option_env!("KERNEL_USB") == Some("qemu")
 }
@@ -94,22 +102,48 @@ pub fn attach(boot: &crate::boot::BootInfo) {
             return;
         }
     };
-    let Some(f) = functions
+    let controllers = functions
         .iter()
-        .find(|f| f.header.controller() == Some(Class::Xhci))
-    else {
-        return;
-    };
-    if !admitted_build() || (f.header.vendor, f.header.device) != (0x1b36, 0x000d) {
-        log!("usb: refused, QEMU development admission required");
+        .filter(|f| f.header.controller() == Some(Class::Xhci));
+    if !admitted_build() {
+        if controllers.count() > 0 {
+            log!("usb: refused, QEMU development admission required");
+        }
         return;
     }
-    // SAFETY: development-only QEMU/OVMF route as documented for this fixture.
-    // No kernel driver has used the function. Its firmware schedule is abandoned
-    // at ExitBootServices; reset below cancels QEMU endpoints before our DMA is
-    // installed. This is an explicit emulation assumption, never hardware proof.
+    let list = APPROVED.unwrap_or("1b36:000d:01");
+    log!("usb: approved controllers {list}");
+    // One controller is driven, the first approved one. Nothing is written to the others,
+    // to their registers or their configuration space.
+    let mut chosen = None;
+    for f in controllers {
+        let (h, at) = (&f.header, f.bdf.requester());
+        let approved = admission::approved(list, h.vendor, h.device, h.revision);
+        let what = if approved && chosen.is_none() {
+            chosen = Some(f);
+            "admitted"
+        } else if approved {
+            "refused as a second controller,"
+        } else {
+            "refused, not approved:"
+        };
+        log!(
+            "usb: {what} {:04x}:{:04x}:{:02x} sid={at:04x}",
+            h.vendor,
+            h.device,
+            h.revision
+        );
+    }
+    let Some(f) = chosen else {
+        return;
+    };
+    // SAFETY: an approved controller no kernel driver has used. Bus mastering goes off first,
+    // so whatever schedule the firmware abandoned at ExitBootServices reaches no memory from
+    // here on; `reset` takes the controller over and cancels that schedule before our DMA is
+    // installed. QEMU's firmware halts it; for hardware that is not proven.
     let mapped = unsafe {
         pci::Device::claim(f.bdf).and_then(|mut dev| {
+            dev.disable_master()?;
             let bar = *dev
                 .probe_bars()?
                 .iter()
@@ -121,13 +155,8 @@ pub fn attach(boot: &crate::boot::BootInfo) {
         })
     };
     match mapped {
-        Ok(value) => {
-            log!("usb: admitted qemu-xhci");
-            // SAFETY: single boot-core writer before tasks/APs.
-            unsafe {
-                (&raw mut ATTACHED).write(Some(value));
-            }
-        }
+        // SAFETY: single boot-core writer before tasks/APs.
+        Ok(value) => unsafe { (&raw mut ATTACHED).write(Some(value)) },
         Err(e) => log!("usb: attach failed {e:?}"),
     }
 }
@@ -202,6 +231,8 @@ struct Usb {
     regs: *mut u8,
     bar: Bar,
     caps: Capabilities,
+    /// The copied extended capabilities, from `first_extended` on.
+    extended: Vec<u8>,
     mem: dma::Region,
     /// The controller's domain; `None` in a build or a profile that runs it unconfined.
     dma: Option<iommu_probe::Storage>,
@@ -236,7 +267,17 @@ fn take() -> Option<Box<Usb>> {
     // modern profile before any process runs.
     let (dev, regs, bar) = unsafe { (&raw mut ATTACHED).replace(None) }?;
     match iommu_probe::Storage::attach("usb", dev.bdf()) {
-        Ok(dma) => begin(dev, regs, bar, dma, 1),
+        // Only QEMU's own controller may run without a domain.
+        Ok(None) if APPROVED.is_some() => {
+            log!("usb: refused, an approved controller needs an IOMMU domain");
+            None
+        }
+        Ok(dma) => {
+            if dma.is_some() {
+                REQUESTER.store(dev.bdf().requester(), Ordering::Relaxed);
+            }
+            begin(dev, regs, bar, dma, 1)
+        }
         Err(e) => {
             log!("usb: refused without its IOMMU domain: {e}");
             None
@@ -380,6 +421,10 @@ fn write(regs: *mut u8, bar: Bar, offset: usize, value: u32) -> Result<()> {
     }
     Ok(())
 }
+/// The byte offset of a register that `klib::usb` names.
+fn place(offset: u64) -> Result<usize> {
+    usize::try_from(offset).map_err(|_| "MMIO range")
+}
 fn write64(regs: *mut u8, bar: Bar, off: usize, value: u64) -> Result<()> {
     write(regs, bar, off, value as u32)?;
     write(regs, bar, off + 4, (value >> 32) as u32)
@@ -431,22 +476,67 @@ fn wait_bit(regs: *mut u8, bar: Bar, off: usize, mask: u32, expected: u32) -> Re
     }
 }
 
-/// Halts and resets the controller, which cancels every transfer it had. Returns its
+/// The controller's registers for `takeover`, each of whose waits gets one deadline.
+struct Registers {
+    regs: *mut u8,
+    bar: Bar,
+    deadline: Deadline,
+}
+
+impl takeover::Io for Registers {
+    fn read(&mut self, offset: u64) -> Result<u32> {
+        read(self.regs, self.bar, place(offset)?)
+    }
+    fn write(&mut self, offset: u64, value: u32) -> Result<()> {
+        write(self.regs, self.bar, place(offset)?, value)
+    }
+    fn write_byte(&mut self, offset: u64, value: u8) -> Result<()> {
+        if offset >= self.bar.size {
+            return Err("MMIO range");
+        }
+        let at = place(offset)?;
+        // SAFETY: mapped exclusive controller BAR, offset checked above. Only the semaphore
+        // bytes of the legacy support capability are written this way, which xHCI 1.2
+        // section 7.1.1 lays out for byte access.
+        unsafe { self.regs.add(at).write_volatile(value) };
+        Ok(())
+    }
+    fn limit(&mut self) {
+        self.deadline = Deadline::new();
+    }
+    fn wait(&mut self) -> Result<()> {
+        self.deadline.check()
+    }
+}
+
+/// Takes the controller over from the firmware, then halts and resets it, which cancels every
+/// transfer it had. Bus mastering is off. Returns its capabilities, the copied extended
 /// capabilities and the offset of its operational registers.
-fn reset(regs: *mut u8, bar: Bar) -> Result<(Capabilities, usize)> {
+fn reset(regs: *mut u8, bar: Bar) -> Result<(Capabilities, Vec<u8>, usize)> {
     let mut header = [0u8; 32];
     for i in 0..8 {
         header[i * 4..i * 4 + 4].copy_from_slice(&read(regs, bar, i * 4)?.to_le_bytes());
     }
     let caps = Capabilities::parse(&header, &bar, 0..(1 << 47)).map_err(|_| "capabilities")?;
+    let extended = extended::capture(&caps, |at| read(regs, bar, place(at)?))?;
+    let mut io = Registers {
+        regs,
+        bar,
+        deadline: Deadline::new(),
+    };
+    if let Some(legacy) = discover(&caps, &extended)?.legacy {
+        takeover::take(&mut io, legacy)?;
+        log!("usb: taken over, firmware owned it: {}", legacy.bios_owned);
+    }
     let op = caps.registers().operational.start as usize;
-    wait_bit(regs, bar, op + 4, 1 << 11, 0)?;
-    write(regs, bar, op, 0)?;
-    wait_bit(regs, bar, op + 4, 1, 1)?;
-    write(regs, bar, op, 2)?;
-    wait_bit(regs, bar, op, 2, 0)?;
-    wait_bit(regs, bar, op + 4, 1 << 11, 0)?;
-    Ok((caps, op))
+    takeover::reset(&mut io, caps.registers().operational.start)?;
+    Ok((caps, extended, op))
+}
+
+/// What the copied extended capabilities say.
+fn discover<'a>(caps: &Capabilities, copy: &'a [u8]) -> Result<extended::Discovery<'a>> {
+    let first = caps.registers().first_extended.ok_or("missing protocol")?;
+    extended::discover(caps, first, copy).map_err(|_| "protocol discovery")
 }
 
 fn initialize(
@@ -457,7 +547,7 @@ fn initialize(
     starts: u8,
 ) -> core::result::Result<Usb, (pci::Device, &'static str)> {
     let preparation = (|| {
-        let (caps, op) = reset(regs, bar)?;
+        let (caps, extended, op) = reset(regs, bar)?;
         let slots = usize::from(caps.max_slots()).min(SLOTS);
         let scratch = usize::from(caps.scratchpads());
         let core_pages = 4 + if scratch == 0 { 0 } else { scratch + 1 } + slots * 3;
@@ -479,9 +569,9 @@ fn initialize(
         let command = ProducerRing::new(1, layout.command_ring().address, 256, RingKind::Command)
             .map_err(|_| "command ring")?;
         let event = EventConsumer::new(256).map_err(|_| "event ring")?;
-        Ok((caps, mem, pages, layout, command, event))
+        Ok((caps, extended, mem, pages, layout, command, event))
     })();
-    let (caps, mem, pages, layout, command, event) = match preparation {
+    let (caps, extended, mem, pages, layout, command, event) = match preparation {
         Ok(v) => v,
         Err(e) => return Err((dev, e)),
     };
@@ -490,6 +580,7 @@ fn initialize(
         regs,
         bar,
         caps,
+        extended,
         mem,
         dma,
         pages,
@@ -916,6 +1007,10 @@ impl Usb {
     }
     fn control(&mut self, device: &mut Device, setup: Setup) -> Result<Vec<u8>> {
         self.health()?;
+        // The one place that sends a device a request (#809).
+        if !admission::allowed(&setup) {
+            return Err(self.reject("request not allowed"));
+        }
         let length = usize::from(setup.length);
         self.clear_page(self.bounce())?;
         self.change(device.slot, CONTROL, true)?;
@@ -1181,34 +1276,12 @@ impl Usb {
         Ok(())
     }
     fn enumerate(&mut self, port: u8) -> Result<()> {
-        // Read only bounded known QEMU capability records through checked MMIO.
-        let first = self
-            .caps
-            .registers()
-            .first_extended
-            .ok_or("missing protocol")?;
-        let mut bytes = [0u8; 256];
-        let size = self
-            .caps
-            .registers()
-            .capability
-            .end
-            .checked_sub(first)
-            .filter(|size| *size <= 256 && *size % 4 == 0)
-            .ok_or("QEMU capability window")? as usize;
-        for i in (0..size).step_by(4) {
-            bytes[i..i + 4]
-                .copy_from_slice(&read(self.regs, self.bar, first as usize + i)?.to_le_bytes());
-        }
-        let discovery = extended::discover(&self.caps, first, &bytes[..size])
-            .map_err(|_| "protocol discovery")?;
-        if discovery.legacy.is_some() {
-            return Err("legacy handover unsupported in QEMU fixture");
-        }
+        let copy = self.extended.clone();
+        let discovery = discover(&self.caps, &copy)?;
         let off = self.port_offset(port);
         // Check the protocol before issuing a USB2 reset; speed is resolved only
         // from the post-reset PORTSC snapshot below.
-        if discovery.usb2_speed(port, 1).is_err() {
+        if discovery.usb2(port).is_err() {
             return Err(self.reject("unsupported port protocol"));
         }
         // QEMU's Enable Slot allocator uses its hardware slot count rather than
@@ -1230,6 +1303,8 @@ impl Usb {
             return Err(self.reject("port reset"));
         }
         self.acknowledge_port(port, status)?;
+        // The device's recovery from the reset (USB 2.0 section 7.1.7.5).
+        pause(10);
         let speed_id = ((status >> 10) & 15) as u8;
         let speed = discovery
             .usb2_speed(port, speed_id)
@@ -1272,6 +1347,8 @@ impl Usb {
             context,
             block_set_address: false,
         })?;
+        // The device's time to take its address (USB 2.0 section 9.2.6.3).
+        pause(2);
         let mut device = Device {
             slot,
             port,
@@ -1322,6 +1399,11 @@ impl Usb {
             self.control(&mut device, request(0xff00, 8))?;
             return Err("STALL fixture unexpectedly succeeded");
         }
+        if fault("vendor") && port == 7 {
+            log!("usb: sending a vendor request");
+            self.control(&mut device, class([0x40, 1, 0, 0, 0, 0, 0, 0]))?;
+            return Err("vendor fixture unexpectedly succeeded");
+        }
         let header = self.control(&mut device, request(0x200, 9))?;
         if header.len() != 9 {
             return Err(self.reject("configuration header"));
@@ -1333,51 +1415,55 @@ impl Usb {
         let data = self.control(&mut device, request(0x200, total))?;
         let config = descriptor::configuration(&data, speed)
             .map_err(|_| self.reject("configuration rejected"))?;
-        // Configure each interrupt-IN endpoint without consuming HID reports.
+        // A device without a boot keyboard or mouse is never configured, so it stays as the
+        // port reset left it (#809).
+        let boots: Vec<hid::Boot> = hid::boot_interfaces(&config).collect();
+        if boots.is_empty() {
+            return Err(self.reject("no boot keyboard or mouse"));
+        }
+        // Configure the endpoints of those interfaces without consuming HID reports.
         self.clear_page(input)?;
         let mut mask = 1u32;
         let mut highest = 1;
         let mut count = 0;
         let mut rings = [(0u8, 0u64, 0u8); 7];
-        for interface in config.interfaces() {
-            for ep in interface.endpoints() {
-                let dci = klib::usb::transfer::interrupt_dci(ep.address)
-                    .map_err(|_| self.reject("endpoint direction"))?;
-                if count >= 7 {
-                    return Err(self.reject("endpoint count"));
-                }
-                let ring = self.mem.phys()
-                    + ((self.layout.pages() + (usize::from(slot) - 1) * 7 + count) * PAGE) as u64;
-                self.clear_page(ring)?;
-                let link = Trb {
-                    parameter: ring,
-                    status: 0,
-                    control: 6 << 10 | 2,
-                };
-                self.copy_to_dma(ring + (RING_TRBS as u64 - 1) * 16, &link.encode())?;
-                let part = u8::try_from(count + 1).map_err(|_| "endpoint count")?;
-                self.change(slot, part, true)?;
-                rings[count] = (ep.address, ring, dci);
-                mask |= 1 << dci;
-                highest = highest.max(dci);
-                let interval = if speed == Speed::High {
-                    ep.interval - 1
-                } else {
-                    (7 - ep.interval.leading_zeros() as u8) + 3
-                };
-                let ec = input + (u64::from(dci) + 1) * ctx;
-                self.store32(ec, u32::from(interval) << 16)?;
-                self.store32(
-                    ec + 4,
-                    (u32::from(ep.packet_size) << 16) | (7 << 3) | (3 << 1),
-                )?;
-                self.store64(ec + 8, ring | 1)?;
-                self.store32(
-                    ec + 16,
-                    (u32::from(ep.packet_size) << 16) | u32::from(ep.packet_size),
-                )?;
-                count += 1;
+        for ep in boots.iter().map(|b| b.endpoint) {
+            let dci = klib::usb::transfer::interrupt_dci(ep.address)
+                .map_err(|_| self.reject("endpoint direction"))?;
+            if count >= 7 {
+                return Err(self.reject("endpoint count"));
             }
+            let ring = self.mem.phys()
+                + ((self.layout.pages() + (usize::from(slot) - 1) * 7 + count) * PAGE) as u64;
+            self.clear_page(ring)?;
+            let link = Trb {
+                parameter: ring,
+                status: 0,
+                control: 6 << 10 | 2,
+            };
+            self.copy_to_dma(ring + (RING_TRBS as u64 - 1) * 16, &link.encode())?;
+            let part = u8::try_from(count + 1).map_err(|_| "endpoint count")?;
+            self.change(slot, part, true)?;
+            rings[count] = (ep.address, ring, dci);
+            mask |= 1 << dci;
+            highest = highest.max(dci);
+            let interval = if speed == Speed::High {
+                ep.interval - 1
+            } else {
+                (7 - ep.interval.leading_zeros() as u8) + 3
+            };
+            let ec = input + (u64::from(dci) + 1) * ctx;
+            self.store32(ec, u32::from(interval) << 16)?;
+            self.store32(
+                ec + 4,
+                (u32::from(ep.packet_size) << 16) | (7 << 3) | (3 << 1),
+            )?;
+            self.store64(ec + 8, ring | 1)?;
+            self.store32(
+                ec + 16,
+                (u32::from(ep.packet_size) << 16) | u32::from(ep.packet_size),
+            )?;
+            count += 1;
         }
         self.store32(input + 4, mask)?;
         self.store32(
@@ -1397,7 +1483,6 @@ impl Usb {
             },
         )?;
         // HID 1.11 7.2.6 and 7.2.4: report in boot format, and only on change.
-        let boots: Vec<hid::Boot> = hid::boot_interfaces(&config).collect();
         device
             .pipes
             .try_reserve_exact(boots.len())
