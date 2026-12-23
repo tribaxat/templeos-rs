@@ -28,7 +28,7 @@ Test: `test_usb_iommu.py` cases `nec`, `necdma`, `refuse`, `two` and `foreign`. 
 
 Known limits: the guard is kernel code, so it does not hold against a fault in the kernel itself. Other devices that still send DMA when translation goes on are blocked. Behind VT-d they can fill the fault log, and lost records use up the controller's starts. The AMD unit is told not to log them ([AD22](AD22-Driver-Agent.md#amd-iommu-855)).
 
-Not tested: any real controller, and ports whose power the controller switches. The driver relies on the reset turning port power on, which is the default in the specification.
+One real controller has run, `1022:43ee` of the Phase 8 PC ([its boots](#the-look-only-preview-808)). Not tested: any other, and ports whose power the controller switches. The driver relies on the reset turning port power on, which is the default in the specification.
 
 ## Memory, bounds and device isolation
 
@@ -73,7 +73,9 @@ A PC may have no serial port, so a build with `KERNEL_USB_ALLOW` also reports on
 
 `test_preview.py` boots the image twice. Without an IOMMU the controller is refused. Behind `amd-iommu`, without a PS/2 controller, a USB keyboard opens the editor and saves a file, a mouse is attached, and a hub and the boot stick on the same controller are refused. The boot media stay unchanged.
 
-First boot on the Phase 8 PC, 2026-12-23, with the image of `a9b05252`: the desktop came up, the controller ran behind the AMD unit, and both the keyboard on port 5 and the mouse on port 6 were refused as `port reset`, also after they were plugged in again. That driver took PR reading 0 for the end of the reset. This is the suspected cause; no register value was recorded. No other real hardware has run it.
+The user booted the Phase 8 PC three times on 2026-12-23. With the image of `75c85b17` the keyboard and the mouse work, the pointer included. The user reported this; no log was recorded, and unplugging a device with this image was not reported. The PC's NVMe SSD was installed. The image has no driver for it.
+
+The two boots before it showed what QEMU does not. With the image of `a9b05252` the desktop came up, the controller ran behind the AMD unit, and both the keyboard on port 5 and the mouse on port 6 were refused as `port reset`, also after they were plugged in again. That driver took PR reading 0 for the end of the reset. This is the likely cause, since the devices were accepted after that fix; no register value was recorded. With the image of `f13a67bc` the keyboard, the mouse buttons and the wheel worked and the pointer stood still, because the mouse sends [its own format](P7-HID-Integration.md#transport-the-usb-service-task). No other real hardware has run the preview.
 
 ## Input process (#761)
 
