@@ -403,7 +403,7 @@ mod tests {
             b.extend([0; 8]);
         }
         b.extend(entries);
-        let len = (b.len() as u16).to_le_bytes();
+        let len = u16::try_from(b.len()).unwrap().to_le_bytes();
         b[2..4].copy_from_slice(&len);
         b
     }
@@ -420,7 +420,7 @@ mod tests {
         let mut t = b"IVRS\0\0\0\0\x02".to_vec();
         t.resize(HEADER, 0);
         t.extend(blocks.concat());
-        let len = (t.len() as u32).to_le_bytes();
+        let len = u32::try_from(t.len()).unwrap().to_le_bytes();
         t[4..8].copy_from_slice(&len);
         t
     }
@@ -565,7 +565,7 @@ mod tests {
             assert!(parse(&t[..n]).is_err());
             let mut cut = t[..n].to_vec();
             if n >= 8 {
-                cut[4..8].copy_from_slice(&(n as u32).to_le_bytes());
+                cut[4..8].copy_from_slice(&u32::try_from(n).unwrap().to_le_bytes());
             }
             let _ = parse(&cut);
         }
