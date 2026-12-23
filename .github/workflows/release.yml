@@ -26,6 +26,8 @@ jobs:
       run:
         shell: bash
     steps:
+      # Windows runners may turn LF into CRLF, which would change the patches and licences in the image.
+      - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -57,7 +59,7 @@ jobs:
           path: dist
           if-no-files-found: error
   draft:
-    if: github.ref_type == 'tag'
+    if: github.event_name == 'push'   # only a pushed tag, never a manual run
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10

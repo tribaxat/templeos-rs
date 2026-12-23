@@ -60,7 +60,7 @@ The preview was built to limit what it can do to the machine. It has no disk dri
 
 There were three boots on 23 December 2026:
 
-1. **The desktop appeared, and the keyboard and mouse did not work.** The driver gave up on both ports while they were being reset.
+1. **The desktop appeared, and the keyboard and mouse did not work.** The driver refused both ports, probably because it checked them before their reset had ended.
 2. **The keyboard, the mouse buttons and the wheel worked, but the pointer stood still.** The mouse reports movement in its own format, which QEMU's mouse does not do.
 3. **Everything worked.** The driver now reads from the mouse where its movement is.
 

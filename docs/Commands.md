@@ -809,7 +809,7 @@ py -I tools/scripts/test_power.py
 
 ## Release workflow
 
-[release.yml](../.github/workflows/release.yml) builds the look-only preview on GitHub from the source and the original disc, whose SHA-256 it checks. It starts only by hand. The first command builds and keeps the files as an artifact for a test. A version tag also makes a **draft** release with [these notes](../.github/release-notes.md). Nobody else sees the draft until a person publishes it on the Releases page.
+[release.yml](../.github/workflows/release.yml) builds the look-only preview on GitHub from the source and the original disc, whose SHA-256 it checks. It starts only by hand. The first command builds and keeps the files as an artifact for a test. GitHub offers it once the workflow is on `main`, and in a public repository any signed-in user can download the artifact. A version tag also makes a **draft** release with [these notes](../.github/release-notes.md), which describe 5.1 and need an update for a later version. Nobody else sees the draft until a person publishes it on the Releases page.
 
 ```sh
 gh workflow run release.yml --ref BRANCH

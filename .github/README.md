@@ -42,7 +42,7 @@ His last version is 5.03. The number 5.1 is this project's own. It is an indepen
 
 ## Try it
 
-Download `TempleOS-preview.zip` from [Releases](https://github.com/tribaxat/templeos-rs/releases) and unpack it. The preview has no disk driver and changes no disk. Everything you save is lost at power-off.
+Download `TempleOS-preview.zip` from [Releases](https://github.com/tribaxat/templeos-rs/releases) and unpack it. The preview has no disk driver, so it cannot save to your disks. Everything you save is lost at power-off.
 
 ### In QEMU (recommended)
 
@@ -60,11 +60,14 @@ Press <kbd>E</kbd> at the menu. <kbd>Super</kbd>+<kbd>Space</kbd> opens the laun
 
 It has run on **one** PC so far. Treat any other machine as an experiment.
 
+> [!WARNING]
+> If Windows on this PC uses BitLocker or device encryption, save the recovery key first. Changing Secure Boot can make Windows ask for it. For extra safety, unplug the internal drives.
+
 1. Write `TempleOS-preview.img` to an empty USB stick, for example with Rufus. **This erases the stick.** Check that you picked the right drive.
 2. In the firmware settings, turn Secure Boot off. If there is a setting for the IOMMU (AMD-Vi), turn it on.
 3. Start the PC from the stick and press <kbd>E</kbd>.
 
-The image takes USB keyboards and mice from one controller only, the one of the AMD B550 chipset (`1022:43ee`). On other machines the desktop can appear while the keyboard and mouse do not respond. Hold the power button to leave.
+The image takes USB keyboards and mice from one controller only, the one of the AMD B550 chipset (`1022:43ee`). On other machines the desktop can appear while the keyboard and mouse do not respond. On a B550 board, try the other USB ports, because some belong to the processor. Otherwise hold the power button to leave.
 
 ## What is confirmed
 
