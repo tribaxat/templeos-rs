@@ -3,7 +3,7 @@
 Usage: py -I tools/scripts/test_preview.py
 
 Builds the preview with `mkrelease.py --look-only` and two debug kernels, puts each debug kernel on a
-medium of its own with the preview's selector and session, and boots three machines, two at a time:
+medium of its own with the preview's selector and session, and boots four machines, two at a time:
   untouched: the release preview from a writable USB stick, beside a blank and a filled NVMe disk, a
              filled SATA disk and a second USB disk, all writable. The menu offers no Install and
              ignores its key. Eve starts, saves a file on the RAM drive, and keeps running after the
@@ -14,6 +14,9 @@ medium of its own with the preview's selector and session, and boots three machi
   fault:     KERNEL_FAULT=eve-ud, an invalid instruction in the kernel when the second window opens.
              The halt screen replaces the desktop, has the hash the kernel logged and shows the
              fault's line. test_display.py checks the hash in other resolutions.
+  release:   the unchanged preview, stopped over the desktop by a double fault: QEMU's gdb port gives
+             the kernel a stack pointer that no interrupt can push to. The halt screen shows the
+             reason, and a memory dump shows how much of the 16 KiB fault stack was never written.
 Boots use `-accel whpx -cpu host`. Needs TOS_TREE or extracted/TempleOS. Screens are kept in
 target/preview-*.ppm. Exits 1 on the first failure.
 """
@@ -21,9 +24,12 @@ from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import re
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
+import threading
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mkrelease as media
@@ -35,6 +41,8 @@ from test_display import fnv, ppm
 ARCH = 'x86_64-unknown-uefi'
 MACHINE = '-accel whpx -cpu host -nic none'
 MENU = '\x05select: waiting for E\n'
+IMAGE = 0x10000000  # where the kernel is loaded (kernel/build.rs)
+FAULT_STACK, STACK_SPARE = 0x4000, 0x1000
 LAUNCHER = '\x02sendkey meta_l-spc\n\x01'
 EDIT = LAUNCHER + '\n\x05proc 1: launch Edit\n\x01'
 SAVE = 'Edit look.txt\n\x01hello\x02sendkey ctrl-s\n\x05proc 4: saved /look.txt 5 bytes\n'
@@ -73,6 +81,53 @@ def shows(pixels, width, text):
         return [int(line[i:i + 3] == b'\xf0\xf0\xf0') for i in range(0, len(line), 3)]
     height = len(pixels) // (3 * width)
     return any(all(row(top + y) == want[y] for y in range(8)) for top in range(24, height - 8, 12))
+
+
+def break_stack(port, stop):
+    """Over QEMU's gdb port, gives the running kernel a stack pointer that no interrupt can push to."""
+    while True:
+        try:
+            gdb = socket.create_connection(('127.0.0.1', port), timeout=10)
+            break
+        except OSError:
+            if stop.wait(0.2):
+                return
+
+    def packet(text=None):
+        if text is not None:
+            gdb.sendall(b'$%s#%02x' % (text, sum(text) & 255))
+        data = b''
+        while not re.search(rb'\$([^#]*)#..', data):
+            part = gdb.recv(4096)
+            require(part, 'QEMU closed the gdb port')
+            data += part
+        gdb.sendall(b'+')
+        return re.search(rb'\$([^#]*)#..', data)[1]
+    with gdb:
+        packet(b'?')
+        # Registers 0 to 16 have 8 bytes, EFLAGS and then CS have 4. An interrupt in ring 3 takes its
+        # stack from the TSS, so stop again until the kernel runs.
+        while int.from_bytes(bytes.fromhex(packet(b'g').decode())[140:144], 'little') & 3:
+            gdb.sendall(b'$c#63')
+            if stop.wait(0.05):
+                return
+            gdb.sendall(b'\x03')
+            packet()
+        require(packet(b'P7=0000000000000080') == b'OK', 'QEMU refused the new stack pointer')
+        packet(b'D')
+
+
+def unused_stack(memory, log):
+    """How many bytes at the low end of the fault stack are still zero, in a dump of the kernel's image."""
+    regs = dict(re.findall('(rip|rsp|rflags|cs|ss)=0x([0-9a-f]+)', next(
+        line for line in log.splitlines() if line.startswith('fault 0x'))))
+    # What the CPU pushed first names the top of the stack.
+    frame = struct.pack('<5Q', *(int(regs[r], 16) for r in ('rip', 'cs', 'rflags', 'rsp', 'ss')))
+    require(memory.count(frame) == 1, f'{memory.count(frame)} interrupt frames in the kernel image')
+    top = memory.index(frame) + len(frame)
+    stack = memory[top - FAULT_STACK:top]
+    require(len(stack) == FAULT_STACK and top % 16 == 0, f'the fault stack ends at {IMAGE + top:#x}')
+    return len(stack) - len(stack.lstrip(bytes(1)))
 
 
 def drive(path, name, device, writable=True):
@@ -167,7 +222,33 @@ def main():
             require(shows(pixels, w, reason) and shows(pixels, w, 'halted'), 'the halt screen lacks the reason')
             require(not shows(before, w, 'halted') and len(set(before)) > 16, 'no desktop before the fault')
 
-        verification.boots([('untouched', untouched), ('hpet', wrap), ('fault', halted)], jobs=2,
+        def release_halt():
+            shot, save_screen = dump('halt-release')
+            memory = tmp / 'kernel.bin'
+            devices = ' -device qemu-xhci,id=xhci' + drive(stick, 'src', 'usb-storage,bus=xhci.0,bootindex=0', False)
+            with socket.socket() as s:
+                s.bind(('127.0.0.1', 0))
+                port = s.getsockname()[1]
+            ended = threading.Event()
+            with ThreadPoolExecutor(1) as pool:
+                broken = pool.submit(break_stack, port, ended)
+                try:
+                    log = boot(devices, MENU + 'e' + release.EVE + EDIT
+                               + f'\x02gdbserver tcp:127.0.0.1:{port}\n\x05halted\n\x01' + save_screen
+                               + f'\x02pmemsave {IMAGE:#x} 0x1000000 {memory.relative_to(media.ROOT).as_posix()}\n'
+                               + '\x01', shot=str(shot))
+                finally:
+                    ended.set()
+                broken.result()
+            w, _, pixels = ppm(shot)
+            reason = next(line for line in log.splitlines() if line.startswith('fault 0x08'))
+            require(f'kernel image {IMAGE:#x}..' in log and shows(pixels, w, reason) and shows(pixels, w, 'halted'),
+                    f'the release halt screen lacks {reason!r}')
+            left = unused_stack(memory.read_bytes(), log)
+            print(f'fault stack: {left} of {FAULT_STACK} bytes never written')
+            require(left >= STACK_SPARE, 'the halt screen nearly fills the fault stack')
+
+        verification.boots([('untouched', untouched), ('hpet', wrap), ('fault', halted), ('release', release_halt)], jobs=2,
                            stop=run_kernel.STOP.set)
     print('test_preview: ok')
 
