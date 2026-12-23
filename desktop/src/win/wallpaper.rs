@@ -4,7 +4,7 @@
 use alloc::vec::Vec;
 use tiny_skia::{
     Color, FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Paint, Path, PathBuilder,
-    PathStroker, Pixmap, Point, RadialGradient, Shader, SpreadMode, Stroke, Transform,
+    PathStroker, Pixmap, Point, Shader, SpreadMode, Stroke, Transform,
 };
 
 const W: f32 = 1600.0;
@@ -18,7 +18,6 @@ const SPARE: usize = 16 << 20;
 const INK: u32 = 0x12_324A;
 const WHITE: u32 = 0xFF_FFFF;
 
-const SCREEN: &str = "M0 0 L1600 0 L1600 900 L0 900 Z";
 const BIRD: &str = "M-30 -6 Q-12 -16 0 4 Q12 -18 34 -12";
 const BLADE: &str = "M0 -235 L14 -205 L16 120 L-16 120 L-14 -205 Z";
 const GRIP: &str = "M-5 134 L5 134 Q9 134 9 138 L9 194 Q9 198 5 198 L-5 198 Q-9 198 -9 194
@@ -137,7 +136,35 @@ struct Shape {
     at: Transform,
 }
 
-/// The picture from back to front, for a screen that shows it `k` times its size. A line of the
+/// Draws the sky behind the shapes into `line`, row `y` of a screen of `w` by `h` pixels: a gradient
+/// from `0x1596C8` to `0x7FE6F3` and a glow, an ellipse around (800, 405) that is 35 % white in the
+/// middle and nothing at its edge. In integers, 65536 for 1: the kernel's floating point runs in
+/// software and takes a second for a large screen.
+fn sky(line: &mut [u8], y: i64, w: i64, h: i64) {
+    const ONE: i64 = 65536;
+    // The picture is `num / den` times its size on the screen, and its centre is the screen's.
+    let (num, den) = if w * 900 >= h * 1600 {
+        (w, 1600)
+    } else {
+        (h, 900)
+    };
+    let from_centre = |at: i64, len: i64| (2 * at + 1 - len) * den * ONE / (2 * num);
+    let y = from_centre(y, h);
+    let t = (y / 900 + ONE / 2).clamp(0, ONE);
+    let color = [(21, 127), (150, 230), (200, 243)].map(|(a, b)| a * ONE + (b - a) * t);
+    let dy = (y + 45 * ONE) / 450;
+    for (x, px) in (0..w).zip(line.as_chunks_mut::<4>().0) {
+        let dx = from_centre(x, w) / 800;
+        let glow = (ONE - (dx * dx + dy * dy).isqrt()).max(0) * 89 / 255;
+        let [r, g, b] = color.map(|c| {
+            let c = c + (255 * ONE - c) * glow / ONE;
+            u8::try_from((c + ONE / 2) / ONE).unwrap_or(u8::MAX)
+        });
+        *px = [r, g, b, 255];
+    }
+}
+
+/// The picture's shapes from back to front, for a screen that shows it `k` times its size. A line of the
 /// given width becomes the outline to fill here, once and not for each band.
 fn shapes(k: f32) -> Option<Vec<Shape>> {
     let mut out = Vec::new();
@@ -165,22 +192,6 @@ fn shapes(k: f32) -> Option<Vec<Shape>> {
         Some(())
     };
     let id = Transform::identity();
-    let sky = linear((0.0, 0.0), (0.0, H), &[(0.0, 0x15_96C8), (1.0, 0x7F_E6F3)])?;
-    add(path(SCREEN)?, sky, None, id)?;
-    let center = Point::from_xy(0.5, 0.45);
-    let stops = [(0.0, 89), (1.0, 0)];
-    let glow = RadialGradient::new(
-        center,
-        0.0,
-        center,
-        0.5,
-        stops
-            .map(|(at, alpha)| GradientStop::new(at, color(WHITE, alpha)))
-            .to_vec(),
-        SpreadMode::Pad,
-        Transform::from_scale(W, H),
-    )?;
-    add(path(SCREEN)?, glow, None, id)?;
     for (x, y, scale, turn) in [
         (470.0, 190.0, 1.0, -12.0),
         (540.0, 250.0, 0.8, 8.0),
@@ -228,9 +239,12 @@ pub fn render(w: usize, h: usize) -> Option<Vec<u32>> {
     let (fw, fh) = (w as f32, h as f32);
     let k = (fw / W).max(fh / H);
     let shapes = shapes(k)?;
+    let (left, over) = ((fw - W * k) / 2.0, (fh - H * k) / 2.0);
     for top in (0..h).step_by(BAND) {
-        let (x, y) = ((fw - W * k) / 2.0, (fh - H * k) / 2.0 - top as f32);
-        let place = Transform::from_translate(x, y).pre_scale(k, k);
+        for (y, line) in (top..).zip(band.data_mut().chunks_exact_mut(4 * w)) {
+            sky(line, y as i64, w as i64, h as i64);
+        }
+        let place = Transform::from_translate(left, over - top as f32).pre_scale(k, k);
         for s in &shapes {
             let at = place.pre_concat(s.at);
             let area = s.path.bounds().transform(at)?;
