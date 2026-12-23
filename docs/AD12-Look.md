@@ -61,7 +61,7 @@ Redraws stay damage-based: a window's damage includes its shadow, the pointer's 
 
 `desktop/src/win/wallpaper.rs` draws [TempleOS-wallpaper.svg](art/TempleOS-wallpaper.svg) with `tiny-skia` (D18) once at start-up, at the screen's own resolution, so it is sharp at every size and no image file or decoder is needed. It covers the screen and is cut equally at the two sides that do not fit. The module holds the picture's paths and colours; a change to the SVG must be repeated there. The word is stored as outlines of DejaVu Sans Bold, so it does not depend on a font. `WALLPAPER_PPM=<file> cargo test -p desktop write_ppm -- --ignored` writes the picture for a comparison with a browser.
 
-The kernel draws it on the boot stack when the Eve session is present and logs `modern wallpaper: <w>x<h> in <n> ms`. The picture keeps 4 bytes a pixel. When that memory and 16 MiB beside it are not there the kernel logs `modern wallpaper: no memory; gradient`. High contrast keeps the plain desk. Test sessions other than Eve keep the gradient. There is no setting to choose another picture yet.
+The kernel draws it on the boot stack for the installed and the live session and logs `modern wallpaper: <w>x<h> in <n> ms`. The picture keeps 4 bytes a pixel. When that memory and 16 MiB beside it are not there the kernel logs `modern wallpaper: no memory; gradient`. High contrast keeps the plain desk. Test sessions from `Run.TXT` keep the gradient. There is no setting to choose another picture yet.
 
 ## Themes (GUI33)
 

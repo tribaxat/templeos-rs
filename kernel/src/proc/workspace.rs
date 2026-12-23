@@ -484,7 +484,7 @@ fn read_icon(dir: &[u8]) -> Option<app::Icon> {
     app::Icon::new(read_file(&[dir, app::ICON_FILE].concat(), app::ICON_BYTES).ok()?)
 }
 
-pub(super) fn product_session() -> bool {
+fn product_session() -> bool {
     let k = state();
     k.restarts.is_some() && matches!(&k.images[2].elf, Elf::Mem(v) if !v.is_empty())
 }

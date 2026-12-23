@@ -607,7 +607,7 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
             blk: storage::Driver::default(),
         }))
     };
-    if workspace::product_session() {
+    if session {
         window::set_wallpaper();
     }
     log_counts("start");

@@ -8,9 +8,10 @@ medium of its own with the preview's selector and session, and boots four machin
              filled SATA disk and a second USB disk, all writable. The menu offers no Install and
              ignores its key. Eve starts, saves a file on the RAM drive, and keeps running after the
              stick is pulled out. Then every disk and the stick have the bytes they had before.
+             The wallpaper (GUI45) lies behind the windows.
   hpet:      KERNEL_HPET=32, a 32-bit HPET counter that wraps ten seconds after the start. Time since
              the start agrees with the time stamp counter to 1 % after the wrap, and Eve still
-             opens an application.
+             opens an application. The screen is 1920x1080, with the wallpaper at that size.
   fault:     KERNEL_FAULT=eve-ud, an invalid instruction in the kernel when the second window opens.
              The halt screen replaces the desktop, has the hash the kernel logged and shows the
              fault's line. test_display.py checks the hash in other resolutions.
@@ -130,6 +131,18 @@ def unused_stack(memory, log):
     return len(stack) - len(stack.lstrip(bytes(1)))
 
 
+def wallpaper(log, shot, size):
+    """The picture reaches the free corners of the desk and the gold word its middle, at the screen's size."""
+    w, h, pixels = ppm(shot)
+    m = re.search('modern wallpaper: ([0-9]+)x([0-9]+) in ([0-9]+) ms', log)
+    require(m and (w, h) == size == (int(m[1]), int(m[2])), f'{w}x{h}, {m and m[0]}')
+    print(m[0])
+    # The sky's two ends (0x1596C8 and 0x7FE6F3), the lower one just above the panel.
+    for x, y, want in ((2, 2, (0x15, 0x96, 0xC8)), (w - 3, 2, (0x15, 0x96, 0xC8)), (2, h * 9 // 10, (0x74, 0xDE, 0xEF))):
+        got = pixels[(y * w + x) * 3:][:3]
+        require(all(abs(a - b) <= 6 for a, b in zip(got, want)), f'({x}, {y}) is {got.hex()}')
+
+
 def drive(path, name, device, writable=True):
     args = f' -drive file={path.relative_to(media.ROOT).as_posix()},format=raw,if=none,id={name}'
     return args + ('' if writable else ',snapshot=on') + f' -device {device},drive={name}'
@@ -185,22 +198,27 @@ def main():
             claimed = [line for line in log.splitlines() if re.match('(nvme|ahci|usb|xhci): .*(admitted|mounted)', line)]
             require(not claimed, f'a driver claimed a controller: {claimed}')
             require(shot.is_file() and menu.is_file(), 'missing screen')
+            wallpaper(log, shot, (1280, 800))
             after = {name: run_kernel.sha256(path) for name, path in disks.items()}
             require(after == before, f'changed disks: {[n for n in disks if after[n] != before[n]]}')
             for name, digest in after.items():
                 print(f'{name} unchanged, SHA-256 {digest}')
 
-        def debug(name, kernel):
+        def debug(name, kernel, extra={}):
             path = tmp / f'{name}-medium.img'
             with path.open('xb') as f:
                 media.write_disk(f, {
                     b'EFI        ': {b'BOOT       ': {b'BOOTX64 EFI': files['EFI/BOOT/BOOTX64.EFI']},
                                      b'TOS        ': {b'KERNEL  EFI': kernel, b'PROFILE TXT': b'modern\n'}},
-                    b'TEMPLEOSIMG': files['TempleOS.IMG']})
+                    b'TEMPLEOSIMG': files['TempleOS.IMG'], **extra})
             return drive(path, 'src', 'ide-hd,bootindex=0', writable=False)
 
         def wrap():
-            log = boot(debug('hpet', hpet), MENU + 'e' + release.EVE + '\x05HPET: past the wrap\n' + EDIT)
+            shot, save_screen = dump('wallpaper')
+            medium = debug('hpet', hpet, {b'DISPLAY TXT': b'1920x1080\n'})
+            log = boot(medium, MENU + 'e' + release.EVE + '\x05modern idle\n\x01' + save_screen
+                       + '\x05HPET: past the wrap\n' + EDIT)
+            wallpaper(log, shot, (1920, 1080))
             m = re.search('HPET: past the wrap, ([0-9]+) ms since the start, ([0-9]+) ticks', log)
             hz = int(re.search('time stamp counter: ([0-9]+) Hz', log)[1])
             clock, tsc = int(m[1]), int(m[2]) * 1000 // hz

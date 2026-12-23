@@ -4,7 +4,7 @@
 use alloc::vec::Vec;
 use tiny_skia::{
     Color, FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Paint, Path, PathBuilder,
-    Pixmap, Point, RadialGradient, Shader, SpreadMode, Stroke, Transform,
+    PathStroker, Pixmap, Point, RadialGradient, Shader, SpreadMode, Stroke, Transform,
 };
 
 const W: f32 = 1600.0;
@@ -134,33 +134,39 @@ fn gold(top: f32, bottom: f32) -> Option<Shader<'static>> {
 struct Shape {
     path: Path,
     paint: Paint<'static>,
-    /// `None` fills the path.
-    stroke: Option<Stroke>,
     at: Transform,
 }
 
-/// The picture from back to front.
-fn shapes() -> Option<Vec<Shape>> {
+/// The picture from back to front, for a screen that shows it `k` times its size. A line of the
+/// given width becomes the outline to fill here, once and not for each band.
+fn shapes(k: f32) -> Option<Vec<Shape>> {
     let mut out = Vec::new();
     let mut add = |path: Path, shader: Shader<'static>, width: Option<f32>, at: Transform| {
+        let path = match width {
+            Some(width) => {
+                let stroke = Stroke {
+                    width,
+                    line_cap: LineCap::Round,
+                    line_join: LineJoin::Round,
+                    ..Stroke::default()
+                };
+                path.stroke(&stroke, k * PathStroker::compute_resolution_scale(&at))?
+            }
+            None => path,
+        };
         out.push(Shape {
             path,
             paint: Paint {
                 shader,
                 ..Paint::default()
             },
-            stroke: width.map(|width| Stroke {
-                width,
-                line_cap: LineCap::Round,
-                line_join: LineJoin::Round,
-                ..Stroke::default()
-            }),
             at,
         });
+        Some(())
     };
     let id = Transform::identity();
     let sky = linear((0.0, 0.0), (0.0, H), &[(0.0, 0x15_96C8), (1.0, 0x7F_E6F3)])?;
-    add(path(SCREEN)?, sky, None, id);
+    add(path(SCREEN)?, sky, None, id)?;
     let center = Point::from_xy(0.5, 0.45);
     let stops = [(0.0, 89), (1.0, 0)];
     let glow = RadialGradient::new(
@@ -174,7 +180,7 @@ fn shapes() -> Option<Vec<Shape>> {
         SpreadMode::Pad,
         Transform::from_scale(W, H),
     )?;
-    add(path(SCREEN)?, glow, None, id);
+    add(path(SCREEN)?, glow, None, id)?;
     for (x, y, scale, turn) in [
         (470.0, 190.0, 1.0, -12.0),
         (540.0, 250.0, 0.8, 8.0),
@@ -185,26 +191,26 @@ fn shapes() -> Option<Vec<Shape>> {
         let at = Transform::from_translate(x, y)
             .pre_scale(scale, scale)
             .pre_rotate(turn);
-        add(path(BIRD)?, solid(WHITE), Some(6.0), at);
+        add(path(BIRD)?, solid(WHITE), Some(6.0), at)?;
     }
     let emblem = Transform::from_translate(416.0, 66.0).pre_scale(1.5, 1.5);
     let sword = emblem.pre_translate(256.0, 256.0).pre_rotate(37.0);
     // Light on one half of the blade, shade on the other.
     let halves = [(0.5, WHITE), (0.5, 0xC3_CDD8)];
     let steel = linear((-16.0, 0.0), (16.0, 0.0), &halves)?;
-    add(path(BLADE)?, steel, None, sword);
-    add(path(GRIP)?, solid(0x9A_A6B5), None, sword);
-    add(path(GUARD)?, gold(114.0, 138.0)?, None, sword);
+    add(path(BLADE)?, steel, None, sword)?;
+    add(path(GRIP)?, solid(0x9A_A6B5), None, sword)?;
+    add(path(GUARD)?, gold(114.0, 138.0)?, None, sword)?;
     let pommel = PathBuilder::from_circle(0.0, 208.0, 13.0)?;
-    add(pommel, gold(195.0, 221.0)?, None, sword);
-    add(path(CHAINS)?, solid(INK), Some(2.5), emblem);
+    add(pommel, gold(195.0, 221.0)?, None, sword)?;
+    add(path(CHAINS)?, solid(INK), Some(2.5), emblem)?;
     let beam = path(BEAM)?;
-    add(beam.clone(), gold(122.0, 172.0)?, None, emblem);
-    add(beam, gold(122.0, 172.0)?, Some(8.0), emblem);
-    add(path(PANS)?, gold(250.0, 268.0)?, None, emblem);
+    add(beam.clone(), gold(122.0, 172.0)?, None, emblem)?;
+    add(beam, gold(122.0, 172.0)?, Some(8.0), emblem)?;
+    add(path(PANS)?, gold(250.0, 268.0)?, None, emblem)?;
     let word = path(WORD)?;
-    add(word.clone(), solid(INK), Some(10.0), id);
-    add(word, gold(396.0, 526.4)?, None, id);
+    add(word.clone(), solid(INK), Some(10.0), id)?;
+    add(word, gold(396.0, 526.4)?, None, id)?;
     Some(out)
 }
 
@@ -219,17 +225,17 @@ pub fn render(w: usize, h: usize) -> Option<Vec<u32>> {
     spare.try_reserve_exact(SPARE).ok()?;
     drop(core::hint::black_box(spare));
     let mut band = Pixmap::new(u32::try_from(w).ok()?, u32::try_from(BAND).ok()?)?;
-    let shapes = shapes()?;
     let (fw, fh) = (w as f32, h as f32);
     let k = (fw / W).max(fh / H);
+    let shapes = shapes(k)?;
     for top in (0..h).step_by(BAND) {
         let (x, y) = ((fw - W * k) / 2.0, (fh - H * k) / 2.0 - top as f32);
         let place = Transform::from_translate(x, y).pre_scale(k, k);
         for s in &shapes {
             let at = place.pre_concat(s.at);
-            match &s.stroke {
-                Some(stroke) => band.stroke_path(&s.path, &s.paint, stroke, at, None),
-                None => band.fill_path(&s.path, &s.paint, FillRule::Winding, at, None),
+            let area = s.path.bounds().transform(at)?;
+            if area.bottom() >= 0.0 && area.top() <= BAND as f32 {
+                band.fill_path(&s.path, &s.paint, FillRule::Winding, at, None);
             }
         }
         // The sky is opaque and covers the band, so the colours need no division by alpha.
