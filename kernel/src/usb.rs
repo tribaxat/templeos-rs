@@ -1259,8 +1259,9 @@ impl Usb {
                     // completion cancels QEMU endpoint schedules; idle events are
                     // drained before another connection is admitted.
                 }
-                // Another device, unless this is the first look since a start, when every
-                // connected port reports a change.
+                // Another device, unless this is the first look since a start: the reset makes
+                // every port report a change, and a port may read disconnected for a moment. So a
+                // device replaced during a restart keeps the strikes until it is plugged in again.
                 if self.attempted[usize::from(port) - 1] {
                     self.strikes[usize::from(port) - 1] = 0;
                 }

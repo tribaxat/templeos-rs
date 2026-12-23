@@ -656,7 +656,7 @@ impl Desk {
         self.damage((0, self.h - PANEL, self.w, PANEL));
         self.damage_tip();
         // Both sides of a popup transition must repaint the active stack.
-        if self.history.front().is_some_and(|n| self.now < n.until) {
+        if self.history.iter().take(3).any(|n| self.now < n.until) {
             self.damage(self.toast_area());
         }
         if let Some(p) = self.popup() {

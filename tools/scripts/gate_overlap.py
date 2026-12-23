@@ -96,7 +96,8 @@ RUNS = {AD17: AD17_TESTS, ('tools/apps/relay.rs',): ['tools/scripts/test_ad15_ui
         ('tools/scripts/mkrelease.py', 'tools/scripts/mkimage.py', 'tools/scripts/distribution.py',
          'kernel/src/boot.rs', 'kernel/src/cpu.rs', 'kernel/src/display.rs', 'kernel/src/serial.rs',
          'kernel/src/timer.rs', 'klib/src/hpet.rs', 'desktop/src/display.rs', 'kernel/build.rs',
-         'kernel/src/usb.rs', 'kernel/src/iommu_probe.rs', 'kernel/src/iommu_probe/', 'kernel/src/proc/input.rs',
+         'kernel/src/usb.rs', 'kernel/src/iommu_probe.rs', 'kernel/src/iommu_probe/', 'kernel/src/acpi.rs',
+         'kernel/src/proc/input.rs',
          'tools/drivers/input.rs', 'klib/src/usb/', 'klib/src/amdvi.rs',
          'select/'): ['tools/scripts/test_preview.py'],
         # The driver process of the start-up sound; the AD22 fixture shares its registers.
