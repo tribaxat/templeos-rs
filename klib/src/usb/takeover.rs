@@ -63,18 +63,19 @@ pub fn reset(io: &mut impl Io, op: u64) -> Result<()> {
     const NOT_READY: u32 = 1 << 11;
     const RESET: u32 = 1 << 1;
     let (command, status) = (op, op + 4);
-    until(io, status, NOT_READY, 0)?;
+    until(io, status, NOT_READY, 0, "controller not ready")?;
     io.write(command, 0)?;
-    until(io, status, HALTED, HALTED)?;
+    until(io, status, HALTED, HALTED, "controller does not halt")?;
     io.write(command, RESET)?;
-    until(io, command, RESET, 0)?;
-    until(io, status, NOT_READY, 0)
+    until(io, command, RESET, 0, "controller reset has no end")?;
+    until(io, status, NOT_READY, 0, "controller not ready after reset")
 }
 
-fn until(io: &mut impl Io, offset: u64, mask: u32, want: u32) -> Result<()> {
+/// Waits until the bits of `mask` read `want`; `late` is the error when that takes too long.
+fn until(io: &mut impl Io, offset: u64, mask: u32, want: u32, late: &'static str) -> Result<()> {
     io.limit();
     while io.read(offset)? & mask != want {
-        io.wait()?;
+        io.wait().map_err(|_| late)?;
     }
     Ok(())
 }
@@ -249,8 +250,14 @@ mod tests {
     #[test]
     fn a_controller_that_never_becomes_ready_is_refused() {
         // What was written by the time each wait has no end: no reset before the halt.
-        for (stuck, writes) in [&[][..], &[0], &[0, 2], &[0, 2]].into_iter().enumerate() {
-            for (delay, want) in [(99, Ok(())), (100, Err("timeout"))] {
+        let waits = [
+            (&[][..], "controller not ready"),
+            (&[0], "controller does not halt"),
+            (&[0, 2], "controller reset has no end"),
+            (&[0, 2], "controller not ready after reset"),
+        ];
+        for (stuck, (writes, late)) in waits.into_iter().enumerate() {
+            for (delay, want) in [(99, Ok(())), (100, Err(late))] {
                 let mut c = Controller {
                     delays: [1; 4],
                     stage: 0,

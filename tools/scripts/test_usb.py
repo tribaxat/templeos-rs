@@ -207,14 +207,15 @@ def disconnect_script(log, wait, command, removed):
 
 def window_script(log, wait, command, removed):
     """PR187-F13: replace the device after CSC was acknowledged and before the sampled
-    state is used. The stale attempt is refused; the next scan admits the new one."""
+    state is used. The port reset covers the new device, which is admitted, and only once."""
     removed('usbkbd')
     command('device_add', KBD2)
-    wait('usb: rejected port=5 reason=port reset')
     wait('usb: ready port=5')
+    wait('usb: ready port=6')
+    time.sleep(1)
     text = log()
-    if text.index('usb: rejected port=5') > text.index('usb: ready port=5'):
-        raise AssertionError('port 5 admitted before the stale attempt was refused')
+    if text.count('usb: ready port=5') != 1 or 'usb: rejected port=5' in text:
+        raise AssertionError('the replacement was not admitted exactly once')
 
 
 def capacity_script(log, wait, command, removed):
@@ -438,6 +439,17 @@ if __name__ == '__main__':
                 if 'usb: offline' in log:
                     raise AssertionError('device refusal took controller offline')
             need(log, 'prompt')
+        for fault, refusals, outcome in [('transfer-once', 1, 'usb: ready port=5'),
+                                         ('transfer-always', 3, 'usb: ready port=6')]:
+            log = boot(fault)
+            need(log, outcome)
+            need(log, 'usb: ready port=6')
+            need(log, 'prompt')
+            if log.count('usb: rejected port=5 reason=transfer completion') != refusals or 'usb: offline' in log:
+                raise AssertionError(f'{fault}: not {refusals} refusals of port 5')
+            if log.count('usb: trying again port=') != log.count('usb: trying again port=5') or \
+                    log.count('usb: trying again port=5') != min(refusals, 2):
+                raise AssertionError(f'{fault}: wrong attempts')
     if which in ('all', 'isolation'):
         log = boot('isolation', hotplug=True)
         for expected in ('usb: rejected port=7 reason=transfer completion',

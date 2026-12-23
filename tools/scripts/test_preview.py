@@ -164,6 +164,10 @@ def usb_input(log):
     refused = sorted(line.partition(' reason=')[2] for line in lines if line.startswith('usb: rejected port='))
     # The hub, and the stick, which is a SuperSpeed device.
     require(refused == ['no boot keyboard or mouse', 'unsupported port protocol'], refused)
+    # One card names every port, and the last one says that both devices sent a report.
+    shown = [line.partition(': on screen: ')[2] for line in lines if line.startswith('usb: on screen: ')]
+    require(shown and re.fullmatch(r'\d+ Keyboard ready; \d+ Mouse ready; \d+ other', shown[0]), shown)
+    require('Keyboard in use' in shown[-1], shown)
     wrong = [line for line in lines if re.search('fault|offline|overflow|unconfined', line)]
     require(not wrong, wrong)
 

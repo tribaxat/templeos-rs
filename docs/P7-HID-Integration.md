@@ -4,7 +4,7 @@ USB boot-protocol keyboards and mice ([issue #26](https://github.com/tribaxat/te
 
 ## Transport: the USB service task
 
-* After `SET_CONFIGURATION`, `usb.rs` selects the boot interfaces of the validated configuration (class 3, subclass 1, protocol 1 or 2, `klib::hid::boot_interfaces`). For each it sends SET_PROTOCOL(boot) and SET_IDLE(0) over EP0. A failure of either rejects the device like any other device error, disabling only its slot.
+* After `SET_CONFIGURATION`, `usb.rs` selects the boot interfaces of the validated configuration (class 3, subclass 1, protocol 1 or 2, `klib::hid::boot_interfaces`). For each it sends SET_PROTOCOL(boot), and to a keyboard also SET_IDLE(0), over EP0. A failure of either rejects the device like any other device error, disabling only its slot.
 * Each such interface gets a `Pipe`: its interrupt-IN ring of 128 TRBs, with the second half of the ring's page as the report buffer (`RING_TRBS` in `kernel/src/usb.rs`). One Normal TRB is pending per pipe at all times (`submit`).
 * The service task receives HID completions wherever it waits for events: in the idle scan, during a command and during a control transfer (`hid_event`). The event's slot, endpoint and pointer must match the pipe's pending transfer; any other transfer event still takes the controller offline. A success or short-packet completion retires the ticket, copies the received bytes out of DMA memory, hands them on and submits the next transfer. Any other completion code logs `usb: hid failed` and releases what the device held. The next scan then disables the slot, logs `usb: hid reset` and enumerates the port again with a new generation, so a transient error does not leave the device unusable. A port is enumerated again at most 3 times in a row (`HID_RESETS`); a delivered report or a status change of the port resets the count. After the third reset the kernel logs `usb: hid given up port=<n> until it changes`, and the port is left alone until it is unplugged or replaced.
 * While a HID pipe is live, the task polls every millisecond instead of every 10 ms. QEMU's HID devices queue only 16 key events and deliver one per transfer, so slower polling lost keys in the fixture.
@@ -41,7 +41,7 @@ A build with the USB development admission (`usb::admitted_build`: debug and `KE
 * Keyboard LEDs are not driven.
 * Modifier flags are shared, as for two PS/2 shift keys: a release from one device clears a flag that another still holds.
 * HID devices without a boot interface are configured but not consumed.
-* A SET_IDLE STALL rejects the device. A device that supports only SET_PROTOCOL would need EP0 recovery and a tolerated STALL; QEMU's devices accept both requests, so this matters only on hardware.
+* A SET_IDLE STALL rejects a keyboard. HID 1.11 requires keyboards to accept the request. A mouse may refuse it and reports only on change by default, so it is not sent one.
 * The fixture does not drive a USB and a PS/2 keyboard at once, and it checks mouse deltas in `ms_hard`, not the drawn cursor.
 * Reports are collected by the USB service task, so a task that does not yield delays them. A real keyboard then reports its current state when polled again; QEMU's HID devices instead queue 16 events and drop the rest. The fixture therefore paces its QMP events at 80 ms, since the terminal's autocomplete can keep the CPU busy between keys.
 
