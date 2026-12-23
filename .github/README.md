@@ -58,7 +58,7 @@ Press <kbd>E</kbd> at the menu. <kbd>Super</kbd>+<kbd>Space</kbd> opens the laun
 
 ### On a real PC
 
-It has run on **one** PC so far. Treat any other machine as an experiment.
+A local build of the same source has run on **one** PC so far. The download itself has run in QEMU only. Treat any other machine as an experiment.
 
 > [!WARNING]
 > If Windows on this PC uses BitLocker or device encryption, save the recovery key first. Changing Secure Boot can make Windows ask for it. For extra safety, unplug the internal drives.

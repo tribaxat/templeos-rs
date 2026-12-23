@@ -816,7 +816,7 @@ gh workflow run release.yml --ref BRANCH
 git tag v5.1 && git push origin v5.1
 ```
 
-The workflow does not boot the image. Before publishing, run `test_preview.py` on the same commit and compare the SHA-256 of `target/TempleOS-look.img` with the one in the run's summary. If they differ, test the downloaded image itself. Keep the full image and the compiler volume out of releases ([licence notices](Distribution.md#licence-notices)).
+The workflow does not boot the image. Its SHA-256 is in the run's summary. A local build has a different one, because the programs contain folder names of the computer that built them. So before publishing, run the checks of `test_preview.py` on the downloaded image. The script has no option for this and always builds its own image. Keep the full image and the compiler volume out of releases ([licence notices](Distribution.md#licence-notices)).
 
 ## NVMe and install
 

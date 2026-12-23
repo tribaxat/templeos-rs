@@ -89,4 +89,12 @@ The [release workflow](../.github/workflows/release.yml) builds the preview from
 529f537736f2a72773d210c638cec3a10ba63b5a4e4ecab9d1cfba91500f7835
 ```
 
-On the same Windows computer, a fresh copy of `a8028cbc` and a newly downloaded disc give the same bytes. A build on GitHub has not been compared yet.
+On the same Windows computer, a fresh copy of `a8028cbc` and a newly downloaded disc give the same bytes.
+
+The [first build on GitHub](https://github.com/tribaxat/templeos-rs/actions/runs/51439885315), from `07eee194`, has other bytes:
+
+```text
+13b5ea80112e3b83be7a83ebbf0d10da3b5089c106390cfba7d516d52fd92303
+```
+
+The programs contain folder names of the computer that built them, and these differ. That is the likely reason, but it was not shown to explain every difference. The GitHub image passed all five machines of the preview test in QEMU on 23 December 2026. It has not run on a real PC.
