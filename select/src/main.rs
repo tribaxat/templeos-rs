@@ -389,7 +389,7 @@ fn live_menu(own: &DevicePath, kernel: &'static [u8], image: &'static [u8]) -> !
             let install = if qemu_build() {
                 "  [I]  Install\n"
             } else {
-                "\n  Look-only preview: it has no disk or USB driver and changes no disk.\n"
+                "\n  Look-only preview: it has no disk driver and changes no disk.\n"
             };
             let _ = writeln!(
                 o,

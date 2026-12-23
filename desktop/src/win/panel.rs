@@ -157,7 +157,7 @@ impl Desk {
     /// Called once when regular desktop composition replaces the startup screen.
     pub fn start_toasts(&mut self) {
         for n in self.history.iter_mut().take(3) {
-            if n.until != 0 {
+            if n.until != 0 && n.until != u64::MAX {
                 n.until = self.now.saturating_add(TOAST_MS);
             }
         }
@@ -183,6 +183,15 @@ impl Desk {
         }
         self.damage(self.toast_area());
         self.damage_shell();
+    }
+
+    /// As [`Desk::post`], but its card stays until three newer ones push it out, even when
+    /// alerts are silenced: for a machine without input, where nobody can open the list.
+    pub fn post_lasting(&mut self, title: &[u8], body: &[u8]) {
+        self.post(title, body);
+        if let Some(n) = self.history.front_mut() {
+            n.until = u64::MAX;
+        }
     }
 
     /// Redraw only on a minute change. The first valid sample reserves a button.
@@ -647,7 +656,7 @@ impl Desk {
         self.damage((0, self.h - PANEL, self.w, PANEL));
         self.damage_tip();
         // Both sides of a popup transition must repaint the active stack.
-        if self.history.front().is_some_and(|n| self.now < n.until) {
+        if self.history.iter().take(3).any(|n| self.now < n.until) {
             self.damage(self.toast_area());
         }
         if let Some(p) = self.popup() {

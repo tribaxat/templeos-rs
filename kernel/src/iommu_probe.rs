@@ -117,7 +117,7 @@ const AHCI: bool = qemu(option_env!("KERNEL_AHCI"));
 /// The build confines the xHCI driver to its own domain (#761).
 const USB: bool = qemu(option_env!("KERNEL_IOMMU")) && qemu(option_env!("KERNEL_USB"));
 /// The build confines the kernel's NVMe or AHCI driver to its own domain on the shared unit
-/// (#760). Debug builds only, as this module.
+/// (#760). Debug builds only (`build.rs`).
 const STORAGE: bool = qemu(option_env!("KERNEL_IOMMU")) && (NVME || AHCI);
 /// Where a confined build expects QEMU's NVMe controller and the AHCI disk's controller.
 pub const NVME_DEVFN: u8 = 4 << 3;

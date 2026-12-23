@@ -169,7 +169,7 @@ impl Desk {
             } else if self.now < n.until {
                 y + h - (i + 1) as i64 * ALERT_ROW
             } else {
-                break;
+                continue; // an older card may be a lasting one
             };
             self.draw_box(s, look, (x, top, w, ALERT_ROW - 2), |c| {
                 c.chrome(Rect::new(0, 0, w, ALERT_ROW - 2), ui::pal().bg, false);

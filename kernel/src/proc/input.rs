@@ -84,7 +84,7 @@ fn serving(k: &mut Kernel) -> Option<Inst> {
     if d.inst.is_some() || d.stopping || d.starts >= STARTS {
         return d.inst;
     }
-    let arg = match option_env!("KERNEL_USB_FAULT") {
+    let arg = match crate::usb::FAULT {
         Some("input-loop") => "input-loop",
         Some(f) if f.starts_with("input-") && d.starts == 0 => f,
         _ => "",
@@ -136,6 +136,7 @@ fn lost(k: &mut Kernel, why: &str) {
     log!("usb input: proc {} lost: {why}; released {held}", i.pid);
     if k.input.starts >= STARTS && !k.input.stopping {
         log!("usb input: not restarted: {STARTS} starts; USB keyboards and mice stay off");
+        crate::usb::tell("Off: its process ended too often", true);
     }
 }
 

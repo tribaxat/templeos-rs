@@ -3,8 +3,9 @@
 Usage: py -I tools/scripts/mkrelease.py [--look-only]
 
 --look-only builds target/TempleOS-look.img instead, the Phase 8 preview (D41): Try Eve without
-Install. Its kernel and selector are built without KERNEL_NVME and KERNEL_USB, so they claim no
-disk or USB controller and write no disk. tools/scripts/test_preview.py checks that in QEMU.
+Install. Its kernel and selector are built without KERNEL_NVME, so they claim no disk controller and
+write no disk. Its kernel drives one USB controller of PREVIEW, for keyboards and mice, and only
+behind an AMD IOMMU (#808). tools/scripts/test_preview.py checks both in QEMU.
 """
 import os
 from pathlib import Path
@@ -31,6 +32,9 @@ BLOCKS = START + SECTORS + 2048
 RESERVED, FAT = 32, 2048  # Two FATs, each large enough even for SECTORS entries.
 DATA = START + RESERVED + 2 * FAT
 CLUSTERS = START + SECTORS - DATA
+# The preview's USB controllers: the B550 chipset's, and QEMU's so that the same image can be tested.
+PREVIEW = {'KERNEL_USB': 'qemu', 'KERNEL_USB_ALLOW': '1022:43ee:00,1b36:000d:01', 'KERNEL_IOMMU': 'qemu',
+           'KERNEL_IOMMU_UNIT': 'amd'}
 
 
 def write_disk(f, tree):
@@ -109,8 +113,7 @@ def build(*, bundle=None, look=False):
         raise SystemExit('refused redirected target or non-file output')
     env = {k: v for k, v in os.environ.items() if not k.startswith('KERNEL_')}
     env['KERNEL_PRIVATE_MAP'] = '1'
-    if not look:
-        env.update(KERNEL_NVME='qemu', KERNEL_USB='qemu')
+    env.update(PREVIEW if look else {'KERNEL_NVME': 'qemu', 'KERNEL_USB': 'qemu'})
     env.setdefault('SOURCE_DATE_EPOCH', '1767225600')
     arch = 'x86_64-unknown-uefi'
     fonts = ROOT / 'tools/fonts'

@@ -448,7 +448,7 @@ if __name__ == '__main__':
             raise AssertionError('bad device affected the controller')
     if which in ('all', 'refusal'):
         log = boot(admitted=False)
-        need(log, 'usb: refused, QEMU development admission required')
+        need(log, 'usb: refused, this build has no USB driver')
         need(log, 'prompt')
     if which in ('all', 'capacity'):
         log = boot('capacity', script=capacity_script)

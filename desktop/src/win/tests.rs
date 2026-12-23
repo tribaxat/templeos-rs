@@ -2265,6 +2265,42 @@ fn alert_live_warning_survives_expiry_and_silence() {
 }
 
 #[test]
+fn a_lasting_alert_outlives_the_startup_and_later_ones() {
+    let mut d = desk();
+    d.set_notice(b"Early");
+    d.post_lasting(b"USB input", b"Off: no controller");
+    d.start_toasts();
+    d.set_time(100 * TOAST_MS);
+    let shown = |d: &Desk| {
+        d.history
+            .iter()
+            .map(|n| d.now < n.until)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(shown(&d), [true, false]);
+    d.set_notice(b"Later");
+    assert_eq!(shown(&d), [true, true, false]);
+    // The newer card expires; the lasting one, in the second row, is still drawn.
+    d.set_time(102 * TOAST_MS);
+    assert_eq!(shown(&d), [false, true, false]);
+    let mut px = vec![0; 640 * 480];
+    let mut s = Surface::new(640, 480, 640, true, &mut px).unwrap();
+    d.compose(&mut s).unwrap();
+    let (x, y, _, room) = d.toast_area();
+    // Pixels of the first line of a card's text.
+    let ink = |row: i64| {
+        let top = y + room - (row + 1) * ALERT_ROW + 3 + LINE;
+        let all = (0..480i32).flat_map(|py| (0..640i32).map(move |px| (px, py)));
+        all.filter(|&(px, py)| {
+            (x + 10..x + 154).contains(&px.into()) && (top..top + LINE).contains(&py.into())
+        })
+        .filter(|&(px, py)| s.get(px.unsigned_abs() as usize, py.unsigned_abs() as usize) == ui::FG)
+        .count()
+    };
+    assert!(ink(0) == 0 && ink(1) > 50 && ink(2) == 0);
+}
+
+#[test]
 fn alert_startup_lifetime_and_rate_are_independent() {
     let mut d = desk();
     let mut rate = NoticeRate::default();

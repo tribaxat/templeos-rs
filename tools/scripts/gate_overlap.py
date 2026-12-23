@@ -91,15 +91,22 @@ AD17_TESTS = ['tools/scripts/test_ad17_wasi.py', 'tools/scripts/test_ad17_local.
 # local phase runs `build`, whose relay no test names.
 RUNS = {AD17: AD17_TESTS, ('tools/apps/relay.rs',): ['tools/scripts/test_ad15_ui.py'],
         ('tools/scripts/mkrelease.py',): ['tools/scripts/test_release.py'],
-        # The preview's boots alone cover the HPET wrap, a halt over the desktop and the menu without Install.
+        # The preview's boots alone cover the HPET wrap, a halt over the desktop, the menu without Install
+        # and a release build that drives USB behind an IOMMU (#808).
         ('tools/scripts/mkrelease.py', 'tools/scripts/mkimage.py', 'tools/scripts/distribution.py',
          'kernel/src/boot.rs', 'kernel/src/cpu.rs', 'kernel/src/display.rs', 'kernel/src/serial.rs',
-         'kernel/src/timer.rs', 'klib/src/hpet.rs', 'desktop/src/display.rs',
+         'kernel/src/timer.rs', 'klib/src/hpet.rs', 'desktop/src/display.rs', 'kernel/build.rs',
+         'kernel/src/usb.rs', 'kernel/src/iommu_probe.rs', 'kernel/src/iommu_probe/', 'kernel/src/acpi.rs',
+         'kernel/src/proc/input.rs',
+         'tools/drivers/input.rs', 'klib/src/usb/', 'klib/src/amdvi.rs',
          'select/'): ['tools/scripts/test_preview.py'],
         # The driver process of the start-up sound; the AD22 fixture shares its registers.
         ('tools/drivers/sound.rs', 'tools/drivers/hda.rs', 'docs/art/Ascension.wav', 'kernel/src/proc/sound.rs'):
             ['tools/scripts/test_startup_sound.py'],
         ('tools/drivers/hda.rs',): ['tools/scripts/test_ad22_driver.py'],
+        ('kernel/src/usb.rs', 'kernel/src/iommu_probe.rs', 'kernel/src/iommu_probe/', 'klib/src/usb/',
+         'klib/src/amdvi.rs'): ['tools/scripts/test_usb_iommu.py', 'tools/scripts/test_usb.py',
+                                'tools/scripts/test_storage_iommu.py'],
         # The USB input process, and the upcall it shares with the NVMe driver process.
         ('tools/drivers/input.rs', 'klib/src/hidchan.rs', 'klib/src/hid.rs', 'kernel/src/proc/input.rs',
          'kernel/src/proc/service.rs'):
