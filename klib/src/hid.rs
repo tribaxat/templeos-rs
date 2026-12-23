@@ -10,6 +10,7 @@
 //! descriptor parsing is done here; see docs/P7-HID-Host-Logic.md.
 use crate::usb::Error;
 use crate::usb::descriptor::{Configuration, Endpoint};
+use alloc::vec::Vec;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -314,10 +315,59 @@ impl Typist {
         }
     }
 
+    /// When `poll` repeats the held key; `i64::MAX` for never.
+    pub fn due(&self) -> i64 {
+        if matches!(self.held, 0 | 0x46) {
+            i64::MAX
+        } else {
+            self.at
+        }
+    }
+
     /// Releases every held key and modifier: the device is gone.
     pub fn release_all(&mut self, emit: &mut impl FnMut(u8)) {
         self.kbd.release_all(emit);
         self.held = 0;
+    }
+}
+
+/// The keys a stream of set 1 bytes left down, for a receiver that cannot ask the sender: the
+/// kernel's record of what its USB input process pressed (#761).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Held {
+    /// A bit for each make code, those with an E0 prefix from 128.
+    down: [u64; 4],
+    prefix: bool,
+}
+
+impl Held {
+    pub fn feed(&mut self, b: u8) {
+        if b == 0xE0 {
+            self.prefix = true;
+            return;
+        }
+        let i = usize::from(b & 0x7F) + if self.prefix { 128 } else { 0 };
+        self.prefix = false;
+        if b & 0x80 == 0 {
+            self.down[i / 64] |= 1 << (i % 64);
+        } else {
+            self.down[i / 64] &= !(1 << (i % 64));
+        }
+    }
+
+    /// The bytes that release everything still down, modifiers last; nothing is down then.
+    pub fn release(&mut self) -> Vec<u8> {
+        let was = core::mem::take(self);
+        let mut out = Vec::new();
+        for last in [false, true] {
+            for i in (0..256u16).filter(|i| was.down[usize::from(i / 64)] >> (i % 64) & 1 != 0) {
+                let c = (i & 0x7F) | if i < 128 { 0 } else { E0 };
+                if last == MODIFIER.iter().any(|m| m & 0x7F == c & 0x7F) {
+                    code(c, false, &mut |b| out.push(b));
+                }
+            }
+        }
+        out
     }
 }
 

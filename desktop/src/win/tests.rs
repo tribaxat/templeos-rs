@@ -346,7 +346,7 @@ fn gui22_switch_holds_are_per_keyboard() {
     d.usb_scan_from(8, 0x83);
     d.usb_scan_from(7, 3);
     assert_eq!(d.workspace, 1);
-    d.usb_detach(7, &mut crate::hid::Typist::new(0));
+    d.usb_detach(7, &[]);
     d.usb_scan_from(7, 3);
     assert_eq!(d.workspace, 2);
     d.scan(2);
@@ -703,7 +703,7 @@ fn gui37_usb_accent_detach_and_altgr() {
     for departing in [2, 1] {
         d.usb_scan_from(1, 0x29);
         d.usb_scan_from(1, 0xa9);
-        d.usb_detach(departing, &mut keyboard);
+        d.usb_detach(departing, &breaks(&mut keyboard));
         d.usb_scan_from(1, 0x1e);
         d.usb_scan_from(1, 0x9e);
     }
@@ -915,7 +915,7 @@ fn screenshot_edges() {
         .unwrap();
     assert!(matches!(d.capture.take(), Some(Capture::Window(_))));
     usb.poll(1000, &mut |b| d.usb_scan(b));
-    d.usb_detach(0, &mut usb);
+    d.usb_detach(0, &breaks(&mut usb));
     d.scan(0xb8);
     assert!(d.capture.is_none());
     assert_eq!(d.usb.mods() | d.ps2.mods(), 0);
@@ -962,7 +962,7 @@ fn screenshot_two_keyboards() {
     b.report(&[0; 8], 1, &mut |byte| d.usb_scan(byte)).unwrap();
     a.poll(1000, &mut |byte| d.usb_scan(byte));
     a.report(&down, 1001, &mut |byte| d.usb_scan(byte)).unwrap();
-    d.usb_detach(0, &mut a);
+    d.usb_detach(0, &breaks(&mut a));
     assert!(d.capture.is_none());
     a.report(&down, 1002, &mut |byte| d.usb_scan(byte)).unwrap();
     assert!(matches!(d.capture, Some(Capture::Screen)));
@@ -3656,6 +3656,13 @@ const SOURCES: [(Scan, Scan); 2] = [(Desk::scan, Desk::usb_scan), (Desk::usb_sca
 
 use crate::hid::Typist;
 
+/// The bytes that release what `k` holds.
+fn breaks(k: &mut Typist) -> Vec<u8> {
+    let mut out = Vec::new();
+    k.release_all(&mut |b| out.push(b));
+    out
+}
+
 fn report(d: &mut Desk, k: &mut Typist, mods: u8, key: u8) {
     k.report(&[mods, 0, key, 0, 0, 0, 0, 0], 0, &mut |b| d.usb_scan(b))
         .unwrap();
@@ -3687,7 +3694,7 @@ fn idle_usb_detach_cancels_preview_but_preserves_held_alt() {
     let mut idle = Typist::new(0x2B);
     report(&mut d, &mut first, 4, 43);
     assert_eq!(d.switching, Some(b));
-    d.usb_detach(0, &mut idle);
+    d.usb_detach(0, &breaks(&mut idle));
     assert_eq!((d.switching, d.focus()), (None, Some(a)));
     assert!(d.window(b).unwrap().minimised());
     report(&mut d, &mut first, 4, 0);
@@ -3703,7 +3710,7 @@ fn usb_detach_releases_only_the_departing_keyboards_holds() {
     let mut first = Typist::new(0x2B);
     let mut second = Typist::new(0x2B);
     report(&mut d, &mut first, 2, 0); // left Shift
-    d.usb_detach(0, &mut second); // idle
+    d.usb_detach(0, &breaks(&mut second)); // idle
     report(&mut d, &mut first, 2, 4);
     report(&mut d, &mut first, 0, 0);
     report(&mut d, &mut first, 0, 4);
@@ -3721,11 +3728,11 @@ fn usb_detach_releases_only_the_departing_keyboards_holds() {
     for alt in [4, 64] {
         // both keyboards use the same left or right Alt
         report(&mut d, &mut first, alt, 0);
-        d.usb_detach(0, &mut second);
+        d.usb_detach(0, &breaks(&mut second));
         report(&mut d, &mut second, alt, 43); // Tab
         report(&mut d, &mut second, alt, 43); // duplicate report
         assert_eq!(d.switching, Some(b));
-        d.usb_detach(0, &mut second);
+        d.usb_detach(0, &breaks(&mut second));
         assert_eq!((d.switching, d.focus()), (None, Some(a)));
         assert!(d.window(b).unwrap().minimised());
         report(&mut d, &mut second, 0, 43); // first Alt survived the detach

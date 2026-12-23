@@ -27,10 +27,12 @@ use x86_64::instructions::interrupts;
 mod calls;
 mod device;
 mod files;
+pub(crate) mod input;
 mod mem;
 mod net;
 mod prefs;
 mod sched;
+mod service;
 mod sound;
 mod storage;
 pub(crate) mod window;
@@ -307,6 +309,8 @@ struct Kernel {
     grant: DeviceGrant,
     /// The NVMe driver process and its block channel (#767).
     blk: storage::Driver,
+    /// The USB input process and the devices it serves (#761).
+    input: input::Driver,
 }
 
 static mut K: Option<Kernel> = None;
@@ -607,6 +611,7 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
             busy: 0,
             grant: DeviceGrant::new(),
             blk: storage::Driver::default(),
+            input: input::Driver::default(),
         }))
     };
     if session {
@@ -693,9 +698,9 @@ pub extern "sysv64" fn syscall(f: &mut SysFrame) {
     // kernel's state. `ring3::switch` turns them off; the return path needs them off.
     start_call();
     let a = [f.rdi, f.rsi, f.rdx, f.r10];
-    let refused = storage::refuses(state(), f.rax);
+    let refused = storage::refuses(state(), f.rax) || input::refuses(state(), f.rax);
     let r = match f.rax {
-        _ if refused => Err(E_RIGHTS), // the NVMe driver's calls are few (#767)
+        _ if refused => Err(E_RIGHTS), // a driver process's calls are few (#767, #761)
         EXIT => end(Cause::Exit(a[0] as u32)),
         DEBUG_WRITE => debug_write(a[0], a[1]),
         HANDLE_CLOSE => handle_close(a[0]),

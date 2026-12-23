@@ -30,7 +30,7 @@ HID pipes stay inside the same service task: it submits and retires their interr
 
 ## Confinement (#761)
 
-A debug build with `KERNEL_USB=qemu KERNEL_IOMMU=qemu` gives the controller, which must be at 00:09.0, its own domain on the shared IOMMU ([AD22](AD22-Driver-Agent.md#storage-domains-760)). `KERNEL_IOMMU_UNIT=amd` selects the AMD unit. The driver itself still runs in the kernel, so a crash in it is not contained; the driver process of #761 is separate work. Without an admitted unit, the modern profile refuses USB and the compatibility profile logs `DMA unconfined` and runs as before.
+A debug build with `KERNEL_USB=qemu KERNEL_IOMMU=qemu` gives the controller, which must be at 00:09.0, its own domain on the shared IOMMU ([AD22](AD22-Driver-Agent.md#storage-domains-760)). `KERNEL_IOMMU_UNIT=amd` selects the AMD unit. The driver itself runs in the kernel, so a crash in it is not contained; only the reports are worked out in [a process](#input-process-761). Without an admitted unit, the modern profile refuses USB and the compatibility profile logs `DMA unconfined` and runs as before.
 
 The domain maps only the pages in use. `klib::usb::isolation::Pages` computes them from a slot and a part of it, never from an address:
 
@@ -44,6 +44,21 @@ The domain maps only the pages in use. `klib::usb::isolation::Pages` computes th
 Every health check asks for faults of requester 0048. A fault, or lost fault records of any device, takes the controller offline as any other controller failure does. A confined controller is then reset, all its pages are unmapped and invalidated, the reservation is freed, and the controller starts again. Held keys and buttons are released first. After four starts in one boot USB stays off; lost fault records of another device use up these starts too. When the reset or the invalidation fails, the pages stay in quarantine and there is no restart. This also covers failures that are not DMA faults, for example a command timeout.
 
 `py -I tools/scripts/test_usb_iommu.py` runs the modern profile under WHPX and TCG behind `intel-iommu` and under WHPX behind `amd-iommu`, and the USB desktop scenario of the compatibility profile. `KERNEL_USB_FAULT=dma` aims the first control transfer at an unmapped page: it faults, the page keeps its pattern and the keyboard works after one restart. The same transfer without a domain changes the page. `dma-stale` does this with the control buffer after its first use, when it is unmapped again. `dma-loop` repeats the fault at every start. Not tested: scratchpads, which QEMU's controller does not ask for, and a restart in the compatibility profile.
+
+## Input process (#761)
+
+In the modern profile the kernel does not interpret keyboard and mouse reports. `usb` keeps the controller, the enumeration and every control request, and hands each report to the process `tools/drivers/input.rs`, which `kernel/build.rs` builds into a debug `KERNEL_USB=qemu` kernel. The process answers with PS/2 set 1 bytes and the time of the next key repeat, or with one mouse packet (`klib::hidchan`), and `proc::input` gives them to the desk. The compatibility profile has no processes and decodes in the kernel as before.
+
+The issue first asked for a process that owns the whole controller. It does not own it for a reason: such a process could send any request to any USB device, for example to a mainboard's lighting controller that holds firmware. With this split a faulty or taken-over process can type and move the pointer, and nothing else. The limit is that a crash in the kernel's own USB code is not contained.
+
+- **One request at a time.** The kernel runs the process on the spot until it answers, as it does for the NVMe driver process; both use `proc::service`. Nothing waits in a queue, so no answer can reach the desk late or for another device. An answer that nobody asked for ends the process.
+- **Few system calls.** It may end, log, use its two channels and get memory. Every other call returns `E_RIGHTS`, and it holds no device grant.
+- **Checked answers.** The size, the scan codes and the mouse's ranges are checked. An `E0` prefix must have its code.
+- **Its end.** A crash, a malformed answer or running out of time ends it. It may use two seconds at once and a third of the time in the long run (`klib::hidchan::Budget`), so slow answers end it as a hang does. The kernel keeps its own record of the keys and buttons it reported down (`klib::hid::Held`) and releases them. The next report starts another process, four in a boot; then USB keyboards and mice stay off. The controller runs on.
+
+Limits: while the process hangs, nothing else runs for those two seconds. A process that answers slowly on purpose can take up to a third of the time without being ended. A host that stops the machine for two seconds costs one of the four starts. Also, if the kernel is enumerating another device at that moment, that transfer times out and takes the controller offline, which only a confined controller survives. The report that ended a process is lost. A key still held then counts as pressed again with the next report. The cost of the extra switches was not measured.
+
+`test_usb_iommu.py` has the cases. With Shift held, the process crashes (`crash`), hangs (`hang`) or answers with half a scan code (`bad`) at the next key: the kernel releases exactly one key, the desk no longer holds Shift, and the keyboard then switches windows through a second process. `crashloop` does it four times and USB input stays off. `stick` presses Shift in the answer to a keyboard's removal, and the desk must not keep it. `reach` tries 122 other system calls and none is open.
 
 ## Reproduction and limits
 
