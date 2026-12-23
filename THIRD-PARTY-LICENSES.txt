@@ -113,7 +113,8 @@ contains parts of LLVM's compiler-rt, copyright 2003-2019 University of Illinois
 Apache License 2.0 with the LLVM exception. The Unicode tables of core are copyright 1991-2024 Unicode, Inc.,
 under the Unicode License v3. Both texts follow the libraries' own.
 
-The fonts Sans.TTF and Mono.TTF are cut from DejaVu Sans and DejaVu Sans Mono. Their licence is the last text.
+The fonts Sans.TTF and Mono.TTF are cut from DejaVu Sans and DejaVu Sans Mono, and the word in the wallpaper
+is outlined from DejaVu Sans Bold. Their licence is the last text.
 
 ==============================================================================
 1. Apache License 2.0

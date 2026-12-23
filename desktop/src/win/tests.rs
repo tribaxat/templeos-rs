@@ -22,6 +22,43 @@ fn desk() -> Desk {
     Desk::new(640, 480, 1)
 }
 
+/// GUI45: the picture lies behind the windows at every scale, a partial redraw equals a full one,
+/// and high contrast and a screen of another size keep the gradient.
+#[test]
+fn gui45_wallpaper_behind_the_windows() {
+    for (w, h, k) in [(640, 480, 1), (1281, 961, 2)] {
+        let picture = wallpaper::render(w, h).unwrap();
+        let draw = |d: &mut Desk, px: &mut Vec<u32>| {
+            let mut s = Surface::new(w, h, w, true, px).unwrap();
+            d.compose(&mut s);
+            [(w - 1, 0), (w - 1, h / 2)].map(|(x, y)| s.get(x, y))
+        };
+        let mut d = Desk::new(w, h, k);
+        let mut px = vec![0; w * h];
+        assert_eq!(draw(&mut d, &mut px)[0], DESK_TOP);
+        assert!(d.set_wallpaper(w, h));
+        let want = [picture[w - 1], picture[h / 2 * w + w - 1]];
+        assert_eq!(draw(&mut d, &mut px), want);
+        // The pointer's old place is drawn again from the picture.
+        for to in [(40, 40), (90, 70)] {
+            d.pointer(to.0, to.1, 0);
+            draw(&mut d, &mut px);
+        }
+        let mut full = vec![0; w * h];
+        d.damage((0, 0, d.w, d.h));
+        draw(&mut d, &mut full);
+        assert!(px == full, "scale {k}");
+
+        ui::set_theme(ui::Theme::Contrast, ui::Accent::Blue);
+        d.damage((0, 0, d.w, d.h));
+        assert_eq!(draw(&mut d, &mut px), [0, 0]);
+        ui::set_theme(ui::Theme::Dark, ui::Accent::Blue);
+        assert!(d.set_wallpaper(w - 1, h));
+        assert_eq!(draw(&mut d, &mut px)[0], DESK_TOP);
+        assert!(!d.set_wallpaper(0, h));
+    }
+}
+
 #[test]
 fn gui34_high_scale_controls() {
     assert_eq!(display::ui_scale(2560, 1600), 3);

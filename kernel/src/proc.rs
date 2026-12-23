@@ -607,6 +607,9 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
             blk: storage::Driver::default(),
         }))
     };
+    if session {
+        window::set_wallpaper();
+    }
     log_counts("start");
     // #767: the driver process is not counted; it ends before the end's counts. Drive C and
     // the SDK volume mount only once it said hello, before anything reads them.

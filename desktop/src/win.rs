@@ -1209,6 +1209,8 @@ pub struct Desk {
     /// The faces and shapes the frames and the shell are drawn with.
     // Composition temporarily takes the cache. Keep both fonts off the 16 KiB syscall stack.
     look: Option<Box<Look>>,
+    /// The desk's picture and its width in screen pixels (GUI45); without one, a gradient.
+    wallpaper: Option<(usize, Vec<u32>)>,
     /// The window and button last drawn under the pointer (`hot`).
     drawn_hot: Option<(usize, (i64, i64, i64, i64))>,
     /// Milliseconds as the kernel last gave them (`set_time`).
@@ -1338,6 +1340,7 @@ impl Desk {
             quiet: false,
             first_alert: 0,
             look: Some(Box::default()),
+            wallpaper: None,
             drawn_hot: None,
             now: 0,
             click: None,
@@ -1421,6 +1424,14 @@ impl Desk {
         self.damage((0, 0, self.w, self.h));
     }
 
+    /// Draws the default wallpaper for a screen of `w` by `h` pixels. False when the memory is
+    /// not there: the desk keeps its gradient.
+    pub fn set_wallpaper(&mut self, w: usize, h: usize) -> bool {
+        self.wallpaper = wallpaper::render(w, h).map(|px| (w, px));
+        self.damage((0, 0, self.w, self.h));
+        self.wallpaper.is_some()
+    }
+
     pub fn window(&self, slot: usize) -> Option<&Window> {
         self.wins.get(slot)?.as_ref()
     }
@@ -1478,6 +1489,7 @@ mod power;
 pub use power::POWER_ROWS;
 mod shell;
 mod status;
+mod wallpaper;
 pub use status::{Agent, INDICATORS, Indicator, Net, Status, Update};
 #[cfg(test)]
 use status::{STATUS_W, px};
