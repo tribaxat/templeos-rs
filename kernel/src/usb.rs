@@ -102,15 +102,13 @@ pub fn attach(boot: &crate::boot::BootInfo) {
             return;
         }
     };
-    let mut controllers = functions
+    let controllers = functions
         .iter()
-        .filter(|f| f.header.controller() == Some(Class::Xhci))
-        .peekable();
-    if controllers.peek().is_none() {
-        return;
-    }
+        .filter(|f| f.header.controller() == Some(Class::Xhci));
     if !admitted_build() {
-        log!("usb: refused, QEMU development admission required");
+        if controllers.count() > 0 {
+            log!("usb: refused, QEMU development admission required");
+        }
         return;
     }
     let list = APPROVED.unwrap_or("1b36:000d:01");
@@ -478,14 +476,14 @@ fn wait_bit(regs: *mut u8, bar: Bar, off: usize, mask: u32, expected: u32) -> Re
     }
 }
 
-/// The controller's registers for `takeover::take`, which may poll for one deadline.
-struct Firmware {
+/// The controller's registers for `takeover`, each of whose waits gets one deadline.
+struct Registers {
     regs: *mut u8,
     bar: Bar,
     deadline: Deadline,
 }
 
-impl takeover::Io for Firmware {
+impl takeover::Io for Registers {
     fn read(&mut self, offset: u64) -> Result<u32> {
         read(self.regs, self.bar, place(offset)?)
     }
@@ -503,6 +501,9 @@ impl takeover::Io for Firmware {
         unsafe { self.regs.add(at).write_volatile(value) };
         Ok(())
     }
+    fn limit(&mut self) {
+        self.deadline = Deadline::new();
+    }
     fn wait(&mut self) -> Result<()> {
         self.deadline.check()
     }
@@ -518,23 +519,17 @@ fn reset(regs: *mut u8, bar: Bar) -> Result<(Capabilities, Vec<u8>, usize)> {
     }
     let caps = Capabilities::parse(&header, &bar, 0..(1 << 47)).map_err(|_| "capabilities")?;
     let extended = extended::capture(&caps, |at| read(regs, bar, place(at)?))?;
+    let mut io = Registers {
+        regs,
+        bar,
+        deadline: Deadline::new(),
+    };
     if let Some(legacy) = discover(&caps, &extended)?.legacy {
-        let deadline = Deadline::new();
-        let mut firmware = Firmware {
-            regs,
-            bar,
-            deadline,
-        };
-        takeover::take(&mut firmware, legacy)?;
+        takeover::take(&mut io, legacy)?;
         log!("usb: taken over, firmware owned it: {}", legacy.bios_owned);
     }
     let op = caps.registers().operational.start as usize;
-    wait_bit(regs, bar, op + 4, 1 << 11, 0)?;
-    write(regs, bar, op, 0)?;
-    wait_bit(regs, bar, op + 4, 1, 1)?;
-    write(regs, bar, op, 2)?;
-    wait_bit(regs, bar, op, 2, 0)?;
-    wait_bit(regs, bar, op + 4, 1 << 11, 0)?;
+    takeover::reset(&mut io, caps.registers().operational.start)?;
     Ok((caps, extended, op))
 }
 

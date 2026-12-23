@@ -29,8 +29,9 @@ Keys typed through the QEMU monitor switch windows, which shows that USB input r
              amd-iommu: it runs in its own domain
   necdma     the same with the dma fault: the page must keep its pattern. QEMU's amd-iommu logs such a fault
              under the device and function alone, 0000 here, so the kernel only refuses the keyboard
-  refuse     the same model with another revision approved: refused, and QEMU's trace shows no register write
-  two        a nec-usb-xhci beside the approved qemu-xhci: only the approved one is used
+  refuse     the same model with another revision approved: refused, and QEMU's trace shows no register or configuration write
+  two        a nec-usb-xhci beside the approved qemu-xhci: only the approved one is used, and the trace shows no
+             write to the other's configuration space
   foreign    KERNEL_USB_FAULT=vendor with a second mouse, a storage device and a tablet: the kernel's vendor
              request to the mouse is refused, and none of the three is ever configured
   adam       the USB desktop scenario of test_usb.py in the compatibility profile, confined
@@ -74,9 +75,9 @@ FOREIGN = (' -device usb-mouse,id=other,bus=xhci.0,port=3,usb_version=2,msos-des
 REJECTED = ['usb: rejected port=7 reason=request not allowed', 'usb: rejected port=8 reason=no boot keyboard or mouse',
             'usb: rejected port=9 reason=configuration rejected']   # port 5 has no SuperSpeed twin
 # QEMU's trace of a boot: the serial port's bytes, which place the kernel's log lines in it, every write to an
-# xHCI register and every SET_CONFIGURATION a device got.
-TRACED = {'refuse', 'foreign'}
-TRACE = ''.join(f'-trace {e} ' for e in ('serial_write', 'usb_xhci_*_write', 'usb_set_config'))
+# xHCI register or to PCI configuration space, and every SET_CONFIGURATION a device got.
+TRACED = {'refuse', 'two', 'foreign'}
+TRACE = ''.join(f'-trace {e} ' for e in ('serial_write', 'usb_xhci_*_write', 'usb_set_config', 'pci_cfg_write'))
 SCANNED = 'usb: approved controllers '   # logged after the PCI scan, before a controller is touched
 # KERNEL_USB_FAULT: why the kernel loses the input process, and how often.
 LOST = {'input-crash': ('it ended', 1), 'input-hang': ('no answer', 1), 'input-bad': ('malformed answer', 1),
@@ -89,13 +90,16 @@ INPUT_OFF = 'usb input: not restarted: 4 starts'
 
 
 def after_scan(trace):
-    """The names of the USB events QEMU traced after the kernel logged SCANNED; None when it never did."""
+    """The USB events and the configuration writes to a nec-usb-xhci that QEMU traced after the kernel logged
+    SCANNED; None when it never did."""
     text, events, found = '', [], False
     for line in trace.splitlines():
-        m = re.search(r'(usb_\w+|serial_write) (.*)', line)
+        m = re.search(r'(usb_\w+|serial_write|pci_cfg_write) (.*)', line)
         if not m:
             continue
-        if m[1] != 'serial_write':
+        if m[1] == 'pci_cfg_write':
+            events += [m[1]] * (found and 'nec-usb-xhci' in m[2])
+        elif m[1] != 'serial_write':
             events += [m[1]] * found
         elif not found:
             at, value = (int(v, 16) for v in re.findall(r'0x([0-9a-fA-F]+)', m[2])[:2])
@@ -120,11 +124,12 @@ def judge(case, log, trace=''):
         return bad + [f'{l!r} without a domain' for l in (RUNNING, KEYBOARD) if count(l)]
     if case in TRACED:
         events = after_scan(trace)
-        configured = 2 if case == 'foreign' else 0   # the keyboard and the mouse
+        configured = 0 if case == 'refuse' else 2   # the keyboard and the mouse
         if events is None or events.count('usb_set_config') != configured:
             bad.append(f'{events and events.count("usb_set_config")} devices configured, not {configured}')
-        if case == 'refuse' and events:
-            bad.append(f'the refused controller was written to: {events[:5]}')
+        written = [e for e in events or [] if case == 'refuse' or e == 'pci_cfg_write']
+        if written:
+            bad.append(f'the refused controller was written to: {written[:5]}')
     if case == 'refuse':
         return bad + [f'missing {l!r}' for l in (SCANNED + ALLOW[case], NEC + '0048') if not count(l)] + [
             f'{l!r} for a refused controller' for l in ('usb: admitted', RUNNING, KEYBOARD, 'iommu: domain=') if count(l)]
@@ -279,13 +284,16 @@ def host():
             'refuse': [SCANNED + ALLOW['refuse'], NEC + '0048'], 'two': [NEC + '0040'] + good, 'foreign': REJECTED + good}
     said = ''.join(f'1@2.3:serial_write write addr 0x00 val 0x{ord(c):02x}\n' for c in SCANNED)
     write, configure = '1@2.3:usb_xhci_oper_write off 0x0000, val 0x00000002\n', '1@2.3:usb_set_config dev 2, config 1, ret 0\n'
-    traces = {'refuse': write + configure + said, 'foreign': configure + said + write + configure * 2}
+    config = '1@2.3:pci_cfg_write nec-usb-xhci 00:08.0 @0x4 <- 0x2\n'
+    traces = {'refuse': config + write + configure + said, 'foreign': configure + said + write + configure * 2}
+    traces['two'] = config + traces['foreign'] + config.replace('nec-', 'qemu-')
     for case, lines in logs.items():
         trace = traces.get(case, '')
         assert judge(case, '\n'.join(lines), trace) == [], (case, judge(case, '\n'.join(lines), trace))
         for i in range(len(lines)):
             assert judge(case, '\n'.join(lines[:i] + lines[i + 1:]), trace), (case, lines[i])
-    for case, wrong in (('refuse', said + write), ('refuse', write), ('foreign', said + configure * 3), ('foreign', '')):
+    for case, wrong in (('refuse', said + write), ('refuse', write), ('foreign', said + configure * 3), ('foreign', ''),
+                        ('refuse', said + config), ('two', traces['two'] + config)):
         assert judge(case, '\n'.join(logs[case]), wrong), (case, wrong[-60:])
     assert judge('two', '\n'.join(logs['two'] + ['usb: admitted 1033:0194:03 sid=0040']))
     assert judge('vtd', '\n'.join(logs['dma'])) and judge('dma', '\n'.join(good))

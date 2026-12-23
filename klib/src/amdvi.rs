@@ -290,10 +290,18 @@ const LEVELS: u64 = 3;
 /// The requester IDs one page of the device table covers.
 pub const TABLE_IDS: usize = 4096 / size_of::<Dte>();
 /// The pages of a device table that covers every requester ID up to `last`, and bus 0 at
-/// least. The unit refuses the requests of an ID past the table's end.
+/// least, but no more than [`TABLE_PAGES_MAX`]. The unit refuses the requests of an ID past the
+/// table's end.
 pub fn table_pages(last: u16) -> usize {
-    (usize::from(last.max(0xff)) + 1).div_ceil(TABLE_IDS)
+    (usize::from(last.max(0xff)) + 1)
+        .div_ceil(TABLE_IDS)
+        .min(TABLE_PAGES_MAX)
 }
+/// Buses 0 to 11. With the unit's 4 other pages and every domain's tables that is what the
+/// DMA reservation gives the unit.
+pub const TABLE_PAGES_MAX: usize = 24;
+const _: () =
+    assert!(TABLE_PAGES_MAX + 4 + vtd::DOMAINS * vtd::TABLES <= crate::dma::Owner::Hda.cap());
 /// The domain of every blocked device.
 pub const BLOCKED: u16 = 0;
 
@@ -408,6 +416,28 @@ mod tests {
     use alloc::collections::BTreeMap;
     use alloc::vec;
     use alloc::vec::Vec;
+
+    #[test]
+    fn the_device_table_covers_the_machine_within_its_bound() {
+        for (last, pages) in [
+            (0, 2),
+            (0xff, 2),
+            (0x100, 3),
+            (0x17f, 3),
+            (0x180, 4),
+            (0x0803, 17),
+            (0x0bff, 24),
+            (0x0c00, 24),
+            (0xffff, 24),
+        ] {
+            assert_eq!(table_pages(last), pages, "{last:#x}");
+        }
+        let at = |b, d, f| crate::pci::Bdf::new(b, d, f).unwrap().requester();
+        assert_eq!(
+            (at(2, 0, 0), at(0, 9, 0), at(8, 0, 3)),
+            (0x200, 0x48, 0x803)
+        );
+    }
 
     /// The entry kinds AM4 firmware uses: a range, a range with an alias, the HPET and two I/O
     /// APICs. The numbers are made up.

@@ -378,6 +378,7 @@ impl Domain {
     /// whose P makes it present. Written after `build`. Only for a function on bus 0, the one
     /// bus the root tables cover.
     pub fn context(&self) -> [(u64, u64); 2] {
+        debug_assert!(self.sid <= 0xff);
         let c = PAGE + u64::from(self.devfn()) * 16;
         [(c + 8, u64::from(self.did) << 8 | 1), (c, self.tables | P)]
     }
