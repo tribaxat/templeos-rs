@@ -272,7 +272,8 @@ def hid(fault=None, iommu=''):
         if log().count(text) < count:
             raise AssertionError(f'missing {text!r} x{count}; tail={log()[-3000:]}')
         print('ok', text, flush=True)
-    for text in ('keyboard: no PS/2 controller', 'usb: hid Keyboard port=5', 'usb: hid Mouse port=6'):
+    for text in ('keyboard: no PS/2 controller', 'usb: hid Keyboard port=5', 'usb: hid Mouse port=6',
+                 'usb: mouse port=6 own format=true'):
         wait(text)
     with socket.create_connection(('127.0.0.1', port), timeout=5) as sock, \
             (serial.parent / 'usb-qmp.jsonl').open('w') as trace:
@@ -450,6 +451,14 @@ if __name__ == '__main__':
             if log.count('usb: trying again port=') != log.count('usb: trying again port=5') or \
                     log.count('usb: trying again port=5') != min(refusals, 2):
                 raise AssertionError(f'{fault}: wrong attempts')
+        log = boot('mouse-stall')
+        for expected in ('usb: mouse port=6 own format=false', 'usb: ready port=5', 'usb: ready port=6', 'prompt'):
+            need(log, expected)
+        for once in ('usb: injected mouse-stall', 'usb: rejected port=', 'usb: trying again port=6'):
+            if log.count(once) != 1:
+                raise AssertionError(f'mouse-stall: not one {once!r}')
+        if 'usb: offline' in log:
+            raise AssertionError('mouse-stall took the controller offline')
     if which in ('all', 'isolation'):
         log = boot('isolation', hotplug=True)
         for expected in ('usb: rejected port=7 reason=transfer completion',

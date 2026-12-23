@@ -2,12 +2,12 @@
 //! the kernel already consumes. A keyboard report becomes the PS/2 scan-code set 1 bytes an
 //! i8042 keyboard would send, so the kernel's byte FIFO, `kbd::kbd_build_sc`, lock keys and
 //! `<CTRL-ALT>` handling stay unchanged. A mouse report becomes the button and delta values
-//! that `kernel/src/ms.rs` `hndlr` computes from a PS/2 packet. Report bytes come from the
-//! device and are untrusted: short reports are rejected, unknown usages ignored.
+//! that `kernel/src/ms.rs` `hndlr` computes from a PS/2 packet, see `usb::mouse`. Report bytes
+//! come from the device and are untrusted: short reports are rejected, unknown usages ignored.
 //!
 //! PS/2 keyboards repeat in hardware, a HID keyboard does not: `Keyboard::held` names the
-//! key to repeat and the kernel times `Keyboard::repeat`. No transport, LEDs or report
-//! descriptor parsing is done here; see docs/P7-HID-Host-Logic.md.
+//! key to repeat and the kernel times `Keyboard::repeat`. No transport or LEDs are done here;
+//! see docs/P7-HID-Host-Logic.md.
 use crate::usb::Error;
 use crate::usb::descriptor::{Configuration, Endpoint};
 use alloc::vec::Vec;
@@ -24,6 +24,8 @@ pub struct Boot {
     pub kind: Kind,
     pub interface: u8,
     pub endpoint: Endpoint,
+    /// Bytes of its report descriptor.
+    pub descriptor: u16,
 }
 
 /// The boot keyboards (protocol 1) and mice (protocol 2) of a validated configuration.
@@ -42,6 +44,7 @@ pub fn boot_interfaces<'a>(config: &'a Configuration<'_>) -> impl Iterator<Item 
             kind,
             interface: i.number,
             endpoint,
+            descriptor: i.hid?.report_length,
         })
     })
 }
@@ -63,9 +66,15 @@ fn class_request(in_: bool, request: u8, value: u16, interface: u8, length: u16)
     ]
 }
 
-/// SET_PROTOCOL(boot): no data stage.
-pub fn set_protocol_boot(interface: u8) -> [u8; 8] {
-    class_request(false, 0x0B, 0, interface, 0)
+/// SET_PROTOCOL, to the boot format or to that of the report descriptor: no data stage.
+pub fn set_protocol(interface: u8, boot: bool) -> [u8; 8] {
+    class_request(false, 0x0B, u16::from(!boot), interface, 0)
+}
+
+/// GET_DESCRIPTOR of an interface's report descriptor (HID 1.11 section 7.1.1).
+pub fn get_report_descriptor(interface: u8, length: u16) -> [u8; 8] {
+    let [l0, l1] = length.to_le_bytes();
+    [0x81, 6, 0, 0x22, interface, 0, l0, l1]
 }
 
 /// SET_IDLE for all reports; `duration` counts 4 ms, 0 reports only on change.
@@ -382,20 +391,6 @@ pub struct MsPkt {
     pub dz: i64,
 }
 
-/// One boot mouse report: buttons, dx, dy, then a wheel byte if present. Boot protocol
-/// leaves bytes past the third device-specific; most mice send the wheel there.
-pub fn mouse(report: &[u8]) -> Result<MsPkt, Error> {
-    let [b, x, y, rest @ ..] = report else {
-        return Err(Error::Invalid);
-    };
-    Ok(MsPkt {
-        bttns: [0, 1, 2, 3, 4].map(|i| (b >> i & 1) as i8),
-        dx: i64::from(*x as i8),
-        dy: i64::from(*y as i8),
-        dz: rest.first().map_or(0, |&w| -i64::from(w as i8)),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -633,20 +628,6 @@ mod tests {
         assert_eq!(typematic(0x7F), (1000, 500));
     }
 
-    #[test]
-    fn mouse_reports() {
-        let m = mouse(&[0x1F, 0xFF, 5, 1]).unwrap();
-        assert_eq!(m.bttns, [1, 1, 1, 1, 1]);
-        assert_eq!((m.dx, m.dy, m.dz), (-1, 5, -1));
-        let m = mouse(&[0xE2, 0x80, 0x7F]).unwrap();
-        assert_eq!(m.bttns, [0, 1, 0, 0, 0]);
-        assert_eq!((m.dx, m.dy, m.dz), (-128, 127, 0));
-        assert_eq!(mouse(&[0, 0, 0, 0x80]).unwrap().dz, 128);
-        for n in 0..3 {
-            assert_eq!(mouse(&[0; 3][..n]), Err(Error::Invalid));
-        }
-    }
-
     /// Both directions of an Alt swap press before they release, and a short report
     /// between them changes neither the state nor the output.
     #[test]
@@ -732,7 +713,12 @@ mod tests {
 
     #[test]
     fn requests() {
-        assert_eq!(set_protocol_boot(2), [0x21, 0x0B, 0, 0, 2, 0, 0, 0]);
+        assert_eq!(set_protocol(2, true), [0x21, 0x0B, 0, 0, 2, 0, 0, 0]);
+        assert_eq!(set_protocol(2, false), [0x21, 0x0B, 1, 0, 2, 0, 0, 0]);
+        assert_eq!(
+            get_report_descriptor(1, 300),
+            [0x81, 6, 0, 0x22, 1, 0, 44, 1]
+        );
         assert_eq!(set_idle(0, 0), [0x21, 0x0A, 0, 0, 0, 0, 0, 0]);
         assert_eq!(set_idle(1, 125), [0x21, 0x0A, 0, 125, 1, 0, 0, 0]);
         assert_eq!(get_report_input(1, 8), [0xA1, 0x01, 0, 1, 1, 0, 8, 0]);
@@ -750,9 +736,12 @@ mod tests {
         config[2] = config.len() as u8;
         let config = configuration(&config, Speed::Full).unwrap();
         let found: Vec<_> = boot_interfaces(&config)
-            .map(|b| (b.kind, b.interface, b.endpoint.address))
+            .map(|b| (b.kind, b.interface, b.endpoint.address, b.descriptor))
             .collect();
         // Interface 2's 4-byte endpoint cannot carry an 8-byte keyboard report.
-        assert_eq!(found, [(Kind::Keyboard, 0, 0x81), (Kind::Mouse, 1, 0x82)]);
+        assert_eq!(
+            found,
+            [(Kind::Keyboard, 0, 0x81, 63), (Kind::Mouse, 1, 0x82, 63)]
+        );
     }
 }

@@ -10,6 +10,7 @@ use super::service::{self, Inst, Service};
 use super::*;
 use klib::hid::{Held, Kind as Hid};
 use klib::hidchan::{Answer, Budget, Op, REPORT, Request};
+use klib::usb::mouse::Mouse;
 
 #[cfg(input_driver)]
 static IMAGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/input.elf"));
@@ -31,6 +32,7 @@ const RETRY_MS: i64 = 1000;
 struct Source {
     id: u32,
     kind: Hid,
+    layout: Mouse,
     /// What the desk was told is down.
     held: Held,
     buttons: u8,
@@ -153,6 +155,7 @@ fn ask(k: &mut Kernel, at: usize, op: Op, report: &[u8]) {
         source: s.id,
         typematic: crate::kbd::typematic(), // the settings' repeat (GUI37)
         now: now_ms(),
+        layout: s.layout,
         len: u8::try_from(n).unwrap_or_default(),
         report: [0; REPORT],
     };
@@ -208,14 +211,15 @@ fn find(k: &Kernel, id: u32) -> Option<usize> {
     k.input.sources.iter().position(|s| s.id == id)
 }
 
-/// A new keyboard or mouse; its number, which no later one gets.
-pub fn attach(kind: Hid) -> u32 {
+/// A new keyboard, or a mouse with reports of `layout`; its number, which no later one gets.
+pub fn attach(kind: Hid, layout: Mouse) -> u32 {
     let k = state();
     k.input.last += 1;
     let id = k.input.last;
     k.input.sources.push(Source {
         id,
         kind,
+        layout,
         held: Held::default(),
         buttons: 0,
         due: i64::MAX,
@@ -224,15 +228,16 @@ pub fn attach(kind: Hid) -> u32 {
     id
 }
 
-/// A report of device `id`. One shorter than a boot report is dropped.
+/// A report of device `id`. One that is too short, or not the mouse's motion, is dropped.
 pub fn report(id: u32, report: &[u8]) {
     let k = state();
     let Some(at) = find(k, id) else { return };
-    let least = match k.input.sources[at].kind {
-        Hid::Keyboard => REPORT,
-        Hid::Mouse => 3,
+    let s = &k.input.sources[at];
+    let whole = match s.kind {
+        Hid::Keyboard => report.len() >= 8,
+        Hid::Mouse => s.layout.packet(report).is_some(),
     };
-    if report.len() >= least {
+    if whole {
         ask(k, at, Op::Report, report);
     }
 }

@@ -159,7 +159,7 @@ def usb_input(log):
     one('usb: approved controllers 1022:43ee:00,1b36:000d:01')
     sid = one('usb: admitted 1b36:000d:01 sid=')[-4:]
     require(f' sid={sid} ' in one('iommu: domain=1 '), 'the domain is not the controller\'s')
-    for start in ('usb: controller running', 'usb: hid Keyboard', 'usb: hid Mouse', 'usb input: proc '):
+    for start in ('usb: controller running', 'usb: hid Keyboard', 'usb: mouse port=7 own format=true', 'usb: hid Mouse', 'usb input: proc '):
         one(start)
     refused = sorted(line.partition(' reason=')[2] for line in lines if line.startswith('usb: rejected port='))
     # The hub, and the stick, which is a SuperSpeed device.

@@ -28,6 +28,7 @@ use klib::{
         extended,
         isolation::Pages,
         layout::Layout,
+        mouse::Mouse,
         port::{self, Fail},
         ring::{Event, EventConsumer, ProducerRing, RingKind, Ticket, Trb},
         takeover,
@@ -211,6 +212,7 @@ struct Device {
 /// A boot keyboard or mouse interface's interrupt-IN endpoint.
 struct Pipe {
     kind: hid::Kind,
+    mouse: Mouse,
     address: u8,
     dci: u8,
     packet: u16,
@@ -240,7 +242,7 @@ impl Pipe {
                 }
             }
             hid::Kind::Mouse => {
-                if let Ok(p) = hid::mouse(report) {
+                if let Some(p) = self.mouse.packet(report) {
                     self.buttons = p.bttns != [0; 5];
                     ms::usb_packet(p);
                 }
@@ -287,6 +289,8 @@ struct Usb {
     resets: [u8; 16],
     // Attempts at each port in a row that ended with a transaction error.
     tries: [u8; 16],
+    // The port's mouse refused to describe its own format or to use it.
+    boot_only: [bool; 16],
     // What the desk says about each port, and the card it last showed.
     states: [String; 16],
     shown: String,
@@ -653,6 +657,7 @@ fn initialize(
         attempted: [false; 16],
         resets: [0; 16],
         tries: [0; 16],
+        boot_only: [false; 16],
         states: Default::default(),
         shown: String::new(),
         strikes: [0; 16],
@@ -1335,6 +1340,7 @@ impl Usb {
                 self.attempted[usize::from(port) - 1] = false;
                 self.resets[usize::from(port) - 1] = 0;
                 self.tries[usize::from(port) - 1] = 0;
+                self.boot_only[usize::from(port) - 1] = false;
                 self.states[usize::from(port) - 1].clear();
                 // A new connection is a fresh attempt; an old slot-limit wait must not
                 // re-enumerate it after a later removal.
@@ -1630,14 +1636,32 @@ impl Usb {
                 length: 0,
             },
         )?;
-        // HID 1.11 7.2.6 and 7.2.4: report in boot format, and a keyboard only on change. A
-        // mouse does so by itself and may refuse SET_IDLE, which only keyboards must accept.
+        // HID 1.11 7.2.6 and 7.2.4: a keyboard reports in boot format and only on change. A
+        // mouse does so by itself and may refuse SET_IDLE, which only keyboards must accept. It
+        // reports in its own format, because some do so after SET_PROTOCOL(boot) too.
         device
             .pipes
             .try_reserve_exact(boots.len())
             .map_err(|_| "pipe allocation")?;
         for boot in boots {
-            self.control(&mut device, class(hid::set_protocol_boot(boot.interface)))?;
+            let mut mouse = None;
+            if boot.kind == hid::Kind::Mouse {
+                if !self.boot_only[usize::from(port) - 1] {
+                    let own = self.own_format(&mut device, &boot);
+                    // A refusal halts EP0, so the next attempt uses the boot format. After a
+                    // transaction error it asks again.
+                    if own.is_err() && self.rejected && !self.again {
+                        self.boot_only[usize::from(port) - 1] = true;
+                        self.again = true;
+                    }
+                    mouse = own?;
+                }
+                log!("usb: mouse port={port} own format={}", mouse.is_some());
+            }
+            if mouse.is_none() {
+                let set = hid::set_protocol(boot.interface, true);
+                self.control(&mut device, class(set))?;
+            }
             if boot.kind == hid::Kind::Keyboard {
                 self.control(&mut device, class(hid::set_idle(boot.interface, 0)))?;
             }
@@ -1654,6 +1678,7 @@ impl Usb {
             .map_err(|_| "interrupt ring")?;
             device.pipes.push(Pipe {
                 kind: boot.kind,
+                mouse: mouse.unwrap_or(Mouse::BOOT),
                 address: boot.endpoint.address,
                 dci,
                 packet: boot.endpoint.packet_size,
@@ -1683,7 +1708,7 @@ impl Usb {
                 pipe.user = user;
             }
             if modern() {
-                pipe.source = input::attach(pipe.kind);
+                pipe.source = input::attach(pipe.kind, pipe.mouse);
             }
             pipe.live = true;
             if let Err(e) = self.submit(slot, pipe) {
@@ -1697,6 +1722,21 @@ impl Usb {
         }
         self.devices[usize::from(slot) - 1] = Some(device);
         Ok(())
+    }
+    /// Has a mouse report in its own format; `None` when its descriptor names no usable one.
+    fn own_format(&mut self, device: &mut Device, boot: &hid::Boot) -> Result<Option<Mouse>> {
+        let mut get = hid::get_report_descriptor(boot.interface, boot.descriptor);
+        if fault("mouse-stall") {
+            log!("usb: injected mouse-stall");
+            get = [0x80, 6, 0, 0xff, 0, 0, 8, 0];
+        }
+        let data = self.control(device, class(get))?;
+        let mouse = Mouse::parse(&data, boot.endpoint.packet_size);
+        if mouse.is_some() {
+            let set = hid::set_protocol(boot.interface, false);
+            self.control(device, class(set))?;
+        }
+        Ok(mouse)
     }
     /// Queues one interrupt-IN transfer for a report and rings the endpoint's doorbell.
     fn submit(&self, slot: u8, pipe: &mut Pipe) -> Result<()> {
