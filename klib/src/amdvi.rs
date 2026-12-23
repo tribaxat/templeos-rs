@@ -33,6 +33,8 @@ struct Devices {
     last: u16,
     /// The requester ID these devices use instead of their own.
     alias: Option<u16>,
+    /// An I/O APIC or HPET, by the requester ID of its interrupts.
+    special: bool,
 }
 
 impl Devices {
@@ -57,30 +59,27 @@ fn entry(t: &[u8]) -> Result<(Option<Devices>, &[u8])> {
         0x42 | 0x43 => Some(u16_at(e, 5).ok_or(CUT)?),
         _ => None,
     };
-    let to = |last| Devices {
-        first: id,
+    let range = |first, last| Devices {
+        first,
         last,
         alias,
+        special: kind == 0x48,
     };
     match kind {
-        // Padding, and the I/O APIC or HPET, which send interrupts only.
-        0 | 0x48 => Ok((None, rest)),
-        1 => Ok((
-            Some(Devices {
-                first: 0,
-                last: u16::MAX,
-                alias,
-            }),
-            rest,
-        )),
-        2 | 0x42 | 0x46 => Ok((Some(to(id)), rest)),
+        0 => Ok((None, rest)),
+        1 => Ok((Some(range(0, u16::MAX)), rest)),
+        2 | 0x42 | 0x46 => Ok((Some(range(id, id)), rest)),
+        0x48 => {
+            let id = u16_at(e, 5).ok_or(CUT)?;
+            Ok((Some(range(id, id)), rest))
+        }
         3 | 0x43 | 0x47 => {
             let (end, rest) = rest.split_at_checked(4).ok_or(CUT)?;
             let last = u16_at(end, 1).ok_or(CUT)?;
             if end[0] != 4 || last < id {
                 return Err("IVHD range without its end");
             }
-            Ok((Some(to(last)), rest))
+            Ok((Some(range(id, last)), rest))
         }
         _ => Err("unknown IVHD entry"),
     }
@@ -126,6 +125,7 @@ fn memory(b: &[u8]) -> Result<Devices> {
         first,
         last,
         alias: None,
+        special: false,
     })
 }
 
@@ -144,6 +144,8 @@ pub struct Ivrs<'a> {
 }
 
 /// The IDs a granted device sends its requests with. Each needs the device's own table entry.
+/// The alias is a listed device itself, as a rule the bridge above the granted device: what it
+/// sends on its own behalf reaches the granted memory too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Requesters {
     pub own: u16,
@@ -151,9 +153,9 @@ pub struct Requesters {
 }
 
 /// Reads the whole IVRS `t`, whose checksum the caller has verified. Firmware describes one
-/// unit in several blocks; type 11h wins over 10h, and a 40h block only has to name the same
-/// unit. Refused: a second unit, a block or entry this module does not know, and anything that
-/// does not fit.
+/// unit in a block of type 10h, 11h or both, which must name the same devices. Refused: a second
+/// unit, a block or entry this module does not know (type 40h, with devices named by ACPI IDs,
+/// among them), and anything that does not fit.
 pub fn parse(t: &[u8]) -> Result<Ivrs<'_>> {
     let len = t
         .get(4..8)
@@ -164,16 +166,18 @@ pub fn parse(t: &[u8]) -> Result<Ivrs<'_>> {
     if !matches!(t[8], 1 | 2) {
         return Err("unknown IVRS revision");
     }
+    // IVinfo[EFRSup]: without it the unit has no extended feature register.
+    let has_features = t[36] & 1 != 0;
     let blocks = &t[HEADER..];
-    let mut unit = None;
-    let mut best: Option<Ivrs> = None;
+    let mut seen = [false; 2];
+    let mut found: Option<Ivrs> = None;
     let mut rest = blocks;
     while !rest.is_empty() {
         let (b, after) = block(rest)?;
         rest = after;
         let header = match b[0] {
             0x10 => 24,
-            0x11 | 0x40 => 40,
+            0x11 => 40,
             0x20..=0x22 => {
                 memory(b)?;
                 continue;
@@ -191,54 +195,60 @@ pub fn parse(t: &[u8]) -> Result<Ivrs<'_>> {
         if base == 0 || base & !ADDRESS != 0 || !base.is_multiple_of(16384) {
             return Err("invalid IOMMU address");
         }
-        if *unit.get_or_insert((id, capability, base)) != (id, capability, base) {
-            return Err("more than one IOMMU");
-        }
-        if b[0] == 0x40 {
-            continue;
+        if core::mem::replace(&mut seen[usize::from(b[0] & 1)], true) {
+            return Err("duplicate IVHD block");
         }
         let mut e = entries;
         while !e.is_empty() {
             e = entry(e)?.1;
         }
-        let features = if b[0] == 0x11 { u64_at(b, 24) } else { None };
-        if best.is_some_and(|best| best.features.is_some() == features.is_some()) {
-            return Err("duplicate IVHD block");
+        let features = u64_at(b, 24).filter(|_| b[0] == 0x11 && has_features);
+        let unit = found.get_or_insert(Ivrs {
+            base,
+            id,
+            capability,
+            features,
+            entries,
+            blocks,
+        });
+        if (unit.id, unit.capability, unit.base) != (id, capability, base) {
+            return Err("more than one IOMMU");
         }
-        if best.is_none() || features.is_some() {
-            best = Some(Ivrs {
-                base,
-                id,
-                capability,
-                features,
-                entries,
-                blocks,
-            });
+        if unit.entries != entries {
+            return Err("IVHD blocks that disagree");
         }
+        unit.features = unit.features.or(features);
     }
-    best.ok_or("no usable IVHD block")
+    found.ok_or("no usable IVHD block")
 }
 
 impl Ivrs<'_> {
-    /// The IDs to confine when `device` is granted. Refused: a device the unit does not
-    /// serve, one with a reserved memory region, and one that shares an ID with another
-    /// device, because the unit cannot tell the two apart. Entries may overlap, so every one
-    /// that names the device counts.
+    /// The IDs to confine when `device` is granted. Refused: the unit itself, a device it does
+    /// not serve, one with a reserved memory region, one whose ID an I/O APIC or HPET sends
+    /// with, and one that another device uses as its alias or that shares an alias, because the
+    /// unit cannot tell the two apart. Entries may overlap, so every one that names the device
+    /// counts.
     pub fn requesters(&self, device: u16) -> Result<Requesters> {
-        let (mut served, mut alias) = (false, None);
+        let served = |id| devices(self.entries).any(|d| !d.special && d.has(id));
+        if device == self.id || !served(device) {
+            return Err("device outside the IOMMU");
+        }
+        let mut alias = None;
         for d in devices(self.entries).filter(|d| d.has(device)) {
-            served = true;
             if let Some(a) = d.alias.filter(|&a| a != device)
                 && alias.replace(a).is_some_and(|other| other != a)
             {
                 return Err("device with two aliases");
             }
         }
-        if !served {
-            return Err("device outside the IOMMU");
+        if alias.is_some_and(|a| a == self.id || !served(a)) {
+            return Err("alias outside the IOMMU");
         }
         let used = |id| id == device || Some(id) == alias;
         for d in devices(self.entries) {
+            if d.special && used(d.first) {
+                return Err("requester ID of an interrupt controller");
+            }
             let alone = d.first == device && d.last == device;
             if d.alias.is_some_and(used) && !alone {
                 return Err("requester ID shared with another device");
@@ -273,7 +283,8 @@ fn dte(root: u64, domain: u16, permissions: u64) -> Dte {
 
 /// The entry of a device nobody was granted: its page table is the zeroed page `empty`, so
 /// every access faults. Its interrupts pass, because the kernel's own timer and interrupt
-/// controller use this table too.
+/// controller use this table too: a blocked device that still masters the bus can raise any
+/// interrupt, so its bus mastering stays off.
 pub fn blocked(empty: u64) -> Dte {
     dte(empty & ADDRESS, BLOCKED, 0)
 }
@@ -419,6 +430,7 @@ mod tests {
     fn table(blocks: &[Vec<u8>]) -> Vec<u8> {
         let mut t = b"IVRS\0\0\0\0\x02".to_vec();
         t.resize(HEADER, 0);
+        t[36] = 1;
         t.extend(blocks.concat());
         let len = u32::try_from(t.len()).unwrap().to_le_bytes();
         t[4..8].copy_from_slice(&len);
@@ -448,6 +460,12 @@ mod tests {
                 Err("requester ID shared with another device")
             );
         }
+        // The HPET and the first I/O APIC send as 0098, which the plain range includes.
+        assert_eq!(
+            u.requesters(0x98),
+            Err("requester ID of an interrupt controller")
+        );
+        assert!(u.requesters(0x97).is_ok() && u.requesters(0x99).is_ok());
     }
 
     /// The blocks QEMU 11.1 writes for `-M q35 -device amd-iommu -device edu,addr=08.0`.
@@ -476,6 +494,11 @@ mod tests {
         let u = parse(&t).unwrap();
         assert_eq!(u.features, None);
         assert!(u.requesters(0xffff).is_ok());
+        // Without EFRSup the field of type 11h is reserved.
+        let mut t = table(&[ivhd(0x11, 0xfed8_0000, &AM4)]);
+        assert_eq!(parse(&t).unwrap().features, Some(EFR));
+        t[36] = 0;
+        assert_eq!(parse(&t).unwrap().features, None);
         // The order of the two blocks does not matter.
         let t = table(&[ivhd(0x11, 0xfed8_0000, &AM4), ivhd(0x10, 0xfed8_0000, &AM4)]);
         assert_eq!(parse(&t).unwrap().features, Some(EFR));
@@ -494,8 +517,23 @@ mod tests {
         assert_eq!(u.requesters(0x100), Ok(want));
         // 0008 cannot be granted alone: 0100 sends as it.
         assert!(u.requesters(8).is_err());
-        // A second device with the alias, and a second alias for the device.
-        for more in [[0x42, 1, 1, 0, 0, 8, 0, 0], [0x42, 0, 1, 0, 0, 9, 0, 0]] {
+        // An alias nothing lists, and one that is the unit's own ID.
+        for (listed, alias) in [(9, 8), (2, 2)] {
+            let e = [2, listed, 0, 0, 0x42, 0, 1, 0, 0, alias, 0, 0];
+            let t = table(&[ivhd(0x11, 0x4000, &e)]);
+            assert_eq!(
+                parse(&t).unwrap().requesters(0x100),
+                Err("alias outside the IOMMU")
+            );
+        }
+        // A second device with the alias, a second alias for the device, and an I/O APIC that
+        // sends as the alias or as the device.
+        for more in [
+            [0x42, 1, 1, 0, 0, 8, 0, 0],
+            [0x42, 0, 1, 0, 0, 9, 0, 0],
+            [0x48, 0, 0, 0, 0x20, 8, 0, 1],
+            [0x48, 0, 0, 0, 0x20, 0, 1, 1],
+        ] {
             let t = table(&[ivhd(0x11, 0x4000, &[&e[..], &more].concat())]);
             assert!(parse(&t).unwrap().requesters(0x100).is_err());
         }
@@ -546,10 +584,22 @@ mod tests {
         assert!(one(ivhd(0x40, 0x4000, &ok)).is_err());
         let two = |a, b| parse(&table(&[a, b])).map(|_| ());
         let u = || ivhd(0x11, 0x4000, &ok);
-        assert_eq!(two(u(), ivhd(0x40, 0x4000, &[0xf0])), Ok(()));
-        assert!(two(u(), u()).is_err());
-        assert!(two(u(), ivhd(0x10, 0x8000, &ok)).is_err());
-        assert!(two(u(), ivhd(0x40, 0x8000, &ok)).is_err());
+        assert_eq!(two(u(), ivhd(0x10, 0x4000, &ok)), Ok(()));
+        assert_eq!(two(u(), u()), Err("duplicate IVHD block"));
+        let other = ivhd(0x10, 0x8000, &ok);
+        assert_eq!(two(u(), other), Err("more than one IOMMU"));
+        let other = ivhd(0x10, 0x4000, &[2, 0, 0, 0]);
+        assert_eq!(two(u(), other), Err("IVHD blocks that disagree"));
+        assert!(two(u(), ivhd(0x40, 0x4000, &ok)).is_err());
+        let mut long = ivmd(0x21, 8, 0);
+        long.resize(40, 0);
+        long[2] = 40;
+        assert!(two(u(), long).is_err());
+        for (at, v) in [(0, b'X'), (4, 0), (8, 3)] {
+            let mut t = table(&[u()]);
+            t[at] = v;
+            assert!(parse(&t).is_err(), "byte {at}");
+        }
         assert!(two(u(), ivmd(0x23, 0, 0)).is_err());
         assert!(two(u(), ivmd(0x22, 9, 8)).is_err());
         let mut segment = u();
@@ -560,7 +610,17 @@ mod tests {
     /// No cut, and no changed byte, makes the parser read outside the table or panic.
     #[test]
     fn survives_corrupt_tables() {
-        let t = am4();
+        let more = [
+            0x46, 0, 1, 0, 0, 0, 0, 0, 0x42, 1, 1, 0, 0, 0x90, 0, 0, 0x47, 0, 2, 0, 0, 0, 0, 0, 4,
+            0xff, 2, 0,
+        ];
+        let e = [&AM4[..], &more].concat();
+        let t = table(&[
+            ivhd(0x10, 0xfeb8_0000, &e),
+            ivmd(0x22, 1, 9),
+            ivhd(0x11, 0xfeb8_0000, &e),
+        ]);
+        assert!(parse(&t).unwrap().requesters(0x200).is_ok());
         for n in 0..t.len() {
             assert!(parse(&t[..n]).is_err());
             let mut cut = t[..n].to_vec();

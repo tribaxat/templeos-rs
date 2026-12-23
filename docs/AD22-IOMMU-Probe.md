@@ -36,8 +36,8 @@ The added arguments for WHPX follow. Replace `whpx` with `tcg` for TCG.
 ```
 
 The [initial startup observations](https://github.com/AMisljenovic/templeos-rs/issues/315)
-also covered AMD and virtio models with the CPUs paused. Only Intel VT-d
-was tested for enforcement. WHPX refused the split irqchip configuration.
+also covered AMD and virtio models with the CPUs paused. This fixture tests
+only Intel VT-d for enforcement; [below](#amd-iommu-855) is what QEMU's AMD model enforces. WHPX refused the split irqchip configuration.
 The device grant runs one domain per granted function and admits units with
 CAP.RWBF, ECAP.QI and CAP.CM ([#759](https://github.com/AMisljenovic/templeos-rs/issues/759),
 [implementation](AD22-Driver-Agent.md#several-domains-759)); the kernel NVMe and AHCI drivers
@@ -136,8 +136,10 @@ must set the option and must also show a blocked write.
 
 The probe used no TempleOS kernel. A host script set up the unit and the `edu` device
 (`-M q35 -device amd-iommu,dma-remap=on -device edu,addr=08.0,dma_mask=0xffffffff`) through QEMU's qtest
-socket while the CPU idled in SeaBIOS. A page filled with `a5` was the target of a 4 KiB device write of `5a`.
-The script is not in the repository. The kernel fixture of #855 will repeat these cases.
+socket while the CPU idled in SeaBIOS. So the run shows what QEMU's device model enforces in a process that
+uses each accelerator. It does not show a guest that programs the unit; the kernel fixture of #855 will repeat
+these cases and must fail when a write is not blocked. The script is not in the repository. A page filled with
+`a5` was the target of a 4 KiB device write of `5a`.
 
 | Device table entry of the requester | Page after the write | Event log |
 |---|---|---|
@@ -158,7 +160,25 @@ The script is not in the repository. The kernel fixture of #855 will repeat thes
   clear. The kernel must treat a full log as an overflow.
 - The table QEMU describes the unit with (IVRS, 184 bytes) has one block of type 10h and one of type 11h, and
   names each device by itself. `klib::amdvi` tests it, and a made-up table with the entry kinds of the preview
-  machine. A device with a reserved memory region, or one that shares its requester ID with another device, is
-  refused.
+  machine. A device with a reserved memory region, or one that shares its requester ID with another device or an
+  interrupt controller, is refused. So is a table with a block of type 40h, or with two blocks that disagree.
+
+A second run on the same day gave the same results. These are its lines under WHPX, and under TCG, with the
+repeated events of one write left out:
+
+```text
+control, unit off: stray page 5a (5a = the write arrives)
+enabled: control 0x1005 status 0x18
+blocked by empty table: page a5 events ['200a000000000040/0', ...
+mode 0, no IR/IW: page 5a events [] 0x18
+V=1 TV=0: page a5 events [] 0x18
+granted, mapped: page 5a events [] 0x18
+granted, stray: page a5 events ['200a000000000040/0', ...
+granted, stray read: page a5 events ['2009000000000040/0', ...
+leaf cleared, no invalidation: page 5a events [] 0x18
+leaf cleared, invalidated: page a5 events ['200a000000000040/0', ...
+```
+
+With `dma-remap=off` every write case ended with `page 5a events []`.
 
 Interrupt remapping, device IOTLBs and a unit that firmware left on were not probed.
