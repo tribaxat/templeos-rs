@@ -127,3 +127,38 @@ The five table pages stay reserved until VM reset because the root remains
 latched. Failure to prove shutdown halts the guest with pages quarantined.
 This one-shot compatibility fixture provides no device grant or revocation; the modern profile's
 [device grant](AD22-Driver-Agent.md#implementation-642) does.
+
+## AMD IOMMU (#855)
+
+**Go.** On 2026-12-23 the `amd-iommu` device of QEMU 11.1.0 blocked and logged a stray write under both
+WHPX and TCG. The unit translates only with `dma-remap=on`; without it every write below arrived, so a test
+must set the option and must also show a blocked write.
+
+The probe used no TempleOS kernel. A host script set up the unit and the `edu` device
+(`-M q35 -device amd-iommu,dma-remap=on -device edu,addr=08.0,dma_mask=0xffffffff`) through QEMU's qtest
+socket while the CPU idled in SeaBIOS. A page filled with `a5` was the target of a 4 KiB device write of `5a`.
+The script is not in the repository. The kernel fixture of #855 will repeat these cases.
+
+| Device table entry of the requester | Page after the write | Event log |
+|---|---|---|
+| Unit off (control) | Changed | None |
+| V=1, TV=1, three levels, empty page table | Unchanged | Page faults of 0040 |
+| V=1, TV=1, Mode=0, no IR and no IW | **Changed** | None |
+| V=1, TV=0 | Unchanged | None |
+| Three levels, one leaf, write to that page | Changed | None |
+| Same, write to the next page | Unchanged | Page faults of 0040 |
+| Leaf cleared, no invalidation | **Changed** | None |
+| Leaf cleared, domain invalidated, wait completed | Unchanged | Page faults of 0040 |
+
+- `klib::amdvi` therefore blocks a device with an empty page table. The specification (48882 revision 2.62,
+  table 7) says that Mode=0 without IR and IW also aborts DMA, but QEMU lets it pass.
+- QEMU reports the requester of a page fault, but always the address 0, and it does not set the write bit of
+  the event. The page of a fault can be checked only on hardware.
+- One 4 KiB write filled the 256-entry log to 255 entries, and the overflow bit of the status register stayed
+  clear. The kernel must treat a full log as an overflow.
+- The table QEMU describes the unit with (IVRS, 184 bytes) has one block of type 10h and one of type 11h, and
+  names each device by itself. `klib::amdvi` tests it, and a made-up table with the entry kinds of the preview
+  machine. A device with a reserved memory region, or one that shares its requester ID with another device, is
+  refused.
+
+Interrupt remapping, device IOTLBs and a unit that firmware left on were not probed.

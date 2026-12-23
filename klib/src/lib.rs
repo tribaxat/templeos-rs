@@ -9,6 +9,7 @@ use alloc::vec::Vec;
 pub mod acpi;
 pub mod agent;
 pub mod ahci;
+pub mod amdvi;
 pub mod app;
 pub mod blk;
 pub mod blkchan;

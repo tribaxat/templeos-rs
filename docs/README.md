@@ -169,7 +169,7 @@ The kind tells how to read a document. A **plan** says what to do. A **contract*
 | [AD19-Update.md](AD19-Update.md) | Design | Recoverable system updates: slots, the boot selector, signing, the recovery menu |
 | [AD20-Product.md](AD20-Product.md) | Record | The product scenario: create, rebuild after a reboot, a failed update and its recovery, a repaired fault, the model down |
 | [AD22-Driver-Agent.md](AD22-Driver-Agent.md) | Plan | Phase 14 isolated drivers and agent-written drivers |
-| [AD22-IOMMU-Probe.md](AD22-IOMMU-Probe.md) | Evidence | QEMU VT-d enforcement for HD Audio under WHPX and TCG |
+| [AD22-IOMMU-Probe.md](AD22-IOMMU-Probe.md) | Evidence | QEMU VT-d enforcement for HD Audio under WHPX and TCG, and what QEMU's AMD unit enforces |
 | [AD23-Workbench.md](AD23-Workbench.md) | Design | AD23 driver workbench: access mediation, traces and device hypotheses |
 | [AD24-First-Driver.md](AD24-First-Driver.md) | Evidence | AD24 first new driver: QEMU's RTL8139C+ in an isolated driver process, its baseline, sources and QEMU results |
 
