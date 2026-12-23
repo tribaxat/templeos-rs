@@ -652,6 +652,11 @@ fn open(out: u64, create: impl FnOnce(&mut Desk, u32) -> Result<usize, i64>) -> 
         if named {
             log!("win {} title {}", win.id, text(&p.name));
         }
+        if cfg!(debug_assertions) && option_env!("KERNEL_FAULT") == Some("eve-ud") && win.id == 2 {
+            // SAFETY: faults on purpose, over a drawn desktop (tools/scripts/test_preview.py);
+            // the handler halts.
+            unsafe { core::arch::asm!("ud2") };
+        }
     }
     copy_out(out, &hd.to_le_bytes())?;
     Ok(0)

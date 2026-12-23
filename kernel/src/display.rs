@@ -52,7 +52,7 @@ static mut HALT: Option<(FrameBuffer, usize)> = None;
 /// no interrupt handler of ours, for every profile but the compatibility one, whose console
 /// already shows them.
 pub fn arm(fb: FrameBuffer, scale: usize) {
-    if fb.base % 4 == 0 {
+    if fb.base.is_multiple_of(4) {
         // SAFETY: written once, before anything can halt with it (see above).
         unsafe { (&raw mut HALT).write(Some((fb, scale))) };
         crate::cpu::on_halt(halted);

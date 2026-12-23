@@ -10,6 +10,7 @@ use super::{
 use crate::log;
 use alloc::vec::Vec;
 use core::ptr::null_mut;
+use core::sync::atomic::{AtomicBool, Ordering};
 use klib::policy::Confine;
 use klib::sys::*;
 use klib::{app, dsk, pkg, xfile};
@@ -514,10 +515,14 @@ pub(super) fn app_list(buf: u64, cap: u64) -> Result<i64, i64> {
     Ok(len as i64)
 }
 
+/// Set once the live session's drive C is in RAM. The look-only preview has it without an NVMe
+/// driver.
+pub(super) static LIVE_C: AtomicBool = AtomicBool::new(false);
+
 /// Gives the launcher the installed applications (AD12): every directory of `APPS` whose
 /// manifest and image check (`installed`), in name order. None without drive C.
 pub(super) fn refresh_apps() {
-    let names = if crate::nvme::INSTALL {
+    let names = if crate::nvme::INSTALL || LIVE_C.load(Ordering::Relaxed) {
         // SAFETY: `disk`'s context.
         disk(|cx| unsafe {
             if !dsk::is_dir(cx, &APPS[..APPS.len() - 1])? {

@@ -5,8 +5,8 @@ use core::sync::atomic::{AtomicU64, Ordering};
 /// `last` moved forward to the counter reading `low`, taken after `last` and less than 2^32
 /// ticks later.
 fn extend(last: u64, low: u32) -> u64 {
-    let gone = low.wrapping_sub((last & u64::from(u32::MAX)) as u32);
-    last.wrapping_add(u64::from(gone))
+    let gone = u64::from(low).wrapping_sub(last) & u64::from(u32::MAX);
+    last.wrapping_add(gone)
 }
 
 /// The wide count. It never runs backwards, on any core or in an interrupt handler, as long

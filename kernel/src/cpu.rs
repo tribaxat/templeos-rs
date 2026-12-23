@@ -163,12 +163,7 @@ extern "sysv64" fn interrupt(r: &mut Regs) {
     // `INT I_DBG` that cannot enter the debugger dumps and halts below.
     if r.vector >= 0x20 && r.vector != I_DBG as u64 {
         IRQ_RIP.store(r.rip, Ordering::Relaxed);
-        // SAFETY: the table is written only by `set_handler`, with interrupts off.
-        // The vector comes from the stubs, so it is below 256.
-        let slot = (&raw const HANDLERS).cast::<Option<fn()>>();
-        if let Some(handler) = unsafe { slot.add(r.vector as usize).read() } {
-            handler();
-        }
+        call_handler(r.vector);
         // A spurious interrupt of the local APIC has no in-service bit to clear.
         if r.vector != apic::SPURIOUS_VECTOR {
             apic::eoi();
@@ -312,6 +307,18 @@ pub fn set_handler(vector: u8, handler: fn()) {
                 .write(Some(handler))
         }
     })
+}
+
+/// Runs what `set_handler` set for `vector`, from its interrupt.
+pub fn call_handler(vector: u64) {
+    let Ok(vector) = u8::try_from(vector) else {
+        return;
+    };
+    let slot = (&raw const HANDLERS).cast::<Option<fn()>>();
+    // SAFETY: the table has 256 entries and is written only by `set_handler`, with interrupts off.
+    if let Some(handler) = unsafe { slot.add(vector as usize).read() } {
+        handler();
+    }
 }
 
 /// Points `vector` at `handler` on the 64-bit code segment through an interrupt gate

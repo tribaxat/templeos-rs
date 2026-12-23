@@ -5,7 +5,7 @@
 use crate::{apic, log};
 use core::arch::x86_64::_rdtsc;
 use core::mem::zeroed;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use klib::hc::{CCntsGlbls, I_TIMER, JIFFY_FREQ, MP_PROCESSORS_NUM, SYS_TIMER0_PERIOD};
 
 /// `cnts`: HolyC code reads the counters and frequencies by member.
@@ -25,6 +25,9 @@ fn hpet_reg(offset: u64) -> *mut u64 {
     (unsafe { (&raw const HPET_BASE).read() } + offset) as *mut u64
 }
 
+/// The tick's vector.
+const TICK: u8 = I_TIMER as u8;
+
 /// Set by `init` when the main counter has only 32 bits, which `WIDE` then extends.
 static NARROW: AtomicBool = AtomicBool::new(false);
 static WIDE: klib::hpet::Wide = klib::hpet::Wide::new();
@@ -41,11 +44,11 @@ pub fn hpet() -> i64 {
 
 /// Every tick reads a 32-bit counter, so no wrap passes unseen however long nothing else asks
 /// for the time. Both profiles' timer interrupts call it.
-pub fn keep_wide() {
+fn keep_wide() {
     if NARROW.load(Ordering::Relaxed) {
-        let now = hpet();
+        hpet();
         if WRAP_TEST {
-            log_wrap(now);
+            log_wrap();
         }
     }
 }
@@ -56,27 +59,22 @@ const WRAP_TEST: bool = match option_env!("KERNEL_HPET") {
     Some(v) => cfg!(debug_assertions) && matches!(v.as_bytes(), b"32"),
     None => false,
 };
+static HPET_START: AtomicI64 = AtomicI64::new(0);
 static TSC_START: AtomicU64 = AtomicU64::new(0);
 
 /// Logs, once and five seconds after the wrap, the time since `init` by both clocks.
-fn log_wrap(now: i64) {
+fn log_wrap() {
     static DONE: AtomicBool = AtomicBool::new(false);
-    // SAFETY: `init` wrote the frequencies before the first tick.
-    let (freq, khz) = unsafe {
-        let cnts = &raw const CNTS.0;
-        ((*cnts).HPET_freq, (*cnts).time_stamp_kHz_freq)
-    };
-    if now < (1 << 32) + 5 * freq || DONE.swap(true, Ordering::Relaxed) {
+    let us = us_since(HPET_START.load(Ordering::Relaxed));
+    if us < 15_000_000 || DONE.swap(true, Ordering::Relaxed) {
         return;
     }
-    // SAFETY: as above.
-    let start = unsafe { (&raw const CNTS.0.HPET_initial).read() };
     // SAFETY: RDTSC only reads the counter.
     let tsc = unsafe { _rdtsc() } - TSC_START.load(Ordering::Relaxed);
     log!(
-        "HPET: past the wrap, {} ms since the start, {} ms by the time stamp counter",
-        us_since(start) / 1000,
-        tsc / khz.max(1) as u64
+        "HPET: past the wrap, {} ms since the start, {} ticks of the time stamp counter",
+        us / 1000,
+        tsc
     );
 }
 
@@ -171,7 +169,7 @@ pub extern "sysv64" fn tick() {
             jiffies_cell().fetch_add(1, core::sync::atomic::Ordering::Relaxed); // lock cnts.jiffies++
             (*cnts).timer += SYS_TIMER0_PERIOD + 1;
             for i in 1..crate::api::mp_cnt_get().clamp(1, MP_PROCESSORS_NUM) {
-                crate::mp::int(I_TIMER as u8, i as usize);
+                crate::mp::int(TICK, i as usize);
             }
         }
     }
@@ -199,12 +197,14 @@ pub fn init(hpet_base: u64, top: u64) -> Result<(), &'static str> {
         (*cnts).HPET_kHz_freq = 1_000_000_000_000 / period;
         if cap & 1 << 13 == 0 || WRAP_TEST {
             NARROW.store(true, Ordering::Relaxed);
+            crate::cpu::set_handler(TICK, keep_wide); // for the modern profile's tick
             log!("HPET: 32-bit counter, extended to 64 bits");
         }
         if WRAP_TEST {
             // The counter takes a write only while it is stopped.
             hpet_reg(GEN_CONF).write_volatile(hpet_reg(GEN_CONF).read_volatile() & !1);
             hpet_reg(MAIN_CNT).write_volatile((1 << 32) - 10 * (*cnts).HPET_freq as u64);
+            HPET_START.store((1 << 32) - 10 * (*cnts).HPET_freq, Ordering::Relaxed);
             TSC_START.store(_rdtsc(), Ordering::Relaxed);
         }
         hpet_reg(GEN_CONF).write_volatile(hpet_reg(GEN_CONF).read_volatile() | 1);
@@ -231,7 +231,7 @@ pub fn init(hpet_base: u64, top: u64) -> Result<(), &'static str> {
         if per_jiffy == 0 || per_jiffy > u32::MAX as i64 {
             return Err("the local APIC timer does not count");
         }
-        apic::timer_periodic(I_TIMER as u8, per_jiffy as u32);
+        apic::timer_periodic(TICK, per_jiffy as u32);
         log!("time stamp counter: {} Hz", { (*cnts).time_stamp_freq });
         log!("ref hpet.freq={}", { (*cnts).HPET_freq });
     }
