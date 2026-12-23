@@ -1,6 +1,7 @@
-//! Bounded discovery over a copied extended-capability window. No MMIO reader,
-//! register writes, polling or firmware-ownership authority. xHCI 1.2 chapter 7.
+//! Bounded copy of the extended-capability chain, and discovery over that copy. No register
+//! writes, polling or firmware-ownership authority (`takeover`). xHCI 1.2 chapter 7.
 use super::{Error, capability::Capabilities, descriptor::Speed};
+use alloc::vec::Vec;
 
 pub const MAX_CAPABILITIES: usize = 64;
 
@@ -22,8 +23,7 @@ pub struct Protocol<'a> {
     pub first_port: u8,
     pub port_count: u8,
     pub slot_type: u8,
-    /// Complete PSIC-sized raw tail, not validated speed semantics. Explicit PSI
-    /// maps and non-USB2 protocols are retained for diagnosis, never guessed.
+    /// Complete PSIC-sized raw tail, not validated speed semantics.
     pub speed_ids: &'a [u8],
 }
 
@@ -47,15 +47,26 @@ impl Discovery<'_> {
         self.protocols.iter().flatten()
     }
 
-    /// Resolve only the specified USB 2.0 implied mapping. An explicit PSIC tail
-    /// overrides implied IDs, even if it happens to use the same numeric IDs.
-    pub fn usb2_speed(&self, port: u8, speed_id: u8) -> Result<Speed, Error> {
+    /// The USB 2 protocol of `port`; its minor revision is 0 or, with link power management,
+    /// 10h.
+    pub fn usb2(&self, port: u8) -> Result<&Protocol<'_>, Error> {
         let p = self
             .protocols()
             .find(|p| p.contains(port))
             .ok_or(Error::Invalid)?;
-        if p.name != *b"USB " || p.major != 2 || p.minor != 0 || !p.speed_ids.is_empty() {
+        if p.name != *b"USB " || p.major != 2 || !matches!(p.minor, 0 | 0x10) {
             return Err(Error::Unsupported);
+        }
+        Ok(p)
+    }
+
+    /// The speed a USB 2 port reports: by the bit rate the protocol lists for the ID, or by
+    /// the implied mapping when it lists none. A list overrides the implied IDs, even if it
+    /// uses the same numbers.
+    pub fn usb2_speed(&self, port: u8, speed_id: u8) -> Result<Speed, Error> {
+        let p = self.usb2(port)?;
+        if !p.speed_ids.is_empty() {
+            return listed_speed(p.speed_ids, speed_id);
         }
         match speed_id {
             1 => Ok(Speed::Full),
@@ -63,6 +74,25 @@ impl Discovery<'_> {
             3 => Ok(Speed::High),
             _ => Err(Error::Unsupported),
         }
+    }
+}
+
+/// The speed of the entry of `ids` (Protocol Speed ID dwords, xHCI 1.2 section 7.2.1) with
+/// this ID: its mantissa in bits 31:16 times 1000 to the power in bits 5:4.
+fn listed_speed(ids: &[u8], speed_id: u8) -> Result<Speed, Error> {
+    let mut entries = ids
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|e| u32::from_le_bytes(*e));
+    let e = entries
+        .find(|e| e & 15 == u32::from(speed_id))
+        .ok_or(Error::Unsupported)?;
+    match u64::from(e >> 16) * 1000u64.pow(e >> 4 & 3) {
+        1_500_000 => Ok(Speed::Low),
+        12_000_000 => Ok(Speed::Full),
+        480_000_000 => Ok(Speed::High),
+        _ => Err(Error::Unsupported),
     }
 }
 
@@ -105,10 +135,57 @@ fn bcd(value: u8) -> bool {
     value & 15 <= 9 && value >> 4 <= 9
 }
 
+/// Copies the chain for [`discover`], whose `snapshot_offset` is then the chain's start. `read`
+/// returns the register at a BAR offset. Only the records are read: what lies between them stays
+/// zero, because reading an unknown register may have an effect.
+pub fn capture(
+    caps: &Capabilities,
+    mut read: impl FnMut(u64) -> Result<u32, &'static str>,
+) -> Result<Vec<u8>, &'static str> {
+    const BAD: &str = "extended capabilities";
+    let first = caps.registers().first_extended.ok_or(BAD)?;
+    let mut bytes = Vec::new();
+    // Reads `from..to` into its place of the copy and returns its first word. The chain spans
+    // at most 64 links of 1020 bytes and one record.
+    let mut copy = |from: u64, to: u64| {
+        caps.extended_range(from, to - from).map_err(|_| BAD)?;
+        let place = |at: u64| usize::try_from(at - first).map_err(|_| BAD);
+        bytes.resize(place(to)?, 0);
+        for at in (from..to).step_by(4) {
+            let i = place(at)?;
+            bytes[i..i + 4].copy_from_slice(&read(at)?.to_le_bytes());
+        }
+        Ok::<_, &'static str>(word(&bytes, place(from)?))
+    };
+    let mut offset = first;
+    for _ in 0..MAX_CAPABILITIES {
+        let header = copy(offset, offset + 4)?;
+        // The records `discover` reads, with the same lengths.
+        let length = match header & 0xff {
+            1 => {
+                copy(offset + 4, offset + 8)?;
+                8
+            }
+            2 => {
+                copy(offset + 4, offset + 8)?;
+                let length = 16 + 4 * u64::from(copy(offset + 8, offset + 12)? >> 28);
+                copy(offset + 12, offset + length)?;
+                length
+            }
+            _ => 4,
+        };
+        match u64::from(header >> 8 & 255) * 4 {
+            0 => return Ok(bytes),
+            next if next < length => return Err(BAD),
+            next => offset += next,
+        }
+    }
+    Err(BAD)
+}
+
 /// `snapshot_offset` is the BAR-relative byte offset represented by snapshot[0].
 /// Each actual record range is checked against the retained BAR and register
-/// envelopes before indexing. Skipped gaps are never interpreted. The caller's
-/// future capture path must independently validate every hardware read.
+/// envelopes before indexing. Skipped gaps are never interpreted.
 pub fn discover<'a>(
     caps: &Capabilities,
     snapshot_offset: u64,
@@ -231,7 +308,7 @@ pub fn discover<'a>(
 mod tests {
     use super::*;
     use crate::pci::{Bar, BarKind};
-    use alloc::{vec, vec::Vec};
+    use alloc::vec;
 
     const START: u64 = 0x3000;
     fn put(bytes: &mut [u8], offset: usize, value: u32) {
@@ -387,10 +464,21 @@ mod tests {
 
     #[test]
     fn explicit_psi_is_bounded_and_never_uses_implied_speeds() {
-        let bytes = protocol(2, 1, 1, 0, &[(480 << 16) | (2 << 4) | 3]);
+        // The IDs are swapped against the implied ones: the listed bit rate counts.
+        let ids = [
+            (480 << 16) | (2 << 4) | 1,
+            (12 << 16) | (2 << 4) | 3,
+            (1500 << 16) | (1 << 4) | 2,
+            (5 << 16) | (3 << 4) | 4,
+        ];
+        let bytes = protocol(2, 1, 1, 0, &ids);
         let d = discover(&caps(START), START, &bytes).unwrap();
         assert_eq!(d.protocols().next().unwrap().speed_ids, &bytes[16..]);
-        assert_eq!(d.usb2_speed(1, 3), Err(Error::Unsupported));
+        assert_eq!(d.usb2_speed(1, 1), Ok(Speed::High));
+        assert_eq!(d.usb2_speed(1, 3), Ok(Speed::Full));
+        assert_eq!(d.usb2_speed(1, 2), Ok(Speed::Low));
+        assert_eq!(d.usb2_speed(1, 4), Err(Error::Unsupported));
+        assert_eq!(d.usb2_speed(1, 5), Err(Error::Unsupported));
         for length in 0..bytes.len() {
             assert!(discover(&caps(START), START, &bytes[..length]).is_err());
         }
@@ -398,6 +486,53 @@ mod tests {
         assert!(discover(&caps(START), START, &max).is_ok()); // opaque, not activated.
         let overlap = protocol(2, 1, 1, 4, &[1]);
         assert_eq!(discover(&caps(START), START, &overlap), Err(Error::Invalid));
+    }
+
+    /// `capture` over registers that hold `bytes` from START on, and the offsets it read.
+    fn captured(bytes: &[u8]) -> (Result<Vec<u8>, &'static str>, Vec<u64>) {
+        let mut reads = Vec::new();
+        let copy = capture(&caps(START), |at| {
+            reads.push(at);
+            let i = usize::try_from(at - START).unwrap();
+            Ok(bytes.get(i..i + 4).map_or(0, |b| word(b, 0)))
+        });
+        (copy, reads)
+    }
+
+    #[test]
+    fn capture_copies_the_records_and_reads_nothing_between_them() {
+        let mut bytes = vec![0; 8];
+        put(&mut bytes, 0, (1 << 16) | (4 << 8) | 1);
+        put(&mut bytes, 4, 0xe000_0001);
+        bytes.extend([0xaa; 8]); // a gap with registers nobody may read.
+        bytes.extend(protocol(3, 5, 4, 6, &[7, 8]));
+        bytes.extend(protocol(2, 1, 4, 0, &[]));
+        bytes.extend([0xbb; 8]);
+        let (copy, reads) = captured(&bytes);
+        let copy = copy.unwrap();
+        assert!(reads.iter().all(|at| !(START + 8..START + 16).contains(at)));
+        assert_eq!(copy.len(), bytes.len() - 8);
+        assert_eq!(copy[8..16], [0; 8]);
+        let d = discover(&caps(START), START, &copy).unwrap();
+        assert_eq!(d.capability_count, 3);
+        let legacy = d.legacy.unwrap();
+        assert_eq!((legacy.offset, legacy.bios_owned), (START, true));
+        assert_eq!(d.protocols().next().unwrap().speed_ids.len(), 8);
+        assert_eq!(d.usb2_speed(4, 3), Ok(Speed::High));
+    }
+
+    #[test]
+    fn capture_ends_on_every_malformed_chain() {
+        // A link into its own record, a chain without an end, one past the BAR, a failed read.
+        let mut overlap = vec![0; 32];
+        put(&mut overlap, 0, (1 << 8) | 1);
+        assert!(captured(&overlap).0.is_err());
+        let (endless, reads) = captured(&[0xc0, 1, 0, 0].repeat(0x4000));
+        assert!(endless.is_err());
+        assert_eq!(reads.len(), MAX_CAPABILITIES);
+        assert!(capture(&caps(0xfff0), |_| Ok(255 << 8 | 192)).is_err());
+        assert_eq!(capture(&caps(START), |_| Err("dead")), Err("dead"));
+        assert!(capture(&caps(0), |_| Ok(0)).is_err());
     }
 
     #[test]

@@ -287,6 +287,13 @@ pub type Dte = [u64; 4];
 pub const DTE_BYTES: u64 = 32;
 /// Three levels of page tables, 39 bits.
 const LEVELS: u64 = 3;
+/// The requester IDs one page of the device table covers.
+pub const TABLE_IDS: usize = 4096 / size_of::<Dte>();
+/// The pages of a device table that covers every requester ID up to `last`, and bus 0 at
+/// least. The unit refuses the requests of an ID past the table's end.
+pub fn table_pages(last: u16) -> usize {
+    (usize::from(last.max(0xff)) + 1).div_ceil(TABLE_IDS)
+}
 /// The domain of every blocked device.
 pub const BLOCKED: u16 = 0;
 

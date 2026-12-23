@@ -40,10 +40,6 @@ const INVALIDATE_ALL: u64 = 1 << 6;
 /// A command buffer or event log of one page: 256 entries of 16 bytes.
 const LENGTH: u64 = 8 << 56;
 const RING: u64 = 4096;
-/// The device table covers bus 0, where every device a build grants lies. The unit denies the
-/// requests of an ID past its end.
-const IDS: u16 = 256;
-const TABLE_PAGES: usize = (IDS as usize * size_of::<amdvi::Dte>()).div_ceil(4096);
 
 /// The pages the unit reads and writes, pinned for the boot.
 struct Tables {
@@ -70,6 +66,8 @@ pub struct Unit {
     regs: *mut u8,
     ivrs: Ivrs<'static>,
     ids: vtd::Ids,
+    /// Pages of the device table, which covers every function of the machine.
+    pages: usize,
     tables: Option<Tables>,
     /// Each granted function's domain, its requester IDs and its pinned tables.
     domains: [Option<(vtd::Domain, Requesters, dma::Region)>; vtd::DOMAINS],
@@ -85,7 +83,7 @@ pub struct Unit {
 }
 
 impl Unit {
-    pub fn new(boot: &BootInfo, top: u64) -> Result<Self> {
+    pub fn new(boot: &BootInfo, top: u64, last: u16) -> Result<Self> {
         if competing() {
             return Err("competing DMA driver");
         }
@@ -99,6 +97,7 @@ impl Unit {
             ivrs,
             // An AMD domain ID has 16 bits; CAP.ND of 6 is VT-d's name for that.
             ids: vtd::Ids::new(6),
+            pages: amdvi::table_pages(last),
             tables: None,
             domains: [const { None }; vtd::DOMAINS],
             tail: 0,
@@ -175,20 +174,20 @@ impl Unit {
             return self.enforced();
         }
         let t = Tables {
-            devices: alloc(TABLE_PAGES)?,
+            devices: alloc(self.pages)?,
             empty: alloc(1)?,
             commands: alloc(2)?,
             events: alloc(1)?,
         };
         let blocked = amdvi::blocked(t.empty.phys());
-        for id in 0..IDS {
+        for id in 0..=self.last() {
             self.enter(t.devices.phys(), id, blocked);
         }
         fence(Ordering::SeqCst);
         // No range that bypasses translation.
         self.write(EXCLUSION, 0);
         self.write(EXCLUSION_LIMIT, 0);
-        self.write(DEVICES, t.devices.phys() | (TABLE_PAGES as u64 - 1));
+        self.write(DEVICES, t.devices.phys() | (self.pages as u64 - 1));
         self.write(COMMANDS, t.commands.phys() | LENGTH);
         self.write(EVENTS, t.events.phys() | LENGTH);
         for off in [COMMAND_HEAD, COMMAND_TAIL, EVENT_HEAD, EVENT_TAIL] {
@@ -206,15 +205,23 @@ impl Unit {
             self.broken = true;
             return Err(e);
         }
-        log!("iommu: TE=1 amd devices={root:#x} ids={IDS} domains=0");
+        log!(
+            "iommu: TE=1 amd devices={root:#x} ids={} domains=0",
+            self.pages * amdvi::TABLE_IDS
+        );
         self.enforced()
     }
 
-    /// Gives the bus-0 function `devfn` its own domain over the window `base..end`, with a new
+    /// The last requester ID the device table covers; the unit denies those past it.
+    fn last(&self) -> u16 {
+        u16::try_from(self.pages * amdvi::TABLE_IDS - 1).unwrap_or(u16::MAX)
+    }
+
+    /// Gives the function `sid` its own domain over the window `base..end`, with a new
     /// domain ID and no leaf, under every ID it sends requests with. Refused with nothing
     /// written when the table does not let it be confined, one of its IDs has a domain, or the
     /// domain IDs are exhausted.
-    pub fn add_domain(&mut self, devfn: u8, base: u64, end: u64) -> Result<vtd::Domain> {
+    pub fn add_domain(&mut self, sid: u16, base: u64, end: u64) -> Result<vtd::Domain> {
         self.enforced()?;
         let devices = self
             .tables
@@ -222,9 +229,9 @@ impl Unit {
             .ok_or("no device table")?
             .devices
             .phys();
-        let r = self.ivrs.requesters(u16::from(devfn))?;
-        if r.ids().any(|id| id >= IDS) {
-            return Err("alias outside the device table");
+        let r = self.ivrs.requesters(sid)?;
+        if r.ids().any(|id| id > self.last()) {
+            return Err("requester outside the device table");
         }
         let taken = |id| {
             let mut all = self.domains.iter().flatten().flat_map(|(_, r, _)| r.ids());
@@ -240,7 +247,7 @@ impl Unit {
             .ok_or("domain IDs exhausted")?;
         let did = self.ids.peek().ok_or("domain IDs exhausted")?;
         let tables = alloc(vtd::TABLES)?;
-        let d = vtd::Domain::new(tables.phys(), base, end, devfn, did)
+        let d = vtd::Domain::new(tables.phys(), base, end, sid, did)
             .map_err(|_| "DMA reservation outside the domain")?;
         // Spent only once the domain exists; the tables are still unpublished.
         self.ids.take();
@@ -269,7 +276,7 @@ impl Unit {
             _ if self.broken => Err("AMD IOMMU invalidation failed"),
             Some(t)
                 if self.read(CONTROL) & ON != 0
-                    && self.read(DEVICES) == t.devices.phys() | (TABLE_PAGES as u64 - 1)
+                    && self.read(DEVICES) == t.devices.phys() | (self.pages as u64 - 1)
                     && self.read(STATUS) & COMMANDS_RUN != 0 =>
             {
                 Ok(())

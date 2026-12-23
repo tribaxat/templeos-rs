@@ -7,11 +7,10 @@ type Result<T> = core::result::Result<T, &'static str>;
 const OFF: &str = "no VT-d fixture in this build";
 
 pub const CONFINED: bool = false;
-pub const USB_DEVFN: u8 = 9 << 3;
 pub const FAULTED: &str = "DMA fault";
 pub const COMMAND_PAGES: usize = 33;
 
-pub fn share(_: &BootInfo, _: u64, _: bool) -> Result<()> {
+pub fn share(_: &BootInfo, _: u64, _: bool, _: u16) -> Result<()> {
     Err(OFF)
 }
 

@@ -85,7 +85,7 @@ fn admit(boot: &crate::boot::BootInfo, top: u64) -> Result<Granted> {
     let (base, end) = dma::range();
     let domain = unit(|u| {
         u.enable_root()?;
-        u.add_domain(DEVFN, base, end)
+        u.add_domain(SID, base, end)
     })?;
     let sentinel = dma::alloc(Owner::Hda, 1).map_err(|_| "sentinel allocation")?;
     poison(&sentinel);

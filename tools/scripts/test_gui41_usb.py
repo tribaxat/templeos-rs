@@ -38,7 +38,7 @@ DEVICES = ('-device qemu-xhci,id=xhci,p2=4,p3=4,msi=off,msix=off,streams=off '
            '-device usb-mouse,id=usbmouse,bus=xhci.0,port=2,usb_version=2,msos-desc=off')
 # test_ad11_windows.py's PS/2 checks, which this machine cannot meet.
 PS2_ONLY = ('no PS/2 input with the wheel', 'the busy call took')
-USB = ['modern input: PS/2 keyboard and mouse absent', 'usb: admitted qemu-xhci', 'usb: hid Keyboard port=',
+USB = ['modern input: PS/2 keyboard and mouse absent', 'usb: admitted 1b36:000d:01 ', 'usb: hid Keyboard port=',
        'usb: hid Mouse port=']
 
 

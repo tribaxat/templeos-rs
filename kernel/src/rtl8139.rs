@@ -181,7 +181,7 @@ fn admit(boot: &crate::boot::BootInfo, top: u64) -> Result<Granted> {
     // cleared next and the controller is reset before any page of ours is published.
     let mut dev = unsafe { pci::Device::claim(bdf) }.map_err(|_| "PCI claim")?;
     dev.disable_master().map_err(|_| "PCI master off")?;
-    vtd_unit::share(boot, top, true)?;
+    vtd_unit::share(boot, top, true, pci::last_requester())?;
     // SAFETY: same exclusive, quiescent development admission as claim.
     let bars = unsafe { dev.probe_bars() }.map_err(|_| "BAR probe")?;
     let bar = bars.iter().find(|b| b.index == 1).ok_or("BAR1 missing")?;
@@ -212,7 +212,7 @@ fn admit(boot: &crate::boot::BootInfo, top: u64) -> Result<Granted> {
     let (lo, hi) = dma::range();
     let domain = unit(|u| {
         u.enable_root()?;
-        u.add_domain(DEVFN, lo, hi)
+        u.add_domain(DEVFN.into(), lo, hi)
     })?;
     let sentinel = dma::alloc(OWNER, 1).map_err(|_| "sentinel allocation")?;
     poison(&sentinel);

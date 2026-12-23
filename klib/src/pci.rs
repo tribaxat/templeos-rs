@@ -54,7 +54,12 @@ impl Bdf {
         self.bus
     }
 
-    /// Device and function as one byte: a bus-0 function's VT-d requester ID (#760).
+    /// The ID the function's requests carry, which an IOMMU knows it by.
+    pub fn requester(self) -> u16 {
+        u16::from_be_bytes([self.bus, self.devfn()])
+    }
+
+    /// Device and function as one byte.
     pub fn devfn(self) -> u8 {
         self.device << 3 | self.function
     }

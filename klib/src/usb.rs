@@ -7,6 +7,7 @@
 //! configuration is rejected if any interface has a nonzero alternate setting or
 //! a bulk/isochronous endpoint; mixed composite configurations are not yet usable.
 //! The lifecycle supports EP0 control and interrupt-IN transfers only.
+pub mod admission;
 pub mod capability;
 pub mod descriptor;
 pub mod endpoint;
@@ -14,6 +15,7 @@ pub mod extended;
 pub mod isolation;
 pub mod layout;
 pub mod ring;
+pub mod takeover;
 pub mod transfer;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

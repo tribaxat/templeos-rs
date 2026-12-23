@@ -84,7 +84,7 @@ pub fn attach(boot: &BootInfo, unit: &mut SharedUnit, sentinel: u64) -> Result<E
     // SAFETY: mapped, exclusive, stopped function; edu raises no interrupt unless asked.
     unsafe { dev.enable_decode() }.map_err(|_| "edu decode")?;
     let (base, end) = dma::range();
-    let domain = unit.add_domain(DEVFN, base, end)?;
+    let domain = unit.add_domain(DEVFN.into(), base, end)?;
     let own = dma::alloc(Owner::Hda, 1).map_err(|_| "edu allocation")?;
     unit.set_leaf(&domain, sentinel, true)?;
     unit.set_leaf(&domain, own.phys(), true)?;
