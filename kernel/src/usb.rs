@@ -15,7 +15,7 @@ use crate::{
     proc::{input, window},
     task, timer,
 };
-use alloc::{boxed::Box, format, vec::Vec};
+use alloc::{boxed::Box, format, string::String, vec::Vec};
 use core::sync::atomic::{AtomicBool, AtomicU16, Ordering, compiler_fence};
 use klib::{
     dma::Owner,
@@ -28,6 +28,7 @@ use klib::{
         extended,
         isolation::Pages,
         layout::Layout,
+        port::{self, Fail},
         ring::{Event, EventConsumer, ProducerRing, RingKind, Ticket, Trb},
         takeover,
         transfer::{
@@ -284,6 +285,8 @@ struct Usb {
     enumeration_end: Option<i64>,
     // Only explicitly recognized device errors set this during enumeration.
     rejected: bool,
+    // PORTSC or the completion code behind the last such error, for the desk.
+    detail: Option<u32>,
     enumerating_slot: Option<u8>,
 }
 
@@ -636,6 +639,7 @@ fn initialize(
         fault_fired: starts > 1 && !fault("dma-loop"),
         enumeration_end: None,
         rejected: false,
+        detail: None,
         enumerating_slot: None,
     };
     let activated = (|| {
@@ -975,6 +979,7 @@ impl Usb {
                                 .map_err(|_| "command retirement")?;
                             if code != 1 {
                                 log!("usb: command failed code={code}");
+                                self.detail = Some(code.into());
                                 // Matched, retired command: these are device/resource
                                 // refusals, not a lost command or controller failure.
                                 if slot == (trb.control >> 24) as u8
@@ -1172,6 +1177,7 @@ impl Usb {
                             return Ok(data);
                         } else {
                             log!("usb: transfer failed code={code} residual={residual}");
+                            self.detail = Some(code.into());
                             // Babble, USB transaction error and STALL halt this pipe.
                             // Disable Slot will cancel it; its ring is never reused
                             // before that command acknowledges cancellation.
@@ -1295,6 +1301,7 @@ impl Usb {
                 }
                 self.attempted[usize::from(port) - 1] = true;
                 self.rejected = false;
+                self.detail = None;
                 self.enumerating_slot = None;
                 self.enumeration_end = Some(timer::hpet_after(10_000_000));
                 let result = self.enumerate(port);
@@ -1319,7 +1326,9 @@ impl Usb {
                     self.waiting[usize::from(port) - 1] = reason == "slot limit";
                     self.check_sentinel();
                     log!("usb: rejected port={port} reason={reason}");
-                    tell(&format!("Port {port}: {reason}"), false);
+                    let detail = self.detail.take();
+                    let detail = detail.map_or(String::new(), |d| format!(" ({d:#x})"));
+                    tell(&format!("Port {port}: {reason}{detail}"), false);
                     if matches!(FAULT, Some("isolation" | "capacity")) {
                         self.probe_retained()?;
                     }
@@ -1346,14 +1355,23 @@ impl Usb {
             return Err(self.reject("slot limit"));
         }
         // No firmware left after admission; preserve PP only, reset the USB2 port.
-        let status = read(self.regs, self.bar, off)?;
         pause(100);
-        write(self.regs, self.bar, off, (status & (1 << 9)) | (1 << 4))?;
-        wait_bit(self.regs, self.bar, off, 1 << 4, 0)?;
-        let status = read(self.regs, self.bar, off)?;
-        if status & 3 != 3 || status & (1 << 17) != 0 {
-            // Leave CSC for the next scan so a replacement connection is retried.
-            return Err(self.reject("port reset"));
+        let mut io = Registers {
+            regs: self.regs,
+            bar: self.bar,
+            deadline: Deadline::new(),
+        };
+        let (reason, status) = match port::reset(&mut io, off as u64) {
+            Ok(status) => ("", status),
+            Err(Fail::Io(e)) => return Err(e),
+            // CSC stays set, so the next scan tries a replacement device.
+            Err(Fail::Changed(status)) => ("port reset", status),
+            Err(Fail::Slow(status)) => ("port reset has no end", status),
+            Err(Fail::Disabled(status)) => ("port stays disabled", status),
+        };
+        if !reason.is_empty() {
+            self.detail = Some(status);
+            return Err(self.reject(reason));
         }
         self.acknowledge_port(port, status)?;
         // The device's recovery from the reset (USB 2.0 section 7.1.7.5).
@@ -1534,14 +1552,17 @@ impl Usb {
                 length: 0,
             },
         )?;
-        // HID 1.11 7.2.6 and 7.2.4: report in boot format, and only on change.
+        // HID 1.11 7.2.6 and 7.2.4: report in boot format, and a keyboard only on change. A
+        // mouse does so by itself and may refuse SET_IDLE, which only keyboards must accept.
         device
             .pipes
             .try_reserve_exact(boots.len())
             .map_err(|_| "pipe allocation")?;
         for boot in boots {
             self.control(&mut device, class(hid::set_protocol_boot(boot.interface)))?;
-            self.control(&mut device, class(hid::set_idle(boot.interface, 0)))?;
+            if boot.kind == hid::Kind::Keyboard {
+                self.control(&mut device, class(hid::set_idle(boot.interface, 0)))?;
+            }
             let &(_, base, dci) = rings[..count]
                 .iter()
                 .find(|r| r.0 == boot.endpoint.address)
