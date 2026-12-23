@@ -17,6 +17,7 @@ fn main() {
         println!("cargo:rustc-cfg=dev_guest_events");
     }
     nvme_driver();
+    sound_driver();
     println!("cargo:rustc-link-arg-bins=/BASE:0x10000000");
     println!("cargo:rerun-if-env-changed=KERNEL_PRIVATE_MAP");
     if std::env::var("KERNEL_PRIVATE_MAP").as_deref() == Ok("1") {
@@ -52,19 +53,51 @@ fn nvme_driver() {
         );
         return;
     }
+    driver(
+        "nvme",
+        [
+            "tools/sdk/tos.rs",
+            "klib/src/nvme.rs",
+            "klib/src/nvmedrv.rs",
+            "klib/src/blkchan.rs",
+        ],
+    );
+    println!("cargo:rustc-cfg=nvme_driver");
+}
+
+/// The start-up sound: a debug build with `KERNEL_HDA=qemu` and `KERNEL_IOMMU=qemu` holds the
+/// driver process `tools/drivers/sound.rs` and its recording (`proc::sound`).
+fn sound_driver() {
+    println!("cargo:rustc-check-cfg=cfg(sound_driver)");
+    let qemu = |v: &str| std::env::var(v).as_deref() == Ok("qemu");
+    // `nvme_driver` watches the variables.
+    if std::env::var("PROFILE").as_deref() == Ok("debug")
+        && qemu("KERNEL_HDA")
+        && qemu("KERNEL_IOMMU")
+    {
+        driver(
+            "sound",
+            [
+                "tools/sdk/tos.rs",
+                "tools/drivers/hda.rs",
+                "docs/art/Ascension.wav",
+            ],
+        );
+        println!("cargo:rustc-cfg=sound_driver");
+    }
+}
+
+/// Builds the driver process `tools/drivers/<name>.rs`, which includes `files`, as
+/// `OUT_DIR/<name>.elf`; ends the build when it does not compile.
+fn driver<const N: usize>(name: &str, files: [&str; N]) {
     let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
     let root = std::path::Path::new(&dir).join("..");
-    let src = root.join("tools/drivers/nvme.rs");
-    for f in [
-        "tools/drivers/nvme.rs",
-        "tools/sdk/tos.rs",
-        "klib/src/nvme.rs",
-        "klib/src/nvmedrv.rs",
-        "klib/src/blkchan.rs",
-    ] {
-        println!("cargo:rerun-if-changed={}", root.join(f).display());
+    let src = root.join(format!("tools/drivers/{name}.rs"));
+    for f in [&src].into_iter().chain(&files.map(|f| root.join(f))) {
+        println!("cargo:rerun-if-changed={}", f.display());
     }
-    let out = std::path::Path::new(&std::env::var("OUT_DIR").unwrap_or_default()).join("nvme.elf");
+    let out = std::path::Path::new(&std::env::var("OUT_DIR").unwrap_or_default())
+        .join(format!("{name}.elf"));
     let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
     // As test_ad24_nic.py builds its driver fixture, stripped.
     let flags = [
@@ -87,8 +120,7 @@ fn nvme_driver() {
         .status()
         .is_ok_and(|s| s.success());
     if !built {
-        println!("cargo:warning=the NVMe driver image tools/drivers/nvme.rs does not build");
+        println!("cargo:warning=the driver image tools/drivers/{name}.rs does not build");
         std::process::exit(1);
     }
-    println!("cargo:rustc-cfg=nvme_driver");
 }

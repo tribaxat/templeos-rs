@@ -98,6 +98,16 @@ AD22.2b runs the NVMe driver as a driver process in the modern profile of a debu
 
 Open: the QEMU runs of acceptance 2 and 4 to 6 of #767 beyond the focused checkpoint (`test_durable.py` boots the compatibility profile, so it does not exercise the driver process).
 
+### Start-up sound
+
+Eve plays [Ascension.wav](art/Ascension.wav) once when it starts. The project's owner made the recording (5 seconds, 48 kHz, 16 bits, mono). Only a debug `KERNEL_HDA=qemu KERNEL_IOMMU=qemu` build has the sound, because only that build can grant the HD Audio controller. Every release, the look-only preview included, stays silent, and no physical sound card is supported.
+
+- **Process.** `kernel/build.rs` builds `tools/drivers/sound.rs` with the recording into the kernel. `proc::sound` starts it beside the installed or the live session, with the `GRANT_DEVICE` right and a pid from the top of the range. Test sessions from `Run.TXT` do not start it. Nothing waits for it, it is not started again with the session, and there is no switch.
+- **Playing.** The process fills 31 PCM pages (0.66 s), sleeps 50 ms at a time and refills what the stream consumed. A pause of Eve longer than 0.66 s would be heard as a repeat. After the last sample it plays silence for one round, stops the stream and gives the grant back.
+- **Failure.** Without the controller or its isolation no process starts. Without a codec, or when the stream stands still for a second, the process ends and the kernel takes the grant back. The registers are in `tools/drivers/hda.rs`, which the AD22 fixture shares.
+
+`test_startup_sound.py` compares QEMU's recording with the file sample by sample. This is not the sound service of GUI42 (#393): there is no mixing, no volume and no call for applications.
+
 ### Where driver logic lives
 
 The present split stays a rule. A driver's logic lives in `klib` with host tests against a simulated device, as `klib::usb` and `klib::virtio_net` do today, and the same module links into the driver process. Only the grant, DMA and teardown paths are kernel code.

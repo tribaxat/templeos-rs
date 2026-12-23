@@ -31,6 +31,7 @@ mod mem;
 mod net;
 mod prefs;
 mod sched;
+mod sound;
 mod storage;
 pub(crate) mod window;
 mod workspace;
@@ -663,6 +664,9 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
             "profile.modern",
             &format!("the supervisor cannot start: {e}"),
         ),
+    }
+    if session {
+        sound::start(k);
     }
     serial::event("ready", &["modern"]);
     schedule()
