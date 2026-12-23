@@ -1,6 +1,6 @@
 # P7 USB typed command and transfer construction
 
-This preparatory slice for [issue #25](https://github.com/AMisljenovic/templeos-rs/issues/25) builds on merged host logic at `ba282b92e88069ca567b8d2cbda4886196054a09`. It adds `klib::usb::transfer`, a checked post-ticket dequeue accessor, and public lifecycle constructors that enforce interrupt-IN direction. It does not execute commands or access hardware.
+This preparatory slice for [issue #25](https://github.com/tribaxat/templeos-rs/issues/25) builds on merged host logic at `ba282b92e88069ca567b8d2cbda4886196054a09`. It adds `klib::usb::transfer`, a checked post-ticket dequeue accessor, and public lifecycle constructors that enforce interrupt-IN direction. It does not execute commands or access hardware.
 
 ## API and wire contract
 

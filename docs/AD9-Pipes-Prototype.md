@@ -1,6 +1,6 @@
 # AD9 bounded sequential pipeline host experiment
 
-Status: independent preparation for [#45](https://github.com/AMisljenovic/templeos-rs/issues/45),
+Status: independent preparation for [#45](https://github.com/tribaxat/templeos-rs/issues/45),
 at the **dependency-wait** checkpoint. The source is
 [`tools/experiments/ad9_pipeline.rs`](../tools/experiments/ad9_pipeline.rs).
 It is compiled directly with installed Rust; it is not registered in Cargo,

@@ -1,5 +1,5 @@
 {
-  "issue": "https://github.com/AMisljenovic/templeos-rs/issues/13",
+  "issue": "https://github.com/tribaxat/templeos-rs/issues/13",
   "execution_model": "codex/gpt-6.1-sol high; earlier preparation was Astra medium, no VM results",
   "runtime_head": "ec8b3f95d8046c36ab88478617146c0f01683eb1",
   "publication_base": "8bee0e3f8f020e94b572f6ee6a939d98155c543c",

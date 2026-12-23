@@ -1,6 +1,6 @@
 # P6-cores: AP startup to a parked state
 
-This is the kernel startup slice of [#19](https://github.com/AMisljenovic/templeos-rs/issues/19), following the merged [MADT topology parser](P6-MADT-Topology.md). It brings each AP to a checked-in state. What the AP runs afterwards, its Seth and idle task, jobs and interrupts, is [#20](https://github.com/AMisljenovic/templeos-rs/issues/20), described in [P6-Jobs-Design.md](P6-Jobs-Design.md).
+This is the kernel startup slice of [#19](https://github.com/tribaxat/templeos-rs/issues/19), following the merged [MADT topology parser](P6-MADT-Topology.md). It brings each AP to a checked-in state. What the AP runs afterwards, its Seth and idle task, jobs and interrupts, is [#20](https://github.com/tribaxat/templeos-rs/issues/20), described in [P6-Jobs-Design.md](P6-Jobs-Design.md).
 
 ## Startup contract
 

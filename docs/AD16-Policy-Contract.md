@@ -1,6 +1,6 @@
 # AD16 tool policy: contract and host core
 
-This is the host model of [issue #58](https://github.com/AMisljenovic/templeos-rs/issues/58)
+This is the host model of [issue #58](https://github.com/tribaxat/templeos-rs/issues/58)
 and AD16 in [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md) that the agent runtime (AD15, #59) will use
 for its own decisions. `klib/src/policy.rs` implements it as pure values: path resolution, grants
 and tool outcomes. The kernel side is [AD16-Policy.md](AD16-Policy.md) (I75). It holds against an

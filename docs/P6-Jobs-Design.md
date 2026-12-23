@@ -1,6 +1,6 @@
 # P6-jobs: Seth tasks and cross-core jobs
 
-How the kernel runs its application processors once #19 ([P6-AP-Startup.md](P6-AP-Startup.md)) has started them: per-core Seth and idle tasks, cross-core jobs, the interrupts between cores, tick forwarding, and the locks that keep shared state whole ([issue #20](https://github.com/AMisljenovic/templeos-rs/issues/20), decision I46).
+How the kernel runs its application processors once #19 ([P6-AP-Startup.md](P6-AP-Startup.md)) has started them: per-core Seth and idle tasks, cross-core jobs, the interrupts between cores, tick forwarding, and the locks that keep shared state whole ([issue #20](https://github.com/tribaxat/templeos-rs/issues/20), decision I46).
 
 All original paths are inside `extracted/TempleOS/`.
 

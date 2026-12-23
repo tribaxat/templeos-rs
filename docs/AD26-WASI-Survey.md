@@ -1,6 +1,6 @@
 # AD26.1: WASI compatibility of seven third-party tools
 
-Status: measured on 2026-12-22 (issue [#596](https://github.com/AMisljenovic/templeos-rs/issues/596)) on main at `553ae2e7`. This is a record of what the [project runtime](AD17-WASI.md#project-programs-ad26) does with each tool. It changes no runner code and adds no tool to an image or a package.
+Status: measured on 2026-12-22 (issue [#596](https://github.com/tribaxat/templeos-rs/issues/596)) on main at `553ae2e7`. This is a record of what the [project runtime](AD17-WASI.md#project-programs-ad26) does with each tool. It changes no runner code and adds no tool to an image or a package.
 
 ## Result
 
@@ -117,7 +117,7 @@ The upstream module runs a script and, with `--std`, writes and reads a project 
 
 With `-vfs unix-none`, `journal_mode=memory` and `synchronous=off` the shell creates a database, and later processes read it and add a row. This has no lock and no protection against a crash during a commit, so it is a diagnosis and not a recommended setting. The [AD26 command adapter](AD17-WASI.md#offline-commands) remains the tested way to keep data.
 
-The `:memory:` queries succeed but leave lines such as `wasirt: demo/:memory:: E_INVAL` on standard error, and `breeze833` also leaves one for its SQL text. The shell looks its arguments up as paths, and the runtime notes each name that the file service rejects. Data cases 2 to 4 of the survey show them. AD26.2 ([#597](https://github.com/AMisljenovic/templeos-rs/issues/597)) has to account for this when it checks a tool's standard error.
+The `:memory:` queries succeed but leave lines such as `wasirt: demo/:memory:: E_INVAL` on standard error, and `breeze833` also leaves one for its SQL text. The shell looks its arguments up as paths, and the runtime notes each name that the file service rejects. Data cases 2 to 4 of the survey show them. AD26.2 ([#597](https://github.com/tribaxat/templeos-rs/issues/597)) has to account for this when it checks a tool's standard error.
 
 SQLite's own `sqlite-wasm` is a library for JavaScript. It imports its memory and Emscripten's functions and is not a WASI command.
 
@@ -141,19 +141,19 @@ These are findings for their owners, not changes made here.
 
 | Gap | Affects | Step |
 |---|---|---|
-| `fd_sync` | SQLite | AD26.2 ([#597](https://github.com/AMisljenovic/templeos-rs/issues/597)) |
+| `fd_sync` | SQLite | AD26.2 ([#597](https://github.com/tribaxat/templeos-rs/issues/597)) |
 | A created project file is invisible to a path lookup until it is closed | SQLite | AD26.2 |
 | `poll_oneoff` for timers | QuickJS-ng | AD26.2 |
-| Directories in a project | SQLite's default lock, `os.mkdir`, Git | AD26.4 ([#599](https://github.com/AMisljenovic/templeos-rs/issues/599)) |
+| Directories in a project | SQLite's default lock, `os.mkdir`, Git | AD26.4 ([#599](https://github.com/tribaxat/templeos-rs/issues/599)) |
 | WebAssembly exception handling | Unedited Lua sources, the BusyBox port | Needs an interpreter with that proposal. No step owns it yet |
-| Sockets | curl | AD26.5 ([#600](https://github.com/AMisljenovic/templeos-rs/issues/600)) |
-| Missing headers and calls in wasi-libc | Git, BusyBox | AD26.4 and AD26.9 ([#604](https://github.com/AMisljenovic/templeos-rs/issues/604)) |
+| Sockets | curl | AD26.5 ([#600](https://github.com/tribaxat/templeos-rs/issues/600)) |
+| Missing headers and calls in wasi-libc | Git, BusyBox | AD26.4 and AD26.9 ([#604](https://github.com/tribaxat/templeos-rs/issues/604)) |
 
 The `wasi_unstable` name affects only old published modules, for which newer builds exist or can be made.
 
 ## Availability and limits
 
 - **Fresh image.** No tool is present. A developer image holds the runtime only.
-- **Packages.** None of the seven was installed as a package. That is AD26.3 ([#598](https://github.com/AMisljenovic/templeos-rs/issues/598)). The survey writes the modules into a project of a disposable drive.
+- **Packages.** None of the seven was installed as a package. That is AD26.3 ([#598](https://github.com/tribaxat/templeos-rs/issues/598)). The survey writes the modules into a project of a disposable drive.
 - The cases are small. They find the first failure and do not certify a tool. Large inputs, cancellation, concurrent use and speed were not measured here.
 - The runs used QEMU with WHPX and the debug kernel. No hardware was tested.

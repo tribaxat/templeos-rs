@@ -1,6 +1,6 @@
 # G9: closing phase 5
 
-This is the closing record of [issue #18](https://github.com/AMisljenovic/templeos-rs/issues/18). Phase 5 closed on 2026-12-09, on clean main `01ac06b`. The review fixes merged as PR #178, the XCaliber runner fix as PR #182, and the BattleLines fix (I44) as PR #183. The weak points phase 6 inherits are in [Phase-5-Remaining.md](Phase-5-Remaining.md).
+This is the closing record of [issue #18](https://github.com/tribaxat/templeos-rs/issues/18). Phase 5 closed on 2026-12-09, on clean main `01ac06b`. The review fixes merged as PR #178, the XCaliber runner fix as PR #182, and the BattleLines fix (I44) as PR #183. The weak points phase 6 inherits are in [Phase-5-Remaining.md](Phase-5-Remaining.md).
 
 ## 1. Prerequisites
 

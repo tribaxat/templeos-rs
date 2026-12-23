@@ -2,7 +2,7 @@
 
 The developer image supports direct ChatGPT plan access through Agent
 Panel in QEMU. A Claude subscription still requires a different route.
-The [original assessment](https://github.com/AMisljenovic/templeos-rs/issues/626)
+The [original assessment](https://github.com/tribaxat/templeos-rs/issues/626)
 at `59ab6f2d` on 2026-12-16 covered the two official coding clients.
 [D34](Agent-Desktop-Plan.md#phase-135-eve-ai-independence) permits one
 external login approval. Eve must then maintain the account and run each
@@ -248,14 +248,14 @@ Anthropic Messages, OpenAI Responses and the bridge. The installed
 The early live Anthropic API smoke ran on the host. Later live tests
 also reached both providers directly from installed Eve.
 
-- For [#622](https://github.com/AMisljenovic/templeos-rs/issues/622),
-  [PR #699](https://github.com/AMisljenovic/templeos-rs/pull/699) records
+- For [#622](https://github.com/tribaxat/templeos-rs/issues/622),
+  [PR #699](https://github.com/tribaxat/templeos-rs/pull/699) records
   a successful `claude-haiku-5-5` reply in installed QEMU with host
   services off. The first billed attempt stopped at the token limit.
-- For [#623](https://github.com/AMisljenovic/templeos-rs/issues/623),
-  [PR #704](https://github.com/AMisljenovic/templeos-rs/pull/704) tested
+- For [#623](https://github.com/tribaxat/templeos-rs/issues/623),
+  [PR #704](https://github.com/tribaxat/templeos-rs/pull/704) tested
   Responses with fixtures. A separate installed Eve run verified the
-  OpenAI endpoint over HTTPS on [tested commit `7635fa3b`](https://github.com/AMisljenovic/templeos-rs/commit/7635fa3ba1b40774a782d49504ec8008853993f1).
+  OpenAI endpoint over HTTPS on [tested commit `7635fa3b`](https://github.com/tribaxat/templeos-rs/commit/7635fa3ba1b40774a782d49504ec8008853993f1).
   These selected lines come from the sanitized live log.
 
   ```text
@@ -268,11 +268,11 @@ also reached both providers directly from installed Eve.
 These live replies establish direct API access only. API billing requires
 separate approval and must never be selected as a subscription fallback.
 
-[Codex](https://github.com/AMisljenovic/templeos-rs/issues/540) and
-[Claude Code](https://github.com/AMisljenovic/templeos-rs/issues/292)
+[Codex](https://github.com/tribaxat/templeos-rs/issues/540) and
+[Claude Code](https://github.com/tribaxat/templeos-rs/issues/292)
 run on the host in [AD14](AD14-Bridge.md). The guest token and pinned
 certificate authenticate the bridge connection. The provider session
-stays on the host. The [OpenCode experiment](https://github.com/AMisljenovic/templeos-rs/issues/618)
+stays on the host. The [OpenCode experiment](https://github.com/tribaxat/templeos-rs/issues/618)
 also used a Windows process and scripted inference. Removing those
 processes removes the clients that would handle sign-in and inference.
 Never import their sessions.

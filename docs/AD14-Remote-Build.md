@@ -1,6 +1,6 @@
 # AD14: the remote-build adapter
 
-Status: issue [#57](https://github.com/AMisljenovic/templeos-rs/issues/57) (`AD14-build`). Implemented and run in QEMU by `py -I tools/scripts/test_ad14_build.py`: a protected application builds a project of drive C on a host build service over HTTPS, verifies the signed result and the downloaded image, leaves them in the project, and the supervisor installs and runs the image through AD8's install path. Decision I80 in section 10 of [RustPort-Plan.md](RustPort-Plan.md) records the choices. The preparation proposal [AD14-Remote-Build-Contract.md](AD14-Remote-Build-Contract.md) lists the wider requirements; the last section here says which of them this version leaves out.
+Status: issue [#57](https://github.com/tribaxat/templeos-rs/issues/57) (`AD14-build`). Implemented and run in QEMU by `py -I tools/scripts/test_ad14_build.py`: a protected application builds a project of drive C on a host build service over HTTPS, verifies the signed result and the downloaded image, leaves them in the project, and the supervisor installs and runs the image through AD8's install path. Decision I80 in section 10 of [RustPort-Plan.md](RustPort-Plan.md) records the choices. The preparation proposal [AD14-Remote-Build-Contract.md](AD14-Remote-Build-Contract.md) lists the wider requirements; the last section here says which of them this version leaves out.
 
 Remote builds are the initial route of decision 10. They do not satisfy AD17's local compilation.
 

@@ -1,6 +1,6 @@
 # P7-audio host preparation
 
-This is an independent preparatory slice of [issue #27](https://github.com/AMisljenovic/templeos-rs/issues/27). `klib::hda` runs without hardware under `no_std + alloc`. It does not initialize a controller or play audio by itself; [the kernel runtime](P7-Audio-Runtime.md) does that on QEMU. The PC-speaker path is unchanged.
+This is an independent preparatory slice of [issue #27](https://github.com/tribaxat/templeos-rs/issues/27). `klib::hda` runs without hardware under `no_std + alloc`. It does not initialize a controller or play audio by itself; [the kernel runtime](P7-Audio-Runtime.md) does that on QEMU. The PC-speaker path is unchanged.
 
 ## Implemented contract
 

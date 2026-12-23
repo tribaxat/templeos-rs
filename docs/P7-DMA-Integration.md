@@ -1,6 +1,6 @@
 # P7 DMA allocation and NVMe runtime integration
 
-This document is part of [issue #24](https://github.com/AMisljenovic/templeos-rs/issues/24). It defines the shared pinned DMA memory contract that NVMe, AHCI ([#23](https://github.com/AMisljenovic/templeos-rs/issues/23)) and xHCI ([#25](https://github.com/AMisljenovic/templeos-rs/issues/25)) use, and describes the NVMe driver (`kernel/src/nvme.rs`) built on it: admission, controller states, waits, failure handling, start-up and the QEMU fixture. Two markers are used for what no code settles:
+This document is part of [issue #24](https://github.com/tribaxat/templeos-rs/issues/24). It defines the shared pinned DMA memory contract that NVMe, AHCI ([#23](https://github.com/tribaxat/templeos-rs/issues/23)) and xHCI ([#25](https://github.com/tribaxat/templeos-rs/issues/25)) use, and describes the NVMe driver (`kernel/src/nvme.rs`) built on it: admission, controller states, waits, failure handling, start-up and the QEMU fixture. Two markers are used for what no code settles:
 
 * **Proposed** means a contract that no code implements yet.
 * **Assumption** means a hardware or firmware fact that no source read here settles. The hardware validation of #31 must check it.

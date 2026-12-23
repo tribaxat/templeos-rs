@@ -1,6 +1,6 @@
 # TCG boot investigation (#15)
 
-Investigation and fix for [issue #15](https://github.com/AMisljenovic/templeos-rs/issues/15), 2026-12-08. Final gate results are recorded below.
+Investigation and fix for [issue #15](https://github.com/tribaxat/templeos-rs/issues/15), 2026-12-08. Final gate results are recorded below.
 
 ## Cause and fix
 

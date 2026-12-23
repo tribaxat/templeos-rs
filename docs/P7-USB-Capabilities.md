@@ -1,6 +1,6 @@
 # P7 USB capability and resource validation
 
-The `klib::usb::capability` validator for [issue #25](https://github.com/AMisljenovic/templeos-rs/issues/25) was validated against merged base `64be9a7ef782adf62d1cf21af5b8a58f8c8bd872` before PR137 merged. The evidence base is corrected here for PR137-F1. The existing USB modules also cover descriptors, transfer construction, ring bookkeeping and endpoint lifecycle. This validator reuses `klib::pci::Bar` and `Bar::within` rather than adding PCI probing or mapping code. Its registration is `pub mod capability;` inside `klib/src/usb.rs`.
+The `klib::usb::capability` validator for [issue #25](https://github.com/tribaxat/templeos-rs/issues/25) was validated against merged base `64be9a7ef782adf62d1cf21af5b8a58f8c8bd872` before PR137 merged. The evidence base is corrected here for PR137-F1. The existing USB modules also cover descriptors, transfer construction, ring bookkeeping and endpoint lifecycle. This validator reuses `klib::pci::Bar` and `Bar::within` rather than adding PCI probing or mapping code. Its registration is `pub mod capability;` inside `klib/src/usb.rs`.
 
 ## Inputs and staged result
 

@@ -1,6 +1,6 @@
 # P7 USB extended-capability discovery
 
-`klib::usb::extended` fills the chain-discovery gap left by PR137 for [issue #25](https://github.com/AMisljenovic/templeos-rs/issues/25). The starting evidence base is merged `a4efa90da522261e3463affef41ab3e40e06beef`. Inspection found only first-header range checking in `Capabilities::parse`; no existing walker was duplicated. The new module reuses that parser's retained BAR size, register envelopes and shared record-range check. The related PR137-F1 evidence-base correction is made in [P7-USB-Capabilities.md](P7-USB-Capabilities.md).
+`klib::usb::extended` fills the chain-discovery gap left by PR137 for [issue #25](https://github.com/tribaxat/templeos-rs/issues/25). The starting evidence base is merged `a4efa90da522261e3463affef41ab3e40e06beef`. Inspection found only first-header range checking in `Capabilities::parse`; no existing walker was duplicated. The new module reuses that parser's retained BAR size, register envelopes and shared record-range check. The related PR137-F1 evidence-base correction is made in [P7-USB-Capabilities.md](P7-USB-Capabilities.md).
 
 ## Input and bounded traversal
 

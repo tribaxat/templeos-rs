@@ -1,6 +1,6 @@
 # P7 HID host-tested logic
 
-This slice of [issue #26](https://github.com/AMisljenovic/templeos-rs/issues/26) adds `klib::hid`, a hardware-independent module that turns USB HID boot-protocol reports into the input the kernel already consumes. It builds on the merged `klib::usb` descriptor types from issue #25. It boots nothing and changes no kernel code. The only shared-source registration is `pub mod hid;` in `klib/src/lib.rs`.
+This slice of [issue #26](https://github.com/tribaxat/templeos-rs/issues/26) adds `klib::hid`, a hardware-independent module that turns USB HID boot-protocol reports into the input the kernel already consumes. It builds on the merged `klib::usb` descriptor types from issue #25. It boots nothing and changes no kernel code. The only shared-source registration is `pub mod hid;` in `klib/src/lib.rs`.
 
 ## Design
 

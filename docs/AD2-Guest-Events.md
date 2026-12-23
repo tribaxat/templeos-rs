@@ -1,6 +1,6 @@
 # AD2 serial events: development emission and host recording
 
-This is the bounded development-event implementation for [issue #33](https://github.com/AMisljenovic/templeos-rs/issues/33)
+This is the bounded development-event implementation for [issue #33](https://github.com/tribaxat/templeos-rs/issues/33)
 and AD2 in [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md). `tools/scripts/guest_events.py`
 implements and tests the proposed wire format below. `run_kernel.py` records decoded evidence in
 its existing run manifest. Opt-in development builds emit the events listed below. The kernel,

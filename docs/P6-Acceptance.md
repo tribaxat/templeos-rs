@@ -1,6 +1,6 @@
 # P6 multicore acceptance
 
-This is the acceptance record of phase 6 ([#21](https://github.com/AMisljenovic/templeos-rs/issues/21)). The phase's done-when, "`Demo/MultiCore/*` run", is met. The eight programs of `Demo/MultiCore` and `CPURep(TRUE)` run on the Rust kernel at 2 and 4 cores, and the three that do not need two cores (`Primes`, `MPAdd`, `Palindrome`) also run at 1 core, where `Lock` throws `MultCore` as on the original. Their output matches the original's at each count once timing-dependent values are removed. The suite runs every entry at each count, except BattleLines' body, which is skipped by user decision (#177).
+This is the acceptance record of phase 6 ([#21](https://github.com/tribaxat/templeos-rs/issues/21)). The phase's done-when, "`Demo/MultiCore/*` run", is met. The eight programs of `Demo/MultiCore` and `CPURep(TRUE)` run on the Rust kernel at 2 and 4 cores, and the three that do not need two cores (`Primes`, `MPAdd`, `Palindrome`) also run at 1 core, where `Lock` throws `MultCore` as on the original. Their output matches the original's at each count once timing-dependent values are removed. The suite runs every entry at each count, except BattleLines' body, which is skipped by user decision (#177).
 
 ## What runs and how it is compared
 

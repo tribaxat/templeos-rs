@@ -5,9 +5,9 @@
 both WHPX and TCG. The mapped response succeeded, the unmapped write
 produced a VT-d fault for the expected device and page, and all 4,096
 bytes on that page retained their initial value. This answers
-[#315](https://github.com/AMisljenovic/templeos-rs/issues/315).
+[#315](https://github.com/tribaxat/templeos-rs/issues/315).
 The [driver process](AD22-Driver-Agent.md#implementation-642) of
-[#642](https://github.com/AMisljenovic/templeos-rs/issues/642) reuses this fixture in the modern profile.
+[#642](https://github.com/tribaxat/templeos-rs/issues/642) reuses this fixture in the modern profile.
 
 ## Reproduce
 
@@ -35,11 +35,11 @@ The added arguments for WHPX follow. Replace `whpx` with `tcg` for TCG.
 -device hda-duplex,bus=hda.0,cad=0,audiodev=silent,mixer=on
 ```
 
-The [initial startup observations](https://github.com/AMisljenovic/templeos-rs/issues/315)
+The [initial startup observations](https://github.com/tribaxat/templeos-rs/issues/315)
 also covered AMD and virtio models with the CPUs paused. This fixture tests
 only Intel VT-d for enforcement; [below](#amd-iommu-855) is what QEMU's AMD model enforces. WHPX refused the split irqchip configuration.
 The device grant runs one domain per granted function and admits units with
-CAP.RWBF, ECAP.QI and CAP.CM ([#759](https://github.com/AMisljenovic/templeos-rs/issues/759),
+CAP.RWBF, ECAP.QI and CAP.CM ([#759](https://github.com/tribaxat/templeos-rs/issues/759),
 [implementation](AD22-Driver-Agent.md#several-domains-759)); the kernel NVMe and AHCI drivers
 get their own domains on the same unit ([#760](AD22-Driver-Agent.md#storage-domains-760)). QEMU offers caching mode and
 queued invalidation but never sets CAP.RWBF, so the write-buffer flush and fault overflow are

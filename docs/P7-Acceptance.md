@@ -1,6 +1,6 @@
 # P7 modern-driver acceptance
 
-This is the acceptance record of phase 7 ([#30](https://github.com/AMisljenovic/templeos-rs/issues/30)). The phase's done-when, "installs to and boots from an NVMe disk with USB input in QEMU", is met, and every row of the [acceptance matrix](P7-Acceptance-Matrix.md) passed on the integrated `main` at `c36e9b6` on 2026-12-10. That revision holds every phase 7 driver and the two follow-ups #190 (USB failure fixtures, PR #218) and #209 (HD Audio follow-ups, PR #215). Every boot ran under QEMU 11.1.0 with `-accel whpx`, one QEMU at a time, on image files under `target/` only. No physical disk was touched.
+This is the acceptance record of phase 7 ([#30](https://github.com/tribaxat/templeos-rs/issues/30)). The phase's done-when, "installs to and boots from an NVMe disk with USB input in QEMU", is met, and every row of the [acceptance matrix](P7-Acceptance-Matrix.md) passed on the integrated `main` at `c36e9b6` on 2026-12-10. That revision holds every phase 7 driver and the two follow-ups #190 (USB failure fixtures, PR #218) and #209 (HD Audio follow-ups, PR #215). Every boot ran under QEMU 11.1.0 with `-accel whpx`, one QEMU at a time, on image files under `target/` only. No physical disk was touched.
 
 Support is for QEMU only. Each driver admits only QEMU's device model, and only in its development build (`KERNEL_NVME=qemu`, `KERNEL_AHCI=qemu`, `KERNEL_USB=qemu`, `KERNEL_HDA=qemu`); a default build refuses every controller. Validation on physical machines is phase 8, which is postponed (D16).
 

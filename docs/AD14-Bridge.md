@@ -37,7 +37,7 @@ The [headless CLI](https://learn.chatgpt.com/docs/non-interactive-mode) and [rea
 
 ## Explicit Claude route and shared transport
 
-This document describes the bridge of [issue #292](https://github.com/AMisljenovic/templeos-rs/issues/292): a host program that lets the guest use the user's Claude subscription. On the host, the Claude Code CLI runs headless, signed in with the subscription; the bridge puts it behind the streamed Messages wire format that `klib::model`'s Anthropic adapter already parses ([AD14-Model.md](AD14-Model.md)). The design decision is I82 in section 10 of [RustPort-Plan.md](RustPort-Plan.md). The user checks separately that the subscription's terms allow this personal bridge.
+This document describes the bridge of [issue #292](https://github.com/tribaxat/templeos-rs/issues/292): a host program that lets the guest use the user's Claude subscription. On the host, the Claude Code CLI runs headless, signed in with the subscription; the bridge puts it behind the streamed Messages wire format that `klib::model`'s Anthropic adapter already parses ([AD14-Model.md](AD14-Model.md)). The design decision is I82 in section 10 of [RustPort-Plan.md](RustPort-Plan.md). The user checks separately that the subscription's terms allow this personal bridge.
 
 ## Status
 

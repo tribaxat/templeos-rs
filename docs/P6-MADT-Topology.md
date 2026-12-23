@@ -1,6 +1,6 @@
 # P6-cores: host-only MADT topology preparation
 
-This parser slice references [#19](https://github.com/AMisljenovic/templeos-rs/issues/19). `klib::madt` now supplies identities to the separately documented [parked-AP kernel startup](P6-AP-Startup.md). The parser itself performs no hardware access. Issue #19 and phase 6 acceptance remain incomplete pending kernel VM validation; Seth tasks and cross-core jobs belong to #20.
+This parser slice references [#19](https://github.com/tribaxat/templeos-rs/issues/19). `klib::madt` now supplies identities to the separately documented [parked-AP kernel startup](P6-AP-Startup.md). The parser itself performs no hardware access. Issue #19 and phase 6 acceptance remain incomplete pending kernel VM validation; Seth tasks and cross-core jobs belong to #20.
 
 ## Input and output contract
 

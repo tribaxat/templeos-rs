@@ -10,7 +10,7 @@ Driver isolation is a goal in itself: a driver that runs as a protected process 
 
 - AD22 does not wait for phase 13. It needs only the protected-process runtime, which exists, and QEMU proves it. It may run beside phases 11 and 12.
 - Its prerequisites are done: X1, large files (#301, I84), and X2, memory by grant (#321, I90, merged in #336). Both changed kernel process and paging code, as AD22 will.
-- The [feasibility probe](AD22-IOMMU-Probe.md) demonstrated DMA enforcement for emulated HD Audio under WHPX and TCG. [AD22 implementation](https://github.com/AMisljenovic/templeos-rs/issues/642) can assume this QEMU fixture for polling tests.
+- The [feasibility probe](AD22-IOMMU-Probe.md) demonstrated DMA enforcement for emulated HD Audio under WHPX and TCG. [AD22 implementation](https://github.com/tribaxat/templeos-rs/issues/642) can assume this QEMU fixture for polling tests.
 
 ## What the kernel offers today
 
@@ -143,11 +143,11 @@ The workbench the agent uses:
 
 ### Testing a device hypothesis
 
-For [AD23](https://github.com/AMisljenovic/templeos-rs/issues/643), keep a protocol description with the device revision, sources, expected responses and observed differences. Test an incomplete description against a simulator first. Compare a bounded series of attempts with a known-good trace. Stop on a mismatched revision, an unknown operation, a timeout or cancellation. Even reads can have side effects. Use the mediated trace path to restrict exploratory operations. A device grant alone cannot enforce a register policy. The first version implements this for HD Audio bring-up ([AD23-Workbench.md](AD23-Workbench.md)).
+For [AD23](https://github.com/tribaxat/templeos-rs/issues/643), keep a protocol description with the device revision, sources, expected responses and observed differences. Test an incomplete description against a simulator first. Compare a bounded series of attempts with a known-good trace. Stop on a mismatched revision, an unknown operation, a timeout or cancellation. Even reads can have side effects. Use the mediated trace path to restrict exploratory operations. A device grant alone cannot enforce a register policy. The first version implements this for HD Audio bring-up ([AD23-Workbench.md](AD23-Workbench.md)).
 
 ## AD24: the first new driver
 
-The first proof, a driver for a device the kernel lacks, is written by a host agent, as the phase 7 drivers were. The guest agent repeats it later: who writes the code proves nothing about the driver model. For [AD24](https://github.com/AMisljenovic/templeos-rs/issues/644), record the unsupported baseline and a device-specific test. Restore that baseline before the guest attempt and withhold the finished implementation. Record both agents' sources, builds and QEMU results. Physical validation follows AD21. The host agent's driver for QEMU's RTL8139C+, with its baseline, sources and results, is in [AD24-First-Driver.md](AD24-First-Driver.md); `kernel/src/rtl8139.rs` is the second grantable device, served through the same `proc::device` path.
+The first proof, a driver for a device the kernel lacks, is written by a host agent, as the phase 7 drivers were. The guest agent repeats it later: who writes the code proves nothing about the driver model. For [AD24](https://github.com/tribaxat/templeos-rs/issues/644), record the unsupported baseline and a device-specific test. Restore that baseline before the guest attempt and withhold the finished implementation. Record both agents' sources, builds and QEMU results. Physical validation follows AD21. The host agent's driver for QEMU's RTL8139C+, with its baseline, sources and results, is in [AD24-First-Driver.md](AD24-First-Driver.md); `kernel/src/rtl8139.rs` is the second grantable device, served through the same `proc::device` path.
 
 ## Can it cover every device?
 
