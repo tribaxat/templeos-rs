@@ -27,10 +27,10 @@ fn entry(text: &str) -> Option<(u16, u16, u8)> {
     ))
 }
 
-/// Whether `s` is a request the kernel may send to a device: reading a descriptor (of an
-/// interface only the HID report descriptor) or the
-/// device's status, choosing its configuration, and SET_PROTOCOL and SET_IDLE of a HID
-/// interface. None of them carries data to the device, so none can change its firmware.
+/// Whether `s` is a request the kernel may send to a device: reading a descriptor of the
+/// device, an interface's report descriptor or the device's status, choosing its configuration,
+/// and SET_PROTOCOL and SET_IDLE of a HID interface. None of them carries data to the device,
+/// so none can change its firmware.
 pub fn allowed(s: &Setup) -> bool {
     match (s.request_type, s.request) {
         (0x80, 6) => true,

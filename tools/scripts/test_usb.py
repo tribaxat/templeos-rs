@@ -451,6 +451,14 @@ if __name__ == '__main__':
             if log.count('usb: trying again port=') != log.count('usb: trying again port=5') or \
                     log.count('usb: trying again port=5') != min(refusals, 2):
                 raise AssertionError(f'{fault}: wrong attempts')
+        log = boot('mouse-stall')
+        for expected in ('usb: mouse port=6 own format=false', 'usb: ready port=5', 'usb: ready port=6', 'prompt'):
+            need(log, expected)
+        for once in ('usb: injected mouse-stall', 'usb: rejected port=', 'usb: trying again port=6'):
+            if log.count(once) != 1:
+                raise AssertionError(f'mouse-stall: not one {once!r}')
+        if 'usb: offline' in log:
+            raise AssertionError('mouse-stall took the controller offline')
     if which in ('all', 'isolation'):
         log = boot('isolation', hotplug=True)
         for expected in ('usb: rejected port=7 reason=transfer completion',
