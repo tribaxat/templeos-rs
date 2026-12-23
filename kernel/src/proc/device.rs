@@ -320,16 +320,7 @@ pub(super) fn poll(k: &mut Kernel) -> bool {
     let Some(f) = crate::iommu_probe::next_fault() else {
         return false;
     };
-    let lines = FAULT_LINES
-        .fetch_add(1, Ordering::Relaxed)
-        .saturating_add(1);
-    if lines > FAULT_LINES_MAX {
-        if lines == FAULT_LINES_MAX + 1 {
-            log!("iommu: further faults not logged");
-        }
-    } else {
-        log_fault(&f);
-    }
+    log_fault(&f);
     let Some((_, h)) = k.grant.current() else {
         return true;
     };
@@ -375,6 +366,15 @@ pub(super) fn poll(k: &mut Kernel) -> bool {
 }
 
 fn log_fault(f: &klib::vtd::Fault) {
+    let lines = FAULT_LINES
+        .fetch_add(1, Ordering::Relaxed)
+        .saturating_add(1);
+    if lines > FAULT_LINES_MAX {
+        if lines == FAULT_LINES_MAX + 1 {
+            log!("iommu: further faults not logged");
+        }
+        return;
+    }
     let line = format!(
         "iommu: fault sid={:04x} reason={} {} page={:#x} record={:#x}/{:#x}",
         f.sid(),

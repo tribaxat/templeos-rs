@@ -156,6 +156,14 @@ impl Requesters {
     pub fn ids(self) -> impl Iterator<Item = u16> {
         core::iter::once(self.own).chain(self.alias)
     }
+
+    /// `f` as a fault of the device's own ID when one of its IDs caused it.
+    pub fn claim(self, f: vtd::Fault) -> Option<vtd::Fault> {
+        self.ids().any(|id| id == f.sid()).then_some(vtd::Fault {
+            high: f.high & !0xffff | u64::from(self.own),
+            low: f.low,
+        })
+    }
 }
 
 /// Reads the whole IVRS `t`, whose checksum the caller has verified. Firmware describes one
@@ -376,7 +384,7 @@ impl Event {
     /// page. QEMU 11.1 always reports the address 0.
     pub fn fault(&self) -> Option<vtd::Fault> {
         let code = self.code();
-        if !matches!(code, 1..=4 | 8) {
+        if !matches!(code, 1..=4 | 8 | 9) {
             return None;
         }
         let write = self.0[0] >> 52 & 3 == 3;
@@ -514,6 +522,10 @@ mod tests {
         };
         assert_eq!(u.requesters(0x100), Ok(want));
         assert_eq!(want.ids().collect::<Vec<_>>(), [0x100, 8]);
+        let fault = |id: u64| Event([0x2020_0007_0000_0000 | id, 0x5000]).fault().unwrap();
+        assert_eq!(want.claim(fault(8)), Some(fault(0x100)));
+        assert_eq!(want.claim(fault(0x100)), Some(fault(0x100)));
+        assert_eq!(want.claim(fault(9)), None);
         // 0008 cannot be granted alone: 0100 sends as it.
         assert!(u.requesters(8).is_err());
         // An alias nothing lists, and one that is the unit's own ID.
@@ -756,7 +768,14 @@ mod tests {
             Event([0x1000_0000_0000_0040, 0]).fault().unwrap().sid(),
             0x40
         );
-        assert_eq!(Event([0x5000_0000_0000_0000, 0x1000]).fault(), None);
+        assert!(Event([0x9000_0000_0000_0040, 0]).fault().is_some());
+        for command in [
+            0x5000_0000_0000_0000,
+            0x6000_0000_0000_0000,
+            0x7000_0000_0000_0040,
+        ] {
+            assert_eq!(Event([command, 0x1000]).fault(), None);
+        }
         assert_eq!(Event([0; 2]).code(), 0);
     }
 }

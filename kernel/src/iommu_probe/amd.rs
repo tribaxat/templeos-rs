@@ -55,6 +55,17 @@ struct Tables {
     events: dma::Region,
 }
 
+/// `pages` zeroed pages for the unit. The zeros are written back too: its reads need not snoop.
+fn alloc(pages: usize) -> Result<dma::Region> {
+    let r = dma::alloc(Owner::Hda, pages).map_err(|_| "AMD IOMMU allocation")?;
+    for line in (0..r.bytes()).step_by(64) {
+        // SAFETY: a line of the identity-mapped region just allocated; CLFLUSH only writes it
+        // back, and every CPU the kernel supports has it (D3).
+        unsafe { core::arch::x86_64::_mm_clflush((r.phys() as *const u8).wrapping_add(line)) };
+    }
+    Ok(r)
+}
+
 pub struct Unit {
     regs: *mut u8,
     ivrs: Ivrs<'static>,
@@ -163,7 +174,6 @@ impl Unit {
         if self.tables.is_some() {
             return self.enforced();
         }
-        let alloc = |pages| dma::alloc(Owner::Hda, pages).map_err(|_| "AMD IOMMU allocation");
         let t = Tables {
             devices: alloc(TABLE_PAGES)?,
             empty: alloc(1)?,
@@ -229,7 +239,7 @@ impl Unit {
             .position(Option::is_none)
             .ok_or("domain IDs exhausted")?;
         let did = self.ids.peek().ok_or("domain IDs exhausted")?;
-        let tables = dma::alloc(Owner::Hda, vtd::TABLES).map_err(|_| "AMD IOMMU allocation")?;
+        let tables = alloc(vtd::TABLES)?;
         let d = vtd::Domain::new(tables.phys(), base, end, devfn, did)
             .map_err(|_| "DMA reservation outside the domain")?;
         // Spent only once the domain exists; the tables are still unpublished.
@@ -341,20 +351,26 @@ impl Unit {
         self.drop_wait = true;
     }
 
-    /// Reads every logged event and gives the first fault of each requester to `each`: one bad
-    /// transfer can log hundreds. Returns whether events were lost. A log that filled up counts
+    /// Reads every logged event and gives the first fault of each requester to `each`, under
+    /// the device's own ID when it used its alias: one bad transfer can log hundreds. Returns whether events were lost. A log that filled up counts
     /// as lost, because QEMU 11.1 does not report the overflow.
     pub fn take_faults(&mut self, mut each: impl FnMut(vtd::Fault)) -> bool {
         let Some(log) = self.tables.as_ref().map(|t| t.events.phys()) else {
             return false;
         };
-        let tail = self.read(EVENT_TAIL) % RING;
+        // Reserved bits must not keep the loop below from its end.
+        let tail = self.read(EVENT_TAIL) & (RING - 16);
         let mut lost = (tail + RING - self.head) % RING == RING - 16;
         let mut seen = [None; 8];
         while self.head != tail {
             let e = self.event(log + self.head);
             self.head = (self.head + 16) % RING;
-            match e.map(|e| e.fault()) {
+            let e = e.map(|e| {
+                let f = e.fault()?;
+                let mut held = self.domains.iter().flatten();
+                Some(held.find_map(|(_, r, _)| r.claim(f)).unwrap_or(f))
+            });
+            match e {
                 Some(Some(f)) => match seen.iter_mut().find(|s| s.is_none_or(|id| id == f.sid())) {
                     Some(s) if s.is_some() => {}
                     Some(s) => {
@@ -372,7 +388,8 @@ impl Unit {
             }
         }
         self.write(EVENT_HEAD, self.head);
-        if self.read(STATUS) & OVERFLOW != 0 {
+        // Lost events, or a log that stopped for another reason.
+        if self.read(STATUS) & (OVERFLOW | LOG_RUNS) != LOG_RUNS {
             lost = true;
             self.restart_log();
         }
@@ -397,11 +414,12 @@ impl Unit {
         None
     }
 
-    /// The restart after an overflow (2.5.1 of the specification). A log that does not restart
-    /// makes the unit unusable: faults would go unseen.
+    /// The restart after an overflow (2.5.1 of the specification). The log is turned off before
+    /// the wait for its end, because EventLogRun may stay set after an overflow. A log that
+    /// does not restart makes the unit unusable: faults would go unseen.
     fn restart_log(&mut self) {
-        let stopped = self.settle(LOG_RUNS, 0);
         self.write(CONTROL, ENABLE & !LOG);
+        let stopped = self.settle(LOG_RUNS, 0);
         self.head = 0;
         if let Some(t) = &self.tables {
             // An entry logged after the drain must not pass for a new one later.
