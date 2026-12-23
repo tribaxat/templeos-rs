@@ -173,6 +173,10 @@ pub struct Device {
 
 #[allow(dead_code)]
 impl Device {
+    pub fn bdf(&self) -> Bdf {
+        self.bdf
+    }
+
     /// # Safety
     /// The caller has quiesced the function, its firmware owner and all users,
     /// has proven no DMA is in flight, and may safely restore the saved Command

@@ -3,8 +3,11 @@
 //! and mice keep one interrupt-IN transfer pending per interface; their reports go to
 //! `kbd` and `ms` (docs/P7-HID-Integration.md). In the modern profile no task runs it: the
 //! scheduler calls `step` between slices and the reports go to the desk (GUI41).
-//! DMA is never freed/reused after a controller fault. See docs/P7-USB-Runtime.md.
-use crate::{dma, kbd, log, ms, pci, proc::window, task, timer};
+//! In a `KERNEL_IOMMU=qemu` build the controller has its own domain (#761), whose leaves are
+//! only the pages in use. It is then restarted a bounded number of times after a fault, once
+//! those leaves are revoked. Without a domain, DMA is never freed or reused after a fault.
+//! See docs/P7-USB-Runtime.md.
+use crate::{dma, iommu_probe, kbd, log, ms, pci, proc::window, task, timer};
 use alloc::{boxed::Box, vec::Vec};
 use core::sync::atomic::{AtomicBool, AtomicI64, Ordering, compiler_fence};
 use klib::{
@@ -15,6 +18,7 @@ use klib::{
         capability::Capabilities,
         descriptor::{self, Speed},
         extended,
+        isolation::Pages,
         layout::Layout,
         ring::{Event, EventConsumer, ProducerRing, RingKind, Ticket, Trb},
         transfer::{
@@ -38,6 +42,22 @@ static mut ATTACHED: Option<(pci::Device, *mut u8, Bar)> = None;
 static MODERN: AtomicBool = AtomicBool::new(false);
 /// The modern profile's controller, which only the scheduler's `step` uses.
 static mut STEPPED: Option<(Box<Usb>, i64)> = None;
+/// Starts of a confined controller per boot: the first and three restarts.
+const STARTS: u8 = 4;
+/// The part of a slot that is the shared control buffer (`klib::usb::isolation`).
+const CONTROL: u8 = 8;
+/// The scheduler's fault poll drained a DMA fault of the controller.
+static DMA_FAULT: AtomicBool = AtomicBool::new(false);
+
+/// Takes `f` when the confined controller caused it; [`Usb::health`] then stops the controller.
+pub fn dma_fault(f: &klib::vtd::Fault) -> bool {
+    let ours = admitted_build() && f.sid() == u16::from(iommu_probe::USB_DEVFN);
+    if ours {
+        DMA_FAULT.store(true, Ordering::Relaxed);
+    }
+    ours
+}
+
 /// HID resets in a row after which a port is left alone until its status changes.
 const HID_RESETS: u8 = 3;
 
@@ -219,6 +239,13 @@ struct Usb {
     bar: Bar,
     caps: Capabilities,
     mem: dma::Region,
+    /// The controller's domain; `None` in a build or a profile that runs it unconfined.
+    dma: Option<iommu_probe::Storage>,
+    /// The pages the domain maps, tracked without a domain too.
+    pages: Pages,
+    starts: u8,
+    /// The page the `dma` fixtures aim a transfer at.
+    sentinel: Option<dma::Region>,
     layout: Layout,
     command: ProducerRing,
     event: EventConsumer,
@@ -244,7 +271,24 @@ fn take() -> Option<Box<Usb>> {
     // SAFETY: consumed once on the boot core: by Adam before USB task creation, or by the
     // modern profile before any process runs.
     let (dev, regs, bar) = unsafe { (&raw mut ATTACHED).replace(None) }?;
-    match initialize(dev, regs, bar) {
+    match iommu_probe::Storage::attach("usb", dev.bdf()) {
+        Ok(dma) => begin(dev, regs, bar, dma, 1),
+        Err(e) => {
+            log!("usb: refused without its IOMMU domain: {e}");
+            None
+        }
+    }
+}
+
+/// Initialises the controller for the `starts`th time.
+fn begin(
+    dev: pci::Device,
+    regs: *mut u8,
+    bar: Bar,
+    dma: Option<iommu_probe::Storage>,
+    starts: u8,
+) -> Option<Box<Usb>> {
+    match initialize(dev, regs, bar, dma, starts) {
         Ok(d) => Some(Box::new(d)),
         Err((mut dev, error)) => {
             let _ = dev.disable_master();
@@ -270,7 +314,7 @@ pub fn modern_start() {
 /// that collects HID reports and enumerates new devices (pausing the scheduler while it does),
 /// at most every millisecond while a HID pipe is live and every 10 ms otherwise, as the
 /// compatibility task polls; then the keyboards' repeats. Nothing once the controller went
-/// offline.
+/// offline for good.
 pub fn step() {
     // SAFETY: only the scheduler loop calls this, on the boot stack; no interrupt handler
     // touches the controller.
@@ -278,11 +322,15 @@ pub fn step() {
         return;
     };
     let now = timer::hpet();
-    if d.offline || now < *next {
+    if now < *next {
         return;
     }
     if let Err(e) = d.ports() {
-        return d.fail(e);
+        d.fail(e);
+        // SAFETY: as above; `d` is not used again.
+        let slot = unsafe { (&raw mut STEPPED).as_mut_unchecked() };
+        *slot = slot.take().and_then(|(d, _)| d.restart()).map(|d| (d, 0));
+        return;
     }
     let hid = d
         .devices
@@ -317,9 +365,13 @@ extern "sysv64" fn service(data: *mut u8) {
     // SAFETY: start transfers one Box to this sole CPU0 service task; it never
     // crosses a HolyC callback or throws. There are no competing controller users.
     let mut d = unsafe { Box::from_raw(data.cast::<Usb>()) };
-    while !d.offline {
+    loop {
         if let Err(e) = d.ports() {
             d.fail(e);
+            match d.restart() {
+                Some(again) => d = again,
+                None => return,
+            }
         }
         // A HID device sends one report per transfer and QEMU queues only 16 key events,
         // so reports are collected every millisecond while one is attached.
@@ -330,7 +382,6 @@ extern "sysv64" fn service(data: *mut u8) {
             .any(|d| d.pipes.iter().any(|p| p.live));
         task::sleep(if hid { 1 } else { 10 });
     }
-    // Drop quarantines DMA; the PCI claim persists. No reinitialization exists.
 }
 
 /// The setup packet of a HID class request built by `klib::hid`.
@@ -425,30 +476,43 @@ fn wait_bit(regs: *mut u8, bar: Bar, off: usize, mask: u32, expected: u32) -> Re
     }
 }
 
+/// Halts and resets the controller, which cancels every transfer it had. Returns its
+/// capabilities and the offset of its operational registers.
+fn reset(regs: *mut u8, bar: Bar) -> Result<(Capabilities, usize)> {
+    let mut header = [0u8; 32];
+    for i in 0..8 {
+        header[i * 4..i * 4 + 4].copy_from_slice(&read(regs, bar, i * 4)?.to_le_bytes());
+    }
+    let caps = Capabilities::parse(&header, &bar, 0..(1 << 47)).map_err(|_| "capabilities")?;
+    let op = caps.registers().operational.start as usize;
+    wait_bit(regs, bar, op + 4, 1 << 11, 0)?;
+    write(regs, bar, op, 0)?;
+    wait_bit(regs, bar, op + 4, 1, 1)?;
+    write(regs, bar, op, 2)?;
+    wait_bit(regs, bar, op, 2, 0)?;
+    wait_bit(regs, bar, op + 4, 1 << 11, 0)?;
+    Ok((caps, op))
+}
+
 fn initialize(
     dev: pci::Device,
     regs: *mut u8,
     bar: Bar,
+    dma: Option<iommu_probe::Storage>,
+    starts: u8,
 ) -> core::result::Result<Usb, (pci::Device, &'static str)> {
     let preparation = (|| {
-        let mut header = [0u8; 32];
-        for i in 0..8 {
-            header[i * 4..i * 4 + 4].copy_from_slice(&read(regs, bar, i * 4)?.to_le_bytes());
-        }
-        let caps = Capabilities::parse(&header, &bar, 0..(1 << 47)).map_err(|_| "capabilities")?;
-        let op = caps.registers().operational.start as usize;
-        wait_bit(regs, bar, op + 4, 1 << 11, 0)?;
-        write(regs, bar, op, 0)?;
-        wait_bit(regs, bar, op + 4, 1, 1)?;
-        write(regs, bar, op, 2)?;
-        wait_bit(regs, bar, op, 2, 0)?;
-        wait_bit(regs, bar, op + 4, 1 << 11, 0)?;
+        let (caps, op) = reset(regs, bar)?;
         let slots = usize::from(caps.max_slots()).min(SLOTS);
         let scratch = usize::from(caps.scratchpads());
         let core_pages = 4 + if scratch == 0 { 0 } else { scratch + 1 } + slots * 3;
         // Seven non-EP0 rings per slot plus one serialized bounce page.
+        let pages = Pages::new(slots, scratch).map_err(|_| "DMA pages")?;
         let mem =
             dma::alloc(Owner::Xhci, core_pages + slots * 7 + 1).map_err(|_| "DMA allocation")?;
+        if pages.count() != mem.bytes() / PAGE {
+            return Err("DMA pages");
+        }
         let layout = Layout::from_region(
             mem.phys(),
             mem.bytes(),
@@ -460,9 +524,9 @@ fn initialize(
         let command = ProducerRing::new(1, layout.command_ring().address, 256, RingKind::Command)
             .map_err(|_| "command ring")?;
         let event = EventConsumer::new(256).map_err(|_| "event ring")?;
-        Ok((caps, mem, layout, command, event))
+        Ok((caps, mem, pages, layout, command, event))
     })();
-    let (caps, mem, layout, command, event) = match preparation {
+    let (caps, mem, pages, layout, command, event) = match preparation {
         Ok(v) => v,
         Err(e) => return Err((dev, e)),
     };
@@ -472,6 +536,10 @@ fn initialize(
         bar,
         caps,
         mem,
+        dma,
+        pages,
+        starts,
+        sentinel: None,
         layout,
         command,
         event,
@@ -482,7 +550,8 @@ fn initialize(
         replay: None,
         generation: 1, // Ring identity 1 belongs to the command ring; devices start at 2.
         offline: false,
-        fault_fired: false,
+        // A fixture fires once per boot, except the one that exhausts the restarts.
+        fault_fired: starts > 1 && !fault("dma-loop"),
         enumeration_end: None,
         rejected: false,
         enumerating_slot: None,
@@ -513,8 +582,10 @@ fn initialize(
         write(d.regs, d.bar, rt + 8, 1)?;
         write64(d.regs, d.bar, rt + 0x18, d.layout.event_ring().address)?;
         compiler_fence(Ordering::Release);
+        d.change(0, 0, true)?;
         // SAFETY: reset acknowledged; initialized owned DMA, polling service and
-        // validated pointers precede enabling QEMU bus mastering.
+        // validated pointers precede enabling QEMU bus mastering. A confined controller
+        // reaches only the pages just mapped.
         unsafe { d.pci.enable_master() }.map_err(|_| "bus master")?;
         // QEMU fetches ERST synchronously on ERSTBA-high, even while halted.
         // Enable DMA only after the owned table is ready, before that fetch.
@@ -545,7 +616,85 @@ impl Usb {
     }
     fn disable_slot(&mut self, slot: u8) -> Result<()> {
         self.cmd(Command::DisableSlot { slot })?;
-        self.store64(self.layout.dcbaa().address + u64::from(slot) * 8, 0)
+        self.store64(self.layout.dcbaa().address + u64::from(slot) * 8, 0)?;
+        self.change(slot, 0, false)
+    }
+    /// Maps or unmaps a part of `slot` (`Pages::change`) in the controller's domain. The caller
+    /// maps before the controller learns of the pages, and unmaps after it completed or
+    /// cancelled every use of them.
+    fn change(&mut self, slot: u8, part: u8, add: bool) -> Result<()> {
+        let next = self
+            .pages
+            .change(slot, part, add)
+            .map_err(|_| "DMA page state")?;
+        if let Some(dma) = &self.dma {
+            let changed = next.live() ^ self.pages.live();
+            let list: Vec<u64> = (0..next.count())
+                .filter(|i| changed >> i & 1 != 0)
+                .map(|i| self.mem.phys() + (i * PAGE) as u64)
+                .collect();
+            for part in list.chunks(iommu_probe::COMMAND_PAGES) {
+                if add {
+                    dma.map(part)?;
+                } else {
+                    dma.release(part)?;
+                }
+            }
+        }
+        self.pages = next;
+        Ok(())
+    }
+    /// After [`Usb::fail`]: revokes every page of a confined controller and starts it again,
+    /// at most `STARTS` times per boot. `None` leaves USB off: without a domain nothing proves
+    /// that the controller stopped using its pages, which stay in quarantine.
+    fn restart(self: Box<Self>) -> Option<Box<Self>> {
+        let Usb {
+            pci,
+            regs,
+            bar,
+            mem,
+            dma,
+            starts,
+            ..
+        } = *self;
+        let dma = dma?;
+        let pages: Vec<u64> = (0..mem.bytes() / PAGE)
+            .map(|i| mem.phys() + (i * PAGE) as u64)
+            .collect();
+        let mut stopped = reset(regs, bar).map(|_| ());
+        for part in pages.chunks(iommu_probe::COMMAND_PAGES) {
+            // The leaves are gone even when the controller had faulted before.
+            let r = dma.release(part);
+            stopped = stopped.and(r.or_else(|e| {
+                if e == iommu_probe::FAULTED {
+                    Ok(())
+                } else {
+                    Err(e)
+                }
+            }));
+        }
+        if let Err(e) = stopped {
+            log!("usb: not restarted: {e}; DMA quarantined");
+            return None;
+        }
+        log!("usb: DMA revoked pages={}", pages.len());
+        DMA_FAULT.store(false, Ordering::Relaxed);
+        // SAFETY: bus mastering is off, the reset cancelled every transfer, and the domain no
+        // longer maps the pages, with the invalidation completed.
+        unsafe { mem.free() };
+        if starts >= STARTS {
+            log!("usb: not restarted: {starts} starts");
+            return None;
+        }
+        log!("usb: restart {starts}");
+        begin(pci, regs, bar, Some(dma), starts + 1)
+    }
+    /// Logs whether the page a `dma` fixture aimed at still holds its pattern.
+    fn check_sentinel(&mut self) {
+        if let Some(s) = self.sentinel.take() {
+            let intact = iommu_probe::page_intact(s.phys());
+            log!("usb: sentinel intact={intact:?}");
+        }
     }
     fn acknowledge_port(&self, port: u8, status: u32) -> Result<()> {
         // PORTSC: preserve PP; acknowledge only observed CSC/PEC/PRC. Never echo
@@ -618,6 +767,7 @@ impl Usb {
             pipe.detach();
         }
         let _ = self.pci.disable_master();
+        self.check_sentinel();
         log!(
             "usb: offline reason={error}; quarantine={} pages",
             self.mem.bytes() / PAGE
@@ -695,6 +845,11 @@ impl Usb {
         }
         if self.enumeration_end.is_some_and(|end| timer::hpet() >= end) {
             return Err("enumeration timeout");
+        }
+        if let Some(dma) = &self.dma
+            && (DMA_FAULT.load(Ordering::Relaxed) || dma.faulted())
+        {
+            return Err("DMA fault");
         }
         if read(self.regs, self.bar, self.op() + 4)? & (1 | (1 << 2) | (1 << 12)) != 0 {
             return Err("controller fault");
@@ -808,11 +963,21 @@ impl Usb {
         self.health()?;
         let length = usize::from(setup.length);
         self.clear_page(self.bounce())?;
+        self.change(device.slot, CONTROL, true)?;
+        let mut address = self.bounce();
+        if (fault("dma") || fault("dma-loop")) && !self.fault_fired && length != 0 {
+            self.fault_fired = true;
+            let page = dma::alloc(Owner::Xhci, 1).map_err(|_| "sentinel page")?;
+            iommu_probe::poison(page.phys(), PAGE)?;
+            address = page.phys();
+            log!("usb: injected transfer to unmapped page={address:#x}");
+            self.sentinel = Some(page);
+        }
         let data = if length == 0 {
             None
         } else {
             Some(DataBuffer {
-                address: self.bounce(),
+                address,
                 length: setup.length,
                 direction: if setup.request_type & 0x80 != 0 {
                     Direction::In
@@ -904,7 +1069,9 @@ impl Usb {
                                 .ring
                                 .retire(ticket, last)
                                 .map_err(|_| "transfer retirement")?;
-                            return self.snapshot(self.bounce(), actual);
+                            let data = self.snapshot(self.bounce(), actual)?;
+                            self.change(device.slot, CONTROL, false)?;
+                            return Ok(data);
                         } else {
                             log!("usb: transfer failed code={code} residual={residual}");
                             // Babble, USB transaction error and STALL halt this pipe.
@@ -1034,6 +1201,7 @@ impl Usb {
                     // Keep attempted set until a disconnect/CSC or, after a slot-limit
                     // refusal, the next removal; no retry loop.
                     self.waiting[usize::from(port) - 1] = reason == "slot limit";
+                    self.check_sentinel();
                     log!("usb: rejected port={port} reason={reason}");
                     if matches!(
                         option_env!("KERNEL_USB_FAULT"),
@@ -1114,6 +1282,7 @@ impl Usb {
         self.clear_page(slot_layout.input_context.address)?;
         self.clear_page(slot_layout.device_context.address)?;
         self.clear_page(slot_layout.ep0_ring.address)?;
+        self.change(slot, 0, true)?;
         self.store64(
             self.layout.dcbaa().address + u64::from(slot) * 8,
             slot_layout.device_context.address,
@@ -1220,6 +1389,8 @@ impl Usb {
                     control: 6 << 10 | 2,
                 };
                 self.copy_to_dma(ring + (RING_TRBS as u64 - 1) * 16, &link.encode())?;
+                let part = u8::try_from(count + 1).map_err(|_| "endpoint count")?;
+                self.change(slot, part, true)?;
                 rings[count] = (ep.address, ring, dci);
                 mask |= 1 << dci;
                 highest = highest.max(dci);

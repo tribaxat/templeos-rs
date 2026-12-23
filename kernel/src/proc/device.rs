@@ -321,6 +321,9 @@ pub(super) fn poll(k: &mut Kernel) -> bool {
         return false;
     };
     log_fault(&f);
+    if crate::usb::dma_fault(&f) {
+        return true;
+    }
     let Some((_, h)) = k.grant.current() else {
         return true;
     };

@@ -538,8 +538,9 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
         Some(Ok(())) => {}
         _ => refuse("profile.modern", "no RAM disk"),
     }
-    if crate::iommu_probe::STORAGE {
-        // #760: storage needs its own VT-d domain here; without the unit it is refused.
+    if crate::iommu_probe::CONFINED {
+        // #760, #761: storage and USB need their own domain here; without the unit they are
+        // refused.
         let _ = crate::iommu_probe::share(&boot, top, true);
     }
     if boot.live {

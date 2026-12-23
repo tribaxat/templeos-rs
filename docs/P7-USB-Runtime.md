@@ -22,11 +22,28 @@ Hardware waits have one-second HPET deadlines and a watchdog of one million cons
 
 Unsupported/malformed descriptors, interrupt-OUT endpoints, resource refusals and recognized device transfer errors (including STALL) reject only that device. The driver checks its enabled-slot budget before Enable Slot: QEMU's allocator uses its hardware slot count, not CONFIG.MaxSlotsEn. A matching No Slots Available completion is also a local refusal. After confirming controller health and no outstanding command, the service issues Disable Slot if a slot was allocated, waits for its completion, clears its DCBAA entry and logs `rejected port=... reason=...`. The port stays attempted until a connection change. A port refused for `slot limit` is also marked waiting: the next device removal (Disable Slot completed) clears its attempted flag once, so it is enumerated again on a later scan. A second refusal waits for the next removal; there is no retry loop. Existing devices remain active; failed rings/contexts are reused only after acknowledged cancellation.
 
-Timeouts, controller faults, unexpected events and failed cancellation disable mastering and quarantine the Region for the boot. There is no allocation free, reset retry or automatic controller reinitialization. Failure to disable mastering still retains the claim and memory. A disconnect observed during a pending EP0 transfer takes this conservative controller-offline path: the completion QEMU already queued is never consumed, the Region stays quarantined because no cancellation was acknowledged, and a later reconnect is not enumerated. Malformed events (an unowned pointer, a slot or DCI that no pending request owns, an unsupported type, a success code with a residual, a duplicate completion) take the same path with an exact reason; no request is retired for them and their pointers are never dereferenced.
+Timeouts, controller faults, unexpected events and failed cancellation disable mastering and quarantine the Region for the boot. Without an IOMMU domain there is no allocation free, reset retry or automatic controller reinitialization; [Confinement](#confinement-761) describes the restart with one. Failure to disable mastering still retains the claim and memory. A disconnect observed during a pending EP0 transfer takes this conservative controller-offline path: the completion QEMU already queued is never consumed, the Region stays quarantined because no cancellation was acknowledged, and a later reconnect is not enumerated. Malformed events (an unowned pointer, a slot or DCI that no pending request owns, an unsupported type, a success code with a residual, a duplicate completion) take the same path with an exact reason; no request is retired for them and their pointers are never dereferenced.
 
 Port scanning acknowledges only observed CSC/PEC/PRC bits while preserving PP. CSC tears down any previous slot even if CCS already reports connected, then admits the new connection with a fresh generation. USB speed comes from PORTSC after PR clears and PED is set. Normal removal uses Disable Slot before reuse. If the device is replaced between the CSC acknowledgement and the use of the sampled state, the post-reset PORTSC shows CSC again: the attempt is refused as `port reset` before Enable Slot, so it consumes no slot or generation, and the next scan enumerates the new device with a fresh generation.
 
 HID pipes stay inside the same service task: it submits and retires their interrupt-IN transfers and hands copied reports to bounded queues in `kbd` and `ms`. Input code never issues hardware operations.
+
+## Confinement (#761)
+
+A debug build with `KERNEL_USB=qemu KERNEL_IOMMU=qemu` gives the controller, which must be at 00:09.0, its own domain on the shared IOMMU ([AD22](AD22-Driver-Agent.md#storage-domains-760)). `KERNEL_IOMMU_UNIT=amd` selects the AMD unit. The driver itself still runs in the kernel, so a crash in it is not contained; the driver process of #761 is separate work. Without an admitted unit, the modern profile refuses USB and the compatibility profile logs `DMA unconfined` and runs as before.
+
+The domain maps only the pages in use. `klib::usb::isolation::Pages` computes them from a slot and a part of it, never from an address:
+
+| Pages | Mapped | Unmapped |
+|---|---|---|
+| DCBAA, command and event rings, ERST, scratchpads | Before bus mastering goes on | At a restart |
+| A slot's contexts and EP0 ring | After Enable Slot, before Address Device | After Disable Slot completed |
+| An interrupt ring with its report buffer | Before Configure Endpoint | With its slot |
+| The control buffer | Before each control transfer | After it completed, or with its slot |
+
+Every health check asks for faults of requester 0048. A fault, or lost fault records of any device, takes the controller offline as any other controller failure does. A confined controller is then reset, all its pages are unmapped and invalidated, the reservation is freed, and the controller starts again. Held keys and buttons are released first. After four starts in one boot USB stays off. When the reset or the invalidation fails, the pages stay in quarantine and there is no restart. This also covers failures that are not DMA faults, for example a command timeout.
+
+`py -I tools/scripts/test_usb_iommu.py` runs the modern profile under WHPX and TCG behind `intel-iommu` and under WHPX behind `amd-iommu`, and the USB desktop scenario of the compatibility profile. `KERNEL_USB_FAULT=dma` aims the first control transfer at an unmapped page: it faults, the page keeps its pattern and the keyboard works after one restart. The same transfer without a domain changes the page. `dma-loop` repeats the fault at every start. Not tested: scratchpads, which QEMU's controller does not ask for, and a restart in the compatibility profile.
 
 ## Reproduction and limits
 

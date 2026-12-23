@@ -224,17 +224,23 @@ def capacity_script(log, wait, command, removed):
     wait('usb: ready port=9')
 
 
-def hid(fault=None):
-    """USB-only desktop: no i8042, every key and mouse event comes from the USB devices."""
+def hid(fault=None, iommu=''):
+    """USB-only desktop: no i8042, every key and mouse event comes from the USB devices. With the
+    QEMU arguments of an IOMMU, the controller sits at the address the confined kernel expects."""
     os.environ.pop('KERNEL_USB_FAULT', None)
     os.environ['KERNEL_USB'] = 'qemu'
     if fault:
         os.environ['KERNEL_USB_FAULT'] = fault
+    os.environ.pop('KERNEL_IOMMU', None)
+    devices = DEVICES
+    if iommu:
+        os.environ['KERNEL_IOMMU'] = 'qemu'
+        devices = iommu + DEVICES.replace('qemu-xhci,', 'qemu-xhci,addr=09.0,')
     with socket.socket() as available:
         available.bind(('127.0.0.1', 0))
         port = available.getsockname()[1]
     os.environ['TOS_QEMU_ARGS'] = ('-machine q35,usb=off,i8042=off -accel whpx -smp 1 -nic none '
-                                  + DEVICES + f' -qmp tcp:127.0.0.1:{port},server=on,wait=off')
+                                  + devices + f' -qmp tcp:127.0.0.1:{port},server=on,wait=off')
     old = set((ROOT / 'target/runs').glob('*'))
     outcome = []
     def run():
