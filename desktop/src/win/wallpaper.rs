@@ -11,6 +11,9 @@ const W: f32 = 1600.0;
 const H: f32 = 900.0;
 /// Rows drawn at a time, so that only the finished picture needs a large buffer.
 const BAND: usize = 32;
+/// Bytes that must stay free beside the picture. The rasterizer and the rest of the kernel cannot
+/// report an allocation that fails; they halt.
+const SPARE: usize = 16 << 20;
 
 const INK: u32 = 0x12_324A;
 const WHITE: u32 = 0xFF_FFFF;
@@ -206,11 +209,15 @@ fn shapes() -> Option<Vec<Shape>> {
 }
 
 /// The picture for a screen of `w` by `h` pixels, `0xRRGGBB` a pixel. `None` for a size without
-/// pixels or when the memory is not there; the desk then keeps its gradient.
+/// pixels or when the memory for it and `SPARE` is not there; the desk then keeps its gradient.
 pub fn render(w: usize, h: usize) -> Option<Vec<u32>> {
     let len = w.checked_mul(h).filter(|&n| n > 0)?;
     let mut out = Vec::new();
     out.try_reserve_exact(len).ok()?;
+    // Freed at once. `black_box` keeps the compiler from dropping an allocation nothing uses.
+    let mut spare = Vec::<u8>::new();
+    spare.try_reserve_exact(SPARE).ok()?;
+    drop(core::hint::black_box(spare));
     let mut band = Pixmap::new(u32::try_from(w).ok()?, u32::try_from(BAND).ok()?)?;
     let shapes = shapes()?;
     let (fw, fh) = (w as f32, h as f32);
