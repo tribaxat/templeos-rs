@@ -935,6 +935,9 @@ py -I tools/scripts/test_iommu_probe.py [case ...]
 # KERNEL_HDA=qemu KERNEL_IOMMU=qemu build. Cases whpx (default), noiommu (default), tcg and quarantine
 # (KERNEL_GRANT_FAULT=stop on releases that hold pages), under a minute each; --host checks the oracle only. WAVs are under target/ad22/.
 py -I tools/scripts/test_ad22_driver.py [--host] [whpx] [noiommu] [tcg] [quarantine]
+# Eve's start-up sound in the same build: the recording QEMU makes equals docs/art/Ascension.wav, and Eve runs
+# without a codec or a controller. WAVs are under target/sound/.
+py -I tools/scripts/test_startup_sound.py
 # AD22.1 (#759): the same scenario with QEMU's edu device in a second VT-d domain (KERNEL_IOMMU_EDU=qemu).
 # Cases whpx, cm (caching-mode=on), regs (KERNEL_IOMMU_QI=off) and wait (KERNEL_GRANT_FAULT=wait, an
 # invalidation wait that times out) are the default; tcg too. About a minute each; --host checks the oracle only.

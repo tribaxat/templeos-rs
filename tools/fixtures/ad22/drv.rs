@@ -19,25 +19,16 @@
 #[path = "../ad6/common.rs"]
 mod common;
 use common::*;
+#[path = "../../drivers/hda.rs"]
+mod hda;
+use hda::{Dev, SD};
 
 const DEVICE_GRANT: u64 = 61;
 const DMA_ALLOC: u64 = 62;
 const BDF: u64 = 6 << 3;
-/// Output stream 0: GCAP=4401 puts four input streams first.
-const SD: usize = 0x100;
-/// One control page (CORB at 0, RIRB at 0x400, BDL at 0xc00) and 64 KiB of PCM.
+/// 64 KiB of PCM beside the control page.
 const PCM_PAGES: u64 = 16;
 const PCM: usize = PCM_PAGES as usize * 4096;
-
-struct Dev {
-    bar: *mut u8,
-    ctl: *mut u8,
-    ctl_iova: u64,
-    pcm: *mut u8,
-    pcm_iova: u64,
-    wp: u8,
-    rp: u8,
-}
 
 fn fail(to: u64, why: &[u8]) -> ! {
     write(why);
@@ -45,193 +36,27 @@ fn fail(to: u64, why: &[u8]) -> ! {
     exit(1)
 }
 
-impl Dev {
-    fn r8(&self, off: usize) -> u8 {
-        // SAFETY: inside the 16 KiB BAR the grant mapped uncached at `bar`.
-        unsafe { self.bar.add(off).read_volatile() }
+/// A looping 440 Hz square wave.
+fn play(d: &mut Dev) -> bool {
+    let mut phase = 0u32;
+    for i in 0..PCM / 4 {
+        d.frame(i, if phase < 24_000 { 8192 } else { -8192 });
+        phase = (phase + 440) % 48_000;
     }
-    fn r16(&self, off: usize) -> u16 {
-        // SAFETY: as in `r8`, aligned.
-        unsafe { self.bar.add(off).cast::<u16>().read_volatile() }
-    }
-    fn r32(&self, off: usize) -> u32 {
-        // SAFETY: as in `r8`, aligned.
-        unsafe { self.bar.add(off).cast::<u32>().read_volatile() }
-    }
-    fn w8(&self, off: usize, v: u8) {
-        // SAFETY: as in `r8`.
-        unsafe { self.bar.add(off).write_volatile(v) }
-    }
-    fn w16(&self, off: usize, v: u16) {
-        // SAFETY: as in `r8`, aligned.
-        unsafe { self.bar.add(off).cast::<u16>().write_volatile(v) }
-    }
-    fn w32(&self, off: usize, v: u32) {
-        // SAFETY: as in `r8`, aligned.
-        unsafe { self.bar.add(off).cast::<u32>().write_volatile(v) }
-    }
-    /// Polls `f` with yields; false after 20,000 tries.
-    fn until(&self, f: impl Fn(&Dev) -> bool) -> bool {
-        for _ in 0..20_000 {
-            if f(self) {
-                return true;
-            }
-            yield_now();
-        }
-        false
-    }
+    d.route() && d.start()
+}
 
-    fn reset(&mut self) -> bool {
-        self.w32(8, 0);
-        if !self.until(|d| d.r32(8) & 1 == 0) {
-            return false;
+/// Bytes the stream consumed, followed through its wrapping position, until `want`.
+fn progress(d: &Dev, want: u64) -> u64 {
+    let (mut last, mut total) = (d.position(), 0u64);
+    for _ in 0..2_000_000 {
+        total += d.moved(&mut last);
+        if total >= want || d.r8(SD + 3) & 0x18 != 0 {
+            break;
         }
-        self.w32(8, 1);
-        // The codec announces itself in STATESTS once the link is up.
-        self.until(|d| d.r32(8) & 1 == 1) && self.until(|d| d.r16(0x0e) & 1 == 1)
+        yield_now();
     }
-
-    fn rings(&mut self, rirb: u64) -> bool {
-        self.w32(0x20, 0);
-        self.w32(0x40, self.ctl_iova as u32);
-        self.w32(0x44, (self.ctl_iova >> 32) as u32);
-        self.w32(0x50, rirb as u32);
-        self.w32(0x54, (rirb >> 32) as u32);
-        self.w16(0x48, 0);
-        self.w16(0x4a, 0x8000);
-        if !self.until(|d| d.r16(0x4a) & 0x8000 != 0) {
-            return false;
-        }
-        self.w16(0x4a, 0);
-        if !self.until(|d| d.r16(0x4a) & 0x80ff == 0) {
-            return false;
-        }
-        self.w16(0x58, 0x8000);
-        // QEMU resets its response count only when RINTFL is cleared, and sets RINTFL only with
-        // RINTCTL on; the count survives a controller reset. INTCTL stays 0 and INTx is off, so
-        // RINTCTL raises no interrupt. 255 keeps a count a previous holder left from matching.
-        self.w16(0x5a, 0xff);
-        self.w8(0x5d, 5);
-        self.w8(0x5c, 3);
-        self.w8(0x4c, 2);
-        self.wp = 0;
-        self.rp = 0;
-        true
-    }
-
-    fn submit(&mut self, node: u32, body: u32) {
-        self.wp = self.wp.wrapping_add(1);
-        // SAFETY: CORB slot `wp` of the control page this process owns; the engine consumed it.
-        unsafe {
-            self.ctl
-                .add(usize::from(self.wp) * 4)
-                .cast::<u32>()
-                .write_volatile(node << 20 | body)
-        };
-        self.w16(0x48, u16::from(self.wp));
-    }
-
-    /// CORB read and write pointers, RIRB write pointer, both ring controls and GCTL, for a
-    /// failure's log line.
-    fn state(&self) -> u64 {
-        u64::from(self.r16(0x4a)) << 48
-            | u64::from(self.r16(0x48)) << 32
-            | u64::from(self.r16(0x58)) << 16
-            | u64::from(self.r8(0x4c)) << 8
-            | u64::from(self.r8(0x5c))
-            | u64::from(self.r8(8) & 1) << 7
-    }
-
-    fn verb(&mut self, node: u32, body: u32) -> Option<u32> {
-        self.submit(node, body);
-        let next = self.rp.wrapping_add(1);
-        if !self.until(|d| d.r16(0x58) as u8 == next) {
-            return None;
-        }
-        self.rp = next;
-        // SAFETY: RIRB entry `rp` in the control page, published by the write pointer.
-        let v = unsafe {
-            self.ctl
-                .add(0x400 + usize::from(next) * 8)
-                .cast::<u32>()
-                .read_volatile()
-        };
-        self.w8(0x5d, 1); // clears the response count, so QEMU sends the next one
-        Some(v)
-    }
-
-    /// The codec route of the compatibility diagnostic (kernel/src/hda.rs), then a looping
-    /// two-entry BDL over the PCM buffers.
-    fn play(&mut self) -> bool {
-        if self.verb(0, 0xf0000) != Some(0x1af4_0022) {
-            return false;
-        }
-        for (node, body) in [(2, 0x20011), (2, 0x70610), (2, 0x3b04a), (3, 0x70740)] {
-            if self.verb(node, body).is_none() {
-                return false;
-            }
-        }
-        let mut phase = 0u32;
-        for i in 0..PCM / 4 {
-            let v: i16 = if phase < 24_000 { 8192 } else { -8192 };
-            phase = (phase + 440) % 48_000;
-            // SAFETY: frame `i` of the PCM pages this process owns; no stream runs yet.
-            unsafe {
-                let p = self.pcm.add(i * 4).cast::<i16>();
-                p.write_volatile(v);
-                p.add(1).write_volatile(v);
-            }
-        }
-        for (i, (off, len)) in [(0, PCM / 2), (PCM / 2, PCM / 2)].into_iter().enumerate() {
-            let e = [
-                (self.pcm_iova + off as u64) as u32,
-                ((self.pcm_iova + off as u64) >> 32) as u32,
-                len as u32,
-                1,
-            ];
-            for (j, w) in e.into_iter().enumerate() {
-                // SAFETY: BDL entry `i` at 0xc00 of the control page.
-                unsafe {
-                    self.ctl
-                        .add(0xc00 + i * 16 + j * 4)
-                        .cast::<u32>()
-                        .write_volatile(w)
-                };
-            }
-        }
-        self.w16(SD, 1);
-        if !self.until(|d| d.r16(SD) & 1 == 1) {
-            return false;
-        }
-        self.w16(SD, 0);
-        if !self.until(|d| d.r16(SD) & 1 == 0) {
-            return false;
-        }
-        self.w8(SD + 2, 0x10);
-        self.w8(SD + 3, 0x1c);
-        self.w32(SD + 8, PCM as u32);
-        self.w16(SD + 12, 1);
-        self.w16(SD + 18, 0x11);
-        self.w32(SD + 24, (self.ctl_iova + 0xc00) as u32);
-        self.w32(SD + 28, ((self.ctl_iova + 0xc00) >> 32) as u32);
-        self.w16(SD, 2);
-        self.until(|d| d.r16(SD) & 2 == 2)
-    }
-
-    /// Bytes the stream consumed, followed through its wrapping position, until `want`.
-    fn progress(&self, want: u64) -> u64 {
-        let (mut last, mut total) = (self.r32(SD + 4), 0u64);
-        for _ in 0..2_000_000 {
-            let now = self.r32(SD + 4);
-            total += u64::from(now.wrapping_sub(last).wrapping_add(PCM as u32) % PCM as u32);
-            last = now;
-            if total >= want || self.r8(SD + 3) & 0x18 != 0 {
-                break;
-            }
-            yield_now();
-        }
-        total
-    }
+    total
 }
 
 fn grant(out: &mut [u64; 3]) -> i64 {
@@ -255,6 +80,7 @@ fn open(to: u64, h: u64, info: &[u64; 3], pcm: u64) -> Dev {
         ctl_iova: c[1],
         pcm: p[0] as *mut u8,
         pcm_iova: p[1],
+        pcm_bytes: pcm as usize * 4096,
         wp: 0,
         rp: 0,
     };
@@ -290,7 +116,7 @@ fn misdirect(d: &mut Dev, to: u64, mode: u64, target: u64) -> ! {
 }
 
 fn playing(d: &mut Dev, to: u64) {
-    if !d.play() {
+    if !play(d) {
         write_hex(b"drv: rings ", d.state());
         write_hex(b"drv: stream ", u64::from(d.r32(SD)));
         fail(to, b"drv: play");
@@ -338,7 +164,7 @@ pub extern "C" fn _start(block: &StartBlock) -> ! {
         // The stream has read the first PCM page, so the unit has translated it. After the
         // release that page is free and poisoned; a second grant maps only a control page.
         let stale = d.pcm_iova;
-        d.progress(48_000);
+        progress(&d, 48_000);
         close(h);
         let h = grant(&mut info);
         if h <= 0 {
@@ -347,7 +173,7 @@ pub extern "C" fn _start(block: &StartBlock) -> ! {
         let mut d = open(to, h as u64, &info, 0);
         misdirect(&mut d, to, 7, stale);
     }
-    let bytes = d.progress(192_000);
+    let bytes = progress(&d, 192_000);
     send(to, &[1, bytes, 0, 0]);
     if mode == 3 {
         // SAFETY: deliberately invalid: the crash the kernel must contain while DMA runs.

@@ -96,6 +96,10 @@ RUNS = {AD17: AD17_TESTS, ('tools/apps/relay.rs',): ['tools/scripts/test_ad15_ui
          'kernel/src/boot.rs', 'kernel/src/cpu.rs', 'kernel/src/display.rs', 'kernel/src/serial.rs',
          'kernel/src/timer.rs', 'klib/src/hpet.rs', 'desktop/src/display.rs',
          'select/'): ['tools/scripts/test_preview.py'],
+        # The driver process of the start-up sound; the AD22 fixture shares its registers.
+        ('tools/drivers/sound.rs', 'tools/drivers/hda.rs', 'docs/art/Ascension.wav', 'kernel/src/proc/sound.rs'):
+            ['tools/scripts/test_startup_sound.py'],
+        ('tools/drivers/hda.rs',): ['tools/scripts/test_ad22_driver.py'],
         # Host rustc --test builds of apps that include sys.rs by #[path], not all with klib's app (#716).
         ('klib/src/sys.rs',): ['tools/scripts/test_gui27_tasks.py', 'tools/scripts/test_gui36_log.py',
                                'tools/scripts/test_gui31_files.py'],
