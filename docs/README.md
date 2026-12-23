@@ -19,6 +19,7 @@ The kind tells how to read a document. A **plan** says what to do. A **contract*
 | [Agent-Desktop-Plan.md](Agent-Desktop-Plan.md) | Plan | The modern profile covers AD1 to AD35, phases 9 to 15, Eve Developer Preview 1, Phase 13.5 AI independence, first internet access on hardware, third-party WASI applications and the retired OpenCode host pilot. |
 | [Decision-Index.md](Decision-Index.md) | Index | Each area's decisions and the document that describes it |
 | [Layout.md](Layout.md) | Reference | What each top-level path holds and the rule that applies to it |
+| [TempleOS-5.1.md](TempleOS-5.1.md) | Record | What version 5.1 is, how it was made, the AI setup, the first boots on a real PC and what is not confirmed |
 | [Distribution.md](Distribution.md) | Contract | Monorepo boundaries, SDK export, application packages and image contents |
 | [Commands.md](Commands.md) | Reference | Every build, test and run command, by section |
 | [HolyC.md](HolyC.md) | Reference | HolyC as differences from C |

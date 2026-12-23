@@ -807,6 +807,17 @@ py -I tools/scripts/test_mp_faults.py [cmp_pause|ap_slow|ap_stuck|ap_noack ...]
 py -I tools/scripts/test_power.py
 ```
 
+## Release workflow
+
+[release.yml](../.github/workflows/release.yml) builds the look-only preview on GitHub from the source and the original disc, whose SHA-256 it checks. It starts only by hand. The first command builds and keeps the files as an artifact for a test. A version tag also makes a **draft** release with [these notes](../.github/release-notes.md). Nobody else sees the draft until a person publishes it on the Releases page.
+
+```sh
+gh workflow run release.yml --ref BRANCH
+git tag v5.1 && git push origin v5.1
+```
+
+The workflow does not boot the image. Before publishing, run `test_preview.py` on the same commit and compare the SHA-256 of `target/TempleOS-look.img` with the one in the run's summary. If they differ, test the downloaded image itself. Keep the full image and the compiler volume out of releases ([licence notices](Distribution.md#licence-notices)).
+
 ## NVMe and install
 
 Build the AD27 release medium for QEMU with the UEFI and bare-metal Rust targets installed and the locked crates cached. Set `TOS_TREE` to the read-only extracted tree in a worktree without it. The build replaces only `target/TempleOS.img` as its output and accepts no destination argument. The raw 130 MiB GPT disk has one 128 MiB FAT32 ESP. `EFI/BOOT/BOOTX64.EFI` starts the selector. `E` tries Eve from `EFI/TOS/KERNEL.EFI` and the `TEMPLEOS.IMG` built with `mkimage.py --live`, without mounting NVMe. The release kernel has no Adam (#775): only a `KERNEL_ADAM=dev` build adds `A` (Try Adam). Distribution bundles use the same selector, release kernel settings and Eve installer. Eve starts the [desktop applications](Distribution.md#image-contents) on a fresh 32 MiB RedSea drive C in RAM. The panel warns that changes are lost at power-off. Choose `I` then `Y` at the live menu, or Try Eve, then open the launcher with Super+Space and choose Install. Select a blank QEMU NVMe disk by number, choose `E` for Eve, then press `Y` to install or Esc to cancel. Remove the live image before rebooting the [installed system](P7-Install.md).
