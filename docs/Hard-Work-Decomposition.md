@@ -175,7 +175,7 @@ I120 defines the implementation target for #543. Integrate with the release netw
 
 ## Phase 8 (#31) and AD21 (#66)
 
-AD21 stays postponed (D16). Phase 8 is a preview on one machine booted from USB (D41), and the user carries out every boot. Its first stage was started on 2026-12-23: #854 adds the [halt screen](AD11-Display.md#the-halt-screen), the 32-bit HPET and the [look-only image](Commands.md#nvme-and-install). USB input on that machine also needs #855, because it has an AMD IOMMU. One more thing could be prepared in QEMU:
+AD21 stays postponed (D16). Phase 8 is a preview on one machine booted from USB (D41), and the user carries out every boot. Its first stage was started on 2026-12-23: #854 adds the [halt screen](AD11-Display.md#the-halt-screen), the 32-bit HPET and the [look-only image](Commands.md#nvme-and-install). USB input works on that machine behind its AMD IOMMU (#855, [its boots](P7-USB-Runtime.md#the-look-only-preview-808)). One more thing could be prepared in QEMU:
 
 1. Runs on QEMU's other device models and machine types, to find assumptions tied to the one admitted model before a real device does.
 
