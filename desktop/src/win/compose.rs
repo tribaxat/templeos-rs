@@ -48,17 +48,27 @@ impl Desk {
         }
         let mut look = self.look.take()?;
         s.set_clip(Some(a));
-        // The desk: a gradient from top to bottom, one colour a line.
         let pal = ui::pal();
-        for row in a.y0..a.y1 {
-            let t = (row * 255 / sh.max(1) as usize) as u8;
-            s.fill(
-                0,
-                row as i64,
-                sw,
-                1,
-                look::mix(pal.desk_top, pal.desk_bottom, t),
-            );
+        let screen = (s.width(), s.width() * s.height());
+        // High contrast keeps the desk plain.
+        let picture = self
+            .wallpaper
+            .as_ref()
+            .filter(|(w, px)| (*w, px.len()) == screen && ui::theme().0 != ui::Theme::Contrast);
+        if let Some((w, px)) = picture {
+            s.blit(0, 0, *w, px, 1);
+        } else {
+            // A gradient from top to bottom, one colour a line.
+            for row in a.y0..a.y1 {
+                let t = (row * 255 / sh.max(1) as usize) as u8;
+                s.fill(
+                    0,
+                    row as i64,
+                    sw,
+                    1,
+                    look::mix(pal.desk_top, pal.desk_bottom, t),
+                );
+            }
         }
         self.draw_windows(s, &mut look, a);
         if let Some((x, y, w, h)) = snap {

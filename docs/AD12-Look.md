@@ -45,7 +45,7 @@ The boot volume is trusted like the kernel image on it: whoever can replace the 
 
 | Part | Look |
 |---|---|
-| Desk | A vertical gradient from `0x334766` at the top to `0x0F131B` at the bottom, one colour a line |
+| Desk | The [default wallpaper](#wallpaper-gui45) in the Eve session. Without it, and in high contrast, a vertical gradient from `0x334766` at the top to `0x0F131B` at the bottom, one colour a line |
 | Windows | Placed centred above the panel, each next one 24 logical pixels lower right, eight in a cycle, at least 8 from the top left. A frame with corners rounded to 8 pixels, a title bar of 24 with the title in the proportional face, a border of 3, and a soft shadow of 8 rings, 2 pixels lower. The focused window has a lighter frame (`0x2E3546`) and title bar (`0x3B4560`), bright title text and a 1-pixel accent line (`0x5B9BFF`) under its title bar; the others `0x242934`, `0x2A303B` and dim text. So the focus differs in shape as well as colour |
 | Pointer | A black-edged white arrow in a square of 16 logical pixels |
 | Panel | 28 logical pixels high in `0x161A22` with a 1-pixel top edge; `Apps`, the task buttons and `Agent` are rounded widgets 20 pixels high; the focused window's task has a 2-pixel accent bar under it; the notice is dim text right-aligned before `Agent` |
@@ -56,6 +56,12 @@ The boot volume is trusted like the kernel image on it: whoever can replace the 
 Rounded corners: `tiny-skia` (D18) fills a circle of the radius into a mask, and the top-left quarter of it gives each corner's coverage; straight runs are plain fills. A canvas without a `Look` (the host tests of the widgets) draws square corners and the 8x8 font. A radius is cut to half the shorter side; in the kernel, after the cache is frozen, such a cut radius was not warmed, so a widget narrower or lower than twice its radius (8 pixels) gets square corners.
 
 Redraws stay damage-based: a window's damage includes its shadow, the pointer's its square, and composition redraws only the damaged area, the gradient included.
+
+## Wallpaper (GUI45)
+
+`desktop/src/win/wallpaper.rs` draws [TempleOS-wallpaper.svg](art/TempleOS-wallpaper.svg) with `tiny-skia` (D18) once at start-up, at the screen's own resolution, so it is sharp at every size and no image file or decoder is needed. It covers the screen and is cut equally at the two sides that do not fit. The module holds the picture's paths and colours; a change to the SVG must be repeated there. The word is stored as outlines of DejaVu Sans Bold, so it does not depend on a font. `WALLPAPER_PPM=<file> cargo test -p desktop write_ppm -- --ignored` writes the picture for a comparison with a browser.
+
+The kernel draws it on the boot stack when the Eve session is present and logs `modern wallpaper: <w>x<h> in <n> ms`. The picture keeps 4 bytes a pixel. When that memory is not there the kernel logs `modern wallpaper: no memory; gradient`. High contrast keeps the plain desk. Test sessions other than Eve keep the gradient. There is no setting to choose another picture yet.
 
 ## Themes (GUI33)
 

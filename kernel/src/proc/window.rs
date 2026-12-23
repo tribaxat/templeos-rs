@@ -775,6 +775,25 @@ pub fn app_removed(name: &[u8]) {
     }
 }
 
+/// Draws the default wallpaper (GUI45). Called once, on the boot stack: rasterizing needs more
+/// than a system call's stack.
+pub fn set_wallpaper() {
+    let (Some(s), Some(mode)) = (svc(), display::active()) else {
+        return;
+    };
+    let start = crate::timer::hpet();
+    if s.desk.set_wallpaper(mode.width, mode.height) {
+        let ms = crate::timer::us_since(start) / 1000;
+        log!(
+            "modern wallpaper: {}x{} in {ms} ms",
+            mode.width,
+            mode.height
+        );
+    } else {
+        log!("modern wallpaper: no memory; gradient");
+    }
+}
+
 /// Launchable applications and, when enumeration completed, all directory names.
 pub fn set_apps(
     apps: Vec<Vec<u8>>,
