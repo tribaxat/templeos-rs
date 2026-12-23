@@ -91,6 +91,11 @@ AD17_TESTS = ['tools/scripts/test_ad17_wasi.py', 'tools/scripts/test_ad17_local.
 # local phase runs `build`, whose relay no test names.
 RUNS = {AD17: AD17_TESTS, ('tools/apps/relay.rs',): ['tools/scripts/test_ad15_ui.py'],
         ('tools/scripts/mkrelease.py',): ['tools/scripts/test_release.py'],
+        # The preview's boots alone cover the HPET wrap, a halt over the desktop and the menu without Install.
+        ('tools/scripts/mkrelease.py', 'tools/scripts/mkimage.py', 'tools/scripts/distribution.py',
+         'kernel/src/boot.rs', 'kernel/src/cpu.rs', 'kernel/src/display.rs', 'kernel/src/serial.rs',
+         'kernel/src/timer.rs', 'klib/src/hpet.rs', 'desktop/src/display.rs',
+         'select/'): ['tools/scripts/test_preview.py'],
         # Host rustc --test builds of apps that include sys.rs by #[path], not all with klib's app (#716).
         ('klib/src/sys.rs',): ['tools/scripts/test_gui27_tasks.py', 'tools/scripts/test_gui36_log.py',
                                'tools/scripts/test_gui31_files.py'],
@@ -749,7 +754,8 @@ def test():
     assert gates([sched]) == ['cargo fmt', 'py -I tools/scripts/test_ad6_sched.py']
     assert gates([sched], focus=True) == ['py -I tools/scripts/test_ad6_sched.py']
     assert gates(['kernel/src/cpu.rs'], focus=True) == ['py -I tools/scripts/arch_check.py',
-                                                         'py -I tools/scripts/test_kernel.py --smoke']
+                                                         'py -I tools/scripts/test_kernel.py --smoke',
+                                                         'py -I tools/scripts/test_preview.py']
     assert gates(['tools/scripts/test_kernel.py'], focus=True) == ['py -I tools/scripts/test_kernel.py --smoke']
     assert gates(['tools/scripts/gate_overlap.py']) == ['py -I tools/scripts/gate_overlap.py --test']
     assert gates(['tools/scripts/gate_run.py'], focus=True) == ['py -I tools/scripts/gate_run.py --test']
@@ -835,7 +841,8 @@ def test():
                                                     'py -I tools/scripts/test_ahci.py',
                                                     'py -I tools/scripts/test_storage_iommu.py']
     assert gates(['kernel/src/cpu.rs']) == ['cargo fmt', 'py -I tools/scripts/arch_check.py',
-                                            'cargo clippy -p kernel --target x86_64-unknown-uefi'] + kernel
+                                            'cargo clippy -p kernel --target x86_64-unknown-uefi'] + kernel + [
+                                                'py -I tools/scripts/test_preview.py']
     sys_tests = {f'py -I tools/scripts/test_{t}.py' for t in ('gui27_tasks', 'gui36_log', 'gui31_files')}
     assert sys_tests <= set(gates(['klib/src/sys.rs'], focus=True)) & set(gates(['klib/src/sys.rs']))
     assert gates(['holyc/src/lex.rs'])[:3] == ['cargo fmt', 'cargo clippy --all-targets', 'cargo test']

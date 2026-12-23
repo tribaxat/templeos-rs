@@ -7,6 +7,9 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-23 01:04:27 | [2026-12-23-010427-phase8-preview-preview-halt.png](2026-12-23-010427-phase8-preview-preview-halt.png) | 576f66b30d3d | `target/preview-halt.ppm` | Look-only preview (#854), QEMU |
+| 2026-12-23 01:03:54 | [2026-12-23-010354-phase8-preview-preview-eve.png](2026-12-23-010354-phase8-preview-preview-eve.png) | 5209b3a06e5b | `target/preview-eve.ppm` | Look-only preview (#854), QEMU |
+| 2026-12-23 01:03:32 | [2026-12-23-010332-phase8-preview-preview-menu.png](2026-12-23-010332-phase8-preview-preview-menu.png) | 88915db3ec5e | `target/preview-menu.ppm` | Look-only preview (#854), QEMU |
 | 2026-12-22 17:24:51 | [2026-12-22-172451-gui29-updates-failed.png](2026-12-22-172451-gui29-updates-failed.png) | 489345128966 | `target/gui29/updates-failed.ppm` | #380 Settings Updates page: installed, refused without the right, update on trial, failed update |
 | 2026-12-22 17:24:23 | [2026-12-22-172423-gui29-updates-trial.png](2026-12-22-172423-gui29-updates-trial.png) | 7ebda20e6c93 | `target/gui29/updates-trial.ppm` | #380 Settings Updates page: installed, refused without the right, update on trial, failed update |
 | 2026-12-22 17:23:54 | [2026-12-22-172354-gui29-updates-fresh.png](2026-12-22-172354-gui29-updates-fresh.png) | 059ef681b971 | `target/gui29/updates-fresh.ppm` | #380 Settings Updates page: installed, refused without the right, update on trial, failed update |

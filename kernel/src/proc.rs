@@ -547,6 +547,7 @@ pub fn run(mut boot: boot::BootInfo) -> ! {
             refuse("profile.modern", "cannot create live RAM drive C");
         }
         log!("modern: live RAM drive C");
+        workspace::LIVE_C.store(true, core::sync::atomic::Ordering::Relaxed);
         crate::install::set_source(boot.install, true);
         // BARs must be mapped before processes exist. Leave DMA disabled and
         // defer controller initialization until the installer asks for a list.

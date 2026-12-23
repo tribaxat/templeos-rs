@@ -372,6 +372,13 @@ fn installed_boot(
     (profile, Some(choice))
 }
 
+/// Shows why the boot stops while the firmware still runs and no screen is armed.
+fn firmware_notice(why: &str) {
+    uefi::system::with_stdout(|out| {
+        let _ = core::fmt::Write::write_fmt(out, format_args!("\nTempleOS stopped: {why}\n"));
+    });
+}
+
 /// Chooses and sets the modern profile's GOP mode, then allocates its back buffer.
 fn modern_display(
     request: Result<Option<display::Request>, &'static str>,
@@ -566,8 +573,11 @@ fn in_loader_data(map: &MemoryMapOwned, at: u64, len: u64) -> bool {
 
 /// Collects the boot information and leaves boot services.
 /// After an `Ok` nothing may call boot services or the firmware console.
-pub fn collect_and_exit() -> Result<BootInfo, &'static str> {
-    let handover = handover()?;
+///
+/// `arm` gets the screen and its text scale for the halt screen, unless the profile is the
+/// compatibility one. A failure before that shows on the firmware's console.
+pub fn collect_and_exit(arm: fn(FrameBuffer, usize)) -> Result<BootInfo, &'static str> {
+    let handover = handover().inspect_err(|e| firmware_notice(e))?;
     let profile = match handover {
         Some((h, text)) => Ok((h.profile_len > 0).then_some(text)),
         None => load(uefi::cstr16!("Profile.TXT"), 64).map(|f| f.map(|b| &*b)),
@@ -602,7 +612,11 @@ pub fn collect_and_exit() -> Result<BootInfo, &'static str> {
     } else {
         None
     };
-    let fb = frame_buffer()?;
+    let fb = frame_buffer().inspect_err(|e| firmware_notice(e))?;
+    if profile.and_then(self::profile) != Ok(klib::profile::Profile::Compatibility) {
+        let auto = || display::ui_scale(fb.width, fb.height);
+        arm(fb, display.as_ref().map_or_else(auto, |d| d.scale));
+    }
     let acpi_rsdp = acpi_rsdp()?;
     let time = runtime::get_time().ok().filter(|t| t.is_valid().is_ok());
     let low_page =

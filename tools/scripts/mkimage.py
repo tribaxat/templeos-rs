@@ -1,6 +1,6 @@
 """Build TempleOS.IMG: a plain RedSea file system image, the RAM disk of the Rust kernel.
 
-Usage: py -I tools/scripts/mkimage.py [--free MB] [--session|--live] <out.img> <tree> [overlay ...]
+Usage: py -I tools/scripts/mkimage.py [--free MB] [--session|--live|--look] <out.img> <tree> [overlay ...]
 
 The image holds the files of <tree>; a file of an overlay directory replaces the file
 of the same path or is added. Files are stored as given under the names they have, so
@@ -11,6 +11,7 @@ on a drive that was formatted whole; there is no ISO wrapper and no boot code.
 using Cargo and rustc's x86_64-unknown-none target;
 the installer copies the image, and the file with it, into the installed disk's slot.
 --live also builds the desktop distribution supervisor as /Modern/Live.ELF for Try Eve.
+--look is --live without the Install application, for the look-only preview (mkrelease.py).
 redsea_extract.py reads the image back.
 """
 import json
@@ -109,7 +110,7 @@ def session_overlay(over, cfg=(), *, test_root=False, trace=None):
 
 if __name__ == '__main__':
     args, free, session = sys.argv[1:], 16, None
-    while args[:1] in (['--free'], ['--session'], ['--live']):
+    while args[:1] in (['--free'], ['--session'], ['--live'], ['--look']):
         if args[0] == '--free':
             free, args = int(args[1]), args[2:]
         else:
@@ -118,14 +119,15 @@ if __name__ == '__main__':
         raise SystemExit(__doc__)
     with tempfile.TemporaryDirectory() as tmp:
         dirs = args[1:] + ([session_overlay(tmp)] if session else [])
-        if session == '--live':
+        if session in ('--live', '--look'):
             import distribution
             with tempfile.TemporaryDirectory() as staging:
                 dest = Path(staging)
                 kit = dest / 'kit'
-                apps = dict(distribution.DESKTOP, install='Install')
+                look = session == '--look'
+                apps = dict(distribution.DESKTOP, **({} if look else {'install': 'Install'}))
                 distribution.export(kit, apps)
-                over = distribution.overlay(kit, apps, dest)
+                over = distribution.overlay(kit, apps, dest, look=look)
                 shutil.copyfile(over / 'Modern/Session.ELF', Path(tmp) / 'Modern/Live.ELF')
         with open(args[0], 'wb') as o:
             o.write(build_image(dirs, free))

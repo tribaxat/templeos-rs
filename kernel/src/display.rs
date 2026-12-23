@@ -6,6 +6,7 @@
 use crate::boot::{Display, FrameBuffer};
 use crate::log;
 use core::fmt::{self, Write};
+use core::sync::atomic::{AtomicBool, Ordering};
 use desktop::display::{self as kd, Area, Pick, Redraw, Surface};
 
 /// One formatted line on the stack: there is no heap in the modern profile yet.
@@ -43,6 +44,52 @@ impl Line {
 static mut SCREEN: Option<(FrameBuffer, &'static mut [u32])> = None;
 static mut ACTIVE: Option<kd::Request> = None;
 static mut RESOLUTIONS: [(u16, u16); crate::boot::MAX_MODES] = [(0, 0); crate::boot::MAX_MODES];
+
+/// The screen the halt screen takes over, and its text scale.
+static mut HALT: Option<(FrameBuffer, usize)> = None;
+
+/// Makes `cpu::halt` show the newest log lines on `fb`. `boot` calls it once, on one core with
+/// no interrupt handler of ours, for every profile but the compatibility one, whose console
+/// already shows them.
+pub fn arm(fb: FrameBuffer, scale: usize) {
+    if fb.base.is_multiple_of(4) {
+        // SAFETY: written once, before anything can halt with it (see above).
+        unsafe { (&raw mut HALT).write(Some((fb, scale))) };
+        crate::cpu::on_halt(halted);
+    }
+}
+
+/// Draws the halt screen straight onto the frame buffer. The back buffer may be half drawn, or
+/// borrowed by the code that failed.
+fn halted() {
+    static SHOWN: AtomicBool = AtomicBool::new(false);
+    // A fault in here halts again and must not draw again.
+    if SHOWN.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    // SAFETY: `arm` wrote it once, long before.
+    let Some((fb, scale)) = (unsafe { (&raw const HALT).read() }) else {
+        return;
+    };
+    // SAFETY: `boot` checked that stride * height pixels fit in the frame buffer and `arm` that
+    // it is aligned; the identity map holds it. This core never runs other code again, so no
+    // other reference is used from here on.
+    let px = unsafe {
+        core::slice::from_raw_parts_mut(fb.base as *mut u32, fb.stride.saturating_mul(fb.height))
+    };
+    let Ok(mut s) = Surface::new(fb.width, fb.height, fb.stride, fb.bgr, px) else {
+        return;
+    };
+    kd::halt_screen(&mut s, scale, &crate::serial::tail());
+    // Reading a real frame buffer back is slow, and only a QEMU test compares the hash.
+    #[cfg(debug_assertions)]
+    log!(
+        "halt screen: {}x{} hash {:016x}",
+        fb.width,
+        fb.height,
+        s.hash()
+    );
+}
 
 /// The font files `boot` read, for the window service.
 type Fonts = [Result<Option<&'static [u8]>, &'static str>; 2];

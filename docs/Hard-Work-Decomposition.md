@@ -175,10 +175,9 @@ I120 defines the implementation target for #543. Integrate with the release netw
 
 ## Phase 8 (#31) and AD21 (#66)
 
-Both wait for the user: a named machine, test media, and people to carry out the boots (D16). Phase 8 uses one machine booted from USB (D41). The user confirmed on 2026-12-10 that they stay postponed, without preparation work. Two things could be prepared in QEMU when they are taken up:
+AD21 stays postponed (D16). Phase 8 is a preview on one machine booted from USB (D41), and the user carries out every boot. Its first stage was started on 2026-12-23: #854 adds the [halt screen](AD11-Display.md#the-halt-screen), the 32-bit HPET and the [look-only image](Commands.md#nvme-and-install). USB input on that machine also needs #855, because it has an AMD IOMMU. One more thing could be prepared in QEMU:
 
-1. A fault dump that reaches the screen and a file, because a laptop has no serial port and no monitor to sample.
-2. Runs on QEMU's other device models and machine types, to find assumptions tied to the one admitted model before a real device does.
+1. Runs on QEMU's other device models and machine types, to find assumptions tied to the one admitted model before a real device does.
 
 The existing preparation is pull request #131.
 
@@ -202,7 +201,7 @@ Answered on 2026-12-10.
 | The installed disk layout for AD19 | A selector, two raw slots and a boot-state partition (D20) |
 | The first AD15 version | Reduced as "AD15" above describes: read, search, single-file patch, execute, remote build and launch, one tool at a time, with the contract's outcome classes and its rule that text is data. What it leaves out of [AD15-Tools-Contract.md](AD15-Tools-Contract.md) is kept as a follow-up issue |
 | The preparation pull requests #125, #126, #128, #129, #130 and #132 | Closed without merging; their branches stay. The owner of each issue copies the requirements that still hold into the new contract when the issue is dispatched |
-| Phase 8 and AD21 | They stay postponed (D16); no preparation work in QEMU |
+| Phase 8 and AD21 | AD21 stays postponed (D16). Phase 8 started on 2026-12-23 with the look-only preview (#854) |
 
 ## Sources for the route notes
 

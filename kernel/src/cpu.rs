@@ -163,12 +163,7 @@ extern "sysv64" fn interrupt(r: &mut Regs) {
     // `INT I_DBG` that cannot enter the debugger dumps and halts below.
     if r.vector >= 0x20 && r.vector != I_DBG as u64 {
         IRQ_RIP.store(r.rip, Ordering::Relaxed);
-        // SAFETY: the table is written only by `set_handler`, with interrupts off.
-        // The vector comes from the stubs, so it is below 256.
-        let slot = (&raw const HANDLERS).cast::<Option<fn()>>();
-        if let Some(handler) = unsafe { slot.add(r.vector as usize).read() } {
-            handler();
-        }
+        call_handler(r.vector);
         // A spurious interrupt of the local APIC has no in-service bit to clear.
         if r.vector != apic::SPURIOUS_VECTOR {
             apic::eoi();
@@ -314,6 +309,18 @@ pub fn set_handler(vector: u8, handler: fn()) {
     })
 }
 
+/// Runs what `set_handler` set for `vector`, from its interrupt.
+pub fn call_handler(vector: u64) {
+    let Ok(vector) = u8::try_from(vector) else {
+        return;
+    };
+    let slot = (&raw const HANDLERS).cast::<Option<fn()>>();
+    // SAFETY: the table has 256 entries and is written only by `set_handler`, with interrupts off.
+    if let Some(handler) = unsafe { slot.add(vector as usize).read() } {
+        handler();
+    }
+}
+
 /// Points `vector` at `handler` on the 64-bit code segment through an interrupt gate
 /// (type 0x8E, `IDTET_IRQ`).
 pub fn set_gate(vector: u8, handler: u64, ist: u64) {
@@ -404,10 +411,28 @@ pub fn rdrand64() -> Option<u64> {
     None
 }
 
+/// What `halt` calls to show the newest log lines on the screen (`display::arm`).
+static mut HALT_SCREEN: Option<fn()> = None;
+
+/// Sets what `halt` calls, before any interrupt is enabled and while one core runs.
+pub fn on_halt(show: fn()) {
+    // SAFETY: as the function's contract says, nothing reads it at the same time.
+    unsafe { (&raw mut HALT_SCREEN).write(Some(show)) }
+}
+
+/// Shows why the machine stopped, when a screen is armed.
+pub fn show_halt() {
+    // SAFETY: written before interrupts and other cores start (`on_halt`).
+    if let Some(show) = unsafe { (&raw const HALT_SCREEN).read() } {
+        show();
+    }
+}
+
 /// Stops this core for good. Under QEMU it also ends the run.
 pub fn halt() -> ! {
     interrupts::disable();
     log!("halted");
+    show_halt();
     serial::qemu_exit();
     loop {
         hlt();

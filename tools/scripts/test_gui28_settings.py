@@ -47,10 +47,11 @@ def check_clock(w, h, pixels, east):
     # Verified GUI28 gallery masks. The two scales rasterize text differently.
     # Scale 1 shows 01 on March 1 at UTC+13. Scale 2 shows 12 on February 29.
     # Skip the minutes, which can advance during boot.
+    # The columns end left of the Power (GUI20) and Agent buttons: AGENT_W in desktop/src/win.rs.
     scale = 2 if w == 1920 else 1
     for left, right, utc, local in [
-            (-224, -207, 0x9fb6369cf1e7a31a, 0x93d54468448a40ea),
-            (-181, -96, 0x28f8ed393fcc6928, 0x6cd3888dc361050b)]:
+            (-252, -235, 0x9fb6369cf1e7a31a, 0x93d54468448a40ea),
+            (-209, -124, 0x28f8ed393fcc6928, 0x6cd3888dc361050b)]:
         mask = fnv(pixels[3 * ((h + y * scale) * w + w + x * scale)] > 125
                    for y in range(-22, -6) for x in range(left, right))
         if mask != (local if east else utc):
