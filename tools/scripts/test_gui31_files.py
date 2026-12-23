@@ -289,6 +289,11 @@ def scale_cases(scale, size, launch, base, args):
         # the next command even while it drains mkdir after the child exits.
         return f'mkdir {path} < proof.txt\n\x05proc {pid} exit 0\n'
 
+    def done(line, pid=4):
+        # A busy host lets the guest fall many keys behind. Later keys, screenshots and the quit wait for
+        # what the Files process logs, so they never reach a screen that is not there yet.
+        return f'\x05proc {pid}: files {line}\n'
+
     def boot(stage, keys, on=disk):
         record = {}
         log = run_kernel.run(timeout=180, esp=False, ready=('proc 1: ready session', 1), record=record,
@@ -311,11 +316,14 @@ def scale_cases(scale, size, launch, base, args):
         log = boot('cancel', mkdir('A') + 'echo old > A/main.rs\n\x01' + launch
                    + key('alt-tab') + "\x01echo 'fn main() {}' > A/main.rs\n\x01"
                    + key('alt-tab') + '\x01rstale.rs\nf'
-                   + 'nsrc\ncsrc/src\nmsrc/src\n' + key('up')
+                   + 'nsrc\ncsrc/src\nmsrc/src\n' + done('m A/src -> A/src/src -8', 5) + key('up')
                    + 'c../escape\ncsrc/main.rs\ncsrc/main.rs\ncextra.rs\nrrenamed.rs\nmsrc/temp.rs\n'
-                   + key('down') + 'cbackup\nm/B\n' + key('down') + key('ret') + capture(table)
-                   + 'p\x01' + key('esc') + '\x01' + key('down') + 'd' + capture(confirm)
-                   + key('ret') + '\x01rinterrupted')
+                   + done('m A/renamed.rs -> A/src/temp.rs 0', 5)
+                   + key('down') + 'cbackup\nm/B\n' + done('m A/backup -> B 0', 5)
+                   + key('down') + key('ret') + done('list /A/src 2', 5) + capture(table)
+                   + 'p\x05win 3 at \n' + key('esc') + '\x05win 3 closed\n\x01'
+                   + key('down') + 'd\x05win 4 at \n' + capture(confirm)
+                   + key('ret') + done('cancel A/src/temp.rs', 5) + '\x01rinterrupted')
         need(log, 'files list /A 1', 'files c A/src -> A/src/src -8', 'files m A/src -> A/src/src -8',
              'files c A/main.rs -> A/../escape -8', 'files c A/main.rs -> A/src/main.rs -11',
              'files r A/extra.rs -> A/renamed.rs 0', 'files m A/renamed.rs -> A/src/temp.rs 0',
@@ -329,9 +337,11 @@ def scale_cases(scale, size, launch, base, args):
         check_disk(disk, False)
         for shot in (trash, purge):
             shot.unlink(missing_ok=True)
-        log = boot('trash', launch + 'nempty\nd\x01' + key('ret') + '\x01' + accept
-                   + key('down') + accept + 't\x01' + key('backspace') + '\x01'
-                   + key('down') + key('ret') + '\x01' + key('down') + accept + 't' + capture(trash))
+        log = boot('trash', launch + 'nempty\nd\x01' + key('ret') + done('cancel A/empty') + '\x01' + accept
+                   + done('d A/empty ->  0') + key('down') + accept + done('d A/src ->  -11')
+                   + 't' + done(f'list /{STORE} 0') + '\x01' + key('backspace') + '\x01'
+                   + key('down') + key('ret') + '\x01' + key('down') + accept
+                   + done(f'd A/src/temp.rs -> {TRASH} 0') + 't' + done(f'list /{STORE} 1') + capture(trash))
         need(log, 'files cancel A/empty', 'files d A/empty ->  0', 'files d A/src ->  -11',
              f'files list /{STORE} 0', f'files d A/src/temp.rs -> {TRASH} 0', f'files list /{STORE} 1')
         check_trash(disk, SOURCE, None)
@@ -342,7 +352,9 @@ def scale_cases(scale, size, launch, base, args):
     def capacity():
         last = f'{zlib.crc32(b"A/main.rs"):08x}'
         select_old = key('down') if last < TOKEN else ''
-        log = boot('capacity', launch + accept + accept + 't\x01' + select_old + key('ret'), on=full)
+        log = boot('capacity', launch + accept + done(f'd A/main.rs -> {STORE}/T{last} 0')
+                   + accept + done('error -5') + 't' + done(f'list /{STORE} 2') + '\x01' + select_old
+                   + key('ret') + done(f'o {TRASH} -> A/src/temp.rs 0'), on=full)
         need(log, f'files d A/main.rs -> {STORE}/T{last} 0', 'files error -5',
              f'files list /{STORE} 2', f'files o {TRASH} -> A/src/temp.rs 0')
         with tempfile.TemporaryDirectory(dir=OUT) as tmp:
@@ -355,7 +367,8 @@ def scale_cases(scale, size, launch, base, args):
 
     def conflict():
         log = boot('conflict', 'echo occupied > A/src/temp.rs\n\x01' + nested + 't\x01'
-                   + key('ret') + '\x01d' + capture(purge) + key('ret'))
+                   + key('ret') + done(f'o {TRASH} -> A/src/temp.rs -11') + '\x01d' + capture(purge)
+                   + key('ret') + done(f'cancel {TRASH}'))
         need(log, f'files o {TRASH} -> A/src/temp.rs -11', f'files cancel {TRASH}')
         check_trash(disk, SOURCE, b'occupied\n')
         for shot in (trash, purge):
@@ -363,17 +376,18 @@ def scale_cases(scale, size, launch, base, args):
         shutil.copyfile(disk, fork)
 
     def purged():
-        log = boot('purge', nested + 't\x01' + accept, on=fork)
+        log = boot('purge', nested + 't\x01' + accept + done(f'd {TRASH} ->  0'), on=fork)
         need(log, f'files d {TRASH} ->  0')
         check_trash(fork, None, b'occupied\n')
 
     def rest():
-        log = boot('restore', nested + key('down') + 'rkept.rs\nt\x01' + key('ret'))
+        log = boot('restore', nested + key('down') + 'rkept.rs\nt\x01' + key('ret')
+                   + done(f'o {TRASH} -> A/src/temp.rs 0'))
         need(log, f'files o {TRASH} -> A/src/temp.rs 0')
         check_trash(disk, None, SOURCE)
         check_disk(disk, False)
         log = boot('save', nested + key('down') * 2 + accept + 't\x01' + accept
-                   + key('backspace') + '\x01' + key('down')
+                   + done(f'd {TRASH} ->  0') + key('backspace') + '\x01' + key('down')
                    + '\x01' + key('ret') + '\x01//' + key('ctrl-s'))
         need(log, f'files d {TRASH} ->  0', 'saved /A/src/main.rs 15 bytes')
         check_trash(disk, None, None)
@@ -399,7 +413,7 @@ def scale_cases(scale, size, launch, base, args):
             long = folder + '/' + leaf
             log = boot('long', mkdir(folder) + f'echo wide > {long}\n\x01' + launch
                        + key('backspace') + key('down') + key('ret') + '\x01'
-                       + accept + 't\x01' + key('ret'))
+                       + accept + done(f'd {long} -> {STORE}/T', 5) + 't\x01' + key('ret') + done('o ', 5))
             need(log, f'files d {long} -> {STORE}/T', f' -> {long} 0')
             with tempfile.TemporaryDirectory(dir=OUT) as tmp:
                 app_export.extract(disk, tmp)
@@ -428,7 +442,9 @@ def scale_cases(scale, size, launch, base, args):
                    + mkdir('EveTrash', 5) + mkdir(STORE, 6) + 'echo private > EveTrash/GUI68/notes.txt\n\x01'
                    + launch + 't\x01' + accept + key('backspace') + key('down') * position
                    + 'rdisplaced\nm/moved\n' + key('ret') + '\x01' + key('ret')
-                   + '\x01p\x01' + key('esc') + '\x01c/A/notes.txt\n' + key('ret'), on=other)
+                   + '\x01p' + done(f'properties {STORE}/notes.txt', 7) + '\x05win 4 at \n' + key('esc')
+                   + '\x05win 4 closed\n\x01c/A/notes.txt\n' + done(f'c {STORE}/notes.txt -> A/notes.txt 0', 7)
+                   + key('ret') + f'\x05shell open Edit {STORE}/notes.txt\n', on=other)
         assert log.count('files error -100') == 4, log[-1600:]
         need(log, 'files list /A 1', f'files properties {STORE}/notes.txt', f'files c {STORE}/notes.txt -> A/notes.txt 0',
              f'shell open Edit {STORE}/notes.txt')
