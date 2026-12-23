@@ -13,6 +13,7 @@
 //! fails with `Throw::BlkDev`, and the scheduler starts a new instance between slices, with a
 //! new generation in the link and a fresh grant token. The bounce buffer is the grant's only
 //! buffer; the kernel copies to and from it only while the grant it named is still held.
+use super::service::{self, Inst, Service, now_us};
 use super::*;
 use crate::nvme::grant as dev;
 use klib::blkchan::{self as chan, Hello, Link, Req};
@@ -24,21 +25,19 @@ static IMAGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/nvme.elf"));
 #[cfg(not(nvme_driver))]
 static IMAGE: &[u8] = &[];
 
+static SERVICE: Service = Service {
+    image: IMAGE,
+    name: "nvme",
+    label: "the NVMe driver",
+    drive: true,
+};
+
 /// A request's deadline: above the driver's own longest command, a flush (2 x 10 s).
 const TIMEOUT_US: u64 = 30_000_000;
 /// The hello's deadline: the controller's ready wait is capped at 30 s.
 const HELLO_US: u64 = 40_000_000;
 /// Instances started after the first, for the boot.
 const RESTARTS: u32 = 8;
-
-#[derive(Clone, Copy)]
-struct Inst {
-    slot: usize,
-    pid: u32,
-    /// The kernel's ends: the requests' send end and the answers' receive end.
-    req: u32,
-    ans: u32,
-}
 
 #[derive(Default)]
 pub(super) struct Driver {
@@ -53,16 +52,9 @@ pub(super) struct Driver {
     stopping: bool,
 }
 
-fn now_us() -> u64 {
-    crate::timer::us_since(0) as u64
-}
-
 /// Whether `slot` holds the live driver instance.
 pub(super) fn is_driver(k: &Kernel, slot: usize) -> bool {
-    k.blk.inst.is_some_and(|i| {
-        i.slot == slot
-            && (k.procs.get(slot).and_then(|p| p.as_deref())).is_some_and(|p| p.pid == i.pid)
-    })
+    k.blk.inst.is_some_and(|i| i.is(k, slot))
 }
 
 /// Whether the driver instance is on the CPU: its ticks skip the desk, whose disk work would
@@ -106,88 +98,21 @@ fn spawn(k: &mut Kernel, arg: &str) -> Result<(), &'static str> {
     if k.grant.poisoned() {
         return Err("the controller is quarantined");
     }
-    let slot = (1..MAX_PROCS)
-        .find(|&s| k.procs[s].is_none())
-        .ok_or("no process slot")?;
+    let slot = service::free_slot(k)?;
     let lost = k.blk.link.open();
     debug_assert!(lost.is_none(), "an instance ended with a request in flight");
     let pid = handle::TAGS - k.blk.link.generation();
-    let req = k.chans.create(pid).map_err(|_| "no channel")?;
-    let ans = match k.chans.create(pid) {
-        Ok(c) => c,
-        Err(_) => {
-            k.chans.close(req, true);
-            k.chans.close(req, false);
-            return Err("no channel");
-        }
-    };
-    let close = |k: &mut Kernel| {
-        for c in [req, ans] {
-            k.chans.close(c, true);
-            k.chans.close(c, false);
-        }
-    };
-    let Some(mut table) = Table::new(pid) else {
-        close(k);
-        return Err("no handle table");
-    };
-    let start = [
-        table.insert(net::chan_end(req, handle::RECV)).unwrap_or(0),
-        table.insert(net::chan_end(ans, handle::SEND)).unwrap_or(0),
-        0,
-        0,
-    ];
-    let mut img = Img {
-        elf: Elf::Mem(IMAGE.to_vec()),
-        args: if arg.is_empty() {
-            Vec::new()
-        } else {
-            [arg.as_bytes(), b"\0"].concat()
-        },
-        argc: u32::from(!arg.is_empty()),
-        name: b"nvme".to_vec(),
-        module: None,
-    };
-    // `load` names the process `next_pid`; the driver's pid lies outside that sequence.
-    let next = core::mem::replace(&mut k.next_pid, pid);
-    let made = load(k, slot, Some(&mut img), 0, start, vm::PROC_FRAMES);
-    k.next_pid = next;
-    let mut p = match made {
-        Ok(p) => p,
-        Err(_) => {
-            close(k);
-            return Err("the driver image does not load");
-        }
-    };
-    p.handles = table;
-    p.may_drive = true;
-    started(&p, "the NVMe driver", vm::PROC_FRAMES);
-    k.procs[slot] = Some(p);
-    k.blk.inst = Some(Inst {
-        slot,
-        pid,
-        req,
-        ans,
-    });
+    k.blk.inst = Some(service::start(k, &SERVICE, slot, pid, arg)?);
     Ok(())
 }
 
 /// Whether the instance still runs; once it ended, frees what it left and closes the link.
 pub(super) fn reap(k: &mut Kernel) -> bool {
     let Some(i) = k.blk.inst else { return false };
-    let p = k.procs[i.slot].as_deref().filter(|p| p.pid == i.pid);
-    if p.is_some_and(|p| p.state != State::Ended) {
+    if i.live(k) {
         return true;
     }
-    if p.is_some() {
-        // Ended during an upcall: no scheduler switched back to free it.
-        free_space(k, i.slot);
-        if k.procs[i.slot].as_deref().is_some_and(|p| p.refs == 0) {
-            k.procs[i.slot] = None;
-        }
-    }
-    k.chans.close(i.req, true);
-    k.chans.close(i.ans, false);
+    i.close(k);
     if let Some(seq) = k.blk.link.close() {
         log!("nvme driver: request {seq:#x} failed with proc {}", i.pid);
     }
@@ -200,83 +125,25 @@ pub(super) fn reap(k: &mut Kernel) -> bool {
 /// off before its pages are freed.
 fn kill(k: &mut Kernel, why: &str) {
     let Some(i) = k.blk.inst else { return };
-    if k.procs[i.slot]
-        .as_deref()
-        .is_some_and(|p| p.pid == i.pid && p.state != State::Ended)
-    {
+    if i.live(k) {
         log!("nvme driver: ending proc {}: {why}", i.pid);
-        // As `force_end`: no process of `terminate`'s caller may be spared.
-        let ran = core::mem::replace(&mut k.current, usize::MAX);
-        terminate(k, i.slot, Cause::Cancel);
-        k.current = ran;
+        i.cancel(k);
     }
     reap(k);
-}
-
-/// Runs the instance in `slot` until it leaves the CPU, from wherever the caller is: the
-/// boot, the scheduler, or a call's disk work on the load stack, which may run with
-/// interrupts on (`files::disk_on`). The caller's process, slice, open call, address space
-/// and interrupt flag are restored afterwards.
-fn enter(slot: usize) {
-    let on = x86_64::instructions::interrupts::are_enabled();
-    let k = state();
-    let Some(p) = k.procs[slot].as_deref_mut() else {
-        return;
-    };
-    let (Some(space), ktop, ksp) = (&p.space, p.ktop, p.ksp) else {
-        return;
-    };
-    let root = space.root;
-    p.state = State::Runnable;
-    let (current, sched_sp, slice) = (k.current, k.sched_sp, k.slice);
-    let call = finish_call(k); // the caller's call is charged up to here
-    let (cr3, _) = x86_64::registers::control::Cr3::read();
-    k.current = slot;
-    k.slice = SLICE;
-    ring3::set_kstack(ktop);
-    vm::activate(root);
-    // SAFETY: `ksp` is the instance's saved or first stack, on which nothing runs; its
-    // `leave` and `end` switch back to the stack saved in `sched_sp`, this one, which stays
-    // alive and unused until then. No reference to the state crosses the switch.
-    unsafe { ring3::switch(&raw mut k.sched_sp, ksp) };
-    vm::activate(cr3.start_address().as_u64());
-    let k = state();
-    k.current = current;
-    k.sched_sp = sched_sp;
-    k.slice = slice;
-    if let Some(p) = k.procs.get(current).and_then(|p| p.as_deref()) {
-        ring3::set_kstack(p.ktop);
-    }
-    if call {
-        k.call = Some(ring3::TICKS.load(core::sync::atomic::Ordering::Relaxed));
-    }
-    // `ring3::switch` turned them off; a call's disk work keeps taking PS/2 input (I107).
-    if on {
-        x86_64::instructions::interrupts::enable();
-    }
 }
 
 /// Runs the instance until the answers channel holds a message, it ended, or `deadline`
 /// passed; returns whether a message is there.
 fn serve_until(deadline: u64) -> bool {
-    loop {
-        let k = state();
-        if !reap(k) {
-            return false;
-        }
-        let Some(i) = k.blk.inst else { return false };
-        if matches!(k.chans.peek(i.ans), Ok(Some(_))) {
-            return true;
-        }
-        if now_us() >= deadline {
-            return false;
-        }
-        if runnable(k, i.slot) {
-            enter(i.slot);
-        } else {
-            core::hint::spin_loop(); // a timed wait of the driver's
-        }
+    let k = state();
+    if !reap(k) {
+        return false;
     }
+    let there = k.blk.inst.is_some_and(|i| i.wait(deadline));
+    if !there {
+        reap(state());
+    }
+    there
 }
 
 /// The instance's next message, after which a protocol error has ended it.
@@ -378,15 +245,8 @@ pub(super) unsafe fn io(req: Req, data: *mut u8, bytes: usize) -> Result<(), Thr
         .blk
         .link
         .submit(req, now_us(), TIMEOUT_US)
-        .map_err(|_| ())
-        .and_then(|m| match k.chans.reserve(i.req, chan::MSG) {
-            Ok(true) => {
-                k.chans.commit(i.req, chan::MSG, m.to_vec());
-                Ok(())
-            }
-            _ => Err(()),
-        });
-    if sent.is_err() {
+        .is_ok_and(|m| i.send(k, &m));
+    if !sent {
         kill(k, "request not delivered");
         return Err(Throw::BlkDev);
     }

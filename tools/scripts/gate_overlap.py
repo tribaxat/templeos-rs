@@ -100,6 +100,12 @@ RUNS = {AD17: AD17_TESTS, ('tools/apps/relay.rs',): ['tools/scripts/test_ad15_ui
         ('tools/drivers/sound.rs', 'tools/drivers/hda.rs', 'docs/art/Ascension.wav', 'kernel/src/proc/sound.rs'):
             ['tools/scripts/test_startup_sound.py'],
         ('tools/drivers/hda.rs',): ['tools/scripts/test_ad22_driver.py'],
+        # The USB input process, and the upcall it shares with the NVMe driver process.
+        ('tools/drivers/input.rs', 'klib/src/hidchan.rs', 'klib/src/hid.rs', 'kernel/src/proc/input.rs',
+         'kernel/src/proc/service.rs'):
+            ['tools/scripts/test_usb_iommu.py', 'tools/scripts/test_gui41_usb.py', 'tools/scripts/test_gui37_input.py'],
+        ('tools/drivers/nvme.rs', 'kernel/src/proc/storage.rs', 'kernel/src/proc/service.rs'):
+            ['tools/scripts/test_storage_iommu.py'],
         # Host rustc --test builds of apps that include sys.rs by #[path], not all with klib's app (#716).
         ('klib/src/sys.rs',): ['tools/scripts/test_gui27_tasks.py', 'tools/scripts/test_gui36_log.py',
                                'tools/scripts/test_gui31_files.py'],

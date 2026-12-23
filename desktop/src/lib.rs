@@ -7,7 +7,9 @@ extern crate alloc;
 
 // The moved files name these `klib` modules as `crate::<module>`; applications that include
 // the files by `#[path]` declare the same names at their roots.
-use klib::{app, date, font, hc, hid, journal, kbd, sys};
+#[cfg(test)]
+use klib::hid;
+use klib::{app, date, font, hc, journal, kbd, sys};
 // `display` uses these only in its firmware-side code, built for the kernel and for tests.
 #[cfg(any(test, target_os = "uefi"))]
 use klib::{install, pci};

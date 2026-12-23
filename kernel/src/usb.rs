@@ -2,14 +2,15 @@
 //! ports and performs one command/control transfer at a time. Boot-protocol keyboards
 //! and mice keep one interrupt-IN transfer pending per interface; their reports go to
 //! `kbd` and `ms` (docs/P7-HID-Integration.md). In the modern profile no task runs it: the
-//! scheduler calls `step` between slices and the reports go to the desk (GUI41).
+//! scheduler calls `step` between slices, and the reports go to the USB input process, whose
+//! answers reach the desk (`proc::input`, GUI41, #761).
 //! In a `KERNEL_IOMMU=qemu` build the controller has its own domain (#761), whose leaves are
 //! only the pages in use. It is then restarted a bounded number of times after a fault, once
 //! those leaves are revoked. Without a domain, DMA is never freed or reused after a fault.
 //! See docs/P7-USB-Runtime.md.
-use crate::{dma, iommu_probe, kbd, log, ms, pci, proc::window, task, timer};
+use crate::{dma, iommu_probe, kbd, log, ms, pci, proc::input, task, timer};
 use alloc::{boxed::Box, vec::Vec};
-use core::sync::atomic::{AtomicBool, AtomicI64, Ordering, compiler_fence};
+use core::sync::atomic::{AtomicBool, Ordering, compiler_fence};
 use klib::{
     dma::Owner,
     hid,
@@ -73,15 +74,6 @@ fn pause(ms: i64) {
     } else {
         task::sleep(ms);
     }
-}
-
-/// HPET counts in a millisecond, set by `modern_start`.
-static HPET_MS: AtomicI64 = AtomicI64::new(1);
-
-/// Milliseconds of the HPET, the modern profile's clock for key repeat: it runs while
-/// interrupts are off too, unlike the tick count.
-fn now_ms() -> i64 {
-    timer::hpet() / HPET_MS.load(Ordering::Relaxed)
 }
 
 /// Whether this development build injects the named `KERNEL_USB_FAULT` fixture.
@@ -154,7 +146,6 @@ struct Device {
 
 /// A boot keyboard or mouse interface's interrupt-IN endpoint.
 struct Pipe {
-    generation: u64,
     kind: hid::Kind,
     address: u8,
     dci: u8,
@@ -162,10 +153,10 @@ struct Pipe {
     base: u64,
     ring: ProducerRing,
     pending: Option<(Ticket, u64)>,
-    // The keyboard queue in `kbd`, or whether the mouse's last report held a button.
+    // The keyboard queue in `kbd`.
     user: usize,
-    // The modern profile's keyboard state and key repeat (GUI41).
-    typist: hid::Typist,
+    // The modern profile's number of the device in `proc::input`.
+    source: u32,
     live: bool,
     buttons: bool,
 }
@@ -173,7 +164,7 @@ struct Pipe {
 impl Pipe {
     fn deliver(&mut self, report: &[u8]) {
         if modern() {
-            return self.desk(report);
+            return input::report(self.source, report);
         }
         match self.kind {
             hid::Kind::Keyboard => {
@@ -197,39 +188,12 @@ impl Pipe {
         }
         self.live = false;
         if modern() {
-            let held = self.buttons;
-            return match self.kind {
-                hid::Kind::Keyboard => window::usb_detach(self.base, &mut self.typist),
-                hid::Kind::Mouse if held => window::usb_mouse_detach((self.generation, self.dci)),
-                hid::Kind::Mouse => {}
-            };
+            return input::detach(self.source);
         }
         match self.kind {
             hid::Kind::Keyboard => kbd::usb_detach(self.user),
             hid::Kind::Mouse if self.buttons => ms::usb_packet(hid::MsPkt::default()),
             hid::Kind::Mouse => {}
-        }
-    }
-    /// A report in the modern profile: the keyboard's PS/2 set 1 bytes or the mouse's motion,
-    /// buttons and wheel go to the desk as a PS/2 device's would (GUI41).
-    fn desk(&mut self, report: &[u8]) {
-        match self.kind {
-            // A short report is refused and emits nothing.
-            hid::Kind::Keyboard => {
-                let _ =
-                    self.typist
-                        .report_with_timing(report, now_ms(), kbd::typematic(), &mut |b| {
-                            window::usb_key(self.base, b)
-                        });
-            }
-            hid::Kind::Mouse => {
-                if let Ok(p) = hid::mouse(report) {
-                    // Left, right and middle, the buttons a PS/2 packet carries.
-                    let bits = (0..3).fold(0, |a, i| a | u32::from(p.bttns[i] != 0) << i);
-                    self.buttons = bits != 0;
-                    window::usb_pointer((self.generation, self.dci), p.dx, p.dy, bits, p.dz as i32);
-                }
-            }
         }
     }
 }
@@ -301,9 +265,6 @@ fn begin(
 /// The modern profile's start (GUI41): the controller is kept for `step`, not given a task.
 pub fn modern_start() {
     MODERN.store(true, Ordering::Relaxed);
-    // SAFETY: `HPET_freq` is written once by `timer::init`, which ran before this.
-    let freq = unsafe { (&raw const timer::CNTS.0.HPET_freq).read() };
-    HPET_MS.store((freq / 1000).max(1), Ordering::Relaxed);
     if let Some(d) = take() {
         // SAFETY: no process runs yet; the scheduler's `step` is the only later user.
         unsafe { (&raw mut STEPPED).write(Some((d, 0))) };
@@ -338,13 +299,7 @@ pub fn step() {
         .flatten()
         .any(|d| d.pipes.iter().any(|p| p.live));
     *next = timer::hpet_after(if hid { 1000 } else { 10_000 });
-    let now = now_ms();
-    let pipes = d.devices.iter_mut().flatten().flat_map(|d| &mut d.pipes);
-    let typematic = crate::kbd::typematic(); // the settings' repeat (GUI37)
-    for p in pipes.filter(|p| p.live && p.kind == hid::Kind::Keyboard) {
-        p.typist.set_typematic(typematic);
-        p.typist.poll(now, &mut |b| window::usb_key(p.base, b));
-    }
+    input::poll();
 }
 
 pub fn start() {
@@ -1462,7 +1417,6 @@ impl Usb {
             )
             .map_err(|_| "interrupt ring")?;
             device.pipes.push(Pipe {
-                generation: device.generation,
                 kind: boot.kind,
                 address: boot.endpoint.address,
                 dci,
@@ -1471,7 +1425,7 @@ impl Usb {
                 ring,
                 pending: None,
                 user: 0,
-                typist: hid::Typist::new(crate::kbd::typematic()),
+                source: 0,
                 live: false,
                 buttons: false,
             });
@@ -1490,6 +1444,9 @@ impl Usb {
                     continue;
                 };
                 pipe.user = user;
+            }
+            if modern() {
+                pipe.source = input::attach(pipe.kind);
             }
             pipe.live = true;
             if let Err(e) = self.submit(slot, pipe) {

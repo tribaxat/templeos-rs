@@ -485,13 +485,13 @@ impl Desk {
         self.scan_from(Some(source), b);
     }
 
-    /// Cancel before any synthetic Alt release. An idle pipe emits no bytes.
-    pub fn usb_detach(&mut self, source: u64, keyboard: &mut crate::hid::Typist) {
+    /// Cancel before any synthetic Alt release. `breaks` releases what the keyboard held.
+    pub fn usb_detach(&mut self, source: u64, breaks: &[u8]) {
         self.dismiss_switcher();
         if self.usb_accent_source == source {
             self.usb.dead = None;
         }
-        keyboard.release_all(&mut |b| self.usb_scan_from(source, b));
+        breaks.iter().for_each(|&b| self.usb_scan_from(source, b));
         self.workspace_presses.retain(|k| k.0 != Some(source));
     }
 

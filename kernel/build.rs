@@ -26,6 +26,7 @@ fn main() {
     }
     nvme_driver();
     sound_driver();
+    input_driver();
     println!("cargo:rustc-link-arg-bins=/BASE:0x10000000");
     println!("cargo:rerun-if-env-changed=KERNEL_PRIVATE_MAP");
     if std::env::var("KERNEL_PRIVATE_MAP").as_deref() == Ok("1") {
@@ -92,6 +93,28 @@ fn sound_driver() {
             ],
         );
         println!("cargo:rustc-cfg=sound_driver");
+    }
+}
+
+/// #761: a debug build with `KERNEL_USB=qemu` works out USB keyboard and mouse reports in the
+/// process `tools/drivers/input.rs` (`proc::input`).
+fn input_driver() {
+    println!("cargo:rustc-check-cfg=cfg(input_driver)");
+    println!("cargo:rerun-if-env-changed=KERNEL_USB");
+    if std::env::var("PROFILE").as_deref() == Ok("debug")
+        && std::env::var("KERNEL_USB").as_deref() == Ok("qemu")
+    {
+        driver(
+            "input",
+            [
+                "tools/sdk/tos.rs",
+                "klib/src/hidchan.rs",
+                "klib/src/hid.rs",
+                "klib/src/usb.rs",
+                "klib/src/usb/descriptor.rs",
+            ],
+        );
+        println!("cargo:rustc-cfg=input_driver");
     }
 }
 

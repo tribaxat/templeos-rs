@@ -242,11 +242,13 @@ pub(super) fn schedule() -> ! {
         }
         let next = (1..=MAX_PROCS)
             .map(|i| (k.current + i) % MAX_PROCS)
-            .find(|&s| runnable(k, s));
+            .find(|&s| runnable(k, s) && !input::is(k, s));
         let Some(s) = next else {
-            // The NVMe driver, blocked on its requests, ends only after the NIC run (#767).
+            // The driver processes, blocked on their requests, end only after the NIC run (#767).
             let ended = |(s, p): (usize, &Option<Box<Proc>>)| {
-                p.as_deref().is_none_or(|p| p.state == State::Ended) || storage::is_driver(k, s)
+                p.as_deref().is_none_or(|p| p.state == State::Ended)
+                    || storage::is_driver(k, s)
+                    || input::is(k, s)
             };
             if k.procs.iter().enumerate().all(ended) {
                 if let Some(mut r) = k.relay.take() {
@@ -268,8 +270,8 @@ pub(super) fn schedule() -> ! {
                 window::idle();
                 continue;
             }
-            // The NVMe driver process is told to end once it is all that is left (#767).
-            if storage::stop(k) {
+            // The driver processes are told to end once they are all that is left (#767).
+            if input::stop(k) || storage::stop(k) {
                 continue;
             }
             finish()
@@ -455,8 +457,9 @@ pub(super) fn block(w: Wait) {
 /// whose slice is used up goes to the end of the round, and the tick returns when it runs again.
 pub fn tick() {
     // The NVMe driver may run inside an upcall on the load stack, under the disk lock: the
-    // desk's disk work (saves, screenshots) waits for another process's tick (#767).
-    if !storage::driver_runs(state()) {
+    // desk's disk work (saves, screenshots) waits for another process's tick (#767). The USB
+    // input process answers against a deadline, which that work would use up (#761).
+    if !storage::driver_runs(state()) && !input::runs(state()) {
         window::tick();
     }
     let k = state();

@@ -25,6 +25,7 @@ pub mod grant;
 pub mod handle;
 pub mod hash;
 pub mod hid;
+pub mod hidchan;
 #[rustfmt::skip] // generated; a test compares it with the generator's output
 pub mod hc;
 pub mod hda;
