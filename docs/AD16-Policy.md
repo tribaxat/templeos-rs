@@ -1,6 +1,6 @@
 # AD16 policy: tool authority and workspaces in the kernel
 
-This is the contract of [issue #58](https://github.com/AMisljenovic/templeos-rs/issues/58) for the
+This is the contract of [issue #58](https://github.com/tribaxat/templeos-rs/issues/58) for the
 modern profile's kernel, decision I75 in section 10 of [RustPort-Plan.md](RustPort-Plan.md).
 [AD16-Policy-Contract.md](AD16-Policy-Contract.md) holds the host model that the agent runtime
 (AD15, #59) will use for its own decisions: path spelling, grants, origins and tool outcomes. This

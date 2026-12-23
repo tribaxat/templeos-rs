@@ -1,6 +1,6 @@
 # P7-usb: xHCI readiness and implementation contract
 
-This is the proposed implementation contract for [issue #25](https://github.com/AMisljenovic/templeos-rs/issues/25), based on `40e5748be576092a021423f660683b3c362384c1`. It does not implement a driver, complete phase 7, or prove USB input.
+This is the proposed implementation contract for [issue #25](https://github.com/tribaxat/templeos-rs/issues/25), based on `40e5748be576092a021423f660683b3c362384c1`. It does not implement a driver, complete phase 7, or prove USB input.
 
 ## Evidence and scope
 
@@ -65,7 +65,7 @@ The following read-only commands **ran successfully** in this pass:
 
 Observed: `11.1.0 (v11.1.0-12130-ge470268ff4)`; `pc-q35-11.1` and `pc-i440fx-11.1`; `tcg` and `whpx`. xHCI exposes `p2`, `p3`, `msi`, `msix`, `streams`; HID devices expose `port`, `usb_version`, `msos-desc`. Firmware files exist: `edk2-x86_64-code.fd` (3,653,632 bytes), `edk2-i386-vars.fd` (540,672 bytes). Accelerator listing does not prove WHPX can run on this host. No descriptor injection or deterministic controller-stall option appeared in these device help outputs.
 
-The exact future fixture is below. It is **unrun**, and combined argument acceptance, firmware enumeration, speed and port mapping must be confirmed by the first coordinated boot. Issue [#32](https://github.com/AMisljenovic/templeos-rs/issues/32) owns harness scripts and VM resources. It must provision a unique `target/p7-usb/run-001/` directory containing a private `esp/EFI/BOOT/BOOTX64.EFI`, matching `esp/TempleOS.IMG`, no stale `Test.HC`, and a fresh private `ovmf-vars.fd`. Never copy over a live run. The command runs from this worktree, using relative FAT paths to avoid QEMU's drive-letter parsing problem.
+The exact future fixture is below. It is **unrun**, and combined argument acceptance, firmware enumeration, speed and port mapping must be confirmed by the first coordinated boot. Issue [#32](https://github.com/tribaxat/templeos-rs/issues/32) owns harness scripts and VM resources. It must provision a unique `target/p7-usb/run-001/` directory containing a private `esp/EFI/BOOT/BOOTX64.EFI`, matching `esp/TempleOS.IMG`, no stale `Test.HC`, and a fresh private `ovmf-vars.fd`. Never copy over a live run. The command runs from this worktree, using relative FAT paths to avoid QEMU's drive-letter parsing problem.
 
 ```powershell
 & 'C:/Program Files/qemu/qemu-system-x86_64.exe' `

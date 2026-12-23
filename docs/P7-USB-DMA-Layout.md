@@ -1,6 +1,6 @@
 # P7 USB host DMA layout
 
-This slice of [issue #25](https://github.com/AMisljenovic/templeos-rs/issues/25) computes controller metadata addresses using the merged `klib::dma::{Pool,Owner,PAGES}` API, starting from `639db762ccd594e5c02309b2a6ebea883b4a0aa9`. `usb::layout::Layout::reserve` performs one contiguous `Pool::alloc(Owner::Xhci, pages)` transaction and then computes the layout without further fallible work. Pool remains the sole allocation/quarantine/cap policy. There is no memory write, zeroing, MMIO, firmware handoff, run/stop, kernel wiring or new allocator interface.
+This slice of [issue #25](https://github.com/tribaxat/templeos-rs/issues/25) computes controller metadata addresses using the merged `klib::dma::{Pool,Owner,PAGES}` API, starting from `639db762ccd594e5c02309b2a6ebea883b4a0aa9`. `usb::layout::Layout::reserve` performs one contiguous `Pool::alloc(Owner::Xhci, pages)` transaction and then computes the layout without further fallible work. Pool remains the sole allocation/quarantine/cap policy. There is no memory write, zeroing, MMIO, firmware handoff, run/stop, kernel wiring or new allocator interface.
 
 ## Objects and actual page count
 

@@ -25,7 +25,7 @@ Publishing the plan leaves scheduling and merge authority unchanged.
 | W9 | For each wait, identify the feature dependency, shared input, review or resource involved. Record the owner and the event that clears it. |
 | W10 | On that event, recheck eligibility in the same coordinator pass. Give cleared parked owners priority and use remaining capacity for independent work. |
 
-## Route to [#641](https://github.com/AMisljenovic/templeos-rs/issues/641)
+## Route to [#641](https://github.com/tribaxat/templeos-rs/issues/641)
 
 Reconcile these paths with merged evidence before scheduling. Skip completed steps.
 

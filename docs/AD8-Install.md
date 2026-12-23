@@ -1,6 +1,6 @@
 # AD8: projects, checkpoints and installed applications
 
-Status: issue [#43](https://github.com/AMisljenovic/templeos-rs/issues/43) (`AD8-install`). Implemented and tested in QEMU boots by `py -I tools/scripts/test_ad8_install.py`: project directories, workspace checkpoints with restore, validated application manifests, installation and removal, an installed application that runs again after a reboot, and installs cut by a power loss on either side of the journal's commit point. Decision I64 in section 10 of [RustPort-Plan.md](RustPort-Plan.md) records the choices. The services extend AD7's ([AD7-Services.md](AD7-Services.md)) and rest on AD8's journal ([AD8-Durability.md](AD8-Durability.md), I59). They supersede the behaviour contract of draft PR #121.
+Status: issue [#43](https://github.com/tribaxat/templeos-rs/issues/43) (`AD8-install`). Implemented and tested in QEMU boots by `py -I tools/scripts/test_ad8_install.py`: project directories, workspace checkpoints with restore, validated application manifests, installation and removal, an installed application that runs again after a reboot, and installs cut by a power loss on either side of the journal's commit point. Decision I64 in section 10 of [RustPort-Plan.md](RustPort-Plan.md) records the choices. The services extend AD7's ([AD7-Services.md](AD7-Services.md)) and rest on AD8's journal ([AD8-Durability.md](AD8-Durability.md), I59). They supersede the behaviour contract of draft PR #121.
 
 ## Layout on drive C
 

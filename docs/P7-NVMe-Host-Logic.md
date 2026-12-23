@@ -1,6 +1,6 @@
 # P7 NVMe host-tested logic
 
-This slice of [issue #24](https://github.com/AMisljenovic/templeos-rs/issues/24) adds the hardware-independent part of the NVMe driver as `klib::nvme`. It does not touch PCI, MMIO or DMA, and nothing has been booted. The only shared-source change is `pub mod nvme;` in `klib/src/lib.rs`. The driver follows the block contract of [P7-Block-Readiness.md](P7-Block-Readiness.md) and its limits.
+This slice of [issue #24](https://github.com/tribaxat/templeos-rs/issues/24) adds the hardware-independent part of the NVMe driver as `klib::nvme`. It does not touch PCI, MMIO or DMA, and nothing has been booted. The only shared-source change is `pub mod nvme;` in `klib/src/lib.rs`. The driver follows the block contract of [P7-Block-Readiness.md](P7-Block-Readiness.md) and its limits.
 
 Field positions follow the NVM Express Base Specification 2.0 (section 3.1 for the controller registers, section 4 for queues, entries and PRPs, section 5 for the admin commands) and the NVM Command Set Specification 1.0 (Read, Write, Flush and Identify Namespace). The specification text was not re-read in this pass; the layouts were written from the published register and entry definitions and are checked only by host tests. A QEMU boot is the first check against a real controller model.
 

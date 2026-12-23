@@ -1,6 +1,6 @@
 # P7-audio runtime: one bounded HD Audio tone on QEMU
 
-This is the kernel slice of [issue #27](https://github.com/AMisljenovic/templeos-rs/issues/27), decision I50. It builds on the host helpers of [P7-Audio-Host.md](P7-Audio-Host.md) (I39) and the capture contract of [P7-Audio-Integration.md](P7-Audio-Integration.md). It plays one tone once at boot as a diagnostic. It is not general audio support: the HolyC `Snd` interface and the PC speaker in `kernel/src/snd.rs` are unchanged, and `Snd` never reaches HD Audio.
+This is the kernel slice of [issue #27](https://github.com/tribaxat/templeos-rs/issues/27), decision I50. It builds on the host helpers of [P7-Audio-Host.md](P7-Audio-Host.md) (I39) and the capture contract of [P7-Audio-Integration.md](P7-Audio-Integration.md). It plays one tone once at boot as a diagnostic. It is not general audio support: the HolyC `Snd` interface and the PC speaker in `kernel/src/snd.rs` are unchanged, and `Snd` never reaches HD Audio.
 
 ## Supported path
 

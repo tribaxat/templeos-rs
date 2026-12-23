@@ -1,6 +1,6 @@
 # P7 install: the compatibility profile on a QEMU NVMe image
 
-This document is the design and the acceptance record of [issue #29](https://github.com/AMisljenovic/templeos-rs/issues/29): install the compatibility profile onto an NVMe disk image and boot it from there with USB input. It builds on the NVMe driver of #24 ([P7-DMA-Integration.md](P7-DMA-Integration.md)), the GPT and block contract of #22 ([P7-Block-Readiness.md](P7-Block-Readiness.md)) and USB input of #26 ([P7-HID-Integration.md](P7-HID-Integration.md)). Decision I52 in [RustPort-Plan.md](RustPort-Plan.md) summarises it.
+This document is the design and the acceptance record of [issue #29](https://github.com/tribaxat/templeos-rs/issues/29): install the compatibility profile onto an NVMe disk image and boot it from there with USB input. It builds on the NVMe driver of #24 ([P7-DMA-Integration.md](P7-DMA-Integration.md)), the GPT and block contract of #22 ([P7-Block-Readiness.md](P7-Block-Readiness.md)) and USB input of #26 ([P7-HID-Integration.md](P7-HID-Integration.md)). Decision I52 in [RustPort-Plan.md](RustPort-Plan.md) summarises it.
 
 The original installs onto MBR partitions with a BIOS boot loader (`Misc/OSInstall.HC`, `Adam/Opt/Boot/`). None of that applies under UEFI, so the installer is new code, not a port.
 
@@ -17,7 +17,7 @@ The live supervisor sends the list to the Install package it launches and accept
 
 ## Supported layout
 
-The layout is the one of "Disk layout" in [AD19-Update.md](AD19-Update.md) (decision I85, which replaced I52 in U4, [#309](https://github.com/AMisljenovic/templeos-rs/issues/309)): the ESP holds the AD19 boot selector, a boot-state partition and two system slots lie between it and drive C, and the installed disk boots its kernel and RAM disk image from slot A through the selector. Disks installed before U4 kept the kernel and `TEMPLEOS.IMG` on the ESP; they are installed again.
+The layout is the one of "Disk layout" in [AD19-Update.md](AD19-Update.md) (decision I85, which replaced I52 in U4, [#309](https://github.com/tribaxat/templeos-rs/issues/309)): the ESP holds the AD19 boot selector, a boot-state partition and two system slots lie between it and drive C, and the installed disk boots its kernel and RAM disk image from slot A through the selector. Disks installed before U4 kept the kernel and `TEMPLEOS.IMG` on the ESP; they are installed again.
 
 Every number is a 512-byte block. `N` is the disk's last block. The disk must have at least `DATA_START + DATA_MIN + JOURNAL_BLKS + 33` = 839,713 blocks (about 410 MiB); a smaller disk is refused before any write. The test disks are 512 MiB.
 

@@ -1,6 +1,6 @@
 # AD8: durable writes and crash recovery on drive C
 
-Status: issue [#42](https://github.com/AMisljenovic/templeos-rs/issues/42) (`AD8-storage`). Implemented: the journal format, the commit protocol and recovery in `klib::journal` with host tests, the installer's journal partition, and the kernel integration for NVMe and AHCI disks. The QEMU crash runs of `tools/scripts/test_durable.py` cover the NVMe path and one commit cut on the AHCI path. Decision I59 in section 10 of [RustPort-Plan.md](RustPort-Plan.md) records the choice; it supersedes the directory-block design of draft PR #110.
+Status: issue [#42](https://github.com/tribaxat/templeos-rs/issues/42) (`AD8-storage`). Implemented: the journal format, the commit protocol and recovery in `klib::journal` with host tests, the installer's journal partition, and the kernel integration for NVMe and AHCI disks. The QEMU crash runs of `tools/scripts/test_durable.py` cover the NVMe path and one commit cut on the AHCI path. Decision I59 in section 10 of [RustPort-Plan.md](RustPort-Plan.md) records the choice; it supersedes the directory-block design of draft PR #110.
 
 ## Choice
 

@@ -1,6 +1,6 @@
 # AD10 text commands
 
-Status: implemented for [issue #47](https://github.com/AMisljenovic/templeos-rs/issues/47)
+Status: implemented for [issue #47](https://github.com/tribaxat/templeos-rs/issues/47)
 (decision I71 in [RustPort-Plan.md](RustPort-Plan.md)). This document defines the observable
 behavior and the acceptance vectors of `cat`, `grep`, `head`, `tail`, `wc`, `sort`, `uniq` and
 `diff` in the modern profile. `klib/src/text.rs` implements them over an I/O trait and its tests

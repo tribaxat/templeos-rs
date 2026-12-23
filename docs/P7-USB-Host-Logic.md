@@ -1,6 +1,6 @@
 # P7 USB host-tested logic
 
-This slice of [issue #25](https://github.com/AMisljenovic/templeos-rs/issues/25) implements hardware-independent logic in `klib::usb`. It does not initialize hardware or enumerate a guest device. The only shared-source registration is `pub mod usb;` in `klib/src/lib.rs`. No dependencies, Cargo files, kernel code, scripts or original assets change.
+This slice of [issue #25](https://github.com/tribaxat/templeos-rs/issues/25) implements hardware-independent logic in `klib::usb`. It does not initialize hardware or enumerate a guest device. The only shared-source registration is `pub mod usb;` in `klib/src/lib.rs`. No dependencies, Cargo files, kernel code, scripts or original assets change.
 
 ## Implemented boundaries
 

@@ -1,6 +1,6 @@
 # P7-block: block-device and GPT readiness contract
 
-This is the block-device contract of [issue #22](https://github.com/AMisljenovic/templeos-rs/issues/22). It defines the durable block-device semantics, bounded GPT validation, fixtures and acceptance commands that the AHCI ([#23](https://github.com/AMisljenovic/templeos-rs/issues/23)) and NVMe ([#24](https://github.com/AMisljenovic/templeos-rs/issues/24)) drivers consume. The GPT parser (`klib::gpt`), the read-only block layer (`klib::blk`) and the GPT RedSea mount with Rust-owned drive bounds (`klib::dsk::gpt_drvs_add`) are implemented and host-tested. No driver exists, nothing calls the GPT mount at boot, and phase 7 is not complete. "Acceptance status" at the end maps the issue's criteria to their evidence.
+This is the block-device contract of [issue #22](https://github.com/tribaxat/templeos-rs/issues/22). It defines the durable block-device semantics, bounded GPT validation, fixtures and acceptance commands that the AHCI ([#23](https://github.com/tribaxat/templeos-rs/issues/23)) and NVMe ([#24](https://github.com/tribaxat/templeos-rs/issues/24)) drivers consume. The GPT parser (`klib::gpt`), the read-only block layer (`klib::blk`) and the GPT RedSea mount with Rust-owned drive bounds (`klib::dsk::gpt_drvs_add`) are implemented and host-tested. No driver exists, nothing calls the GPT mount at boot, and phase 7 is not complete. "Acceptance status" at the end maps the issue's criteria to their evidence.
 
 ## Evidence and scope
 

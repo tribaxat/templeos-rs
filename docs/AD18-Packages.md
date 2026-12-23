@@ -2,7 +2,7 @@
 
 The [host SDK and image builder](Distribution.md) also produce binary-only packages with this format. They omit the optional build record and source members.
 
-Status: issue [#63](https://github.com/AMisljenovic/templeos-rs/issues/63) (AD18), decisions D27 and I116 in section 10 of [RustPort-Plan.md](RustPort-Plan.md). Implemented and run in QEMU by `py -I tools/scripts/test_ad18_packages.py`: the build record, the install check, revisions, the previous version (call 51 `app_previous`), and the export as one `.XFILE` package (D27), made in the guest by call 52 `app_export`, installed from one file, and rebuilt from its sources in a blank VM to the same bytes. GUI34 adds an optional icon, and installing a package by opening it in the file manager is GUI32's.
+Status: issue [#63](https://github.com/tribaxat/templeos-rs/issues/63) (AD18), decisions D27 and I116 in section 10 of [RustPort-Plan.md](RustPort-Plan.md). Implemented and run in QEMU by `py -I tools/scripts/test_ad18_packages.py`: the build record, the install check, revisions, the previous version (call 51 `app_previous`), and the export as one `.XFILE` package (D27), made in the guest by call 52 `app_export`, installed from one file, and rebuilt from its sources in a blank VM to the same bytes. GUI34 adds an optional icon, and installing a package by opening it in the file manager is GUI32's.
 
 The services extend AD8's ([AD8-Install.md](AD8-Install.md)): the same directories, the same manifest and the same one-call transactions (I59).
 
@@ -105,7 +105,7 @@ So an application travels as one file and installs from it, with the same checks
 
 ## Module packages
 
-AD26.3 ([#598](https://github.com/AMisljenovic/templeos-rs/issues/598), I136) packages a WASI module as an application. The manifest's `abi` line names the kind of image:
+AD26.3 ([#598](https://github.com/tribaxat/templeos-rs/issues/598), I136) packages a WASI module as an application. The manifest's `abi` line names the kind of image:
 
 | `abi` | Package member | Image | Started as |
 |---|---|---|---|
@@ -146,7 +146,7 @@ Recorded result: on 2026-12-22 under QEMU with WHPX (`-cpu host`), all 9 rows pa
 
 ### On an installed Eve
 
-`py -I tools/scripts/test_ad26_eve.py` ([#839](https://github.com/AMisljenovic/templeos-rs/issues/839)) runs the packages on a disk that Eve's own installer wrote. It builds a developer medium whose session also provisions `tool` 1, `lua`, `js`, `jq` and `sql`, installs it from the live session onto a blank 512 MiB image, and boots that image alone with `-nic none`. Commands are typed into Term in the project `Demo`. After each boot the host reads drive C, compares the project with its state after `tools` and opens the SQLite file.
+`py -I tools/scripts/test_ad26_eve.py` ([#839](https://github.com/tribaxat/templeos-rs/issues/839)) runs the packages on a disk that Eve's own installer wrote. It builds a developer medium whose session also provisions `tool` 1, `lua`, `js`, `jq` and `sql`, installs it from the live session onto a blank 512 MiB image, and boots that image alone with `-nic none`. Commands are typed into Term in the project `Demo`. After each boot the host reads drive C, compares the project with its state after `tools` and opens the SQLite file.
 
 | Boot | Checks |
 |---|---|
@@ -156,7 +156,7 @@ Recorded result: on 2026-12-22 under QEMU with WHPX (`-cpu host`), all 9 rows pa
 | `rollback` | After the restart `tool` prints version 1, and the project's files and the SQLite row are intact |
 | `remove` | `tool` is refused with status 127, provisioning does not install it again, and the project's files and the row are intact |
 
-No shipped command updates or removes a package yet ([#572](https://github.com/AMisljenovic/templeos-rs/issues/572)). The session of the test medium is therefore built with `--cfg session_modules`: the file `Hook/do` makes its next boot install `tool` 2 or remove `tool`. The scenario requires that the control, the image builder's session and the live session do not contain the hook. A module has no source revision, so the panel reports `version 1 active; source restore failed: no valid revision` after a successful return.
+No shipped command updates or removes a package yet ([#572](https://github.com/tribaxat/templeos-rs/issues/572)). The session of the test medium is therefore built with `--cfg session_modules`: the file `Hook/do` makes its next boot install `tool` 2 or remove `tool`. The scenario requires that the control, the image builder's session and the live session do not contain the hook. A module has no source revision, so the panel reports `version 1 active; source restore failed: no valid revision` after a successful return.
 
 Recorded result: on 2026-12-22 under QEMU with WHPX (`-cpu host`), the installation and all five boots passed.
 

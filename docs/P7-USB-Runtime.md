@@ -99,7 +99,7 @@ Selectors `normal`, `faults`, `failures`, `isolation`, `capacity`, `refusal`, `h
 
 Compile-time `KERNEL_USB_FAULT=descriptor-zero|command-timeout|stall|isolation|capacity|hid-error` and the #190 values below only have effect behind development admission. `hid-error` turns the first HID keyboard completion into a transaction error. `capacity` does not inject a completion: it probes retained devices after the real slot-budget refusal. Assertions match `reason=...`, so an injection announcement cannot satisfy the timeout oracle. These are software fixtures, not malformed physical-device tests.
 
-The `failures` selector holds the fixtures of [#190](https://github.com/AMisljenovic/templeos-rs/issues/190), one boot each:
+The `failures` selector holds the fixtures of [#190](https://github.com/tribaxat/templeos-rs/issues/190), one boot each:
 
 | `KERNEL_USB_FAULT` | Injection | Oracle |
 |---|---|---|

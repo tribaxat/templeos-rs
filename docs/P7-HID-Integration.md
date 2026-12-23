@@ -1,6 +1,6 @@
 # P7 HID keyboard and mouse input
 
-USB boot-protocol keyboards and mice ([issue #26](https://github.com/AMisljenovic/templeos-rs/issues/26)) feed the kernel's existing keyboard and mouse paths. They work wherever the xHCI runtime of [P7-USB-Runtime.md](P7-USB-Runtime.md) runs: a debug `KERNEL_USB=qemu` build on QEMU's controller (I45). Every other build keeps PS/2 input only. The decoding is the host-tested `klib::hid` ([P7-HID-Host-Logic.md](P7-HID-Host-Logic.md)); decision I49 records the design. This page describes the compatibility profile; in the modern profile the same transport feeds the desk instead (GUI41, I115, [AD11-Windows.md](AD11-Windows.md)).
+USB boot-protocol keyboards and mice ([issue #26](https://github.com/tribaxat/templeos-rs/issues/26)) feed the kernel's existing keyboard and mouse paths. They work wherever the xHCI runtime of [P7-USB-Runtime.md](P7-USB-Runtime.md) runs: a debug `KERNEL_USB=qemu` build on QEMU's controller (I45). Every other build keeps PS/2 input only. The decoding is the host-tested `klib::hid` ([P7-HID-Host-Logic.md](P7-HID-Host-Logic.md)); decision I49 records the design. This page describes the compatibility profile; in the modern profile the same transport feeds the desk instead (GUI41, I115, [AD11-Windows.md](AD11-Windows.md)).
 
 ## Transport: the USB service task
 

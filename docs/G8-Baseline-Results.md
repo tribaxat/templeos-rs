@@ -2,7 +2,7 @@
 
 Later evidence: [exclusive integration follow-up](G8-Baseline-Followup.md) records the full gate pass and explicitly interrupted post-PCIRep supplement at `75ecd65`. The counts and runtime observations below remain the original dated baseline.
 
-Fresh diagnostic baseline for [issue #13](https://github.com/AMisljenovic/templeos-rs/issues/13). **G8 and phase 5 remain incomplete.** All 171 entries are inventoried, but the primary suite reached 150, including five one-core skips. Its strict log classification is 133 diagnostic-free advances, nine diagnostic failures, three other stalls and 21 not reached. Supplementary attempts reached five additional entries; 16 remain unreached. A diagnostic-free advance is not an I31 acceptance claim: full screen and guard coverage is still incomplete.
+Fresh diagnostic baseline for [issue #13](https://github.com/tribaxat/templeos-rs/issues/13). **G8 and phase 5 remain incomplete.** All 171 entries are inventoried, but the primary suite reached 150, including five one-core skips. Its strict log classification is 133 diagnostic-free advances, nine diagnostic failures, three other stalls and 21 not reached. Supplementary attempts reached five additional entries; 16 remain unreached. A diagnostic-free advance is not an I31 acceptance claim: full screen and guard coverage is still incomplete.
 
 The eight Demo/Asm programs have paired original/port captures. Seven visible outputs match; `AsmAndC2` lacks the original LIST output. Titanium logged a Graphics throw, so its historical stall exception does **not** apply. No kernel repairs, runner changes or relaxed deadlines/oracles accompany this baseline.
 

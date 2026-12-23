@@ -1,6 +1,6 @@
 # AD4 development-loop recovery
 
-AD4 exercises the [AD3 recipe](AD3-Development-Recipe.md) through successful execution, a real build error, a controlled pre-instruction stall that reaches the boot timeout, failed acceptance and recovery. It uses the existing `run_kernel.py` recorder and replay path. The [acceptance report](evidence/AD4-2026-12-09.md) identifies the saved run bundle and gate results for [#35](https://github.com/AMisljenovic/templeos-rs/issues/35).
+AD4 exercises the [AD3 recipe](AD3-Development-Recipe.md) through successful execution, a real build error, a controlled pre-instruction stall that reaches the boot timeout, failed acceptance and recovery. It uses the existing `run_kernel.py` recorder and replay path. The [acceptance report](evidence/AD4-2026-12-09.md) identifies the saved run bundle and gate results for [#35](https://github.com/tribaxat/templeos-rs/issues/35).
 
 ## Repeat the checks
 

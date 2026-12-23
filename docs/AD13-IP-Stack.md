@@ -1,6 +1,6 @@
 # AD13 IP stack: the hardware-free network stack
 
-`klib::net` is the network stack of [issue #54](https://github.com/AMisljenovic/templeos-rs/issues/54): address configuration, IPv4, DNS and TCP, written in-house (decision I60) as a `no_std` + `alloc` module with no dependencies. It builds for the host and for `x86_64-unknown-uefi`. The kernel's virtio-net driver of [issue #53](https://github.com/AMisljenovic/templeos-rs/issues/53) (`kernel/src/net.rs`, I74) runs it in opt-in `KERNEL_NET=qemu` builds (I119); see "In the kernel" below.
+`klib::net` is the network stack of [issue #54](https://github.com/tribaxat/templeos-rs/issues/54): address configuration, IPv4, DNS and TCP, written in-house (decision I60) as a `no_std` + `alloc` module with no dependencies. It builds for the host and for `x86_64-unknown-uefi`. The kernel's virtio-net driver of [issue #53](https://github.com/tribaxat/templeos-rs/issues/53) (`kernel/src/net.rs`, I74) runs it in opt-in `KERNEL_NET=qemu` builds (I119); see "In the kernel" below.
 
 The module does not use `klib::virtio_net` or any device code. Its boundary is one object, `Stack`: a driver hands it each received Ethernet frame (without FCS) and sends the frames it returns. Time is a millisecond counter the caller passes in; the stack never reads a clock and never waits.
 

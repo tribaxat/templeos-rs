@@ -1,6 +1,6 @@
 # G8 integrated observations and GlblVars repair
 
-Evidence for [issue #13](https://github.com/AMisljenovic/templeos-rs/issues/13), dated 2026-12-08. **G8 and phase 5 remain incomplete.** This is a set of bounded observations on integrated base `29c02c20a211404b742e4d254b8d86fa938096eb`, followed by a compiler repair. It is not a fresh complete 171-entry suite run. Earlier [baseline](G8-Baseline-Results.md) and [follow-up](G8-Baseline-Followup.md) counts remain unchanged.
+Evidence for [issue #13](https://github.com/tribaxat/templeos-rs/issues/13), dated 2026-12-08. **G8 and phase 5 remain incomplete.** This is a set of bounded observations on integrated base `29c02c20a211404b742e4d254b8d86fa938096eb`, followed by a compiler repair. It is not a fresh complete 171-entry suite run. Earlier [baseline](G8-Baseline-Results.md) and [follow-up](G8-Baseline-Followup.md) counts remain unchanged.
 
 ## Integrated observations before the repair
 
@@ -171,7 +171,7 @@ The screens of the `d8ed2c5` run (`target/issue13-pr168-f1/final/suite/shots`) w
 |---|---|---|
 | AsmHelloWorld | c5 032-033 | Same "Hello World" lines; timing and home drive |
 | AsmAndC1 | c5 034-035 | Timing: the shots prove it ran, but show no output. The output was compared as text instead (`target/issue13-pr169/AsmAndC1Text.HC`, a stand-in `GetI64` that answers 2 as the suite does, port run `20261209-051452-11972-0` on main `db8137d`): `Num of beeps 1-5 (3):2` and `Beeps:2`, the same as 5.03 |
-| AsmAndC2 | c5 036-037 | The same `LIST` listing as 5.03: bytes, offsets and source lines, ending `E2 E1`, then `Num of beeps 1-5 (3):2`. A deferred compatibility difference: the port keeps the `$LK` markup of the `Snd` comment and shows a link, where 5.03 prints the tag text through `DocPutLine` ([#171](https://github.com/AMisljenovic/templeos-rs/issues/171)) |
+| AsmAndC2 | c5 036-037 | The same `LIST` listing as 5.03: bytes, offsets and source lines, ending `E2 E1`, then `Num of beeps 1-5 (3):2`. A deferred compatibility difference: the port keeps the `$LK` markup of the `Snd` comment and shows a link, where 5.03 prints the tag text through `DocPutLine` ([#171](https://github.com/tribaxat/templeos-rs/issues/171)) |
 | AsmAndC3 | c5 038-039 | Timing |
 | MulByHand | c5 040-041 | Runner text: both port shots caught the raw frame buffer. The program's output was compared as text instead (`target/issue13-pr168-f1/mul-ref.txt` and `mul-port.txt`, port run `20261209-050632-13356-0`): `2*7=0xE`, `100*10=0x3E8` and the 128-bit product match 5.03 exactly |
 | DivByHand | c5 042-043 | Same output; timing |
@@ -179,7 +179,7 @@ The screens of the `d8ed2c5` run (`target/issue13-pr168-f1/final/suite/shots`) w
 | PutDec | c5 046-047 | Timing |
 | StkGrow | c5 026-027 | Timing. Its output was checked as text: `200000:200000`, `200000:200000`, `200000:3E8`, as on 5.03, with no throw in the suite log |
 | MiniCompiler | c3 038-039 | The same generated-code listing as 5.03 |
-| TimeIns | c3 042-043 | A known compatibility difference: 5.03's shots show the compiler's pass listings, which `PassTrace` turns on (`Compiler/CMisc.HC:50`), and the port's show only the cycle counts, because its `PassTrace` prints nothing (`kernel/src/api/cmp.rs`; [#170](https://github.com/AMisljenovic/templeos-rs/issues/170)). The program runs to its end |
+| TimeIns | c3 042-043 | A known compatibility difference: 5.03's shots show the compiler's pass listings, which `PassTrace` turns on (`Compiler/CMisc.HC:50`), and the port's show only the cycle counts, because its `PassTrace` prints nothing (`kernel/src/api/cmp.rs`; [#170](https://github.com/tribaxat/templeos-rs/issues/170)). The program runs to its end |
 
 Two real differences were found, both display-only and deferred to their own issues: TimeIns's pass listings (#170) and the `$LK` markup in AsmAndC2's `LIST` output (#171). Both programs run to their end with no fault or throw, so they pass under decision I31. Everything else differs only in timing, the home drive or runner text.
 

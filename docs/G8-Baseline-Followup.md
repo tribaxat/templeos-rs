@@ -1,6 +1,6 @@
 # G8 exclusive integration follow-up, 2026-12-08
 
-Follow-up to [issue #13](https://github.com/AMisljenovic/templeos-rs/issues/13) and the [dated baseline](G8-Baseline-Results.md), published in evidence-only [PR #153](https://github.com/AMisljenovic/templeos-rs/pull/153). **The full unchanged `test_kernel.py` integration gate passed all 15 scenarios.** The requested 15-entry post-PCIRep supplement was interrupted at MemBIOSRep on an explicit coordinator scope revision; it contributes no new completed entry. G8 and phase 5 remain incomplete.
+Follow-up to [issue #13](https://github.com/tribaxat/templeos-rs/issues/13) and the [dated baseline](G8-Baseline-Results.md), published in evidence-only [PR #153](https://github.com/tribaxat/templeos-rs/pull/153). **The full unchanged `test_kernel.py` integration gate passed all 15 scenarios.** The requested 15-entry post-PCIRep supplement was interrupted at MemBIOSRep on an explicit coordinator scope revision; it contributes no new completed entry. G8 and phase 5 remain incomplete.
 
 ## Source, isolation and gate
 

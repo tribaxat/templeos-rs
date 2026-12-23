@@ -1,6 +1,6 @@
 # P7 USB controller integration checkpoint
 
-This is the integration design for [issue #25](https://github.com/AMisljenovic/templeos-rs/issues/25), based on merged PCI runtime `14d1ea5018385c1c1397cd5c5d45005ce154b624` and the production `klib::usb` builders. It is a source/fixture checkpoint, not a controller implementation or successful enumeration report. Read it with [P7-PCI-Host.md](P7-PCI-Host.md), [P7-USB-Host-Logic.md](P7-USB-Host-Logic.md) and [P7-USB-Commands.md](P7-USB-Commands.md). Where the original readiness document describes pre-PCI interfaces or unlimited backlog deferral, the merged source and the later USB host contract take precedence.
+This is the integration design for [issue #25](https://github.com/tribaxat/templeos-rs/issues/25), based on merged PCI runtime `14d1ea5018385c1c1397cd5c5d45005ce154b624` and the production `klib::usb` builders. It is a source/fixture checkpoint, not a controller implementation or successful enumeration report. Read it with [P7-PCI-Host.md](P7-PCI-Host.md), [P7-USB-Host-Logic.md](P7-USB-Host-Logic.md) and [P7-USB-Commands.md](P7-USB-Commands.md). Where the original readiness document describes pre-PCI interfaces or unlimited backlog deferral, the merged source and the later USB host contract take precedence.
 
 ## Evidence and the first blocking boundary
 

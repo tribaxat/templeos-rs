@@ -1,6 +1,6 @@
 # AD14: the model contract, provider adapters and credentials
 
-This document describes the model service of the modern profile ([issue #56](https://github.com/AMisljenovic/templeos-rs/issues/56)): the provider-neutral contract of a request and its streamed response, cancellation and errors, the Anthropic Messages and OpenAI Responses adapters, how a credential is held, and how they are tested. The design decision is I79 in section 10 of [RustPort-Plan.md](RustPort-Plan.md). The TLS client and the TCP service under it are [AD13-TLS.md](AD13-TLS.md).
+This document describes the model service of the modern profile ([issue #56](https://github.com/tribaxat/templeos-rs/issues/56)): the provider-neutral contract of a request and its streamed response, cancellation and errors, the Anthropic Messages and OpenAI Responses adapters, how a credential is held, and how they are tested. The design decision is I79 in section 10 of [RustPort-Plan.md](RustPort-Plan.md). The TLS client and the TCP service under it are [AD13-TLS.md](AD13-TLS.md).
 
 ## Status
 
