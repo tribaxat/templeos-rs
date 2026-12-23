@@ -1,0 +1,80 @@
+# Build the preview image from source and prepare a draft release. A person publishes the draft.
+# Started by hand, by pushing a version tag (git tag v5.1; git push origin v5.1) or with
+# `gh workflow run release.yml --ref BRANCH`, which only builds and keeps the files as an artifact.
+# Only the look-only image is built (D41). It has no disk driver. The full image has an installer that has
+# run in QEMU only, and the compiler volume lacks some licence notices (docs/Distribution.md).
+name: release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+concurrency:
+  group: release-${{ github.ref }}
+permissions:
+  contents: read
+jobs:
+  build:
+    # The image that ran on real hardware was built on Windows with this toolchain. Keep both, so that
+    # the SHA-256 can be compared with a local build of the same commit.
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      RUSTUP_TOOLCHAIN: '1.100.1'
+      ISO_URL: https://templeos.net/downloads/TempleOS_v5-03.ISO
+      ISO_SHA256: 3c68ca395d0b64f779f1ffa330e2685798b17862e3c36ae4e349537fd676b40b
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Windows runners may turn LF into CRLF, which would change the patches and licences in the image.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target x86_64-unknown-uefi --target x86_64-unknown-none
+      - name: Get the original TempleOS 5.03 files
+        run: |
+          curl -sSfL --retry 3 -o TempleOS_v5-03.ISO "$ISO_URL"
+          echo "$ISO_SHA256  TempleOS_v5-03.ISO" | sha256sum -c -
+          python -I tools/scripts/redsea_extract.py TempleOS_v5-03.ISO extracted/TempleOS
+      - run: cargo fetch --locked
+      - name: Build the image
+        run: python -I tools/scripts/mkrelease.py --look-only
+      - name: Pack
+        run: |
+          mkdir dist
+          mv target/TempleOS-look.img dist/TempleOS-preview.img
+          cp THIRD-PARTY-LICENSES.txt dist/
+          cd dist
+          sha256sum TempleOS-preview.img | tee -a "$GITHUB_STEP_SUMMARY"
+          7z a -tzip TempleOS-preview.zip TempleOS-preview.img THIRD-PARTY-LICENSES.txt
+          sha256sum TempleOS-preview.img TempleOS-preview.zip > SHA256SUMS.txt
+          rm TempleOS-preview.img
+      - uses: actions/upload-artifact@v4
+        with:
+          name: preview
+          path: dist
+          if-no-files-found: error
+  draft:
+    if: github.event_name == 'push'   # only a pushed tag, never a manual run
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: preview
+          path: dist
+      - run: gh release create "$TAG" dist/* --draft --verify-tag --title "TempleOS ${TAG#v} preview" --notes-file .github/release-notes.md
