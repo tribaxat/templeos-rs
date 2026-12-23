@@ -26,10 +26,17 @@ mod exports;
 mod hc;
 mod hda;
 mod install;
-#[cfg(debug_assertions)]
+#[cfg(iommu)]
+#[cfg_attr(
+    not(debug_assertions),
+    allow(
+        dead_code,
+        reason = "a release build confines USB behind an AMD unit alone"
+    )
+)]
 mod iommu_probe;
-/// Release builds have no VT-d fixture: storage stays unconfined.
-#[cfg(not(debug_assertions))]
+/// Release builds but the look-only preview's have no IOMMU code: storage stays unconfined.
+#[cfg(not(iommu))]
 #[path = "iommu_probe/off.rs"]
 mod iommu_probe;
 mod job;

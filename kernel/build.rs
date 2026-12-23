@@ -16,17 +16,10 @@ fn main() {
     {
         println!("cargo:rustc-cfg=dev_guest_events");
     }
-    // #855: the grants of a debug build use an AMD IOMMU instead of a VT-d unit.
-    println!("cargo:rustc-check-cfg=cfg(amd_iommu)");
-    println!("cargo:rerun-if-env-changed=KERNEL_IOMMU_UNIT");
-    if std::env::var("PROFILE").as_deref() == Ok("debug")
-        && std::env::var("KERNEL_IOMMU_UNIT").as_deref() == Ok("amd")
-    {
-        println!("cargo:rustc-cfg=amd_iommu");
-    }
+    let iommu = iommu();
     nvme_driver();
     sound_driver();
-    input_driver();
+    input_driver(iommu);
     println!("cargo:rustc-link-arg-bins=/BASE:0x10000000");
     println!("cargo:rerun-if-env-changed=KERNEL_PRIVATE_MAP");
     if std::env::var("KERNEL_PRIVATE_MAP").as_deref() == Ok("1") {
@@ -37,6 +30,43 @@ fn main() {
         let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
         println!("cargo:rustc-link-arg-bins=/MAP:{dir}/../target/kernel.map");
     }
+}
+
+/// Whether the build has the IOMMU code, `cfg(iommu)`: every debug build, and the release build
+/// of the look-only preview (#808), whose one driver is USB behind an AMD unit. `cfg(amd_iommu)`
+/// picks that unit over VT-d (#855). A release build that asks for another driver beside it
+/// fails, because no test covers the two together.
+fn iommu() -> bool {
+    println!("cargo:rustc-check-cfg=cfg(iommu)");
+    println!("cargo:rustc-check-cfg=cfg(amd_iommu)");
+    let others = [
+        "KERNEL_NVME",
+        "KERNEL_AHCI",
+        "KERNEL_HDA",
+        "KERNEL_NIC",
+        "KERNEL_NET",
+    ];
+    for v in ["KERNEL_USB", "KERNEL_IOMMU", "KERNEL_IOMMU_UNIT"]
+        .iter()
+        .chain(&others)
+    {
+        println!("cargo:rerun-if-env-changed={v}");
+    }
+    let is = |v: &str, want: &str| std::env::var(v).as_deref() == Ok(want);
+    let amd = is("KERNEL_IOMMU_UNIT", "amd");
+    let debug = is("PROFILE", "debug");
+    let preview = !debug && amd && is("KERNEL_USB", "qemu") && is("KERNEL_IOMMU", "qemu");
+    if preview && others.iter().any(|v| is(v, "qemu")) {
+        println!("cargo:warning=a release build confines USB alone: unset {others:?}");
+        std::process::exit(1);
+    }
+    if debug || preview {
+        println!("cargo:rustc-cfg=iommu");
+        if amd {
+            println!("cargo:rustc-cfg=amd_iommu");
+        }
+    }
+    debug || preview
 }
 
 /// #767: a debug build with `KERNEL_NVME=qemu` and `KERNEL_IOMMU=qemu` runs the modern
@@ -96,14 +126,11 @@ fn sound_driver() {
     }
 }
 
-/// #761: a debug build with `KERNEL_USB=qemu` works out USB keyboard and mouse reports in the
-/// process `tools/drivers/input.rs` (`proc::input`).
-fn input_driver() {
+/// #761: a build that may drive USB (`usb::admitted_build`) works out keyboard and mouse
+/// reports in the process `tools/drivers/input.rs` (`proc::input`).
+fn input_driver(iommu: bool) {
     println!("cargo:rustc-check-cfg=cfg(input_driver)");
-    println!("cargo:rerun-if-env-changed=KERNEL_USB");
-    if std::env::var("PROFILE").as_deref() == Ok("debug")
-        && std::env::var("KERNEL_USB").as_deref() == Ok("qemu")
-    {
+    if iommu && std::env::var("KERNEL_USB").as_deref() == Ok("qemu") {
         driver(
             "input",
             [
@@ -125,9 +152,9 @@ fn input_driver() {
 fn driver<const N: usize>(name: &str, files: [&str; N]) {
     let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
     let root = std::path::Path::new(&dir).join("..");
-    let src = root.join(format!("tools/drivers/{name}.rs"));
-    for f in [&src].into_iter().chain(&files.map(|f| root.join(f))) {
-        println!("cargo:rerun-if-changed={}", f.display());
+    let src = format!("tools/drivers/{name}.rs");
+    for f in [src.as_str()].into_iter().chain(files) {
+        println!("cargo:rerun-if-changed={}", root.join(f).display());
     }
     let out = std::path::Path::new(&std::env::var("OUT_DIR").unwrap_or_default())
         .join(format!("{name}.elf"));
@@ -143,7 +170,9 @@ fn driver<const N: usize>(name: &str, files: [&str; N]) {
         "link-arg=--no-dynamic-linker",
         "link-arg=-pie",
     ];
+    // From the root, so that no path of this machine gets into a release image.
     let built = std::process::Command::new(rustc)
+        .current_dir(&root)
         .args(["--edition", "2024", "--target", "x86_64-unknown-none"])
         .args(flags.iter().flat_map(|f| ["-C", f]))
         .arg("-o")

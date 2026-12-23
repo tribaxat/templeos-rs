@@ -40,7 +40,7 @@ fn root_pointer(boot: &BootInfo, top: u64) -> Result<acpi::Root, &'static str> {
 }
 
 /// The table that describes a VT-d unit.
-#[cfg(debug_assertions)]
+#[cfg(iommu)]
 pub fn dmar(boot: &BootInfo, top: u64) -> Result<&'static [u8], &'static str> {
     only(boot, top, b"DMAR", "duplicate DMAR")?.ok_or("absent DMAR")
 }
@@ -52,7 +52,7 @@ pub fn ivrs(boot: &BootInfo, top: u64) -> Result<&'static [u8], &'static str> {
 }
 
 /// The checksummed table `signature`; an ambiguous one is refused as `twice`.
-#[cfg(debug_assertions)]
+#[cfg(iommu)]
 fn only(
     boot: &BootInfo,
     top: u64,

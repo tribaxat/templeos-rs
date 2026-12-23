@@ -280,6 +280,13 @@ impl Ivrs<'_> {
         }
         Ok(Requesters { own: device, alias })
     }
+
+    /// The highest ID an I/O APIC or HPET sends its interrupts with. The device table must
+    /// cover it: the unit refuses the interrupts of an ID past the table's end.
+    pub fn last_interrupt(&self) -> Option<u16> {
+        let special = devices(self.entries).filter(|d| d.special);
+        special.map(|d| d.last).max()
+    }
 }
 
 /// A device table entry, as its four words. Bits 63:0 decide whether DMA passes.
@@ -313,9 +320,12 @@ fn dte(root: u64, domain: u16, permissions: u64) -> Dte {
 /// The entry of a device nobody was granted: its page table is the zeroed page `empty`, so
 /// every access faults. Its interrupts pass, because the kernel's own timer and interrupt
 /// controller use this table too: a blocked device that still masters the bus can raise any
-/// interrupt, so its bus mastering stays off.
+/// interrupt, so its bus mastering stays off. Its faults are not logged (SA=1): firmware may
+/// leave a device sending, and a full log would lose the faults of the granted ones.
 pub fn blocked(empty: u64) -> Dte {
-    dte(empty & ADDRESS, BLOCKED, 0)
+    let mut e = dte(empty & ADDRESS, BLOCKED, 0);
+    e[1] |= 1 << 34;
+    e
 }
 
 /// The order in which the words of an entry in memory become `new`, as (word, value): the
@@ -509,6 +519,8 @@ mod tests {
             Err("requester ID of an interrupt controller")
         );
         assert!(u.requesters(0x97).is_ok() && u.requesters(0x99).is_ok());
+        // Of the HPET and the two I/O APICs; the plain ranges do not count.
+        assert_eq!(u.last_interrupt(), Some(0x98));
     }
 
     /// The blocks QEMU 11.1 writes for `-M q35 -device amd-iommu -device edu,addr=08.0`.
@@ -535,7 +547,7 @@ mod tests {
     fn only_type_10h_has_no_features() {
         let t = table(&[ivhd(0x10, 0xfed8_0000, &[1, 0, 0, 0])]);
         let u = parse(&t).unwrap();
-        assert_eq!(u.features, None);
+        assert_eq!((u.features, u.last_interrupt()), (None, None));
         assert!(u.requesters(0xffff).is_ok());
         // Without EFRSup the field of type 11h is reserved.
         let mut t = table(&[ivhd(0x11, 0xfed8_0000, &AM4)]);
@@ -776,7 +788,8 @@ mod tests {
     /// The fields of tables 7, 36 to 38 and 57 at their bit positions.
     #[test]
     fn encodings() {
-        assert_eq!(blocked(EMPTY), [0x9603, 0, 0, 0]);
+        // Mode 3, TV, V; domain 0 and SA, bit 98.
+        assert_eq!(blocked(EMPTY), [0x9603, 1 << 34, 0, 0]);
         let (d, _) = domain();
         // IW, IR, Mode 3, TV, V; domain 7; IV=1 with IntCtl=0 and no pass bit.
         assert_eq!(d.dte(), [0x6000_0000_0010_0603, 7, 1, 0]);

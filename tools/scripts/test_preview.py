@@ -3,12 +3,17 @@
 Usage: py -I tools/scripts/test_preview.py
 
 Builds the preview with `mkrelease.py --look-only` and two debug kernels, puts each debug kernel on a
-medium of its own with the preview's selector and session, and boots four machines, two at a time:
+medium of its own with the preview's selector and session, and boots five machines, three at a time:
   untouched: the release preview from a writable USB stick, beside a blank and a filled NVMe disk, a
              filled SATA disk and a second USB disk, all writable. The menu offers no Install and
              ignores its key. Eve starts, saves a file on the RAM drive, and keeps running after the
              stick is pulled out. Then every disk and the stick have the bytes they had before.
-             The wallpaper (GUI45) lies behind the windows.
+             The wallpaper (GUI45) lies behind the windows. The machine has no IOMMU, so the kernel
+             refuses the USB controller and the desktop says so.
+  usb:       the release preview from the same kind of stick on a machine without a PS/2 controller, behind
+             QEMU's amd-iommu, with a USB keyboard, a mouse and a hub on the stick's controller (#808). The
+             controller runs in its own IOMMU domain without a fault, the stick and the hub are
+             refused, and the keyboard opens Edit and saves a file. The stick stays unchanged.
   hpet:      KERNEL_HPET=32, a 32-bit HPET counter that wraps ten seconds after the start. Time since
              the start agrees with the time stamp counter to 1 % after the wrap, and Eve still
              opens an application. The screen is 1920x1080, with the wallpaper at that size.
@@ -143,6 +148,26 @@ def wallpaper(log, shot, size):
         require(all(abs(a - b) <= 6 for a, b in zip(got, want)), f'({x}, {y}) is {got.hex()}')
 
 
+def usb_input(log):
+    """What the kernel did with the one USB controller, its keyboard, mouse, hub and stick."""
+    lines = [line for line in log.splitlines() if re.match('(usb|iommu)( input)?: ', line)]
+
+    def one(start):
+        found = [line for line in lines if line.startswith(start)]
+        require(len(found) == 1, f'{len(found)} lines {start!r}:\n' + '\n'.join(lines))
+        return found[0]
+    one('usb: approved controllers 1022:43ee:00,1b36:000d:01')
+    sid = one('usb: admitted 1b36:000d:01 sid=')[-4:]
+    require(f' sid={sid} ' in one('iommu: domain=1 '), 'the domain is not the controller\'s')
+    for start in ('usb: controller running', 'usb: hid Keyboard', 'usb: hid Mouse', 'usb input: proc '):
+        one(start)
+    refused = sorted(line.partition(' reason=')[2] for line in lines if line.startswith('usb: rejected port='))
+    # The hub, and the stick, which is a SuperSpeed device.
+    require(refused == ['no boot keyboard or mouse', 'unsupported port protocol'], refused)
+    wrong = [line for line in lines if re.search('fault|offline|overflow|unconfined', line)]
+    require(not wrong, wrong)
+
+
 def drive(path, name, device, writable=True):
     args = f' -drive file={path.relative_to(media.ROOT).as_posix()},format=raw,if=none,id={name}'
     return args + ('' if writable else ',snapshot=on') + f' -device {device},drive={name}'
@@ -160,10 +185,10 @@ def main():
         ram = tmp / 'TempleOS.IMG'
         ram.write_bytes(files['TempleOS.IMG'])
 
-        def boot(devices, keys, shot=None):
+        def boot(devices, keys, shot=None, machine=MACHINE):
             # `shot` only leaves QEMU's exit device out, so the machine stays on after a halt.
             log = run_kernel.run(timeout=90, esp=False, image=str(ram), keys=keys + '\x02quit\n', shot=shot,
-                                 ready=('select', 0), qemu_args=MACHINE + devices,
+                                 ready=('select', 0), qemu_args=machine + devices,
                                  build_env={'KERNEL_ADAM': None, 'TOS_RELEASE': None})
             require('panic' not in log and 'hand-over: live, installer=false' in log
                     and 'boot profile: modern' in log, log[-3000:])
@@ -195,14 +220,30 @@ def main():
             roster = [line for line in log.splitlines() if line.startswith('shell launcher:')]
             require(roster == ['shell launcher: Edit Files Logs Settings Term cat cp grep ls mkdir pwd shell'],
                     f'launcher: {roster}')
-            claimed = [line for line in log.splitlines() if re.match('(nvme|ahci|usb|xhci): .*(admitted|mounted)', line)]
-            require(not claimed, f'a driver claimed a controller: {claimed}')
+            claimed = [line for line in log.splitlines()
+                       if re.match('(nvme|ahci): .*(admitted|mounted)|usb: controller running', line)]
+            require(not claimed, f'a driver runs a controller: {claimed}')
+            require('usb: refused without its IOMMU domain: absent IVRS' in log, 'USB was not refused without an IOMMU')
             require(shot.is_file() and menu.is_file(), 'missing screen')
             wallpaper(log, shot, (1280, 800))
             after = {name: run_kernel.sha256(path) for name, path in disks.items()}
             require(after == before, f'changed disks: {[n for n in disks if after[n] != before[n]]}')
             for name, digest in after.items():
                 print(f'{name} unchanged, SHA-256 {digest}')
+
+        def usb():
+            path = tmp / 'usb-stick.img'
+            path.write_bytes(image)
+            before = run_kernel.sha256(path)
+            shot, save_screen = dump('usb')
+            devices = (' -device amd-iommu,dma-remap=on -device qemu-xhci,id=xhci,p2=5,p3=5'
+                       + drive(path, 'stick', 'usb-storage,bus=xhci.0,port=5,bootindex=0')
+                       + ' -device usb-kbd,bus=xhci.0,port=1 -device usb-mouse,bus=xhci.0,port=2'
+                       + ' -device usb-hub,bus=xhci.0,port=3')
+            log = boot(devices, MENU + 'e' + release.EVE + SAVE + '\x01' + save_screen,
+                       machine='-machine q35,i8042=off ' + MACHINE)
+            usb_input(log)
+            require(run_kernel.sha256(path) == before, 'the stick changed')
 
         def debug(name, kernel, extra={}):
             path = tmp / f'{name}-medium.img'
@@ -266,7 +307,8 @@ def main():
             print(f'fault stack: {left} of {FAULT_STACK} bytes never written')
             require(left >= STACK_SPARE, 'the halt screen nearly fills the fault stack')
 
-        verification.boots([('untouched', untouched), ('hpet', wrap), ('fault', halted), ('release', release_halt)], jobs=2,
+        verification.boots([('untouched', untouched), ('usb', usb), ('hpet', wrap), ('fault', halted),
+                            ('release', release_halt)], jobs=3,
                            stop=run_kernel.STOP.set)
     print('test_preview: ok')
 

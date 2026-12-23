@@ -822,7 +822,7 @@ py -I tools/scripts/mkrelease.py
 py -I tools/scripts/test_release.py [--host]  # --host skips QEMU
 ```
 
-The look-only preview of Phase 8 (D41, #854) is a second image, `target/TempleOS-look.img`. Its kernel and selector are built without `KERNEL_NVME` and `KERNEL_USB`, so no driver claims a disk or USB controller, and neither the menu nor the launcher offers Install. On a PC without a PS/2 controller Eve has no keyboard or mouse. The image has run only in QEMU. Its test builds it and boots four machines: one with a writable USB stick and four writable disks, whose SHA-256 must not change; one with a 32-bit HPET counter that wraps (`KERNEL_HPET=32`, debug builds only); one with a kernel fault when a second window opens (`KERNEL_FAULT=eve-ud`), whose halt screen must replace the desktop, have the logged hash and show the fault; and the preview itself, stopped by a double fault made over QEMU's gdb port, whose halt screen must show the fault and leave 4 KiB of the 16 KiB fault stack unused. Screens are saved as `target/preview-{menu,eve,desk,halt,halt-release}.ppm`.
+The look-only preview of Phase 8 (D41, #854) is a second image, `target/TempleOS-look.img`. Its kernel and selector are built without `KERNEL_NVME`, so no driver claims a disk controller, and neither the menu nor the launcher offers Install. Its kernel takes USB keyboards and mice from one approved controller, and only behind an AMD IOMMU ([the preview](P7-USB-Runtime.md#the-look-only-preview-808)). The image has run only in QEMU. Its test builds it and boots five machines: one with a writable USB stick and four writable disks, whose SHA-256 must not change, and without an IOMMU, so that USB is refused; one behind `amd-iommu` without a PS/2 controller, whose USB keyboard must save a file; one with a 32-bit HPET counter that wraps (`KERNEL_HPET=32`, debug builds only); one with a kernel fault when a second window opens (`KERNEL_FAULT=eve-ud`), whose halt screen must replace the desktop, have the logged hash and show the fault; and the preview itself, stopped by a double fault made over QEMU's gdb port, whose halt screen must show the fault and leave 4 KiB of the 16 KiB fault stack unused. Screens are saved as `target/preview-{menu,eve,usb,desk,halt,halt-release}.ppm`.
 
 ```sh
 py -I tools/scripts/mkrelease.py --look-only
@@ -923,7 +923,7 @@ py -I tools/scripts/test_usb.py [normal|isolation|capacity|faults|refusal|hid|hi
 # amd-iommu, a transfer to a page never mapped or unmapped again (dma, stale, amddma, amdstale, loop; open without a domain), no IOMMU, and the hid
 # scenario confined (adam). The USB input process crashes, hangs, answers nonsense, crashes four times, presses
 # a key for a removed keyboard or tries foreign system calls (crash, hang, bad, crashloop, stick, reach). All by default, under a minute each; --host checks the oracle only.
-py -I tools/scripts/test_usb_iommu.py [--host] [vtd] [tcg] [amd] [dma] [stale] [amddma] [amdstale] [loop] [open] [noiommu] [crash] [hang] [bad] [crashloop] [stick] [reach] [nec] [necdma] [refuse] [two] [foreign] [adam]
+py -I tools/scripts/test_usb_iommu.py [--host] [vtd] [tcg] [amd] [dma] [stale] [amddma] [amdstale] [loop] [open] [noiommu] [crash] [hang] [bad] [crashloop] [stick] [reach] [nec] [necdma] [refuse] [two] [foreign] [mute] [adam]
 # Existing kernel, reference and differential gates, all under WHPX; optional TOS_REF_BASE is read-only.
 py -I tools/scripts/test_usb.py compat
 # QEMU-only HD Audio tone: one WHPX boot per case with a WAV audiodev under target/hda/, checked by hda_wav.py;

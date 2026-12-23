@@ -1,5 +1,5 @@
-//! `iommu_probe` of a release build: the q35 VT-d fixture is a debug build's, so no storage
-//! driver is confined and no fault is ever drained.
+//! `iommu_probe` of a release build other than the look-only preview's: it has no IOMMU code,
+//! so no storage driver is confined and no fault is ever drained.
 use crate::boot::BootInfo;
 use klib::pci::Bdf;
 

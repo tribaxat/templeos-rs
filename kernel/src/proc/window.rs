@@ -960,6 +960,17 @@ pub fn fault_notice(name: &[u8], vector: u64) {
     }
 }
 
+/// What became of USB input (`usb::tell`); `lasting` keeps it on the screen.
+pub fn usb_notice(body: &str, lasting: bool) {
+    let Some(s) = svc() else { return };
+    let (title, body) = (b"USB input", body.as_bytes());
+    if lasting {
+        s.desk.post_lasting(title, body);
+    } else {
+        s.desk.post(title, body);
+    }
+}
+
 /// Supervisor only. Replace nonprinting bytes with question marks.
 pub fn shell_notice(ptr: u64, len: u64) -> Result<i64, i64> {
     supervisor()?;

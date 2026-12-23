@@ -34,6 +34,8 @@ Keys typed through the QEMU monitor switch windows, which shows that USB input r
              write to the other's configuration space
   foreign    KERNEL_USB_FAULT=vendor with a second mouse, a storage device and a tablet: the kernel's vendor
              request to the mouse is refused, and none of the three is ever configured
+  mute       KERNEL_USB_FAULT=mute: a second mouse on port 7 never answers. It takes the controller offline
+             twice; the third start skips its port, and the keyboard works
   adam       the USB desktop scenario of test_usb.py in the compatibility profile, confined
 
 All run by default. --host checks the oracle against synthetic logs only. Exit 1 on failure.
@@ -64,12 +66,14 @@ CASES = {'vtd': ('whpx', VTD, 'qemu', None, None), 'tcg': ('tcg', VTD, 'qemu', N
          'nec': ('whpx', AMD, 'qemu', 'amd', None), 'necdma': ('whpx', AMD, 'qemu', 'amd', 'dma'),
          'refuse': ('whpx', AMD, 'qemu', 'amd', None),
          'two': ('whpx', AMD, 'qemu', 'amd', None), 'foreign': ('whpx', VTD, 'qemu', None, 'vendor'),
+         'mute': ('whpx', AMD, 'qemu', 'amd', 'mute'),
          'adam': ('whpx', VTD, 'qemu', None, None)}
 ALLOW = {'nec': '1033:0194:03', 'necdma': '1033:0194:03', 'refuse': '1033:0194:04'}   # KERNEL_USB_ALLOW; else QEMU's qemu-xhci
 NEC = 'usb: refused, not approved: 1033:0194:03 sid='
+SKIPPED = 'usb: skipped port=7'
+OTHER = ' -device usb-mouse,id=other,bus=xhci.0,port=3,usb_version=2,msos-desc=off'   # port 7
 # The devices of `foreign`, and how the kernel refuses each.
-FOREIGN = (' -device usb-mouse,id=other,bus=xhci.0,port=3,usb_version=2,msos-desc=off'
-           ' -drive if=none,id=stick,format=raw,file.driver=null-co,file.size=1M,file.read-zeroes=on'
+FOREIGN = (OTHER + ' -drive if=none,id=stick,format=raw,file.driver=null-co,file.size=1M,file.read-zeroes=on'
            ' -device usb-storage,drive=stick,bus=xhci.0,port=5'
            ' -device usb-tablet,id=tablet,bus=xhci.0,port=4,usb_version=2,msos-desc=off')
 REJECTED = ['usb: rejected port=7 reason=request not allowed', 'usb: rejected port=8 reason=no boot keyboard or mouse',
@@ -146,15 +150,17 @@ def judge(case, log, trace=''):
                                                  'usb: rejected port=5 reason=initial device descriptor')
                       if count(l) != 1] + [f'{l!r}' for l in (CHANGED, 'usb: offline', KEYBOARD) if count(l)]
     # `starts` counts the controller's starts; each but the last ends in an injected fault.
-    starts, faults = {None: (1, 0), 'dma': (2, 1), 'dma-stale': (2, 1), 'dma-loop': (4, 4)}.get(fault, (1, 0))
+    starts, faults = {None: (1, 0), 'dma': (2, 1), 'dma-stale': (2, 1), 'dma-loop': (4, 4), 'mute': (3, 0)}.get(fault, (1, 0))
+    stops = 2 if fault == 'mute' else faults
     if count(RUNNING) != starts:
         bad.append(f'{count(RUNNING)} controller starts, not {starts}')
-    for l in (INTACT, 'usb: offline reason=DMA fault', 'usb: DMA revoked pages='):
-        if count(l) != faults:
-            bad.append(f'{count(l)} lines {l!r}, not {faults}')
+    for l, n in ((INTACT, faults), ('usb: offline reason=DMA fault', faults), ('usb: DMA revoked pages=', stops),
+                 ('usb: offline reason=timeout', stops - faults), (SKIPPED, int(fault == 'mute'))):
+        if count(l) != n:
+            bad.append(f'{count(l)} lines {l!r}, not {n}')
     if count(faulted) < faults or bool(count(faulted)) != bool(faults) or count('iommu: fault sid=') != count(faulted):
         bad.append(f'faults: {[l for l in lines if l.startswith("iommu: fault")]}')
-    if count('usb: offline') != faults or 'quarantined' in log or count(CHANGED):
+    if count('usb: offline') != stops or 'quarantined' in log or count(CHANGED):
         bad.append('the controller stopped for another reason, or its pages were not revoked')
     bad += judge_input(fault, lines)
     if fault == 'input-loop':
@@ -182,7 +188,8 @@ def judge_input(fault, lines):
     if len(lost) != times or not all(l.endswith(f' lost: {why}; released 1') for l in lost):
         bad.append(f'input processes lost: {lost}, not {times} for {why!r} with one key released')
     # The desk's own account: it held Shift (1) and no modifier once the process was lost.
-    freed = [l for l in lines if l.startswith('usb detach: modifiers ')]
+    # A keyboard lost with nothing held says 0x0 to 0x0.
+    freed = [l for l in lines if l.startswith('usb detach: modifiers ') and not l.endswith(' 0x0 to 0x0')]
     if len(freed) != times + (fault == 'input-stick') or any(l != 'usb detach: modifiers 0x1 to 0x0' for l in freed):
         bad.append(f'the desk did not let go of Shift: {freed}')
     closed = any(l.endswith('usb input: 0 foreign calls open') for l in lines)
@@ -207,6 +214,8 @@ def machine(case, iommu):
         iommu += '-device nec-usb-xhci,id=other,addr=08.0 '
     if case == 'foreign':
         devices = devices.replace('p2=4', 'p2=5') + FOREIGN
+    if case == 'mute':
+        devices += OTHER
     return iommu + devices.replace('usb-xhci,' if case == 'refuse' else 'qemu-xhci,',
                                    'usb-xhci,addr=09.0,' if case == 'refuse' else 'qemu-xhci,addr=09.0,')
 
@@ -216,7 +225,7 @@ def eve(case, image):
     # USB starts before the desktop does.
     keys = wait({'loop': 'usb: not restarted: 4 starts', 'open': 'usb: sentinel intact=',
                  'noiommu': 'usb: refused without its IOMMU domain', 'refuse': NEC, 'necdma': 'usb: hid Mouse port=6',
-                 'foreign': REJECTED[-1]}.get(case, KEYBOARD))
+                 'foreign': REJECTED[-1], 'mute': SKIPPED}.get(case, KEYBOARD))
     keys += wait('proc 1: ready windows')
     if fault in LOST:
         for n in range(LOST[fault][1]):
@@ -267,7 +276,8 @@ def host():
         return f'usb input: proc {100 - n} serves, start {n}'
     hit = [sid + 'reason=5 write page=0x1 record=0x0/0x0', INTACT, 'usb: offline reason=DMA fault; quarantine=45 pages',
            'usb: DMA revoked pages=45']
-    logs = {'vtd': good, 'dma': good[:3] + hit + good[2:],
+    mute = ['usb: offline reason=timeout; quarantine=45 pages', 'usb: DMA revoked pages=45']
+    logs = {'vtd': good, 'mute': good[:2] + (good[2:3] + mute) * 2 + good[2:5] + [SKIPPED + ', it'] + good[5:], 'dma': good[:3] + hit + good[2:],
             'open': good[:1] + ['usb: DMA unconfined: x', CHANGED],
             'loop': good[:2] + (good[2:3] + hit) * 4 + ['usb: not restarted: 4 starts'],
             'noiommu': ['usb: refused without its IOMMU domain: absent DMAR'],

@@ -8,9 +8,14 @@
 //! In a `KERNEL_IOMMU=qemu` build the controller has its own domain (#761), whose leaves are
 //! only the pages in use. It is then restarted a bounded number of times after a fault, once
 //! those leaves are revoked. Without a domain, DMA is never freed or reused after a fault.
+//! A release build drives USB only behind an AMD IOMMU (#808).
 //! See docs/P7-USB-Runtime.md.
-use crate::{dma, iommu_probe, kbd, log, ms, pci, proc::input, task, timer};
-use alloc::{boxed::Box, vec::Vec};
+use crate::{
+    dma, iommu_probe, kbd, log, ms, pci,
+    proc::{input, window},
+    task, timer,
+};
+use alloc::{boxed::Box, format, vec::Vec};
 use core::sync::atomic::{AtomicBool, AtomicU16, Ordering, compiler_fence};
 use klib::{
     dma::Owner,
@@ -56,6 +61,24 @@ static DMA_FAULT: AtomicBool = AtomicBool::new(false);
 static REQUESTER: AtomicU16 = AtomicU16::new(0);
 /// The PCI identities a build approves (`admission::approved`) in place of QEMU's qemu-xhci.
 const APPROVED: Option<&str> = option_env!("KERNEL_USB_ALLOW");
+/// The development fixture to inject; release builds have none.
+pub const FAULT: Option<&str> = if cfg!(debug_assertions) {
+    option_env!("KERNEL_USB_FAULT")
+} else {
+    None
+};
+/// Controller failures while a port was enumerated after which that port is skipped.
+const STRIKES: u8 = 2;
+/// The failures of each port, kept over the controller's restarts.
+type Strikes = [u8; 16];
+
+/// Shows what became of USB input on the desk of a build for real controllers: such a machine
+/// may have no serial port, and without input nobody can open the log.
+pub fn tell(text: &str, lasting: bool) {
+    if modern() && APPROVED.is_some() {
+        window::usb_notice(text, lasting);
+    }
+}
 
 /// Takes `f` when the confined controller caused it; [`Usb::health`] then stops the controller.
 pub fn dma_fault(f: &klib::vtd::Fault) -> bool {
@@ -86,12 +109,13 @@ fn pause(ms: i64) {
 
 /// Whether this development build injects the named `KERNEL_USB_FAULT` fixture.
 fn fault(name: &str) -> bool {
-    option_env!("KERNEL_USB_FAULT") == Some(name)
+    FAULT == Some(name)
 }
 
-/// Whether this build carries the development admission, the only USB route.
+/// Whether this build may drive a USB controller: a debug build, or a release build whose
+/// controller runs behind an AMD IOMMU (`build.rs`).
 pub fn admitted_build() -> bool {
-    cfg!(debug_assertions) && option_env!("KERNEL_USB") == Some("qemu")
+    cfg!(iommu) && option_env!("KERNEL_USB") == Some("qemu")
 }
 
 pub fn attach(boot: &crate::boot::BootInfo) {
@@ -107,7 +131,7 @@ pub fn attach(boot: &crate::boot::BootInfo) {
         .filter(|f| f.header.controller() == Some(Class::Xhci));
     if !admitted_build() {
         if controllers.count() > 0 {
-            log!("usb: refused, QEMU development admission required");
+            log!("usb: refused, this build has no USB driver");
         }
         return;
     }
@@ -248,6 +272,8 @@ struct Usb {
     attempted: [bool; 16],
     // HID resets of each port since its last delivered report or port change.
     resets: [u8; 16],
+    // Controller failures while this port was enumerated, until its device is replaced.
+    strikes: Strikes,
     // Refused at the slot budget: the next removal clears `attempted` once (PR187-F12).
     waiting: [bool; 16],
     // The event-duplicate fixture's copy, returned again by the next `event` call.
@@ -261,26 +287,27 @@ struct Usb {
     enumerating_slot: Option<u8>,
 }
 
-/// The attached controller, initialised; `None` when none is attached or its set-up failed.
-fn take() -> Option<Box<Usb>> {
+/// The attached controller, initialised, or why there is none.
+fn take() -> Result<Box<Usb>> {
     // SAFETY: consumed once on the boot core: by Adam before USB task creation, or by the
     // modern profile before any process runs.
-    let (dev, regs, bar) = unsafe { (&raw mut ATTACHED).replace(None) }?;
+    let attached = unsafe { (&raw mut ATTACHED).replace(None) };
+    let (dev, regs, bar) = attached.ok_or("no approved controller")?;
     match iommu_probe::Storage::attach("usb", dev.bdf()) {
-        // Only QEMU's own controller may run without a domain.
-        Ok(None) if APPROVED.is_some() => {
+        // Only QEMU's own controller may run without a domain, and only in a debug build.
+        Ok(None) if APPROVED.is_some() || !cfg!(debug_assertions) => {
             log!("usb: refused, an approved controller needs an IOMMU domain");
-            None
+            Err("no IOMMU domain")
         }
         Ok(dma) => {
             if dma.is_some() {
                 REQUESTER.store(dev.bdf().requester(), Ordering::Relaxed);
             }
-            begin(dev, regs, bar, dma, 1)
+            begin(dev, regs, bar, dma, 1, [0; 16])
         }
         Err(e) => {
             log!("usb: refused without its IOMMU domain: {e}");
-            None
+            Err(e)
         }
     }
 }
@@ -292,13 +319,14 @@ fn begin(
     bar: Bar,
     dma: Option<iommu_probe::Storage>,
     starts: u8,
-) -> Option<Box<Usb>> {
+    strikes: Strikes,
+) -> Result<Box<Usb>> {
     match initialize(dev, regs, bar, dma, starts) {
-        Ok(d) => Some(Box::new(d)),
+        Ok(d) => Ok(Box::new(Usb { strikes, ..d })),
         Err((mut dev, error)) => {
             let _ = dev.disable_master();
             log!("usb: init failed {error}; DMA quarantined");
-            None
+            Err(error)
         }
     }
 }
@@ -306,9 +334,10 @@ fn begin(
 /// The modern profile's start (GUI41): the controller is kept for `step`, not given a task.
 pub fn modern_start() {
     MODERN.store(true, Ordering::Relaxed);
-    if let Some(d) = take() {
+    match take() {
         // SAFETY: no process runs yet; the scheduler's `step` is the only later user.
-        unsafe { (&raw mut STEPPED).write(Some((d, 0))) };
+        Ok(d) => unsafe { (&raw mut STEPPED).write(Some((d, 0))) },
+        Err(e) => tell(&format!("Off: {e}"), true),
     }
 }
 
@@ -331,7 +360,13 @@ pub fn step() {
         d.fail(e);
         // SAFETY: as above; `d` is not used again.
         let slot = unsafe { (&raw mut STEPPED).as_mut_unchecked() };
-        *slot = slot.take().and_then(|(d, _)| d.restart()).map(|d| (d, 0));
+        *slot = slot.take().and_then(|(d, _)| match d.restart() {
+            Ok(d) => Some((d, 0)),
+            Err(why) => {
+                tell(&format!("Off: {e}; {why}"), true);
+                None
+            }
+        });
         return;
     }
     let hid = d
@@ -344,7 +379,7 @@ pub fn step() {
 }
 
 pub fn start() {
-    if let Some(d) = take() {
+    if let Ok(d) = take() {
         let ptr = Box::into_raw(d);
         task::spawn(
             service as *const () as u64,
@@ -365,8 +400,8 @@ extern "sysv64" fn service(data: *mut u8) {
         if let Err(e) = d.ports() {
             d.fail(e);
             match d.restart() {
-                Some(again) => d = again,
-                None => return,
+                Ok(again) => d = again,
+                Err(_) => return,
             }
         }
         // A HID device sends one report per transfer and QEMU queues only 16 key events,
@@ -592,6 +627,7 @@ fn initialize(
         devices: core::array::from_fn(|_| None),
         attempted: [false; 16],
         resets: [0; 16],
+        strikes: [0; 16],
         waiting: [false; 16],
         replay: None,
         generation: 1, // Ring identity 1 belongs to the command ring; devices start at 2.
@@ -691,9 +727,9 @@ impl Usb {
         Ok(())
     }
     /// After [`Usb::fail`]: revokes every page of a confined controller and starts it again,
-    /// at most `STARTS` times per boot. `None` leaves USB off: without a domain nothing proves
+    /// at most `STARTS` times per boot. An error leaves USB off: without a domain nothing proves
     /// that the controller stopped using its pages, which stay in quarantine.
-    fn restart(self: Box<Self>) -> Option<Box<Self>> {
+    fn restart(self: Box<Self>) -> Result<Box<Self>> {
         let Usb {
             pci,
             regs,
@@ -701,9 +737,10 @@ impl Usb {
             mem,
             dma,
             starts,
+            strikes,
             ..
         } = *self;
-        let dma = dma?;
+        let dma = dma.ok_or("no IOMMU domain")?;
         let pages: Vec<u64> = (0..mem.bytes() / PAGE)
             .map(|i| mem.phys() + (i * PAGE) as u64)
             .collect();
@@ -721,7 +758,7 @@ impl Usb {
         }
         if let Err(e) = stopped {
             log!("usb: not restarted: {e}; DMA quarantined");
-            return None;
+            return Err(e);
         }
         log!("usb: DMA revoked pages={}", pages.len());
         DMA_FAULT.store(false, Ordering::Relaxed);
@@ -730,10 +767,10 @@ impl Usb {
         unsafe { mem.free() };
         if starts >= STARTS {
             log!("usb: not restarted: {starts} starts");
-            return None;
+            return Err("too many starts");
         }
         log!("usb: restart {starts}");
-        begin(pci, regs, bar, Some(dma), starts + 1)
+        begin(pci, regs, bar, Some(dma), starts + 1, strikes)
     }
     /// Logs whether the page a `dma` fixture aimed at still holds its pattern.
     fn check_sentinel(&mut self) {
@@ -838,7 +875,7 @@ impl Usb {
         // code with a nonzero residual.
         let injecting = self.enumeration_end.is_some() && !self.fault_fired;
         if injecting && trb.kind() == 32 {
-            let fields = match option_env!("KERNEL_USB_FAULT") {
+            let fields = match FAULT {
                 Some("event-pointer") => Some((0xdead_0000, trb.status, trb.control)),
                 Some("event-slot") => Some((
                     trb.parameter,
@@ -865,10 +902,7 @@ impl Usb {
                     status,
                     control,
                 };
-                log!(
-                    "usb: injected {}",
-                    option_env!("KERNEL_USB_FAULT").unwrap_or("")
-                );
+                log!("usb: injected {}", FAULT.unwrap_or(""));
             }
         }
         let event = self.event.consume(trb).map_err(|_| "event type")?;
@@ -934,10 +968,7 @@ impl Usb {
                     } if p == pointer => {
                         if (fault("command-timeout") || fault("hpet-frozen")) && !self.fault_fired {
                             self.fault_fired = true;
-                            log!(
-                                "usb: injected {}",
-                                option_env!("KERNEL_USB_FAULT").unwrap_or("")
-                            );
+                            log!("usb: injected {}", FAULT.unwrap_or(""));
                         } else {
                             self.command
                                 .retire(ticket, p)
@@ -1083,12 +1114,18 @@ impl Usb {
             .find(|p| device.ring.entries()[((*p - base) / 16) as usize].kind() == 2)
             .ok_or("setup stage")?;
         self.publish(base, &before, device.ring.entries(), first)?;
-        write(
-            self.regs,
-            self.bar,
-            self.caps.registers().doorbells.start as usize + usize::from(device.slot) * 4,
-            1,
-        )?;
+        if fault("mute") && device.port == 7 {
+            // Without its doorbell the transfer never completes, as with a device that
+            // answers nothing for ever.
+            log!("usb: injected mute device port={}", device.port);
+        } else {
+            write(
+                self.regs,
+                self.bar,
+                self.caps.registers().doorbells.start as usize + usize::from(device.slot) * 4,
+                1,
+            )?;
+        }
         if fault("disconnect") && !self.fault_fired {
             // QEMU has already queued this completion; the runner unplugs the device
             // while it is unconsumed. Bounded at ten seconds, like enumeration.
@@ -1222,6 +1259,11 @@ impl Usb {
                     // completion cancels QEMU endpoint schedules; idle events are
                     // drained before another connection is admitted.
                 }
+                // Another device, unless this is the first look since a start, when every
+                // connected port reports a change.
+                if self.attempted[usize::from(port) - 1] {
+                    self.strikes[usize::from(port) - 1] = 0;
+                }
                 self.attempted[usize::from(port) - 1] = false;
                 self.resets[usize::from(port) - 1] = 0;
                 // A new connection is a fresh attempt; an old slot-limit wait must not
@@ -1229,6 +1271,12 @@ impl Usb {
                 self.waiting[usize::from(port) - 1] = false;
             }
             if connected && !self.attempted[usize::from(port) - 1] {
+                if self.strikes[usize::from(port) - 1] >= STRIKES {
+                    self.attempted[usize::from(port) - 1] = true;
+                    log!("usb: skipped port={port}, it stopped the controller {STRIKES} times");
+                    tell(&format!("Port {port} skipped: it stopped USB twice"), false);
+                    continue;
+                }
                 if fault("reconnect-window") && !self.fault_fired {
                     // PR187-F13: the runner replaces the device after CSC was acknowledged
                     // and before this sampled state is used. Bounded at ten seconds.
@@ -1252,22 +1300,26 @@ impl Usb {
                 self.enumeration_end = None;
                 let slot = self.enumerating_slot.take();
                 if let Err(reason) = result {
-                    if !self.rejected || self.command.used() != 0 {
-                        return Err(reason);
-                    }
-                    self.health()?;
-                    if let Some(slot) = slot {
-                        self.disable_slot(slot)?;
+                    let settled = if !self.rejected || self.command.used() != 0 {
+                        Err(reason)
+                    } else {
+                        self.health()
+                            .and_then(|()| slot.map_or(Ok(()), |s| self.disable_slot(s)))
+                    };
+                    if let Err(e) = settled {
+                        // No device can cause a DMA fault, so its port is not to blame.
+                        if e != iommu_probe::FAULTED {
+                            self.strikes[usize::from(port) - 1] += 1;
+                        }
+                        return Err(e);
                     }
                     // Keep attempted set until a disconnect/CSC or, after a slot-limit
                     // refusal, the next removal; no retry loop.
                     self.waiting[usize::from(port) - 1] = reason == "slot limit";
                     self.check_sentinel();
                     log!("usb: rejected port={port} reason={reason}");
-                    if matches!(
-                        option_env!("KERNEL_USB_FAULT"),
-                        Some("isolation" | "capacity")
-                    ) {
+                    tell(&format!("Port {port}: {reason}"), false);
+                    if matches!(FAULT, Some("isolation" | "capacity")) {
                         self.probe_retained()?;
                     }
                 }
@@ -1383,15 +1435,14 @@ impl Usb {
             self.cmd(Command::EvaluateContext { slot, context })?;
         }
         let mut data = self.control(&mut device, request(0x100, 18))?;
-        if option_env!("KERNEL_USB_FAULT") == Some("descriptor-zero") && !self.fault_fired {
+        if FAULT == Some("descriptor-zero") && !self.fault_fired {
             self.fault_fired = true;
             *data.first_mut().ok_or("empty device descriptor")? = 0;
             log!("usb: injected descriptor-zero");
         }
         let desc = descriptor::device(&data, speed)
             .map_err(|_| self.reject("device descriptor rejected"))?;
-        if (option_env!("KERNEL_USB_FAULT") == Some("stall")
-            || (option_env!("KERNEL_USB_FAULT") == Some("isolation") && port == 7))
+        if (FAULT == Some("stall") || (FAULT == Some("isolation") && port == 7))
             && !self.fault_fired
         {
             self.fault_fired = true;
@@ -1623,7 +1674,7 @@ impl Usb {
         pipe.ring
             .retire(ticket, pointer)
             .map_err(|_| "interrupt retirement")?;
-        let code = if option_env!("KERNEL_USB_FAULT") == Some("hid-error")
+        let code = if FAULT == Some("hid-error")
             && pipe.kind == hid::Kind::Keyboard
             && !self.fault_fired
         {

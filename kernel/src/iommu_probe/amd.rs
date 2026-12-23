@@ -2,8 +2,8 @@
 //! calls of the VT-d [`super::Unit`]. `klib::amdvi` reads the ACPI table and computes every
 //! value; this module owns the registers, the device table, the command buffer and the event
 //! log. Translation goes on with every device blocked, and a function gets its own domain
-//! afterwards. A unit that firmware left on is refused. No interrupt remapping. Debug builds
-//! with `KERNEL_IOMMU=qemu KERNEL_IOMMU_UNIT=amd` only.
+//! afterwards. A unit that firmware left on is refused. No interrupt remapping. Builds with
+//! `KERNEL_IOMMU=qemu KERNEL_IOMMU_UNIT=amd` only: debug ones, and the look-only preview.
 use super::{POLLS, Result, competing};
 use crate::{acpi, boot::BootInfo, dma, log, paging};
 use core::sync::atomic::{Ordering, fence};
@@ -92,12 +92,13 @@ impl Unit {
         // checksummed table names, which nothing else drives. map_mmio rejects aliases of RAM
         // and of the reserved pools.
         let regs = unsafe { paging::map_mmio(ivrs.base, BYTES, boot)? };
+        let interrupt = ivrs.last_interrupt().unwrap_or(0);
         let u = Self {
             regs,
             ivrs,
             // An AMD domain ID has 16 bits; CAP.ND of 6 is VT-d's name for that.
             ids: vtd::Ids::new(6),
-            pages: amdvi::table_pages(last),
+            pages: amdvi::table_pages(last.max(interrupt)),
             tables: None,
             domains: [const { None }; vtd::DOMAINS],
             tail: 0,
@@ -108,12 +109,18 @@ impl Unit {
         };
         let (features, control, status) = (u.read(FEATURES), u.read(CONTROL), u.read(STATUS));
         log!(
-            "iommu: amd id={:04x} base={:#x} features={features:#x} control={control:#x} status={status:#x}",
+            "iommu: amd id={:04x} base={:#x} features={features:#x} table={:x?} control={control:#x} status={status:#x}",
             ivrs.id,
-            ivrs.base
+            ivrs.base,
+            ivrs.features
         );
-        if ivrs.features != Some(features) || features & INVALIDATE_ALL == 0 {
+        // Firmware's copy of the register may differ from it. The one feature used must be in
+        // both, and without a copy there may be no such register.
+        if ivrs.features.unwrap_or(0) & features & INVALIDATE_ALL == 0 {
             return Err("unsupported AMD IOMMU");
+        }
+        if interrupt > u.last() {
+            return Err("interrupt controller outside the device table");
         }
         // Changing the tables of a running unit would open a window (edge case 7 of #855).
         if control & (ON | LOG | 1 << 12) != 0 || status & (LOG_RUNS | COMMANDS_RUN) != 0 {

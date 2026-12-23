@@ -7,6 +7,8 @@ For older images without a matching source, “commit” marks the first commit 
 
 | Local time | Image | Pixels | Source | Note |
 |---|---|---|---|---|
+| 2026-12-23 17:27:23 | [2026-12-23-172723-phase8-preview-usb-refused.png](2026-12-23-172723-phase8-preview-usb-refused.png) | c7d355a041cb | `target/usb-refused.ppm` | Look-only preview (#808) on a machine without an IOMMU: USB input is off and says why |
+| 2026-12-23 17:27:23 | [2026-12-23-172723-phase8-preview-usb-keyboard.png](2026-12-23-172723-phase8-preview-usb-keyboard.png) | bcd5d327f900 | `target/usb-keyboard.ppm` | Look-only preview (#808) behind amd-iommu: a file saved with a USB keyboard |
 | 2026-12-23 12:04:51 | [2026-12-23-120451-gui45-wallpaper-wallpaper-1280x800.png](2026-12-23-120451-gui45-wallpaper-wallpaper-1280x800.png) | 95cc2798dbc8 | `target/wallpaper-1280x800.ppm` | #396 the default wallpaper behind the live session |
 | 2026-12-23 12:04:20 | [2026-12-23-120420-gui45-wallpaper-wallpaper-1920x1080.png](2026-12-23-120420-gui45-wallpaper-wallpaper-1920x1080.png) | ad1398ae1155 | `target/wallpaper-1920x1080.ppm` | #396 the default wallpaper behind the live session |
 | 2026-12-23 01:04:27 | [2026-12-23-010427-phase8-preview-preview-halt.png](2026-12-23-010427-phase8-preview-preview-halt.png) | 576f66b30d3d | `target/preview-halt.ppm` | Look-only preview (#854), QEMU |

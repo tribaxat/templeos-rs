@@ -2265,6 +2265,24 @@ fn alert_live_warning_survives_expiry_and_silence() {
 }
 
 #[test]
+fn a_lasting_alert_outlives_the_startup_and_later_ones() {
+    let mut d = desk();
+    d.set_notice(b"Early");
+    d.post_lasting(b"USB input", b"Off: no controller");
+    d.start_toasts();
+    d.set_time(100 * TOAST_MS);
+    let shown = |d: &Desk| {
+        d.history
+            .iter()
+            .map(|n| d.now < n.until)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(shown(&d), [true, false]);
+    d.set_notice(b"Later");
+    assert_eq!(shown(&d), [true, true, false]);
+}
+
+#[test]
 fn alert_startup_lifetime_and_rate_are_independent() {
     let mut d = desk();
     let mut rate = NoticeRate::default();
