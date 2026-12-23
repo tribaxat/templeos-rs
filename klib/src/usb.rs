@@ -14,6 +14,7 @@ pub mod endpoint;
 pub mod extended;
 pub mod isolation;
 pub mod layout;
+pub mod mouse;
 pub mod port;
 pub mod ring;
 pub mod takeover;

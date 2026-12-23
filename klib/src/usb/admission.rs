@@ -27,12 +27,14 @@ fn entry(text: &str) -> Option<(u16, u16, u8)> {
     ))
 }
 
-/// Whether `s` is a request the kernel may send to a device: reading a descriptor or the
+/// Whether `s` is a request the kernel may send to a device: reading a descriptor (of an
+/// interface only the HID report descriptor) or the
 /// device's status, choosing its configuration, and SET_PROTOCOL and SET_IDLE of a HID
 /// interface. None of them carries data to the device, so none can change its firmware.
 pub fn allowed(s: &Setup) -> bool {
     match (s.request_type, s.request) {
         (0x80, 6) => true,
+        (0x81, 6) => s.value == 0x2200 && s.index <= 0xff,
         (0x80, 0) => (s.value, s.index, s.length) == (0, 0, 2),
         (0x00, 9) => s.value <= 0xff && (s.index, s.length) == (0, 0),
         (0x21, 0x0a) => s.index <= 0xff && s.length == 0,
@@ -91,13 +93,17 @@ mod tests {
             [0x80, 6, 0, 2, 0, 0, 0xff, 1],
             [0x80, 0, 0, 0, 0, 0, 2, 0],
             [0, 9, 1, 0, 0, 0, 0, 0],
-            hid::set_protocol_boot(3),
+            hid::get_report_descriptor(3, 79),
+            hid::set_protocol(3, true),
+            hid::set_protocol(3, false),
             hid::set_idle(3, 0),
         ] {
             assert!(allowed(&setup(b)), "{b:02x?}");
         }
         for b in [
             [0, 7, 0, 1, 0, 0, 18, 0],      // SET_DESCRIPTOR
+            [1, 7, 0, 0x22, 0, 0, 18, 0],   // SET_DESCRIPTOR of a report descriptor
+            [0x81, 6, 0, 0x23, 0, 0, 8, 0], // a physical descriptor
             [0, 3, 1, 0, 0, 0, 0, 0],       // SET_FEATURE
             [0, 5, 1, 0, 0, 0, 0, 0],       // SET_ADDRESS, which only the controller sends
             [1, 11, 1, 0, 0, 0, 0, 0],      // SET_INTERFACE

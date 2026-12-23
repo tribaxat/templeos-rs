@@ -28,6 +28,7 @@ use klib::{
         extended,
         isolation::Pages,
         layout::Layout,
+        mouse::Mouse,
         port::{self, Fail},
         ring::{Event, EventConsumer, ProducerRing, RingKind, Ticket, Trb},
         takeover,
@@ -211,6 +212,7 @@ struct Device {
 /// A boot keyboard or mouse interface's interrupt-IN endpoint.
 struct Pipe {
     kind: hid::Kind,
+    mouse: Mouse,
     address: u8,
     dci: u8,
     packet: u16,
@@ -240,7 +242,7 @@ impl Pipe {
                 }
             }
             hid::Kind::Mouse => {
-                if let Ok(p) = hid::mouse(report) {
+                if let Some(p) = self.mouse.packet(report) {
                     self.buttons = p.bttns != [0; 5];
                     ms::usb_packet(p);
                 }
@@ -1630,14 +1632,23 @@ impl Usb {
                 length: 0,
             },
         )?;
-        // HID 1.11 7.2.6 and 7.2.4: report in boot format, and a keyboard only on change. A
-        // mouse does so by itself and may refuse SET_IDLE, which only keyboards must accept.
+        // HID 1.11 7.2.6 and 7.2.4: a keyboard reports in boot format and only on change. A
+        // mouse does so by itself and may refuse SET_IDLE, which only keyboards must accept. It
+        // reports in its own format, because some do so after SET_PROTOCOL(boot) too.
         device
             .pipes
             .try_reserve_exact(boots.len())
             .map_err(|_| "pipe allocation")?;
         for boot in boots {
-            self.control(&mut device, class(hid::set_protocol_boot(boot.interface)))?;
+            let mut mouse = None;
+            if boot.kind == hid::Kind::Mouse {
+                let get = hid::get_report_descriptor(boot.interface, boot.descriptor);
+                let data = self.control(&mut device, class(get))?;
+                mouse = Mouse::parse(&data, boot.endpoint.packet_size);
+                log!("usb: mouse port={port} own format={}", mouse.is_some());
+            }
+            let set = hid::set_protocol(boot.interface, mouse.is_none());
+            self.control(&mut device, class(set))?;
             if boot.kind == hid::Kind::Keyboard {
                 self.control(&mut device, class(hid::set_idle(boot.interface, 0)))?;
             }
@@ -1654,6 +1665,7 @@ impl Usb {
             .map_err(|_| "interrupt ring")?;
             device.pipes.push(Pipe {
                 kind: boot.kind,
+                mouse: mouse.unwrap_or(Mouse::BOOT),
                 address: boot.endpoint.address,
                 dci,
                 packet: boot.endpoint.packet_size,
@@ -1683,7 +1695,7 @@ impl Usb {
                 pipe.user = user;
             }
             if modern() {
-                pipe.source = input::attach(pipe.kind);
+                pipe.source = input::attach(pipe.kind, pipe.mouse);
             }
             pipe.live = true;
             if let Err(e) = self.submit(slot, pipe) {

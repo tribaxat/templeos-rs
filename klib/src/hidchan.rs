@@ -6,13 +6,16 @@
 //! asked kind and size, whose keys are whole scan codes. What the process has pressed is the
 //! kernel's own record (`hid::Held`), so its end leaves no key down. Self-contained but for
 //! `hid`, so the driver ELF includes both with `#[path]`.
-use crate::hid::{self, Kind, Typist};
+use crate::hid::{Kind, Typist};
+use crate::usb::mouse::{self, Mouse};
 use alloc::vec::Vec;
 
 /// Bytes of a request.
-pub const REQUEST: usize = 24;
-/// Bytes of a boot report the kernel hands on.
-pub const REPORT: usize = 8;
+pub const REQUEST: usize = LAYOUT + mouse::SIZE + REPORT;
+/// Bytes of a report the kernel hands on at most.
+pub const REPORT: usize = mouse::REPORT;
+/// Where a request holds the mouse's layout; its report follows.
+const LAYOUT: usize = 16;
 /// Scan code bytes of one answer at most: one report releases and presses at most six keys and
 /// eight modifiers.
 pub const KEYS: usize = 64;
@@ -40,6 +43,8 @@ pub struct Request {
     pub typematic: u8,
     /// Milliseconds of the kernel's clock.
     pub now: i64,
+    /// Where a mouse's report holds what; without a meaning for a keyboard.
+    pub layout: Mouse,
     pub len: u8,
     pub report: [u8; REPORT],
 }
@@ -57,7 +62,8 @@ impl Request {
         m[3] = self.typematic;
         m[4..8].copy_from_slice(&self.source.to_le_bytes());
         m[8..16].copy_from_slice(&self.now.to_le_bytes());
-        m[16..].copy_from_slice(&self.report);
+        m[LAYOUT..LAYOUT + mouse::SIZE].copy_from_slice(&self.layout.encode());
+        m[LAYOUT + mouse::SIZE..].copy_from_slice(&self.report);
         m
     }
 
@@ -79,7 +85,8 @@ impl Request {
             typematic: m[3],
             source: u32::from_le_bytes(*m[4..].first_chunk()?),
             now: i64::from_le_bytes(*m[8..].first_chunk()?),
-            report: *m[16..].first_chunk()?,
+            layout: Mouse::decode(m[LAYOUT..].first_chunk()?)?,
+            report: *m[LAYOUT + mouse::SIZE..].first_chunk()?,
         })
     }
 }
@@ -126,9 +133,8 @@ impl Answer {
         }
         let word = |i: usize| i16::from_le_bytes([head[i], head[i + 1]]);
         let (dx, dy, dz) = (word(0), word(2), word(4));
-        // A boot report's deltas are signed bytes; the wheel's sign is turned.
-        let byte = -128..=127;
-        let moved = byte.contains(&dx) && byte.contains(&dy) && (-127..=128).contains(&dz);
+        // The deltas have up to 16 bits; the wheel's are a signed byte with the sign turned.
+        let moved = (-127..=128).contains(&dz);
         let buttons = u8::try_from(word(6)).ok().filter(|b| *b < 8)?;
         (bytes.is_empty() && moved).then_some(Answer::Pointer {
             dx,
@@ -194,7 +200,7 @@ impl Server {
         let r = Request::decode(m)?;
         let report = &r.report[..usize::from(r.len)];
         if r.kind == Kind::Mouse {
-            let p = hid::mouse(report).ok().filter(|_| r.op == Op::Report)?;
+            let p = r.layout.packet(report).filter(|_| r.op == Op::Report)?;
             return Some(Answer::Pointer {
                 dx: i16::try_from(p.dx).ok()?,
                 dy: i16::try_from(p.dy).ok()?,
@@ -238,16 +244,19 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hid::Held;
+    use crate::hid::{self, Held};
     use alloc::vec;
 
-    fn request(op: Op, source: u32, now: i64, report: [u8; REPORT]) -> Request {
+    fn request(op: Op, source: u32, now: i64, start: [u8; 8]) -> Request {
+        let mut report = [0; REPORT];
+        report[..8].copy_from_slice(&start);
         Request {
             op,
             kind: Kind::Keyboard,
             source,
             typematic: 0x2B,
             now,
+            layout: Mouse::BOOT,
             len: 8,
             report,
         }
@@ -272,7 +281,7 @@ mod tests {
         let r = request(Op::Poll, 7, -5, [1, 2, 3, 4, 5, 6, 7, 8]);
         let m = r.encode();
         assert_eq!(Request::decode(&m), Some(r));
-        for (at, v) in [(0, 3), (1, 2), (2, 9)] {
+        for (at, v) in [(0, 3), (1, 2), (2, 33), (LAYOUT + 4, 17)] {
             let mut m = m;
             m[at] = v;
             assert_eq!(Request::decode(&m), None);
@@ -314,6 +323,18 @@ mod tests {
             buttons: 0b101,
         };
         assert_eq!(ask(&mut s, r), want);
+        // Sixteen bits for each axis, at the end of the longest report.
+        let mut wide = r;
+        wide.layout = Mouse::decode(&[0, 0, 5, 224, 16, 240, 16, 24, 8]).unwrap();
+        wide.len = 32;
+        wide.report[28..].copy_from_slice(&[0, 0x80, 0xFF, 0x7F]);
+        let want = Answer::Pointer {
+            dx: i16::MIN,
+            dy: i16::MAX,
+            dz: 128,
+            buttons: 0b101,
+        };
+        assert_eq!(ask(&mut s, wide), want);
         r.op = Op::Poll;
         assert_eq!(s.serve(&r.encode()), None);
         (r.op, r.len) = (Op::Report, 2);
@@ -404,12 +425,10 @@ mod tests {
             let m: Vec<u8> = w.iter().flat_map(|v| v.to_le_bytes()).collect();
             Answer::decode(Kind::Mouse, &m).is_some()
         };
-        assert!(mouse([-128, 127, 128, 7]));
+        assert!(mouse([i16::MIN, i16::MAX, 128, 7]));
         for bad in [
-            [128, 0, 0, 0],
             [0, 0, 129, 0],
             [0, 0, -128, 0],
-            [0, -129, 0, 0],
             [0, 0, i16::MIN, 0],
             [0, 0, 0, 8],
             [0, 0, 0, -1],

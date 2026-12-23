@@ -272,7 +272,8 @@ def hid(fault=None, iommu=''):
         if log().count(text) < count:
             raise AssertionError(f'missing {text!r} x{count}; tail={log()[-3000:]}')
         print('ok', text, flush=True)
-    for text in ('keyboard: no PS/2 controller', 'usb: hid Keyboard port=5', 'usb: hid Mouse port=6'):
+    for text in ('keyboard: no PS/2 controller', 'usb: hid Keyboard port=5', 'usb: hid Mouse port=6',
+                 'usb: mouse port=6 own format=true'):
         wait(text)
     with socket.create_connection(('127.0.0.1', port), timeout=5) as sock, \
             (serial.parent / 'usb-qmp.jsonl').open('w') as trace:
