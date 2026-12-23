@@ -919,6 +919,10 @@ py -I tools/scripts/test_ahci.py [normal|refusal|faults|compat]
 # <CTRL-ALT-C>, and keyboard and mouse reconnects through QMP input events to the USB devices; hid-fault
 # (KERNEL_USB_FAULT=hid-error) fails the first keyboard report and types on the re-enumerated keyboard.
 py -I tools/scripts/test_usb.py [normal|isolation|capacity|faults|refusal|hid|hid-fault]
+# The same controller behind its own IOMMU domain (#761, docs/P7-USB-Runtime.md): intel-iommu under WHPX and TCG,
+# amd-iommu, a transfer to a page never mapped or unmapped again (dma, stale, amddma, amdstale, loop; open without a domain), no IOMMU, and the hid
+# scenario confined (adam). All by default, under a minute each; --host checks the oracle only.
+py -I tools/scripts/test_usb_iommu.py [--host] [vtd] [tcg] [amd] [dma] [stale] [amddma] [amdstale] [loop] [open] [noiommu] [adam]
 # Existing kernel, reference and differential gates, all under WHPX; optional TOS_REF_BASE is read-only.
 py -I tools/scripts/test_usb.py compat
 # QEMU-only HD Audio tone: one WHPX boot per case with a WAV audiodev under target/hda/, checked by hda_wav.py;

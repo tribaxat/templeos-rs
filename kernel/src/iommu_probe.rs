@@ -59,7 +59,7 @@ fn check_dmar(t: &[u8]) -> Result<()> {
     // Only the fresh q35 fixture: host bridge, VGA, LPC, SATA and SMBus; HDA when the build
     // enables it, the second domain's `edu` at 00:08.0, and the confined storage
     // controllers at their fixed addresses (#760): NVMe at 00:04.0, the AHCI disk's
-    // controller at 00:05.0, and the AD24 NIC at 00:07.0. No hotplug, no additional requester
+    // controller at 00:05.0, the AD24 NIC at 00:07.0 and the xHCI at 00:09.0 (#761). No hotplug, no additional requester
     // or subordinate bridge.
     let hda = option_env!("KERNEL_HDA") == Some("qemu");
     // As `hda::grant::edu::enabled`, which this layer cannot call: edu needs the HDA grant.
@@ -77,8 +77,9 @@ fn check_dmar(t: &[u8]) -> Result<()> {
         ([7, 0], nic),
         ([NVME_DEVFN >> 3, NVME_DEVFN & 7], STORAGE && NVME),
         ([AHCI_DEVFN >> 3, AHCI_DEVFN & 7], STORAGE && AHCI),
+        ([USB_DEVFN >> 3, USB_DEVFN & 7], USB),
     ];
-    let mut seen = [false; 10];
+    let mut seen = [false; 11];
     for scope in t[64..].chunks_exact(8) {
         if scope == [3, 8, 0, 0, 0, 255, 0, 0] {
             continue;
@@ -113,12 +114,17 @@ const fn qemu(v: Option<&str>) -> bool {
 }
 const NVME: bool = qemu(option_env!("KERNEL_NVME"));
 const AHCI: bool = qemu(option_env!("KERNEL_AHCI"));
+/// The build confines the xHCI driver to its own domain (#761).
+const USB: bool = qemu(option_env!("KERNEL_IOMMU")) && qemu(option_env!("KERNEL_USB"));
 /// The build confines the kernel's NVMe or AHCI driver to its own domain on the shared unit
 /// (#760). Debug builds only, as this module.
-pub const STORAGE: bool = qemu(option_env!("KERNEL_IOMMU")) && (NVME || AHCI);
+const STORAGE: bool = qemu(option_env!("KERNEL_IOMMU")) && (NVME || AHCI);
 /// Where a confined build expects QEMU's NVMe controller and the AHCI disk's controller.
 pub const NVME_DEVFN: u8 = 4 << 3;
 pub const AHCI_DEVFN: u8 = 5 << 3;
+pub const USB_DEVFN: u8 = 9 << 3;
+/// A kernel driver of this build needs the unit before it attaches.
+pub const CONFINED: bool = STORAGE || USB;
 
 /// The invalidation queue: its descriptor page, then the page the wait descriptors' status
 /// is written to.
@@ -149,22 +155,21 @@ pub struct Unit {
     drop_wait: bool,
 }
 
-/// Whether the build enables a driver whose device has no domain yet (#761).
+/// Whether the build enables the network driver, whose device has no domain.
 fn competing() -> bool {
-    [option_env!("KERNEL_USB"), option_env!("KERNEL_NET")].contains(&Some("qemu"))
+    option_env!("KERNEL_NET") == Some("qemu")
 }
 
 #[cfg_attr(amd_iommu, allow(dead_code, reason = "the grants use `amd::Unit`"))]
 impl Unit {
-    /// `shared`: the unit the grants and the storage drivers share ([`share`]), where NVMe and
-    /// AHCI get their own domains (#760); otherwise the one-shot probe, whose root covers
+    /// `shared`: the unit the grants and the kernel's drivers share ([`share`]), where NVMe,
+    /// AHCI (#760) and xHCI (#761) get their own domains; otherwise the one-shot probe, whose root covers
     /// only HD Audio.
     pub fn new(boot: &BootInfo, top: u64, shared: bool) -> Result<Self> {
         // The root covers the entire unit, including drivers which attach later but can be
-        // active by the time Adam runs. USB and the network have no domain yet (#761): a
-        // build that enables one is refused, and so is storage beside the one-shot probe.
-        let storage = [option_env!("KERNEL_NVME"), option_env!("KERNEL_AHCI")];
-        if competing() || (!shared && storage.contains(&Some("qemu"))) {
+        // active by the time Adam runs. The network has no domain: a build that enables it is
+        // refused, and so are the other drivers beside the one-shot probe.
+        if competing() || (!shared && (NVME || AHCI || USB)) {
             return Err("competing DMA driver");
         }
         let t = acpi::dmar(boot, top)?;
@@ -823,13 +828,18 @@ pub struct Storage {
 
 impl Storage {
     /// The domain of the bus-0 function `bdf` over the DMA reservation, with no leaf. `None`
-    /// in a build that does not confine storage, and in the compatibility profile when the
+    /// in a build that does not confine the driver, and in the compatibility profile when the
     /// unit was not admitted: translation is then off, and the driver runs unconfined, which
     /// is logged. Refused when the unit was not admitted in the modern profile, and whenever
     /// translation is on but the function cannot get its domain.
     pub fn attach(name: &str, bdf: Bdf) -> Result<Option<Storage>> {
-        if !STORAGE {
-            log!("{name}: storage unconfined: build has no KERNEL_IOMMU=qemu");
+        let (enabled, fixed) = match name {
+            "nvme" => (STORAGE, NVME_DEVFN),
+            "ahci" => (STORAGE, AHCI_DEVFN),
+            _ => (USB, USB_DEVFN),
+        };
+        if !enabled {
+            log!("{name}: DMA unconfined: build has no KERNEL_IOMMU=qemu");
             return Ok(None);
         }
         let admitted = state(|s| (s.required, s.unit.as_ref().map(|_| ()).map_err(|e| *e)));
@@ -838,16 +848,12 @@ impl Storage {
             if required {
                 return Err(e);
             }
-            log!("{name}: storage unconfined: {e}");
+            log!("{name}: DMA unconfined: {e}");
             return Ok(None);
         }
         let devfn = bdf.devfn();
-        let fixed = match name {
-            "nvme" => NVME_DEVFN,
-            _ => AHCI_DEVFN,
-        };
         if bdf.bus() != 0 || devfn != fixed {
-            return Err("storage controller outside the DMAR fixture");
+            return Err("controller outside the DMAR fixture");
         }
         let (base, end) = dma::range();
         let domain = with(|u| {
@@ -892,7 +898,13 @@ impl Storage {
             }
             leaves.and(u.commit(&self.domain, false))
         })?;
-        let faulted = take_faults_of(self.domain.sid(), |f| {
+        if self.faulted() { Err(FAULTED) } else { Ok(()) }
+    }
+
+    /// Whether the controller faulted, or the unit lost fault records, since the last call or
+    /// [`Storage::release`]. Logs the faults.
+    pub fn faulted(&self) -> bool {
+        take_faults_of(self.domain.sid(), |f| {
             let n = STORAGE_LINES.fetch_add(1, Ordering::Relaxed);
             if n < 64 {
                 log!(
@@ -905,7 +917,6 @@ impl Storage {
                     f.low
                 );
             }
-        });
-        if faulted { Err(FAULTED) } else { Ok(()) }
+        })
     }
 }

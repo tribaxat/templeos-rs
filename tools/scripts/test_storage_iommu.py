@@ -197,7 +197,7 @@ def teardown():
 def noiommu():
     fresh()
     log = boot(test_nvme.TWICE, iommu=False)
-    need(log, 'nvme: storage unconfined: absent DMAR', 'first ok', 'second ok', '=== end')
+    need(log, 'nvme: DMA unconfined: absent DMAR', 'first ok', 'second ok', '=== end')
     # #767: the modern profile's driver process gets no grant, so the boot stops (edge case 5).
     log = boot(None, iommu=False, profile=b'modern', timeout=90)
     need(log, 'nvme grant: refused absent DMAR',

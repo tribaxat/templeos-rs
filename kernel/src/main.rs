@@ -214,9 +214,9 @@ fn main() -> Status {
     install::set_source(boot.install, boot.live);
     task::init();
     pci::set_bus_count();
-    if iommu_probe::STORAGE {
+    if iommu_probe::CONFINED {
         // #760: the unit's registers are mapped before the APs share the page tables; a
-        // refusal leaves storage unconfined in this profile, which the drivers log.
+        // refusal leaves the drivers unconfined in this profile, which the drivers log.
         let _ = iommu_probe::share(&boot, top, false);
     }
     nvme::attach(&boot); // before the APs share the page tables

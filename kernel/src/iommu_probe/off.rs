@@ -6,7 +6,8 @@ use klib::pci::Bdf;
 type Result<T> = core::result::Result<T, &'static str>;
 const OFF: &str = "no VT-d fixture in this build";
 
-pub const STORAGE: bool = false;
+pub const CONFINED: bool = false;
+pub const USB_DEVFN: u8 = 9 << 3;
 pub const FAULTED: &str = "DMA fault";
 pub const COMMAND_PAGES: usize = 33;
 
@@ -35,7 +36,7 @@ pub enum Storage {}
 
 impl Storage {
     pub fn attach(name: &str, _: Bdf) -> Result<Option<Storage>> {
-        crate::log!("{name}: storage unconfined: {OFF}");
+        crate::log!("{name}: DMA unconfined: {OFF}");
         Ok(None)
     }
 
@@ -44,6 +45,10 @@ impl Storage {
     }
 
     pub fn release(&self, _: &[u64]) -> Result<()> {
+        match *self {}
+    }
+
+    pub fn faulted(&self) -> bool {
         match *self {}
     }
 }
