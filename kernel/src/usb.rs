@@ -45,7 +45,9 @@ const RING_TRBS: usize = 128;
 const REPORT: u64 = (RING_TRBS * 16) as u64;
 type Result<T> = core::result::Result<T, &'static str>;
 // CPU0 before AP startup, consumed once on Adam. No interrupt accesses this state.
-static mut ATTACHED: Option<(pci::Device, *mut u8, Bar)> = None;
+static mut ATTACHED: Result<(pci::Device, *mut u8, Bar)> = Err(NONE);
+/// Why there is no controller, unless `attach` found another reason.
+const NONE: &str = "no approved controller";
 
 /// Whether the modern profile drives the controller (GUI41): no task sleeps, and reports go
 /// to the desk instead of `kbd` and `ms`.
@@ -91,7 +93,10 @@ pub fn dma_fault(f: &klib::vtd::Fault) -> bool {
     ours
 }
 
-/// HID resets in a row after which a port is left alone until its status changes.
+/// Refusals that every PC has, for hubs, other devices and USB 3 ports: only logged.
+const EXPECTED: [&str; 2] = ["no boot keyboard or mouse", "unsupported port protocol"];
+/// HID resets, or attempts with a transaction error, in a row after which a port is left alone
+/// until its status changes.
 const HID_RESETS: u8 = 3;
 
 fn modern() -> bool {
@@ -124,6 +129,8 @@ pub fn attach(boot: &crate::boot::BootInfo) {
         Ok(f) => f,
         Err(e) => {
             log!("usb: scan failed {e:?}");
+            // SAFETY: single boot-core writer before tasks/APs.
+            unsafe { (&raw mut ATTACHED).write(Err("PCI scan failed")) };
             return;
         }
     };
@@ -181,8 +188,12 @@ pub fn attach(boot: &crate::boot::BootInfo) {
     };
     match mapped {
         // SAFETY: single boot-core writer before tasks/APs.
-        Ok(value) => unsafe { (&raw mut ATTACHED).write(Some(value)) },
-        Err(e) => log!("usb: attach failed {e:?}"),
+        Ok(value) => unsafe { (&raw mut ATTACHED).write(Ok(value)) },
+        Err(e) => {
+            log!("usb: attach failed {e:?}");
+            // SAFETY: as above.
+            unsafe { (&raw mut ATTACHED).write(Err("controller not mapped")) };
+        }
     }
 }
 
@@ -213,6 +224,8 @@ struct Pipe {
     source: u32,
     live: bool,
     buttons: bool,
+    // A report has arrived.
+    heard: bool,
 }
 
 impl Pipe {
@@ -285,8 +298,10 @@ struct Usb {
     enumeration_end: Option<i64>,
     // Only explicitly recognized device errors set this during enumeration.
     rejected: bool,
-    // PORTSC or the completion code behind the last such error, for the desk.
-    detail: Option<u32>,
+    // What the desk shows after the last error: a register value or a completion code.
+    detail: Option<String>,
+    // That error was a USB transaction error, which another attempt may not have.
+    again: bool,
     enumerating_slot: Option<u8>,
 }
 
@@ -294,8 +309,7 @@ struct Usb {
 fn take() -> Result<Box<Usb>> {
     // SAFETY: consumed once on the boot core: by Adam before USB task creation, or by the
     // modern profile before any process runs.
-    let attached = unsafe { (&raw mut ATTACHED).replace(None) };
-    let (dev, regs, bar) = attached.ok_or("no approved controller")?;
+    let (dev, regs, bar) = unsafe { (&raw mut ATTACHED).replace(Err(NONE)) }?;
     match iommu_probe::Storage::attach("usb", dev.bdf()) {
         // Only QEMU's own controller may run without a domain, and only in a debug build.
         Ok(None) if APPROVED.is_some() || !cfg!(debug_assertions) => {
@@ -360,13 +374,17 @@ pub fn step() {
         return;
     }
     if let Err(e) = d.ports() {
+        let detail = d.detail();
         d.fail(e);
         // SAFETY: as above; `d` is not used again.
         let slot = unsafe { (&raw mut STEPPED).as_mut_unchecked() };
         *slot = slot.take().and_then(|(d, _)| match d.restart() {
-            Ok(d) => Some((d, 0)),
+            Ok(d) => {
+                tell(&format!("Restarted: {e}{detail}"), true);
+                Some((d, 0))
+            }
             Err(why) => {
-                tell(&format!("Off: {e}; {why}"), true);
+                tell(&format!("Off: {e}{detail}; {why}"), true);
                 None
             }
         });
@@ -640,6 +658,7 @@ fn initialize(
         enumeration_end: None,
         rejected: false,
         detail: None,
+        again: false,
         enumerating_slot: None,
     };
     let activated = (|| {
@@ -696,6 +715,11 @@ fn initialize(
 }
 
 impl Usb {
+    /// The last error's detail in brackets, once.
+    fn detail(&mut self) -> String {
+        let detail = self.detail.take();
+        detail.map_or(String::new(), |d| format!(" ({d})"))
+    }
     fn reject(&mut self, reason: &'static str) -> &'static str {
         self.rejected = true;
         reason
@@ -979,7 +1003,8 @@ impl Usb {
                                 .map_err(|_| "command retirement")?;
                             if code != 1 {
                                 log!("usb: command failed code={code}");
-                                self.detail = Some(code.into());
+                                self.detail = Some(format!("command {} code {code}", trb.kind()));
+                                self.again = code == 4;
                                 // Matched, retired command: these are device/resource
                                 // refusals, not a lost command or controller failure.
                                 if slot == (trb.control >> 24) as u8
@@ -1159,6 +1184,15 @@ impl Usb {
                         endpoint,
                         slot,
                     } if slot == device.slot && endpoint == 1 && stages[..n].contains(&pointer) => {
+                        let code = if (fault("transfer-once") && !self.fault_fired)
+                            || (fault("transfer-always") && device.port == 5)
+                        {
+                            self.fault_fired = true;
+                            log!("usb: injected {}", FAULT.unwrap_or(""));
+                            4 // a USB transaction error
+                        } else {
+                            code
+                        };
                         if code == 13
                             && !shortened
                             && pointer != last
@@ -1177,7 +1211,8 @@ impl Usb {
                             return Ok(data);
                         } else {
                             log!("usb: transfer failed code={code} residual={residual}");
-                            self.detail = Some(code.into());
+                            self.detail = Some(format!("code {code}"));
+                            self.again = code == 4;
                             // Babble, USB transaction error and STALL halt this pipe.
                             // Disable Slot will cancel it; its ring is never reused
                             // before that command acknowledges cancellation.
@@ -1245,6 +1280,8 @@ impl Usb {
                 self.attempted[i] = false;
             } else {
                 log!("usb: hid given up port={} until it changes", device.port);
+                let detail = self.detail();
+                tell(&format!("Port {}: given up{detail}", device.port), true);
             }
         }
         for port in 1..=self.caps.max_ports() {
@@ -1302,6 +1339,7 @@ impl Usb {
                 self.attempted[usize::from(port) - 1] = true;
                 self.rejected = false;
                 self.detail = None;
+                self.again = false;
                 self.enumerating_slot = None;
                 self.enumeration_end = Some(timer::hpet_after(10_000_000));
                 let result = self.enumerate(port);
@@ -1319,6 +1357,8 @@ impl Usb {
                         if e != iommu_probe::FAULTED {
                             self.strikes[usize::from(port) - 1] += 1;
                         }
+                        let detail = self.detail();
+                        self.detail = Some(format!("port {port}{detail}"));
                         return Err(e);
                     }
                     // Keep attempted set until a disconnect/CSC or, after a slot-limit
@@ -1326,9 +1366,15 @@ impl Usb {
                     self.waiting[usize::from(port) - 1] = reason == "slot limit";
                     self.check_sentinel();
                     log!("usb: rejected port={port} reason={reason}");
-                    let detail = self.detail.take();
-                    let detail = detail.map_or(String::new(), |d| format!(" ({d:#x})"));
-                    tell(&format!("Port {port}: {reason}{detail}"), false);
+                    let detail = self.detail();
+                    let tries = &mut self.resets[usize::from(port) - 1];
+                    if self.again && *tries + 1 < HID_RESETS {
+                        *tries += 1;
+                        self.attempted[usize::from(port) - 1] = false;
+                        log!("usb: trying again port={port}");
+                    } else if !EXPECTED.contains(&reason) {
+                        tell(&format!("Port {port}: {reason}{detail}"), true);
+                    }
                     if matches!(FAULT, Some("isolation" | "capacity")) {
                         self.probe_retained()?;
                     }
@@ -1365,12 +1411,12 @@ impl Usb {
             Ok(status) => ("", status),
             Err(Fail::Io(e)) => return Err(e),
             // CSC stays set, so the next scan tries a replacement device.
-            Err(Fail::Changed(status)) => ("port reset", status),
+            Err(Fail::Gone(status)) => ("device left during reset", status),
             Err(Fail::Slow(status)) => ("port reset has no end", status),
             Err(Fail::Disabled(status)) => ("port stays disabled", status),
         };
         if !reason.is_empty() {
-            self.detail = Some(status);
+            self.detail = Some(format!("{status:#x}"));
             return Err(self.reject(reason));
         }
         self.acknowledge_port(port, status)?;
@@ -1586,6 +1632,7 @@ impl Usb {
                 source: 0,
                 live: false,
                 buttons: false,
+                heard: false,
             });
         }
         log!(
@@ -1613,6 +1660,7 @@ impl Usb {
                 return Err(e);
             }
             log!("usb: hid {:?} port={port} dci={}", pipe.kind, pipe.dci);
+            tell(&format!("Port {port}: {:?} ready", pipe.kind), true);
         }
         self.devices[usize::from(slot) - 1] = Some(device);
         Ok(())
@@ -1715,6 +1763,7 @@ impl Usb {
             );
             pipe.detach();
             device.failed = true;
+            self.detail = Some(format!("report code {code}"));
             return Ok(());
         }
         let report = self.snapshot(
@@ -1723,6 +1772,10 @@ impl Usb {
         )?;
         if !device.removing && pipe.live {
             self.resets[usize::from(device.port) - 1] = 0;
+            if !core::mem::replace(&mut pipe.heard, true) {
+                let port = device.port;
+                tell(&format!("Port {port}: first report {report:02x?}"), false);
+            }
             pipe.deliver(&report);
             self.submit(device.slot, pipe)?;
         }

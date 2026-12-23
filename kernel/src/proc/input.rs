@@ -107,6 +107,7 @@ fn serving(k: &mut Kernel) -> Option<Inst> {
         Err(e) => {
             if core::mem::replace(&mut k.input.retry, now + RETRY_MS) == 0 {
                 log!("usb input: not started: {e}; retried with later reports");
+                crate::usb::tell(&format!("Input process not started: {e}"), true);
             }
         }
     }

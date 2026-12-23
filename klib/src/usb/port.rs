@@ -13,6 +13,8 @@ const POWER: u32 = 1 << 9;
 const CONNECT_CHANGE: u32 = 1 << 17;
 /// PORTSC: a reset completed; cleared by writing 1.
 const RESET_CHANGE: u32 = 1 << 21;
+/// The changes a reset starts without.
+const STALE: u32 = CONNECT_CHANGE | RESET_CHANGE;
 /// Resets of a port that stays disabled before its device is refused.
 const TRIES: u8 = 3;
 
@@ -21,8 +23,8 @@ const TRIES: u8 = 3;
 pub enum Fail {
     /// A register could not be read: the controller is at fault, not the device.
     Io(&'static str),
-    /// The device left or was replaced. A set change bit stays for the next port scan.
-    Changed(u32),
+    /// The device left. The change bit stays for the next port scan.
+    Gone(u32),
     /// The reset did not complete in time.
     Slow(u32),
     /// Every reset completed and the port stayed disabled.
@@ -33,20 +35,25 @@ pub enum Fail {
 ///
 /// The end of a reset is its change bit. The reset bit alone does not show it: a controller
 /// may read it as 0 between the write and the start of the reset, with the port still disabled.
+///
+/// A connection change alone does not fail the reset: an enabled port has just reset the device
+/// it has now, whether contacts bounced or the device was replaced.
 pub fn reset(io: &mut impl Io, at: u64) -> Result<u32, Fail> {
     let mut status = io.read(at).map_err(Fail::Io)?;
     for _ in 0..TRIES {
-        if status & RESET_CHANGE != 0 {
+        if status & CONNECTED == 0 {
+            return Err(Fail::Gone(status));
+        }
+        if status & STALE != 0 {
             // A completed earlier reset must not pass for this one.
-            io.write(at, status & POWER | RESET_CHANGE)
-                .map_err(Fail::Io)?;
+            io.write(at, status & (POWER | STALE)).map_err(Fail::Io)?;
         }
         io.write(at, status & POWER | RESET).map_err(Fail::Io)?;
         io.limit();
         loop {
             status = io.read(at).map_err(Fail::Io)?;
-            if status & CONNECTED == 0 || status & CONNECT_CHANGE != 0 {
-                return Err(Fail::Changed(status));
+            if status & CONNECTED == 0 {
+                return Err(Fail::Gone(status));
             }
             if status & (RESET | RESET_CHANGE) == RESET_CHANGE {
                 break;
@@ -126,9 +133,9 @@ mod tests {
         fn write(&mut self, offset: u64, value: u32) -> Result<(), &'static str> {
             assert_eq!(offset, AT);
             assert_eq!(value & POWER, POWER, "the port lost its power");
-            assert_eq!(value & !(POWER | RESET | RESET_CHANGE), 0, "{value:#x}");
+            assert_eq!(value & !(POWER | RESET | STALE), 0, "{value:#x}");
             self.writes.push(value);
-            self.status &= !(value & RESET_CHANGE);
+            self.status &= !(value & STALE);
             if value & RESET != 0 {
                 self.since = Some(0);
             }
@@ -163,9 +170,8 @@ mod tests {
     #[test]
     fn an_earlier_reset_does_not_pass_for_this_one() {
         let mut p = port(5, 30);
-        p.status |= RESET_CHANGE | ENABLED;
+        p.status |= RESET_CHANGE;
         p.failures = u32::MAX;
-        p.status &= !ENABLED;
         assert_eq!(reset(&mut p, AT), Err(Fail::Disabled(IDLE | RESET_CHANGE)));
         assert_eq!(p.writes[..2], [POWER | RESET_CHANGE, POWER | RESET]);
         assert_eq!(p.writes.len(), 2 * usize::from(TRIES));
@@ -191,17 +197,29 @@ mod tests {
     }
 
     #[test]
-    fn a_device_that_leaves_or_is_replaced_stops_the_reset() {
-        for status in [
-            POWER,
-            POWER | CONNECT_CHANGE,
-            IDLE | CONNECT_CHANGE,
-            IDLE | ENABLED | RESET_CHANGE | CONNECT_CHANGE,
-        ] {
+    fn a_device_that_leaves_stops_the_reset() {
+        for status in [POWER, POWER | CONNECT_CHANGE] {
             let mut p = port(4, 60);
             p.change = Some(status);
-            assert_eq!(reset(&mut p, AT), Err(Fail::Changed(status)));
+            assert_eq!(reset(&mut p, AT), Err(Fail::Gone(status)));
             assert_eq!(p.status, status, "the change bit must stay for the scan");
+            let mut p = port(4, 60);
+            p.status = status;
+            assert_eq!(reset(&mut p, AT), Err(Fail::Gone(status)));
+            assert_eq!(p.writes, []);
         }
+    }
+
+    #[test]
+    fn a_connection_change_does_not_refuse_an_enabled_port() {
+        // Before the reset, and in the middle of it.
+        let mut p = port(4, 60);
+        p.status |= CONNECT_CHANGE;
+        assert_eq!(reset(&mut p, AT), Ok(IDLE | ENABLED | RESET_CHANGE));
+        assert_eq!(p.writes, [POWER | CONNECT_CHANGE, POWER | RESET]);
+        let mut p = port(4, 60);
+        let done = IDLE | ENABLED | RESET_CHANGE | CONNECT_CHANGE;
+        p.change = Some(done);
+        assert_eq!(reset(&mut p, AT), Ok(done));
     }
 }
