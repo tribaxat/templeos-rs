@@ -921,9 +921,9 @@ py -I tools/scripts/test_ahci.py [normal|refusal|faults|compat]
 py -I tools/scripts/test_usb.py [normal|isolation|capacity|faults|refusal|hid|hid-fault]
 # The same controller behind its own IOMMU domain (#761, docs/P7-USB-Runtime.md): intel-iommu under WHPX and TCG,
 # amd-iommu, a transfer to a page never mapped or unmapped again (dma, stale, amddma, amdstale, loop; open without a domain), no IOMMU, and the hid
-# scenario confined (adam). The USB input process crashes, hangs, answers nonsense, crashes four times or tries
-# foreign system calls (crash, hang, bad, crashloop, reach). All by default, under a minute each; --host checks the oracle only.
-py -I tools/scripts/test_usb_iommu.py [--host] [vtd] [tcg] [amd] [dma] [stale] [amddma] [amdstale] [loop] [open] [noiommu] [crash] [hang] [bad] [crashloop] [reach] [adam]
+# scenario confined (adam). The USB input process crashes, hangs, answers nonsense, crashes four times, presses
+# a key for a removed keyboard or tries foreign system calls (crash, hang, bad, crashloop, stick, reach). All by default, under a minute each; --host checks the oracle only.
+py -I tools/scripts/test_usb_iommu.py [--host] [vtd] [tcg] [amd] [dma] [stale] [amddma] [amdstale] [loop] [open] [noiommu] [crash] [hang] [bad] [crashloop] [stick] [reach] [adam]
 # Existing kernel, reference and differential gates, all under WHPX; optional TOS_REF_BASE is read-only.
 py -I tools/scripts/test_usb.py compat
 # QEMU-only HD Audio tone: one WHPX boot per case with a WAV audiodev under target/hda/, checked by hda_wav.py;

@@ -21,6 +21,8 @@ Keys typed through the QEMU monitor switch windows, which shows that USB input r
              fails at the next key. The kernel must end it and release Shift, and the keyboard must work
              through a second process while the controller runs on
   crashloop  input-loop: every such key crashes it; USB input must stay off after the fourth process
+  stick      input-stick: the keyboard is unplugged and the process answers that with a Shift press; the desk
+             must let go of it, and a new keyboard must work
   reach      input-reach: the process tries every other system call, and all must be refused
   adam       the USB desktop scenario of test_usb.py in the compatibility profile, confined
 
@@ -47,7 +49,8 @@ CASES = {'vtd': ('whpx', VTD, 'qemu', None, None), 'tcg': ('tcg', VTD, 'qemu', N
          'open': ('whpx', '', None, None, 'dma'), 'noiommu': ('whpx', '', 'qemu', None, None),
          'crash': ('whpx', VTD, 'qemu', None, 'input-crash'), 'hang': ('whpx', VTD, 'qemu', None, 'input-hang'),
          'bad': ('whpx', AMD, 'qemu', 'amd', 'input-bad'), 'crashloop': ('whpx', VTD, 'qemu', None, 'input-loop'),
-         'reach': ('whpx', VTD, 'qemu', None, 'input-reach'), 'adam': ('whpx', VTD, 'qemu', None, None)}
+         'stick': ('whpx', VTD, 'qemu', None, 'input-stick'), 'reach': ('whpx', VTD, 'qemu', None, 'input-reach'),
+         'adam': ('whpx', VTD, 'qemu', None, None)}
 # KERNEL_USB_FAULT: why the kernel loses the input process, and how often.
 LOST = {'input-crash': ('it ended', 1), 'input-hang': ('no answer', 1), 'input-bad': ('malformed answer', 1),
         'input-loop': ('it ended', 4)}
@@ -113,7 +116,7 @@ def judge_input(fault, lines):
         bad.append(f'input processes lost: {lost}, not {times} for {why!r} with one key released')
     # The desk's own account: it held Shift (1) and no modifier once the process was lost.
     freed = [l for l in lines if l.startswith('usb detach: modifiers ')]
-    if len(freed) != times or any(l != 'usb detach: modifiers 0x1 to 0x0' for l in freed):
+    if len(freed) != times + (fault == 'input-stick') or any(l != 'usb detach: modifiers 0x1 to 0x0' for l in freed):
         bad.append(f'the desk did not let go of Shift: {freed}')
     closed = any(l.endswith('usb input: 0 foreign calls open') for l in lines)
     if closed != (fault == 'input-reach') or any('foreign calls open' in l for l in lines) != closed:
@@ -134,6 +137,9 @@ def eve(case, image):
     if fault in LOST:
         for n in range(LOST[fault][1]):
             keys += ad11.mon('sendkey shift-a') + wait(f'usb input: proc {INPUT_PID - n} lost')
+    if case == 'stick':
+        keys += ad11.mon('device_del usbkbd') + wait('usb: removed port=5')
+        keys += ad11.mon('device_add usb-kbd,id=usbkbd2,bus=xhci.0,port=1,usb_version=2,msos-desc=off') + wait(KEYBOARD)
     if case == 'crashloop':
         keys += wait(INPUT_OFF) + ad11.mon('sendkey alt-tab') + '\x01\x01'
     elif case not in ('loop', 'open', 'noiommu'):
@@ -174,6 +180,7 @@ def host():
             'hang': good[:4] + [lose('no answer', 1), serve(2)] + good[4:],
             'bad': good[:4] + [lose('malformed answer', 1), serve(2)] + good[4:],
             'crashloop': good[:2] + [l for n in range(1, 5) for l in (serve(n), lose('it ended', n))] + [INPUT_OFF],
+            'stick': good[:4] + ['usb detach: modifiers 0x1 to 0x0'] + good[4:],
             'reach': good[:3] + ['proc 99: usb input: 0 foreign calls open'] + good[3:]}
     for case, lines in logs.items():
         assert judge(case, '\n'.join(lines)) == [], (case, judge(case, '\n'.join(lines)))

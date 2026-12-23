@@ -74,6 +74,14 @@ fn main() -> u32 {
         };
         let request = &m[..n.min(m.len())];
         fixture(fault, request, answers);
+        // The `input-stick` fixture presses Shift for a keyboard that is gone.
+        if fault == b"input-stick"
+            && hidchan::Request::decode(request).is_some_and(|r| r.op == hidchan::Op::Detach)
+        {
+            let (due, bytes) = (i64::MAX, alloc::vec![0x2A]);
+            tos::send(answers, &hidchan::Answer::Keys { due, bytes }.encode());
+            continue;
+        }
         let Some(a) = server.serve(request) else {
             tos::debug(b"usb input: malformed request");
             return 1;

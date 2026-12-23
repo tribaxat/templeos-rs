@@ -156,8 +156,8 @@ fn whole_codes(bytes: &[u8]) -> bool {
 }
 
 /// The time the kernel gives the process. Nothing else runs while it works, so a process that
-/// always answers just in time must not stall the machine: it may use `LIMIT` at once and half
-/// of the time in the long run.
+/// always answers just in time must not stall the machine: it may use `LIMIT` at once and in
+/// the long run half as much as everything else, a third of the time.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Budget {
     used: u64,
